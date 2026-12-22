@@ -1463,7 +1463,7 @@ impl Viewer {
     /// The thumbnails of the open document, as the sidebar's page list.
     pub(super) fn rail_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.sync_rail_sections();
-        let document = self.document.as_ref()?;
+        self.document.as_ref()?;
         let focus = self.tab.sidebar.as_ref()?.focuses.rail.clone();
         let count = self.pages().len();
         let entity = cx.entity();
@@ -1500,313 +1500,324 @@ impl Viewer {
             .map(|(_, (page, _))| self.page_targets_at(page).pages);
 
         // One accessible, clickable compact horizontal inline row per virtualized page
-        // matching Stable's DocumentThumbnailItem.vue (.is-inline) + PdfThumbnails.css.
-        let items: Vec<_> = self
-            .rail
-            .items
-            .iter()
-            .map(|item| {
-                let page = item.page;
-                let is_selected = self.rail.selection.pages.contains(&page);
-                let is_current = page == self.page;
-                let is_opening = opening_page == Some(page);
-                let printed_detail = document
-                    .labels
-                    .label(page)
-                    .filter(|printed| *printed != page.to_string())
-                    .map(|printed| page_label_tpl.replace("{label}", &printed));
-                let section_detail = self.rail_section_title(page).map(str::to_owned);
-                let label_width = inline_label_width(
-                    f32::from(item.row_bounds.size.width),
-                    f32::from(item.slot_width),
-                );
-                let accessible_page = format!("{page_word} {page}");
-                let visible_page = visible_page_label(&page_word, page, label_width, ui_scale);
-                let name = match &printed_detail {
-                    Some(detail) => format!("{accessible_page}, {detail}"),
-                    None => accessible_page,
-                };
-                let mut desc_parts: Vec<&str> = Vec::new();
-                if let Some(section) = section_detail.as_deref() {
-                    desc_parts.push(section);
-                }
-                if is_opening {
-                    desc_parts.push(opening_badge_label.as_str());
-                }
-                if is_selected {
-                    desc_parts.push(selected_word.as_str());
-                }
-                let description = desc_parts.join(", ");
-                let at = item.row_bounds.origin - self.rail.origin;
-                let failed = item
-                    .key
-                    .as_ref()
-                    .is_some_and(|key| document.tiles.thumbnail_failed(key));
-                let check_label = if is_selected {
-                    deselect_word.clone()
-                } else {
-                    selected_word.clone()
-                };
-                let row_group = SharedString::from(format!("thumb-row-{page}"));
-                let show_check = is_current || is_selected;
-                div()
-                    .id(("thumbnail", page))
-                    .group(row_group.clone())
-                    .role(Role::ListItem)
-                    .aria_label(name)
-                    .aria_selected(is_current)
-                    // AccessKit counts positions from 0 and reads the
-                    // size from the list.
-                    .aria_position_in_set(page - 1)
-                    .when(is_current, |item| item.aria_active_descendant())
-                    .absolute()
-                    .left(at.x)
-                    .top(at.y)
-                    .w(item.row_bounds.size.width)
-                    .h(item.row_bounds.size.height)
-                    .px(px(ROW_PAD_X + ROW_BORDER))
-                    .py(px(ROW_PAD_Y + ROW_BORDER))
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(INLINE_COL_GAP))
-                    .cursor_pointer()
-                    .when(
-                        drag_targets
-                            .as_ref()
-                            .is_some_and(|targets| targets.contains(&(page as u32 - 1))),
-                        |row| row.opacity(DRAG_SOURCE_OPACITY),
-                    )
-                    .when(drag_targets.is_none(), |row| {
-                        row.hover(move |s| {
-                            if is_current || is_selected {
-                                s.bg(theme.text.opacity(0.03))
-                            } else {
-                                s.bg(theme.text.opacity(0.04))
-                            }
+        // matching Stable's DocumentThumbnailItem.vue (.is-inline) + PdfThumbnails.css. Built once the
+        // rail has its bounds, so the rows are in the frame it changes in.
+        let row_drag_targets = drag_targets.clone();
+        let row_focus = focus.clone();
+        let rows = move |viewer: &Viewer, cx: &mut Context<Viewer>| -> Vec<AnyElement> {
+            let Some(document) = viewer.document.as_ref() else {
+                return Vec::new();
+            };
+            let drag_targets = &row_drag_targets;
+            viewer
+                .rail
+                .items
+                .iter()
+                .map(|item| {
+                    let page = item.page;
+                    let is_selected = viewer.rail.selection.pages.contains(&page);
+                    let is_current = page == viewer.page;
+                    let is_opening = opening_page == Some(page);
+                    let printed_detail = document
+                        .labels
+                        .label(page)
+                        .filter(|printed| *printed != page.to_string())
+                        .map(|printed| page_label_tpl.replace("{label}", &printed));
+                    let section_detail = viewer.rail_section_title(page).map(str::to_owned);
+                    let label_width = inline_label_width(
+                        f32::from(item.row_bounds.size.width),
+                        f32::from(item.slot_width),
+                    );
+                    let accessible_page = format!("{page_word} {page}");
+                    let visible_page = visible_page_label(&page_word, page, label_width, ui_scale);
+                    let name = match &printed_detail {
+                        Some(detail) => format!("{accessible_page}, {detail}"),
+                        None => accessible_page,
+                    };
+                    let mut desc_parts: Vec<&str> = Vec::new();
+                    if let Some(section) = section_detail.as_deref() {
+                        desc_parts.push(section);
+                    }
+                    if is_opening {
+                        desc_parts.push(opening_badge_label.as_str());
+                    }
+                    if is_selected {
+                        desc_parts.push(selected_word.as_str());
+                    }
+                    let description = desc_parts.join(", ");
+                    let at = item.row_bounds.origin - viewer.rail.origin;
+                    let failed = item
+                        .key
+                        .as_ref()
+                        .is_some_and(|key| document.tiles.thumbnail_failed(key));
+                    let check_label = if is_selected {
+                        deselect_word.clone()
+                    } else {
+                        selected_word.clone()
+                    };
+                    let row_group = SharedString::from(format!("thumb-row-{page}"));
+                    let show_check = is_current || is_selected;
+                    div()
+                        .id(("thumbnail", page))
+                        .group(row_group.clone())
+                        .role(Role::ListItem)
+                        .aria_label(name)
+                        .aria_selected(is_current)
+                        // AccessKit counts positions from 0 and reads the
+                        // size from the list.
+                        .aria_position_in_set(page - 1)
+                        .when(is_current, |item| item.aria_active_descendant())
+                        .absolute()
+                        .left(at.x)
+                        .top(at.y)
+                        .w(item.row_bounds.size.width)
+                        .h(item.row_bounds.size.height)
+                        .px(px(ROW_PAD_X + ROW_BORDER))
+                        .py(px(ROW_PAD_Y + ROW_BORDER))
+                        .rounded(px(tokens::CONTROL_RADIUS))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(INLINE_COL_GAP))
+                        .cursor_pointer()
+                        .when(
+                            drag_targets
+                                .as_ref()
+                                .is_some_and(|targets| targets.contains(&(page as u32 - 1))),
+                            |row| row.opacity(DRAG_SOURCE_OPACITY),
+                        )
+                        .when(drag_targets.is_none(), |row| {
+                            row.hover(move |s| {
+                                if is_current || is_selected {
+                                    s.bg(theme.text.opacity(0.03))
+                                } else {
+                                    s.bg(theme.text.opacity(0.04))
+                                }
+                            })
                         })
-                    })
-                    .aria_description(description)
-                    // The rail takes the keys after a click.
-                    .on_mouse_down(MouseButton::Left, {
-                        let focus = focus.clone();
-                        cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
-                            window.focus(&focus, cx);
-                            viewer.rail.press = Some((page, event.position));
-                            viewer.rail.dragged = false;
+                        .aria_description(description)
+                        // The rail takes the keys after a click.
+                        .on_mouse_down(MouseButton::Left, {
+                            let row_focus = row_focus.clone();
+                            cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                                window.focus(&row_focus, cx);
+                                viewer.rail.press = Some((page, event.position));
+                                viewer.rail.dragged = false;
+                            })
                         })
-                    })
-                    // T1: the command list, its page commands on this page or the selection holding it.
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            viewer.thumbnail_menu(page, event.position, window, cx);
-                        }),
-                    )
-                    .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                        if std::mem::take(&mut viewer.rail.dragged) {
-                            return;
-                        }
-                        let modifiers = event.modifiers();
-                        viewer.rail.selection.click(page, modifiers);
-                        viewer.rail.ticked = Some(page);
-                        // The selection shows: the next settled frame is a new rest.
-                        viewer.rested = false;
-                        if !(modifiers.shift || modifiers.control || modifiers.platform) {
-                            viewer.sidebar_jump(page, cx)
-                        }
-                        cx.notify();
-                    }))
-                    // Left column: fixed-width slot frame where the canvas paints the thumbnail image.
-                    .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .w(item.slot_width)
-                            .h(item.bounds.size.height)
-                            // SB-T4: surface retry control inside the picture's offset after 3 consecutive failures.
-                            .when(failed, |el| {
-                                let retry_right = ((f32::from(item.slot_width)
-                                    - f32::from(item.bounds.size.width))
-                                    / 2.0)
-                                    .max(0.0)
-                                    + 2.0;
-                                el.child(
-                                    div()
-                                        .id(("thumb-retry", page))
-                                        .debug_selector(move || format!("thumb-retry-{page}"))
-                                        .role(Role::Button)
-                                        .aria_label(retry_word.clone())
-                                        .absolute()
-                                        .bottom(px(2.0))
-                                        .right(px(retry_right))
-                                        .px_1()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(theme.elevated)
-                                        .border_1()
-                                        .border_color(theme.error)
-                                        .text_xs()
-                                        .text_color(theme.error)
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|_, _: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                            }),
-                                        )
-                                        .on_click(cx.listener(
-                                            move |viewer, _: &ClickEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                if let Some(doc) = viewer.document.as_mut() {
-                                                    doc.tiles.retry_failed_thumbnail(page as u32);
-                                                }
-                                                viewer.rested = false;
-                                                cx.notify();
-                                            },
-                                        ))
-                                        .child(retry_word.clone()),
-                                )
-                            }),
-                    )
-                    // Middle column: localized "Page N" (or digits-only on narrow rails)
-                    // plus optional printed label and outline section name.
-                    .child(
-                        div()
-                            .id(("thumb-label", page))
-                            .debug_selector(move || format!("thumb-label-{page}"))
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .justify_center()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(if is_current {
-                                        theme.primary
-                                    } else {
-                                        theme.text
-                                    })
-                                    .truncate()
-                                    .child(visible_page),
-                            )
-                            .when_some(printed_detail, |el, detail| {
-                                el.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted)
-                                        .truncate()
-                                        .child(detail),
-                                )
-                            })
-                            .when_some(section_detail, |el, section| {
-                                el.child(
-                                    div()
-                                        .id(("thumb-section", page))
-                                        .text_xs()
-                                        .text_color(theme.muted)
-                                        .truncate()
-                                        .child(format!("\u{2068}{section}\u{2069}")),
-                                )
-                            }),
-                    )
-                    // Right column: dedicated selection checkbox cell (PdfThumbnails.css).
-                    .child(
-                        div()
-                            .id(("thumb-check", page))
-                            .role(Role::CheckBox)
-                            .aria_label(check_label)
-                            .aria_selected(is_selected)
-                            .aria_toggled(if is_selected {
-                                accesskit::Toggled::True
-                            } else {
-                                accesskit::Toggled::False
-                            })
-                            .flex_none()
-                            .size(px(CHECKBOX_TARGET_SIZE))
-                            .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .when(!show_check, |el| {
-                                el.opacity(0.0)
-                                    .group_hover(row_group.clone(), |s| s.opacity(1.0))
-                            })
-                            .hover(move |s| s.bg(theme.selected.opacity(0.6)))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|_, _: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                        // T1: the command list, its page commands on this page or the selection holding it.
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                                window.prevent_default();
                                 cx.stop_propagation();
-                                viewer.rail.selection.toggle(page);
-                                viewer.rail.ticked = Some(page);
-                                viewer.rested = false;
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .size(px(CHECKBOX_BOX_SIZE))
-                                    .rounded(px(2.0))
-                                    .border_1()
-                                    .border_color(theme.primary)
-                                    .bg(if is_selected {
-                                        theme.primary
-                                    } else {
-                                        theme.chrome
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(is_selected, |el| {
-                                        el.child(
-                                            svg()
-                                                .path("ph:check")
-                                                .size(px(12.0))
-                                                .text_color(theme.chrome),
-                                        )
-                                    }),
-                            ),
-                    )
-                    // Opening-page badge (PdfThumbnails.vue + PdfThumbnails.css):
-                    // shown on the configured opening page independently of the current page.
-                    .when(is_opening, |row| {
-                        row.child(
+                                viewer.thumbnail_menu(page, event.position, window, cx);
+                            }),
+                        )
+                        .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                            if std::mem::take(&mut viewer.rail.dragged) {
+                                return;
+                            }
+                            let modifiers = event.modifiers();
+                            viewer.rail.selection.click(page, modifiers);
+                            viewer.rail.ticked = Some(page);
+                            // The selection shows: the next settled frame is a new rest.
+                            viewer.rested = false;
+                            if !(modifiers.shift || modifiers.control || modifiers.platform) {
+                                viewer.sidebar_jump(page, cx)
+                            }
+                            cx.notify();
+                        }))
+                        // Left column: fixed-width slot frame where the canvas paints the thumbnail image.
+                        .child(
                             div()
-                                .id(("thumb-opening", page))
-                                .role(Role::Image)
-                                .aria_label(opening_badge_label.clone())
-                                .app_tooltip(opening_badge_label.clone(), "")
-                                .absolute()
-                                .top(px(tokens::SPACE_SM))
-                                .left(px(tokens::SPACE_SM))
-                                .size(px(tokens::CONTROL_HEIGHT_XS))
-                                .rounded(px(tokens::RADIUS_XS))
-                                .border_1()
-                                .border_color(theme.primary)
-                                .bg(theme.primary)
+                                .relative()
+                                .flex_none()
+                                .w(item.slot_width)
+                                .h(item.bounds.size.height)
+                                // SB-T4: surface retry control inside the picture's offset after 3 consecutive failures.
+                                .when(failed, |el| {
+                                    let retry_right = ((f32::from(item.slot_width)
+                                        - f32::from(item.bounds.size.width))
+                                        / 2.0)
+                                        .max(0.0)
+                                        + 2.0;
+                                    el.child(
+                                        div()
+                                            .id(("thumb-retry", page))
+                                            .debug_selector(move || format!("thumb-retry-{page}"))
+                                            .role(Role::Button)
+                                            .aria_label(retry_word.clone())
+                                            .absolute()
+                                            .bottom(px(2.0))
+                                            .right(px(retry_right))
+                                            .px_1()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(theme.elevated)
+                                            .border_1()
+                                            .border_color(theme.error)
+                                            .text_xs()
+                                            .text_color(theme.error)
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                                                    cx.stop_propagation();
+                                                }),
+                                            )
+                                            .on_click(cx.listener(
+                                                move |viewer, _: &ClickEvent, _, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some(doc) = viewer.document.as_mut() {
+                                                        doc.tiles
+                                                            .retry_failed_thumbnail(page as u32);
+                                                    }
+                                                    viewer.rested = false;
+                                                    cx.notify();
+                                                },
+                                            ))
+                                            .child(retry_word.clone()),
+                                    )
+                                }),
+                        )
+                        // Middle column: localized "Page N" (or digits-only on narrow rails)
+                        // plus optional printed label and outline section name.
+                        .child(
+                            div()
+                                .id(("thumb-label", page))
+                                .debug_selector(move || format!("thumb-label-{page}"))
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(if is_current {
+                                            theme.primary
+                                        } else {
+                                            theme.text
+                                        })
+                                        .truncate()
+                                        .child(visible_page),
+                                )
+                                .when_some(printed_detail, |el, detail| {
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted)
+                                            .truncate()
+                                            .child(detail),
+                                    )
+                                })
+                                .when_some(section_detail, |el, section| {
+                                    el.child(
+                                        div()
+                                            .id(("thumb-section", page))
+                                            .text_xs()
+                                            .text_color(theme.muted)
+                                            .truncate()
+                                            .child(format!("\u{2068}{section}\u{2069}")),
+                                    )
+                                }),
+                        )
+                        // Right column: dedicated selection checkbox cell (PdfThumbnails.css).
+                        .child(
+                            div()
+                                .id(("thumb-check", page))
+                                .role(Role::CheckBox)
+                                .aria_label(check_label)
+                                .aria_selected(is_selected)
+                                .aria_toggled(if is_selected {
+                                    accesskit::Toggled::True
+                                } else {
+                                    accesskit::Toggled::False
+                                })
+                                .flex_none()
+                                .size(px(CHECKBOX_TARGET_SIZE))
+                                .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .cursor_pointer()
+                                .when(!show_check, |el| {
+                                    el.opacity(0.0)
+                                        .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                                })
+                                .hover(move |s| s.bg(theme.selected.opacity(0.6)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    viewer.rail.selection.toggle(page);
+                                    viewer.rail.ticked = Some(page);
+                                    viewer.rested = false;
+                                    cx.notify();
+                                }))
                                 .child(
-                                    svg()
-                                        .path("ph:book-open")
-                                        .size(px(tokens::ICON_SIZE_SM))
-                                        .text_color(primary_fg),
+                                    div()
+                                        .size(px(CHECKBOX_BOX_SIZE))
+                                        .rounded(px(2.0))
+                                        .border_1()
+                                        .border_color(theme.primary)
+                                        .bg(if is_selected {
+                                            theme.primary
+                                        } else {
+                                            theme.chrome
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(is_selected, |el| {
+                                            el.child(
+                                                svg()
+                                                    .path("ph:check")
+                                                    .size(px(12.0))
+                                                    .text_color(theme.chrome),
+                                            )
+                                        }),
                                 ),
                         )
-                    })
-            })
-            .collect();
+                        // Opening-page badge (PdfThumbnails.vue + PdfThumbnails.css):
+                        // shown on the configured opening page independently of the current page.
+                        .when(is_opening, |row| {
+                            row.child(
+                                div()
+                                    .id(("thumb-opening", page))
+                                    .role(Role::Image)
+                                    .aria_label(opening_badge_label.clone())
+                                    .app_tooltip(opening_badge_label.clone(), "")
+                                    .absolute()
+                                    .top(px(tokens::SPACE_SM))
+                                    .left(px(tokens::SPACE_SM))
+                                    .size(px(tokens::CONTROL_HEIGHT_XS))
+                                    .rounded(px(tokens::RADIUS_XS))
+                                    .border_1()
+                                    .border_color(theme.primary)
+                                    .bg(theme.primary)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg()
+                                            .path("ph:book-open")
+                                            .size(px(tokens::ICON_SIZE_SM))
+                                            .text_color(primary_fg),
+                                    ),
+                            )
+                        })
+                        .into_any_element()
+                })
+                .collect()
+        };
 
         let rail = div()
             .id("thumbnails")
@@ -1944,7 +1955,7 @@ impl Viewer {
                             let changed = entity.update(cx, |viewer, cx| {
                                 let changed = viewer.prepare_rail(bounds, scale_factor, cx);
                                 if changed {
-                                    // The accessible items and tile plan follow the new layout.
+                                    // The tile plan follows the new layout.
                                     cx.notify();
                                 }
                                 changed
@@ -1956,9 +1967,11 @@ impl Viewer {
                                 // are already settled.
                                 window.request_animation_frame();
                             }
+                            let rows = entity.update(cx, |viewer, cx| rows(viewer, cx));
+                            rows_layer(rows, bounds, window, cx)
                         }
                     },
-                    move |bounds, (), window, cx| {
+                    move |bounds, mut rows, window, cx| {
                         let now = Instant::now();
                         let (show_set, reveal_wait) = entity.update(cx, |viewer, _| {
                             let Some(document) = &viewer.document else {
@@ -2120,12 +2133,12 @@ impl Viewer {
                             viewer.rail.painted = painted;
                             viewer.rail.blank_rows = blank_rows;
                         });
+                        rows.paint(window, cx);
                     },
                 )
                 .absolute()
                 .size_full(),
-            )
-            .children(items);
+            );
 
         Some(
             div()
@@ -2138,6 +2151,23 @@ impl Viewer {
                 .into_any_element(),
         )
     }
+}
+
+/// Lays out the rows of a page list over its canvas, in the frame the canvas gets its bounds in.
+pub(super) fn rows_layer(
+    rows: Vec<AnyElement>,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> AnyElement {
+    let mut layer = div()
+        .relative()
+        .w(bounds.size.width)
+        .h(bounds.size.height)
+        .children(rows)
+        .into_any_element();
+    layer.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+    layer
 }
 
 #[cfg(test)]

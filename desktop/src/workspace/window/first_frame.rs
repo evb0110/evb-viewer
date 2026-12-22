@@ -47,19 +47,6 @@ const PAGE: PageBox = PageBox {
     rotation: 0,
     user_unit: 1.,
 };
-/// Causes that are not fixed yet: the changes they show in, and the elements they move. One that
-/// no longer shows fails the test, so it cannot outlive its fix.
-type Unfixed = (&'static str, fn(&str, &[f32; 4]) -> bool);
-const UNFIXED: &[Unfixed] = &[("page list rows come a frame late", |name, _| {
-    name.contains("sidebar")
-        || [
-            "resize with an uneven split",
-            "interface size",
-            "open scan cleanup",
-            "resize with scan cleanup",
-        ]
-        .contains(&name)
-})];
 
 const WIDTHS: [f32; 6] = [480., 700., 900., 1100., 1400., 1920.];
 
@@ -134,8 +121,6 @@ struct Rig {
     root: PathBuf,
     width: f32,
     wrong: Vec<String>,
-    /// How many frames each cause in `UNFIXED` still spoils.
-    known: [usize; UNFIXED.len()],
     pdf: String,
     djvu: String,
     scan: String,
@@ -189,7 +174,6 @@ impl Rig {
             root,
             width: 1100.,
             wrong: Vec::new(),
-            known: [0; UNFIXED.len()],
             pdf: tabs[0].clone(),
             djvu: tabs[1].clone(),
             scan: tabs[2].clone(),
@@ -247,22 +231,13 @@ impl Rig {
                     frame.areas[1],
                 ));
             }
-            let mut early = missing(frame, &after);
-            let mut late = missing(&after, frame);
+            let early = missing(frame, &after);
+            let late = missing(&after, frame);
             if early.is_empty() && late.is_empty() && frame.place == after.place
                 || missing(frame, &before).is_empty()
                     && missing(&before, frame).is_empty()
                     && frame.place == before.place
             {
-                continue;
-            }
-            for (cause, count) in UNFIXED.iter().zip(&mut self.known) {
-                let all = early.len() + late.len();
-                early.retain(|bounds| !cause.1(name, bounds));
-                late.retain(|bounds| !cause.1(name, bounds));
-                *count += usize::from(early.len() + late.len() < all);
-            }
-            if early.is_empty() && late.is_empty() && frame.place == after.place {
                 continue;
             }
             self.wrong.push(format!(
@@ -556,9 +531,6 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
             .update(|_, cx| shared.update(cx, |document, cx| document.set_edits(&pdf, clean, cx)));
     }
 
-    for (cause, count) in UNFIXED.iter().zip(rig.known) {
-        assert!(count > 0, "fixed, so take it off the list: {}", cause.0);
-    }
     rig.finish();
 }
 
