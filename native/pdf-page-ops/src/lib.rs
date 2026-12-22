@@ -43,7 +43,7 @@ mod decrypt;
 mod equalize_sizes;
 mod file_request;
 mod job_source;
-pub use job_source::job_source;
+pub use job_source::{job_source, scratch_source};
 mod incremental;
 mod incremental_document;
 mod input;

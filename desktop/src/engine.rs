@@ -2,6 +2,7 @@
 //! executable: `run` for one job, `view` for the long-lived process that
 //! serves one open document. Every reply is checked once, here at the pipe
 //! (W2). The UI process never parses document bytes or pixels (D09).
+use crate::jobs::scratch::OwnedScratch;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -942,7 +943,11 @@ impl ViewProcess {
 }
 
 /// Private scratch for one job and its output, removed when dropped.
-pub struct Scratch(PathBuf);
+pub struct Scratch(
+    PathBuf,
+    // Held for its lock.
+    #[allow(dead_code)] Option<OwnedScratch>,
+);
 
 impl Scratch {
     pub fn create() -> io::Result<Self> {
@@ -957,11 +962,17 @@ impl Scratch {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = root.join(format!("evb-viewer-next-{pid}-{nanos}-{sequence}"));
             match fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path)),
+                Ok(()) => return Ok(Self(path, None)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
             }
         }
+    }
+
+    /// Job scratch, which the next start's sweep also removes if this process dies first.
+    pub fn swept() -> io::Result<Self> {
+        let owned = OwnedScratch::create(&crate::jobs::root())?;
+        Ok(Self(owned.path().to_owned(), Some(owned)))
     }
 
     pub fn path(&self) -> &Path {

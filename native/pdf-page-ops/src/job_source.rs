@@ -8,8 +8,7 @@ pub fn job_source(host: &impl Host, index: usize) -> impl ByteSource + '_ {
 }
 
 /// Positional access to a private scratch file without buffering it in memory.
-#[cfg(not(target_family = "wasm"))]
-pub(crate) fn scratch_source<'a, H: Host>(host: &'a H, name: &'a str) -> impl ByteSource + 'a {
+pub fn scratch_source<'a, H: Host>(host: &'a H, name: &'a str) -> impl ByteSource + 'a {
     ScratchSource { host, name }
 }
 
@@ -87,13 +86,11 @@ impl<S: ByteSource> ByteSource for ChainedSource<'_, S> {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 struct ScratchSource<'a, H> {
     host: &'a H,
     name: &'a str,
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl<H: Host> ByteSource for ScratchSource<'_, H> {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
         self.host.read_scratch_at(self.name, offset, buffer)
