@@ -323,9 +323,7 @@ pub(super) fn render_presets(
     for (index, (_, label_key, icon, prompt)) in PRESETS.iter().enumerate() {
         let label = text(cx, label_key);
         let preset_target = target.clone();
-        let key_target = target.clone();
         let sent = label.clone();
-        let key_sent = label.clone();
         let prompt = *prompt;
         row = row.child(
             div()
@@ -352,14 +350,6 @@ pub(super) fn render_presets(
                         .hover(move |s| s.bg(theme.hover))
                         .on_click(move |_: &ClickEvent, window, cx| {
                             send_preset(&preset_target, sent.clone(), prompt, window, cx);
-                        })
-                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                && !event.keystroke.modifiers.modified()
-                            {
-                                send_preset(&key_target, key_sent.clone(), prompt, window, cx);
-                                cx.stop_propagation();
-                            }
                         })
                 })
                 .child(

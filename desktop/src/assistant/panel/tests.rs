@@ -95,6 +95,15 @@ fn a_pasted_image_attaches_and_is_removed_before_sending(cx: &mut gpui::TestAppC
 }
 
 #[test]
+fn preset_chips_use_only_click_activation() {
+    let source = include_str!("composer.rs");
+    let presets = source.split_once("fn render_presets(").unwrap().1;
+    let presets = presets.split_once("\n}").unwrap().0;
+    assert_eq!(presets.matches("send_preset(").count(), 1);
+    assert!(presets.contains(".on_click("));
+}
+
+#[test]
 fn presets_carry_electrons_workflows() {
     use gpui::AssetSource;
     for (_, _, icon, prompt) in PRESETS {
