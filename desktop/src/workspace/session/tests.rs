@@ -5384,3 +5384,130 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn reopen_closed_tab_restores_page_and_zoom_skips_missing_files_and_updates_menu(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (root, handle, mut view) = window_of(
+        "reopen-closed-tab",
+        &["alpha.pdf", "beta.pdf", "gamma.pdf"],
+        cx,
+    );
+
+    // Initially no closed tabs exist, so File -> Reopen Closed Tab is disabled.
+    assert!(!view.read(has_closed_tabs));
+    let menu_enabled = |view: &mut gpui::VisualTestContext| {
+        view.read(|cx| {
+            let strings = &cx.global::<Settings>().active.strings;
+            let ctx = crate::workspace::actions::context(cx, |k| strings.text(k).to_owned());
+            crate::shell::menus::build(ctx, strings)
+                .into_iter()
+                .flat_map(|m| m.items)
+                .find_map(|item| match item {
+                    gpui::MenuItem::Action {
+                        action, disabled, ..
+                    } if action
+                        .as_any()
+                        .is::<crate::shell::commands::ReopenClosedTab>() =>
+                    {
+                        Some(!disabled)
+                    }
+                    _ => None,
+                })
+                .expect("File -> Reopen Closed Tab menu item")
+        })
+    };
+    assert!(!menu_enabled(&mut view));
+
+    // Set a distinct page and manual zoom on beta.pdf, then close beta.pdf and gamma.pdf.
+    let (beta_id, gamma_id, beta_viewer) = handle
+        .update(&mut view, |w, _, _| {
+            let tabs = w.agent_tabs().1;
+            (tabs[1].0.clone(), tabs[2].0.clone(), tabs[1].3.clone())
+        })
+        .unwrap();
+    view.update(|_, cx| {
+        beta_viewer.update(cx, |v, _| {
+            v.set_view_for_test(3, crate::viewport::Zoom::Manual(1.5));
+        });
+    });
+
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.close_tab(&beta_id, window, cx);
+            w.close_tab(&gamma_id, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert!(view.read(has_closed_tabs));
+    assert!(menu_enabled(&mut view));
+
+    // Delete gamma.pdf from disk before reopening: Ctrl/Cmd+Shift+T must skip gamma.pdf,
+    // tell the user, and reopen beta.pdf with its saved page=3 and zoom=1.5!
+    std::fs::remove_file(root.join("gamma.pdf")).unwrap();
+    view.dispatch_action(crate::shell::commands::ReopenClosedTab);
+    view.run_until_parked();
+
+    let (tab_count, notices, reopened_view, reopened_file) = handle
+        .update(&mut view, |w, _, cx| {
+            let tabs = w.agent_tabs().1;
+            let active = w.active_viewer().expect("active viewer");
+            let v = active.read(cx);
+            (
+                tabs.len(),
+                w.notice_texts_for_test(),
+                v.pending_view_for_test(),
+                v.checkpoint_tab("reopened", "pane", cx).source_ref,
+            )
+        })
+        .unwrap();
+    assert_eq!(tab_count, 2, "alpha.pdf plus reopened beta.pdf");
+    assert!(
+        notices.iter().any(|n| n.contains("gamma.pdf")),
+        "missing gamma.pdf must be reported to the user: {notices:?}"
+    );
+    assert_eq!(
+        reopened_file.as_deref(),
+        Some(root.join("beta.pdf").to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        reopened_view,
+        Some((3, crate::viewport::Zoom::Manual(1.5))),
+        "reopened tab must carry the closed tab's page and zoom"
+    );
+    assert!(!view.read(has_closed_tabs));
+    assert!(!menu_enabled(&mut view));
+
+    // Closing alpha.pdf after deleting it and trying ReopenClosedTab must report the missing
+    // file without opening an extra broken tab.
+    let alpha_id = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].0.clone())
+        .unwrap();
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.close_tab(&alpha_id, window, cx);
+        })
+        .unwrap();
+    std::fs::remove_file(root.join("alpha.pdf")).unwrap();
+    let before_count = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1.len())
+        .unwrap();
+    view.dispatch_action(crate::shell::commands::ReopenClosedTab);
+    view.run_until_parked();
+    let (after_count, notices) = handle
+        .update(&mut view, |w, _, _| {
+            (w.agent_tabs().1.len(), w.notice_texts_for_test())
+        })
+        .unwrap();
+    assert_eq!(
+        after_count, before_count,
+        "missing file must not open an empty tab"
+    );
+    assert!(
+        notices.iter().any(|n| n.contains("alpha.pdf")),
+        "missing alpha.pdf must be reported: {notices:?}"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}

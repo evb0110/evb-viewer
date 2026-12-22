@@ -95,6 +95,7 @@ actions!(
         ToggleTextReview,
         AppMenu,
         NewTab,
+        ReopenClosedTab,
         NextTab,
         PreviousTab,
         CloseOtherTabs,
@@ -188,6 +189,7 @@ pub enum Action {
     CombineFiles,
     // Workspace commands (M14): the window in front runs them.
     NewTab,
+    ReopenClosedTab,
     NextTab,
     PreviousTab,
     NewPaneRight,
@@ -254,6 +256,7 @@ pub struct Focus {
     pub zoom_area: bool,
     /// Tabs in this window, and other windows: what a move or merge needs.
     pub tabs: usize,
+    pub can_reopen_closed_tab: bool,
     pub other_windows: usize,
     pub can_split: bool,
     pub can_maximize_pane: bool,
@@ -396,6 +399,11 @@ impl Action {
             Self::RepairAndSave => ("repair-and-save", "menu.repairAndSave", "ph:wrench"),
             Self::CombineFiles => ("combine-files", "menu.combineFiles", "ph:stack"),
             Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
+            Self::ReopenClosedTab => (
+                "reopen-closed-tab",
+                "menu.reopenClosedTab",
+                "ph:arrow-counter-clockwise",
+            ),
             Self::NextTab => ("next-tab", "menu.nextTab", "ph:arrow-right"),
             Self::PreviousTab => ("previous-tab", "menu.previousTab", "ph:arrow-left"),
             Self::NewPaneRight => (
@@ -473,6 +481,7 @@ impl Action {
             }
             Reader(ToggleSidebar) => mod_key(false, "B"),
             Action::NewTab => mod_key(false, "T"),
+            Action::ReopenClosedTab => mod_key(true, "T"),
             Action::NewPaneRight => mod_key(false, "\\"),
             Action::NextTab => {
                 if is_mac {
@@ -558,6 +567,7 @@ impl Action {
                 | CloseWindow
                 | ClearRecent
                 | NewTab
+                | ReopenClosedTab
                 | NextTab
                 | PreviousTab
                 | NewPaneRight
@@ -725,6 +735,7 @@ impl Action {
             // A22 (M21): its output is a new document; the source stays as it is.
             Reader(ScanCleanup) => (focus.pdf, (!composing || focus.scan) && !focus.saving),
             NewTab | Quit | PenTabletMode | NewWhiteboard => (true, true),
+            ReopenClosedTab => (true, focus.can_reopen_closed_tab),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
             SplitRight | SplitDown => (focus.pdf, focus.can_split),
@@ -829,6 +840,7 @@ impl Action {
             Self::RepairAndSave => Box::new(RepairAndSave),
             Self::CombineFiles => Box::new(CombineFiles),
             Self::NewTab => Box::new(NewTab),
+            Self::ReopenClosedTab => Box::new(ReopenClosedTab),
             Self::NextTab => Box::new(NextTab),
             Self::PreviousTab => Box::new(PreviousTab),
             Self::NewPaneRight => Box::new(NewPaneRight),
@@ -1006,6 +1018,8 @@ impl Action {
             Some(Self::CombineFiles)
         } else if any.is::<NewTab>() {
             Some(Self::NewTab)
+        } else if any.is::<ReopenClosedTab>() {
+            Some(Self::ReopenClosedTab)
         } else if any.is::<NextTab>() {
             Some(Self::NextTab)
         } else if any.is::<PreviousTab>() {
@@ -1174,6 +1188,7 @@ fn install_key_bindings(cx: &mut App) {
         load_binding("ctrl-shift-tab", PreviousTab, context, cx),
         load_binding(secondary!("b"), ToggleSidebar, context, cx),
         load_binding(secondary!("t"), NewTab, context, cx),
+        load_binding(secondary!("shift-t"), ReopenClosedTab, context, cx),
         load_binding(secondary!("\\"), NewPaneRight, context, cx),
         load_binding(secondary!("q"), Quit, context, cx),
         load_binding("f11", Fullscreen, context, cx),
@@ -1568,6 +1583,7 @@ mod tests {
                 (secondary!("f"), Action::Find),
                 (secondary!("w"), Action::Close),
                 (secondary!("t"), Action::NewTab),
+                (secondary!("shift-t"), Action::ReopenClosedTab),
                 ("ctrl-tab", Action::NextTab),
                 ("ctrl-shift-tab", Action::PreviousTab),
                 (secondary!("\\"), Action::NewPaneRight),

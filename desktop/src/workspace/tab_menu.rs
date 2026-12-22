@@ -8,6 +8,7 @@ use crate::shell::{catalog::Strings, commands};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabCommand {
     NewTab,
+    ReopenClosedTab,
     Close,
     CloseOthers,
     CloseToRight,
@@ -24,6 +25,7 @@ impl TabCommand {
     pub fn icon(self) -> &'static str {
         match self {
             Self::NewTab => "ph:plus",
+            Self::ReopenClosedTab => "ph:arrow-counter-clockwise",
             Self::Close => "ph:x",
             Self::CloseOthers => "ph:x-circle",
             Self::CloseToRight => "ph:arrow-line-right",
@@ -38,7 +40,11 @@ impl TabCommand {
     /// Stable's menu section (`menuSections`): tabs, splits, the file, windows.
     pub fn section(self) -> u8 {
         match self {
-            Self::NewTab | Self::Close | Self::CloseOthers | Self::CloseToRight => 0,
+            Self::NewTab
+            | Self::ReopenClosedTab
+            | Self::Close
+            | Self::CloseOthers
+            | Self::CloseToRight => 0,
             Self::SplitRight | Self::SplitDown => 1,
             Self::RevealInFolder | Self::CopyPath => 2,
             Self::MoveToNewWindow | Self::MoveToWindow(_) => 3,
@@ -49,6 +55,7 @@ impl TabCommand {
     pub fn gpui_action(self) -> Box<dyn gpui::Action> {
         match self {
             Self::NewTab => Box::new(commands::NewTab),
+            Self::ReopenClosedTab => Box::new(commands::ReopenClosedTab),
             Self::Close => Box::new(commands::Close),
             Self::CloseOthers => Box::new(commands::CloseOtherTabs),
             Self::CloseToRight => Box::new(commands::CloseTabsToRight),
@@ -77,6 +84,8 @@ pub struct Context {
     pub can_split: bool,
     /// The tab's document has a file on disk.
     pub has_file: bool,
+    /// At least one closed document tab is available to reopen.
+    pub can_reopen_closed_tab: bool,
     /// The other windows, by title.
     pub others: Vec<(WorkspaceHandle, String)>,
 }
@@ -86,6 +95,9 @@ pub fn commands(context: &Context, strings: &Strings) -> Vec<(TabCommand, String
     use TabCommand::*;
     let can_close = !context.moving;
     let mut commands = vec![NewTab];
+    if context.can_reopen_closed_tab {
+        commands.push(ReopenClosedTab);
+    }
     if can_close {
         commands.push(Close);
     }
@@ -109,6 +121,7 @@ pub fn commands(context: &Context, strings: &Strings) -> Vec<(TabCommand, String
         .map(|command| {
             let key = match command {
                 NewTab => "tabs.newTab",
+                ReopenClosedTab => "tabs.reopenClosedTab",
                 Close => "tabs.closeTab",
                 CloseOthers => "tabs.closeOthers",
                 CloseToRight => "tabs.closeToRight",
@@ -155,6 +168,14 @@ mod tests {
             ..Context::default()
         };
         assert_eq!(kinds(&alone), [NewTab, Close, SplitRight, SplitDown]);
+        let with_closed = Context {
+            can_reopen_closed_tab: true,
+            ..alone.clone()
+        };
+        assert_eq!(
+            kinds(&with_closed),
+            [NewTab, ReopenClosedTab, Close, SplitRight, SplitDown]
+        );
         // The middle of three tabs of a saved PDF.
         let middle = Context {
             index: 1,
