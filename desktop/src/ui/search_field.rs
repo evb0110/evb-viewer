@@ -230,9 +230,11 @@ impl FieldFrame {
 
 impl RenderOnce for FieldFrame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let dark = cx
+        let (dark, scale) = cx
             .try_global::<Settings>()
-            .is_some_and(|settings| settings.active.dark);
+            .map_or((false, 1.0), |settings| {
+                (settings.active.dark, settings.active.scale())
+            });
         let theme = Theme::new(dark);
         let read = self.field.read(cx);
         let is_empty = read.text().is_empty() && !read.is_composing();
@@ -246,9 +248,9 @@ impl RenderOnce for FieldFrame {
             .id(self.id.clone())
             .flex()
             .items_center()
-            .gap(px(SPACE_3XL))
-            .h(px(CONTROL_HEIGHT_SM))
-            .px(px(SPACE_6XL))
+            .gap(px(SPACE_3XL * scale))
+            .h(px(CONTROL_HEIGHT_SM * scale))
+            .px(px(SPACE_6XL * scale))
             .rounded(px(CONTROL_RADIUS))
             .bg(theme.chrome)
             .border_1()
@@ -286,7 +288,7 @@ impl RenderOnce for FieldFrame {
             frame = frame.child(
                 svg()
                     .path(icon)
-                    .size(px(CONTROL_ICON_SM))
+                    .size(px(CONTROL_ICON_SM * scale))
                     .flex_none()
                     .text_color(theme.dimmed),
             );
@@ -306,7 +308,7 @@ impl RenderOnce for FieldFrame {
                         .flex()
                         .items_center()
                         .overflow_hidden()
-                        .text_size(px(FONT_SIZE_SM))
+                        .text_size(px(FONT_SIZE_SM * scale))
                         .text_color(theme.dimmed)
                         .whitespace_nowrap()
                         .child(self.placeholder.clone()),
@@ -338,12 +340,17 @@ impl RenderOnce for FieldFrame {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(CONTROL_HEIGHT_XS))
+                        .size(px(CONTROL_HEIGHT_XS * scale))
                         .flex_none()
                         .rounded(px(SPACE_SM))
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
-                        .child(svg().path("ph:x").size(px(14.)).text_color(theme.dimmed))
+                        .child(
+                            svg()
+                                .path("ph:x")
+                                .size(px(14. * scale))
+                                .text_color(theme.dimmed),
+                        )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             // Prevent the parent FieldFrame from stealing the mouse-down
                             // before `on_click` completes; `on_click` owns the action so
