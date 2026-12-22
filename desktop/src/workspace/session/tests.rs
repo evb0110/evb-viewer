@@ -4124,9 +4124,7 @@ fn an_xfa_form_is_announced_once_until_its_notice_is_closed(cx: &mut gpui::TestA
         },
     );
     view.update(|window, cx| {
-        cx.global_mut::<Settings>()
-            .active
-            .set_scale_override_for_test(Some(1.25));
+        Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(4), cx);
         window.draw(cx).clear(cx);
     });
     let toast = view.debug_bounds("toast-stack").unwrap();
