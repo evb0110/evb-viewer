@@ -184,3 +184,53 @@ fn warm_tile_paints_follow_the_page_transform_appearances_and_source_revision() 
     assert_eq!(replaced, paint(&plain, 1, "display", 0, None));
     fs::remove_dir_all(scratch).unwrap();
 }
+
+#[test]
+fn a_djvu_conversion_nobody_resumes_writes_the_same_pdf_and_no_checkpoints() {
+    fn checkpoints(directory: &Path) -> usize {
+        fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    checkpoints(&entry.path())
+                } else {
+                    usize::from(entry.file_name().to_string_lossy().starts_with("djvu-"))
+                }
+            })
+            .sum()
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/djvu/sources/searchable-mixed-dpi.djvu");
+    for strategy in ["direct", "compact-djvu-aware"] {
+        let convert = |resumable: Option<bool>| {
+            let scratch = std::env::temp_dir().join(format!(
+                "evb-djvu-resume-{strategy}-{resumable:?}-{}",
+                std::process::id()
+            ));
+            let mut request = json!({
+                "inputs": [source], "scratch": scratch,
+                "job": {"kind": "djvu-to-pdf", "options": {"pdfStrategy": strategy}},
+            });
+            if let Some(resumable) = resumable {
+                request["job"]["options"]["resumable"] = json!(resumable);
+            }
+            let event = serde_json::to_value(run(
+                &serde_json::to_vec(&request).unwrap(),
+                &Control::default(),
+                &|_, _| {},
+            ))
+            .unwrap();
+            assert_eq!(event["type"], "result", "{event}");
+            let pdf = fs::read(scratch.join(event["result"]["output"].as_str().unwrap())).unwrap();
+            let written = checkpoints(&scratch);
+            fs::remove_dir_all(scratch).unwrap();
+            (pdf, written)
+        };
+        let (kept, written) = convert(None);
+        assert_eq!(written, 2, "{strategy}");
+        let (once, written) = convert(Some(false));
+        assert_eq!(written, 0, "{strategy}");
+        assert!(once == kept, "{strategy}");
+    }
+}

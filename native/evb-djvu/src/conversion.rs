@@ -33,6 +33,9 @@ pub struct ConversionOptions {
     pub preserve_bookmarks: bool,
     pub report_source_text: bool,
     pub max_output_bytes: u64,
+    /// False when nothing will run this job again in the same scratch
+    /// directory: `convert_job` then writes no page checkpoints.
+    pub resumable: bool,
 }
 impl Default for ConversionOptions {
     fn default() -> Self {
@@ -43,6 +46,7 @@ impl Default for ConversionOptions {
             preserve_bookmarks: true,
             report_source_text: true,
             max_output_bytes: i32::MAX as u64,
+            resumable: true,
         }
     }
 }
@@ -147,7 +151,7 @@ pub fn convert_job(
             *writer = host.create("output")?;
             Ok(())
         },
-        Some(host),
+        options.resumable.then_some(host as &dyn Host),
     )
 }
 
