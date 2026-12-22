@@ -259,6 +259,7 @@ pub struct Focus {
     pub can_maximize_pane: bool,
     pub pane_maximized: bool,
     pub assistant_enabled: bool,
+    pub assistant_open: bool,
     pub pen_tablet_mode: bool,
     /// A tab of this window is moving.
     pub moving: bool,
@@ -423,7 +424,7 @@ impl Action {
                 "ph:arrow-square-out",
             ),
             Self::MergeWindows => ("merge-window-into", "menu.mergeWindowInto", "ph:browsers"),
-            Self::ToggleAssistant => ("toggle-assistant", "menu.assistant", "ph:chat-circle-dots"),
+            Self::ToggleAssistant => ("toggle-assistant", "assistant.toggle", "ph:sparkle"),
             Self::MaximizePane => ("maximize-pane", "menu.maximizePane", "ph:arrows-out"),
             Self::PenTabletMode => ("pen-tablet-mode", "annotations.penTabletMode", "ph:pen-nib"),
             Self::NewWhiteboard => ("new-whiteboard", "menu.newWhiteboard", "ph:scribble"),
@@ -636,6 +637,7 @@ impl Action {
             Reader(ToggleTextReview) => focus.review,
             Reader(ScanCleanup) => focus.scan,
             MaximizePane => focus.pane_maximized,
+            ToggleAssistant => focus.assistant_open,
             PenTabletMode => focus.pen_tablet_mode,
             Edit => focus.annotations_open,
             Reader(QuickNote) | Highlight | Underline | StrikeOut | Squiggly | TextBox | Draw
@@ -728,7 +730,7 @@ impl Action {
             SplitRight | SplitDown => (focus.pdf, focus.can_split),
             ToggleAssistant => (
                 focus.assistant_enabled,
-                focus.assistant_enabled && !composing,
+                focus.assistant_enabled && open && !composing,
             ),
             MaximizePane => (true, focus.can_maximize_pane || focus.pane_maximized),
             // Move needs another tab to leave behind (`canMoveActiveTabToNewWindow`).
@@ -1960,5 +1962,103 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn assistant_toggle_uses_sparkle_tooltip_pressed_state_and_document_availability() {
+        assert_eq!(
+            Action::ToggleAssistant.descriptor(),
+            ("toggle-assistant", "assistant.toggle", "ph:sparkle")
+        );
+        assert_eq!(
+            Action::Reader(Command::QuickNote).descriptor().2,
+            "ph:chat-circle-dots"
+        );
+
+        let disabled = Focus::default();
+        assert!(!Action::ToggleAssistant.state(disabled).visible);
+        assert!(!Action::ToggleAssistant.state(disabled).enabled);
+
+        // Start page (no open document): visible and disabled, matching Stable's AssistantToolbarToggle.
+        let start_page = Focus {
+            assistant_enabled: true,
+            ..Focus::default()
+        };
+        let start_state = Action::ToggleAssistant.state(start_page);
+        assert!(start_state.visible);
+        assert!(!start_state.enabled);
+        assert!(!start_state.selected);
+
+        // Document open, panel closed: visible, enabled, not pressed.
+        let doc_closed = Focus {
+            document: Some(1),
+            pdf: true,
+            assistant_enabled: true,
+            assistant_open: false,
+            ..Focus::default()
+        };
+        let closed_state = Action::ToggleAssistant.state(doc_closed);
+        assert!(closed_state.visible);
+        assert!(closed_state.enabled);
+        assert!(!closed_state.selected);
+
+        // Document open, panel open: visible, enabled, pressed.
+        let doc_open = Focus {
+            assistant_open: true,
+            ..doc_closed
+        };
+        let open_state = Action::ToggleAssistant.state(doc_open);
+        assert!(open_state.visible);
+        assert!(open_state.enabled);
+        assert!(open_state.selected);
+    }
+
+    #[test]
+    fn no_two_reader_toolbar_commands_share_an_icon() {
+        use Action::Reader;
+        use Command::*;
+        use std::collections::HashMap;
+
+        // Every distinct command/trigger rendered in the reader toolbar (`viewport/controls/view.rs`)
+        // paired with the exact icon that `controls/view.rs` draws (descriptor icon or override).
+        let toolbar_icons: [(&str, &str); 23] = [
+            ("toggle-sidebar", Reader(ToggleSidebar).descriptor().2),
+            ("find", Action::Find.descriptor().2),
+            ("save", Reader(Save).descriptor().2),
+            ("print", Reader(Print).descriptor().2),
+            ("undo", Reader(Undo).descriptor().2),
+            ("redo", Reader(Redo).descriptor().2),
+            ("navigate-back", Reader(NavigateBack).descriptor().2),
+            ("navigate-forward", Reader(NavigateForward).descriptor().2),
+            ("previous-page", "ph:caret-left"),
+            ("next-page", "ph:caret-right"),
+            ("zoom-out", "ph:minus"),
+            ("zoom-in", "ph:plus"),
+            ("fit-width", Reader(FitWidth).descriptor().2),
+            ("fit-height", Reader(FitHeight).descriptor().2),
+            ("continuous-scroll", Reader(ContinuousScroll).descriptor().2),
+            ("drag-mode", Reader(DragMode).descriptor().2),
+            ("text-select", "ph:cursor-text"),
+            ("quick-note", Reader(QuickNote).descriptor().2),
+            ("toolbar-annotate", "ph:pen-nib"),
+            ("fullscreen", Reader(Fullscreen).descriptor().2),
+            ("toggle-assistant", Action::ToggleAssistant.descriptor().2),
+            ("settings", Reader(Settings).descriptor().2),
+            ("more-tools", "ph:dots-three"),
+        ];
+
+        let mut seen: HashMap<&str, &str> = HashMap::new();
+        for (command, icon) in toolbar_icons {
+            assert!(!icon.is_empty(), "toolbar command {command} has empty icon");
+            assert!(
+                crate::shell::icons::svg(icon).is_some(),
+                "toolbar command {command} icon {icon} must be registered"
+            );
+            if let Some(previous) = seen.insert(icon, command) {
+                panic!(
+                    "reader toolbar commands `{previous}` and `{command}` must not share icon `{icon}`"
+                );
+            }
+        }
     }
 }

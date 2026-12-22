@@ -33,6 +33,7 @@ fn rig(behavior: &str) -> Rig {
     let running: Arc<Mutex<Option<server::Running>>> = Arc::default();
     let record = profile.path().join("record.jsonl");
     let base = vec![
+        ("TERM".into(), "xterm".into()),
         ("PATH".into(), "/bin:/usr/bin".into()),
         ("FAKE_PROVIDER_BEHAVIOR".into(), behavior.into()),
         ("FAKE_PROVIDER_RECORD".into(), record.clone().into()),
@@ -48,8 +49,7 @@ fn rig(behavior: &str) -> Rig {
         secrets: Store::open(profile.path(), Box::new(Memory::new())),
         profile: Some(profile.path().to_owned()),
         cwd: profile.path().to_owned(),
-        base_env: base,
-        lookup: Box::new(|_| None),
+        shell: Arc::new(ShellEnvironment::new(base)),
         server_url: Box::new(move || {
             let mut slot = server_slot.lock().unwrap();
             if slot.is_none() {
@@ -470,8 +470,7 @@ fn as5_spike_real_claude_cli() {
     let mut rig = rig("");
     let base: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let env = Arc::get_mut(&mut rig.chats.environment).unwrap();
-    env.base_env = base;
-    env.lookup = Box::new(|name| std::env::var_os(name));
+    env.shell = Arc::new(ShellEnvironment::new(base));
     let mut claude = instance("claude", Driver::Claude);
     claude.binary_path = None;
     let key = rig.key("claude", "tab-a");
@@ -936,13 +935,8 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
         (Driver::Pi, vec!["openai/gpt-test", "local/tiny"]),
     ] {
         let env = &rig.chats.environment;
-        let launch = providers::prepare(
-            &instance(driver.id(), driver),
-            &env.secrets,
-            &env.base_env,
-            &*env.lookup,
-        )
-        .unwrap();
+        let launch =
+            providers::prepare(&instance(driver.id(), driver), &env.secrets, &env.shell).unwrap();
         let models = providers::probe(driver, launch, rig.profile.path()).unwrap();
         assert_eq!(
             models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
@@ -956,8 +950,7 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
         providers::prepare(
             &instance("claude", Driver::Claude),
             &rig.chats.environment.secrets,
-            &rig.chats.environment.base_env,
-            &*rig.chats.environment.lookup,
+            &rig.chats.environment.shell,
         )
         .unwrap(),
         rig.profile.path(),
@@ -1123,4 +1116,51 @@ fn a_finished_tool_stops_being_current_and_its_name_outlives_the_turn() {
     let history = &rig.chats.get(&key).unwrap().tool_history;
     assert!(history.iter().any(|t| t == "evb_earlier"), "{history:?}");
     rig.settle(&key);
+}
+
+#[test]
+fn desktop_launch_finds_node_for_the_npm_codex_shim() {
+    let mut rig = rig("");
+    let home = rig.profile.path();
+    let mut codex = instance("codex", Driver::Codex);
+    codex.binary_path = Some(home.join("codex"));
+    let base = providers::double::npm(home);
+    Arc::get_mut(&mut rig.chats.environment).unwrap().shell = Arc::new(ShellEnvironment::new(base));
+    let key = rig.key("codex", "tab-a");
+    rig.chats
+        .send(&key, &codex, 1, rig.guard("tab-a"), say("hello", None))
+        .unwrap();
+    rig.settle(&key);
+    assert_eq!(
+        rig.last(&key),
+        "Bound to alpha.pdf (1 tab); you said: hello"
+    );
+    assert_eq!(
+        std::fs::read(rig.profile.path().join("invocations")).unwrap(),
+        b"x"
+    );
+}
+
+#[test]
+fn missing_node_names_the_dependency_in_the_transcript() {
+    let mut rig = rig("");
+    let home = rig.profile.path();
+    let shim = home.join("codex");
+    providers::double::script(&shim, "#!/usr/bin/env node\n");
+    let mut codex = instance("codex", Driver::Codex);
+    codex.binary_path = Some(shim);
+    Arc::get_mut(&mut rig.chats.environment).unwrap().shell =
+        Arc::new(ShellEnvironment::new(vec![
+            ("PATH".into(), home.into()),
+            ("TERM".into(), "xterm".into()),
+        ]));
+    let key = rig.key("codex", "tab-a");
+    rig.chats
+        .send(&key, &codex, 1, rig.guard("tab-a"), say("hello", None))
+        .unwrap();
+    rig.settle(&key);
+    assert_eq!(
+        rig.last(&key),
+        "Codex needs Node.js. Install Node.js or add it to your PATH, then restart EVB Viewer."
+    );
 }

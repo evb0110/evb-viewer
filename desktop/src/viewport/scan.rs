@@ -68,6 +68,8 @@ const NUDGE: f64 = 0.005;
 const GRIP: f32 = 8.;
 /// The smallest content box a drag leaves, as a share of the page.
 const MIN_BOX: f64 = 0.02;
+/// Minimum pointer travel before a press on the cleaned page becomes a placement drag.
+const PLACEMENT_DRAG_THRESHOLD: f32 = 4.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Side {
@@ -357,28 +359,62 @@ impl Area {
         }
     }
 
+    /// Intersects `self` with `within`, clamping to a valid box inside `within` that is never wider
+    /// or taller than `within`.
+    fn clamped_to(self, within: Area) -> Area {
+        let right_max = within.x + within.w;
+        let bottom_max = within.y + within.h;
+        let x0 = self.x.clamp(within.x, right_max);
+        let y0 = self.y.clamp(within.y, bottom_max);
+        let x1 = (self.x + self.w).clamp(within.x, right_max);
+        let y1 = (self.y + self.h).clamp(within.y, bottom_max);
+        let min_w = MIN_BOX.min(within.w.max(0.0));
+        let min_h = MIN_BOX.min(within.h.max(0.0));
+        let (x, w) = if x1 - x0 >= min_w {
+            (x0, x1 - x0)
+        } else {
+            let x = x0.min((right_max - min_w).max(within.x));
+            (x, min_w)
+        };
+        let (y, h) = if y1 - y0 >= min_h {
+            (y0, y1 - y0)
+        } else {
+            let y = y0.min((bottom_max - min_h).max(within.y));
+            (y, min_h)
+        };
+        Area { x, y, w, h }
+    }
+
     /// Moves one side to `to`, kept inside `within` and at least `MIN_BOX` from the opposite side.
     fn with_side(self, side: Side, to: f64, within: Area) -> Area {
-        let (mut l, mut t, mut r, mut b) = (self.x, self.y, self.x + self.w, self.y + self.h);
+        let area = self.clamped_to(within);
+        let (mut l, mut t, mut r, mut b) = (area.x, area.y, area.x + area.w, area.y + area.h);
         match side {
-            Side::Left => l = to.clamp(within.x, r - MIN_BOX),
-            Side::Top => t = to.clamp(within.y, b - MIN_BOX),
-            Side::Right => r = to.clamp(l + MIN_BOX, within.x + within.w),
-            Side::Bottom => b = to.clamp(t + MIN_BOX, within.y + within.h),
+            Side::Left => l = to.clamp(within.x, (r - MIN_BOX).max(within.x)),
+            Side::Top => t = to.clamp(within.y, (b - MIN_BOX).max(within.y)),
+            Side::Right => {
+                r = to.clamp((l + MIN_BOX).min(within.x + within.w), within.x + within.w)
+            }
+            Side::Bottom => {
+                b = to.clamp((t + MIN_BOX).min(within.y + within.h), within.y + within.h)
+            }
         }
         Area {
             x: l,
             y: t,
-            w: r - l,
-            h: b - t,
+            w: (r - l).max(0.0),
+            h: (b - t).max(0.0),
         }
     }
 
     fn moved(self, dx: f64, dy: f64, within: Area) -> Area {
+        let area = self.clamped_to(within);
+        let max_x = (within.x + within.w - area.w).max(within.x);
+        let max_y = (within.y + within.h - area.h).max(within.y);
         Area {
-            x: (self.x + dx).clamp(within.x, within.x + within.w - self.w),
-            y: (self.y + dy).clamp(within.y, within.y + within.h - self.h),
-            ..self
+            x: (area.x + dx).clamp(within.x, max_x),
+            y: (area.y + dy).clamp(within.y, max_y),
+            ..area
         }
     }
 }
@@ -551,8 +587,10 @@ struct Drag {
 struct PlacementDrag {
     half: Half,
     bounds: Bounds<Pixels>,
+    start: Point<Pixels>,
     from: Option<Alignment>,
     hover: Alignment,
+    moved: bool,
 }
 
 /// An in-progress spread cutter drag on the Original view (PR-S07).
@@ -1600,8 +1638,13 @@ impl Viewer {
         let page = page.clamp(1, total);
         let toggle = modifiers.control || modifiers.platform;
         if modifiers.shift {
-            let anchor = self.scan.anchor.unwrap_or(self.scan.page).clamp(1, total);
             let (displayed, _) = self.scan_rail_displayed(cx);
+            let raw_anchor = self.scan.anchor.unwrap_or(self.scan.page).clamp(1, total);
+            let anchor = if displayed.contains(&raw_anchor) {
+                raw_anchor
+            } else {
+                self.scan.page.clamp(1, total)
+            };
             if !toggle {
                 self.scan.selected.clear();
             }
@@ -1613,14 +1656,15 @@ impl Viewer {
                 for &p in &displayed[lo..=hi] {
                     self.scan.selected.insert(p);
                 }
+                self.scan.anchor = Some(anchor);
             } else {
-                let (start, end) = (anchor.min(page), anchor.max(page));
-                for p in start..=end {
-                    self.scan.selected.insert(p);
-                }
+                self.scan.selected.insert(page);
+                self.scan.anchor = Some(page);
             }
             if self.scan.selected.len() >= 2 {
                 self.scan.scope = EditScope::Selected;
+            } else if self.scan.scope == EditScope::Selected {
+                self.scan.scope = EditScope::Page;
             }
         } else if toggle {
             if self.scan.selected.is_empty() {
@@ -1750,9 +1794,10 @@ impl Viewer {
                     &[("count", selected_pages.len().to_string())],
                 )
             } else {
+                let target_page = selected_pages.first().copied().unwrap_or(self.scan.page);
                 fill(
                     strings.text("scanCleanup.cleanUpPage"),
-                    &[("page", self.scan.page.to_string())],
+                    &[("page", target_page.to_string())],
                 )
             };
             rows.push(row(Act::CleanUpPage, clean_pages_label, String::new()));
@@ -2385,11 +2430,14 @@ impl Viewer {
         {
             return Some(drag.now);
         }
-        let placed = |rect: &Rect| Area {
-            x: output.region.x + rect.x_normalized,
-            y: output.region.y + rect.y_normalized,
-            w: rect.width_normalized,
-            h: rect.height_normalized,
+        let placed = |rect: &Rect| {
+            Area {
+                x: output.region.x + rect.x_normalized,
+                y: output.region.y + rect.y_normalized,
+                w: rect.width_normalized,
+                h: rect.height_normalized,
+            }
+            .clamped_to(output.region)
         };
         let measured = self
             .scan
@@ -2400,7 +2448,9 @@ impl Viewer {
         match page.manual_content_boxes.get(output.half) {
             Some(rect) if rect.rotation_degrees == shown.rotation => Some(placed(rect)),
             // A preview rendered with a manual box reports that box; the records keep the measured one.
-            _ => measured.map(placed).or(output.content),
+            _ => measured
+                .map(placed)
+                .or_else(|| output.content.map(|area| area.clamped_to(output.region))),
         }
     }
 
@@ -3752,12 +3802,14 @@ impl Viewer {
             .placement_overrides
             .get(half)
             .copied();
-        let hover = self.scan_placement_at(bounds, event.position);
+        let hover = from.unwrap_or(options.page_alignment);
         self.scan.placement_drag = Some(PlacementDrag {
             half,
             bounds,
+            start: event.position,
             from,
             hover,
+            moved: false,
         });
         self.record(
             json!({"event": "scan-placement-start", "page": self.scan.page, "half": half.id()}),
@@ -3774,13 +3826,25 @@ impl Viewer {
     }
 
     fn scan_placement_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(bounds) = self.scan.placement_drag.as_ref().map(|d| d.bounds) else {
+        let Some((bounds, start, already_moved)) = self
+            .scan
+            .placement_drag
+            .as_ref()
+            .map(|d| (d.bounds, d.start, d.moved))
+        else {
             return;
         };
+        let moved = already_moved
+            || f32::from(event.position.x - start.x).hypot(f32::from(event.position.y - start.y))
+                >= PLACEMENT_DRAG_THRESHOLD;
+        if !moved {
+            return;
+        }
         let hover = self.scan_placement_at(bounds, event.position);
         if let Some(drag) = &mut self.scan.placement_drag
-            && drag.hover != hover
+            && (!drag.moved || drag.hover != hover)
         {
+            drag.moved = true;
             drag.hover = hover;
             cx.notify();
         }
@@ -3790,7 +3854,7 @@ impl Viewer {
         let Some(drag) = self.scan.placement_drag.take() else {
             return;
         };
-        if drag.from != Some(drag.hover) {
+        if drag.moved && drag.from != Some(drag.hover) {
             let page = self.scan.page;
             self.scan_edit(
                 |o| {
@@ -4864,7 +4928,7 @@ impl Viewer {
                     .scan
                     .placement_drag
                     .as_ref()
-                    .filter(|d| d.half == half)
+                    .filter(|d| d.half == half && d.moved)
                     .map(|d| d.hover)
                     .or_else(|| own.placement_overrides.get(half).copied())
                     .unwrap_or(options.page_alignment);
@@ -6106,5 +6170,291 @@ mod tests {
         assert!((f32::from(clip.size.width) - 425.0).abs() < 0.01);
         assert!((f32::from(clip.origin.y) - 50.0).abs() < 0.01);
         assert!((f32::from(clip.size.height) - 800.0).abs() < 0.01);
+    }
+
+    #[gpui::test]
+    fn manual_crop_intersected_with_narrowed_spread_half_drags_without_panicking(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-crop-clamp", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                // Manual crop drawn when the left spread half was 0.0..0.5, then cut line moved
+                // left so the half narrowed to 0.0..0.3.
+                let narrowed_left = Area {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 0.3,
+                    h: 1.0,
+                };
+                let narrowed_right = Area {
+                    x: 0.7,
+                    y: 0.0,
+                    w: 0.3,
+                    h: 1.0,
+                };
+                let shown = Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation: 0,
+                    },
+                    original: image_of(image::RgbaImage::new(4, 4), 0),
+                    turned: (4, 4),
+                    rotation: 0,
+                    outputs: vec![
+                        Shown {
+                            half: Half::Left,
+                            image: image_of(image::RgbaImage::new(4, 4), 0),
+                            mode: OutputMode::Bw,
+                            region: narrowed_left,
+                            content: None,
+                            canvas_content: Area {
+                                x: 0.0,
+                                y: 0.0,
+                                w: 1.0,
+                                h: 1.0,
+                            },
+                            fold_clip: (0.0, 0.0),
+                        },
+                        Shown {
+                            half: Half::Right,
+                            image: image_of(image::RgbaImage::new(4, 4), 0),
+                            mode: OutputMode::Bw,
+                            region: narrowed_right,
+                            content: None,
+                            canvas_content: Area {
+                                x: 0.0,
+                                y: 0.0,
+                                w: 1.0,
+                                h: 1.0,
+                            },
+                            fold_clip: (0.0, 0.0),
+                        },
+                    ],
+                    detected: true,
+                };
+                let mut page_override = PageOverride::default();
+                page_override.manual_content_boxes.set(
+                    Half::Left,
+                    Some(Rect {
+                        rotation_degrees: 0,
+                        x_normalized: 0.02,
+                        y_normalized: 0.1,
+                        width_normalized: 0.45,
+                        height_normalized: 0.8,
+                    }),
+                );
+                page_override.manual_content_boxes.set(
+                    Half::Right,
+                    Some(Rect {
+                        rotation_degrees: 0,
+                        x_normalized: 0.0,
+                        y_normalized: 0.1,
+                        width_normalized: 0.45,
+                        height_normalized: 0.8,
+                    }),
+                );
+
+                let left_box = viewer
+                    .scan_box(&shown, &shown.outputs[0], &page_override)
+                    .expect("left box");
+                assert!(left_box.x >= narrowed_left.x);
+                assert!(left_box.x + left_box.w <= narrowed_left.x + narrowed_left.w + 1e-9);
+                assert!(left_box.w <= narrowed_left.w + 1e-9);
+                let moved_left = left_box.moved(0.25, -0.05, narrowed_left);
+                assert!(moved_left.x >= narrowed_left.x);
+                assert!(moved_left.x + moved_left.w <= narrowed_left.x + narrowed_left.w + 1e-9);
+
+                // Full-width clamped box on a non-zero-origin right half must also move without
+                // floating-point clamp panics.
+                let right_box = viewer
+                    .scan_box(&shown, &shown.outputs[1], &page_override)
+                    .expect("right box");
+                assert!((right_box.w - narrowed_right.w).abs() < 1e-9);
+                let moved_right = right_box.moved(-0.1, 0.05, narrowed_right);
+                assert!(moved_right.x >= narrowed_right.x - 1e-9);
+                assert!(
+                    moved_right.x + moved_right.w <= narrowed_right.x + narrowed_right.w + 1e-9
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-cleanup-label", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let toggle = Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                };
+                // Start on page 1, Ctrl-click page 2 twice: page 2 becomes current, but only page 1
+                // remains in the selection that Act::CleanUpPage executes.
+                viewer.scan_select_page(2, toggle, cx);
+                viewer.scan_select_page(2, toggle, cx);
+                assert_eq!(viewer.scan.page, 2);
+                assert_eq!(viewer.scan_selected_pages(), vec![1]);
+
+                let rows = viewer.scan_rows(cx);
+                let clean_page_row = rows
+                    .iter()
+                    .find(|row| row.act == Act::CleanUpPage)
+                    .expect("CleanUpPage row");
+                assert_eq!(clean_page_row.label, "Clean up page 1");
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn shift_click_under_needs_review_uses_current_page_when_anchor_is_hidden(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-shift-filtered", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                // Flag pages 2 and 4 with a conflict so "Needs review" displays [2, 4].
+                let page_record = |page: u32, conflict: bool| job::PageRecord {
+                    page,
+                    layout: Layout::Single,
+                    confidence: if conflict { 0.4 } else { 0.95 },
+                    recommended: Some(OutputMode::Bw),
+                    reason: None,
+                    rotation: 0,
+                    content: Default::default(),
+                    cut: None,
+                    conflict,
+                    cohort_conflict: None,
+                    decision_basis: None,
+                    text_axis_sideways: false,
+                    suggested_keep_half: None,
+                };
+                let pages = vec![
+                    page_record(1, false),
+                    page_record(2, true),
+                    page_record(3, false),
+                    page_record(4, true),
+                ];
+                let shared = viewer.shared().cloned().expect("shared document");
+                shared.update(cx, |document, _| {
+                    let basis = job::Basis {
+                        input: dir.join("sample.pdf"),
+                        generation: document.generation,
+                    };
+                    let detection = document.scan.options.detection_signature();
+                    let serial = document.scan.begin(basis.clone(), 4).serial;
+                    assert!(document.scan.settle(
+                        serial,
+                        Ok(job::Records::for_test(&dir, basis, detection, pages))
+                    ));
+                });
+
+                // Anchor is on page 1 (hidden under Needs review), current page is 2.
+                viewer.scan.rail.needs_review_only = true;
+                viewer.scan.page = 2;
+                viewer.scan.anchor = Some(1);
+                viewer.scan.selected = BTreeSet::from([2]);
+
+                let (displayed, _) = viewer.scan_rail_displayed(cx);
+                assert_eq!(displayed, vec![2, 4]);
+
+                viewer.scan_select_page(
+                    4,
+                    Modifiers {
+                        shift: true,
+                        ..Modifiers::default()
+                    },
+                    cx,
+                );
+                assert_eq!(viewer.scan.selected, BTreeSet::from([2, 4]));
+                assert_eq!(viewer.scan.anchor, Some(2));
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn plain_click_on_cleaned_page_does_not_commit_placement_until_dragged(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-placement-click", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan_output_painted(
+                    Half::Full,
+                    Bounds::new(point(px(100.), px(100.)), size(px(300.), px(400.))),
+                );
+
+                // Plain click at the top-left corner must not commit TopLeft.
+                let press = MouseDownEvent {
+                    position: point(px(110.), px(110.)),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                };
+                viewer.scan_placement_press(Half::Full, &press, cx);
+                viewer.scan_placement_release(&MouseUpEvent::default(), window, cx);
+                assert_eq!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .placement_overrides
+                        .get(Half::Full),
+                    None
+                );
+
+                // Tiny sub-threshold jitter must also leave placement untouched.
+                viewer.scan_placement_press(Half::Full, &press, cx);
+                viewer.scan_placement_move(
+                    &MouseMoveEvent {
+                        position: point(px(112.), px(111.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                viewer.scan_placement_release(&MouseUpEvent::default(), window, cx);
+                assert_eq!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .placement_overrides
+                        .get(Half::Full),
+                    None
+                );
+
+                // A real drag past the threshold commits the target alignment on release.
+                viewer.scan_placement_press(Half::Full, &press, cx);
+                viewer.scan_placement_move(
+                    &MouseMoveEvent {
+                        position: point(px(380.), px(480.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                viewer.scan_placement_release(&MouseUpEvent::default(), window, cx);
+                assert_eq!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .placement_overrides
+                        .get(Half::Full),
+                    Some(&Alignment::BottomRight)
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -1552,6 +1552,7 @@ export default {
         agentAssistant: {
             disabledMessage: 'Activa EVB Assistant en Ajustes para usar el chat del asistente.',
             contextUnavailable: 'No se pudo restaurar el contexto de este chat de Claude. Inicia un chat nuevo para continuar.',
+            nodeMissing: '{provider} necesita Node.js. Instala Node.js o añádelo a PATH y reinicia EVB Viewer.',
             codexMissing: 'No se encontró Codex. Instale Codex en este equipo o seleccione su ejecutable en Ajustes.',
             invalidExecutable: '{provider} no se identificó como un ejecutable compatible. Revise el ejecutable en Ajustes.',
             claudeMissing: 'No se encontró Claude Code. Instala Claude Code o indica el ejecutable claude para esta instancia en Ajustes.',

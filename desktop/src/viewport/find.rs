@@ -16,7 +16,10 @@ use crate::{
     layout::{Affinity, Anchor},
     search::{self, Event, Hit, Offset, Query, Request, Search},
     selection::layer::Mark,
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl, Theme},
+    },
     ui::TooltipExt as _,
 };
 use futures::StreamExt;
@@ -1674,7 +1677,6 @@ impl Viewer {
                 .justify_center()
                 .size(px(crate::ui::tokens::CONTROL_HEIGHT_XS))
                 .rounded(px(crate::ui::tokens::SPACE_SM))
-                .focus(move |s| s.border_1().border_color(theme.primary))
                 .child(svg().path(icon).size(px(14.)).text_color(theme.dimmed))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     // Stop the parent FieldFrame from stealing mouse-down before
@@ -1689,7 +1691,8 @@ impl Viewer {
                         .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
                 .when(has_matches, |b| {
-                    b.cursor_pointer()
+                    b.keyboard_control(theme)
+                        .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                             viewer.input("search-step", json!({"forward": forward}));
@@ -1776,7 +1779,7 @@ impl Viewer {
                     .text_color(if on { theme.primary } else { theme.text })
                     .when(on, |b| b.bg(theme.selected))
                     .when(!on, |b| b.hover(move |s| s.bg(hover_bg)))
-                    .focus(move |s| s.border_1().border_color(theme.primary))
+                    .keyboard_control(theme)
                     .cursor_pointer()
                     .child(glyph)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {

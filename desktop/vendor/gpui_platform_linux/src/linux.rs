@@ -52,3 +52,37 @@ pub fn current_platform(headless: bool) -> Rc<dyn gpui::Platform> {
 pub fn linux_platform(allowed_modes: WindowingModes) -> Rc<dyn gpui::Platform> {
     Rc::new(LinuxPlatform::new(allowed_modes))
 }
+
+/// A pinch update as GPUI reports it: the change relative to the previous scale of the gesture,
+/// so that the app's product of `1 + delta` follows the fingers' absolute scale.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(crate) fn pinch_delta(previous_scale: f32, scale: f32) -> f32 {
+    if previous_scale > 0.0 {
+        scale / previous_scale - 1.0
+    } else {
+        0.0
+    }
+}
+
+#[cfg(all(test, any(feature = "wayland", feature = "x11")))]
+mod pinch_tests {
+    use super::pinch_delta;
+
+    #[test]
+    fn pinching_out_and_back_returns_to_the_starting_zoom() {
+        let mut zoom = 1.0_f32;
+        let mut previous = 1.0;
+        for scale in [1.1, 1.4, 1.7, 2.0] {
+            zoom *= 1.0 + pinch_delta(previous, scale);
+            previous = scale;
+        }
+        assert!((zoom - 2.0).abs() < 1e-5, "{zoom}");
+        for scale in [1.6, 1.2, 1.0] {
+            zoom *= 1.0 + pinch_delta(previous, scale);
+            previous = scale;
+        }
+        assert!((zoom - 1.0).abs() < 1e-5, "{zoom}");
+        assert_eq!(pinch_delta(0.0, 1.5), 0.0);
+        assert_eq!(pinch_delta(-1.0, 1.5), 0.0);
+    }
+}

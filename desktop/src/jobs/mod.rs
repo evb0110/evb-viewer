@@ -82,6 +82,18 @@ pub struct Output {
     _holder: OwnedScratch,
 }
 
+#[cfg(test)]
+impl Output {
+    pub fn for_test(root: &Path) -> Self {
+        let holder = OwnedScratch::create(root).expect("test scratch");
+        let path = holder.path().join("output");
+        Self {
+            path,
+            _holder: holder,
+        }
+    }
+}
+
 /// What the caller hears about a job, in order, for its current attempt.
 pub enum Report {
     Started {
