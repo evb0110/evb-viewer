@@ -2189,3 +2189,164 @@ fn page_resolution_stays_independent_and_preserves_vector_text_without_enlarging
 
     Ok(())
 }
+
+#[test]
+fn convert_progress_reports_distinct_phases_and_excludes_skipped_sheets(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::cell::RefCell;
+
+    struct ProgressHost {
+        dir: PathBuf,
+        src: PathBuf,
+        events: RefCell<Vec<(u32, u32, Option<&'static str>, Option<u32>)>>,
+    }
+
+    impl Host for ProgressHost {
+        fn input_len(&self, _i: usize) -> io::Result<u64> {
+            Ok(fs::metadata(&self.src)?.len())
+        }
+        fn read_at(&self, _i: usize, o: u64, b: &mut [u8]) -> io::Result<()> {
+            let mut f = File::open(&self.src)?;
+            f.seek(SeekFrom::Start(o))?;
+            f.read_exact(b)
+        }
+        fn create(&self, n: &str) -> io::Result<Box<dyn Write + '_>> {
+            Ok(Box::new(File::create(self.dir.join(n))?))
+        }
+        fn scratch(&self, n: &str) -> io::Result<Option<Vec<u8>>> {
+            self.dir
+                .join(n)
+                .exists()
+                .then(|| fs::read(self.dir.join(n)))
+                .transpose()
+        }
+        fn rename(&self, a: &str, b: &str) -> io::Result<()> {
+            fs::rename(self.dir.join(a), self.dir.join(b))
+        }
+        fn remove(&self, n: &str) -> io::Result<()> {
+            fs::remove_file(self.dir.join(n))
+        }
+        fn progress(&self, c: u32, t: u32) -> io::Result<()> {
+            self.events.borrow_mut().push((c, t, None, None));
+            Ok(())
+        }
+        fn progress_detail(
+            &self,
+            c: u32,
+            t: u32,
+            phase: Option<&'static str>,
+            page: Option<u32>,
+        ) -> io::Result<()> {
+            self.events.borrow_mut().push((c, t, phase, page));
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            1
+        }
+    }
+
+    let pages: Vec<_> = (1..=4)
+        .map(|n| {
+            (
+                144.0,
+                180.0,
+                format!("BT /F1 12 Tf 20 80 Td (Sheet {n}) Tj ET"),
+            )
+        })
+        .collect();
+    let pdf = build_vector_pages_pdf(&pages);
+
+    // 1. Preserve Original Quality (4 pages, none excluded): analysis is its own phase,
+    //    converting reports each finished sheet once and names it.
+    let dir1 = std::env::temp_dir().join(format!("scan-prog-lossless-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir1);
+    fs::create_dir(&dir1)?;
+    let src1 = dir1.join("four.pdf");
+    fs::write(&src1, &pdf)?;
+    let host1 = ProgressHost {
+        dir: dir1.clone(),
+        src: src1,
+        events: RefCell::new(Vec::new()),
+    };
+    let _ = convert(
+        &host1,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": "force-single",
+                "outputMode": "color",
+                "preserveOriginalQuality": true,
+                "crop": false,
+                "matchPageSize": false,
+                "pageOverrides": {}
+            }),
+            ..Default::default()
+        },
+    )?;
+    let lossless_events = host1.events.borrow().clone();
+    let analyzing: Vec<_> = lossless_events
+        .iter()
+        .filter(|e| e.2 == Some("analyzing"))
+        .copied()
+        .collect();
+    let converting: Vec<_> = lossless_events
+        .iter()
+        .filter(|e| e.2 == Some("converting") && e.3.is_some())
+        .copied()
+        .collect();
+    assert!(
+        !analyzing.is_empty() && analyzing.iter().all(|e| e.3.is_none()),
+        "lossless analysis must be its own phase without finished page numbers: {lossless_events:?}"
+    );
+    assert_eq!(
+        converting,
+        vec![
+            (1, 4, Some("converting"), Some(1)),
+            (2, 4, Some("converting"), Some(2)),
+            (3, 4, Some("converting"), Some(3)),
+            (4, 4, Some("converting"), Some(4)),
+        ],
+        "converting must report each finished sheet once and name it: {lossless_events:?}"
+    );
+    fs::remove_dir_all(dir1)?;
+
+    // 2. Raster mode with page 1 excluded: total is 3, page 1 never counts, pages 2..=4 named once.
+    let dir2 = std::env::temp_dir().join(format!("scan-prog-excl-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir2);
+    fs::create_dir(&dir2)?;
+    let src2 = dir2.join("four.pdf");
+    fs::write(&src2, &pdf)?;
+    let host2 = ProgressHost {
+        dir: dir2.clone(),
+        src: src2,
+        events: RefCell::new(Vec::new()),
+    };
+    let report = convert(
+        &host2,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": "force-single",
+                "outputMode": "color",
+                "crop": false,
+                "matchPageSize": false,
+                "normalizeIllumination": false,
+                "pageOverrides": { "1": { "excluded": true } }
+            }),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(report.summary.as_ref().unwrap().excluded_pages, 1);
+    assert_eq!(report.summary.as_ref().unwrap().output_pages, 3);
+    let excl_events = host2.events.borrow().clone();
+    assert_eq!(
+        excl_events,
+        vec![
+            (0, 3, Some("converting"), None),
+            (1, 3, Some("converting"), Some(2)),
+            (2, 3, Some("converting"), Some(3)),
+            (3, 3, Some("converting"), Some(4)),
+        ],
+        "excluded sheet must never count for another sheet: {excl_events:?}"
+    );
+    fs::remove_dir_all(dir2)?;
+    Ok(())
+}
