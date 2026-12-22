@@ -85,10 +85,15 @@ enum Request {
 }
 
 #[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "camelCase")]
 enum ViewerRead {
-    ReadViewerData,
-    ReadViewerSlice,
+    #[serde(rename = "readViewerData")]
+    ViewerData,
+    #[serde(rename = "readViewerSlice")]
+    ViewerSlice,
+    #[serde(rename = "readPageSizes")]
+    PageSizes,
+    #[serde(rename = "readOpeningCatalog")]
+    OpeningCatalog,
 }
 
 #[derive(Serialize)]
@@ -290,7 +295,12 @@ impl View {
                 // The executor enforces the pixel limits before it writes.
                 let size = (u64::from(width) * u64::from(height) * 4).try_into()?;
                 let host = Host::new(document, &self.interned, size, true);
-                host.execute(FileOperation::RenderPageTile, &[page], payload.as_slice())?;
+                host.execute(
+                    FileOperation::RenderPageTile,
+                    0,
+                    &[page],
+                    payload.as_slice(),
+                )?;
                 let pixels = host.sink.into_inner();
                 if pixels.len() != size {
                     return Err("The tile does not cover its rectangle".into());
@@ -313,17 +323,52 @@ impl View {
                 payload,
             } => {
                 let host = Host::new(self.document()?, &self.interned, MAX_READ_BYTES, false);
-                let operation = match operation {
-                    ViewerRead::ReadViewerData => FileOperation::ReadViewerData,
-                    ViewerRead::ReadViewerSlice => FileOperation::ReadViewerSlice,
-                };
-                let report = host.execute(operation, page.as_slice(), payload.get().as_bytes())?;
-                let data = if report.data.is_empty() {
-                    None
-                } else {
-                    Some(RawValue::from_string(String::from_utf8(report.data)?)?)
-                };
-                Ok((Reply::Data { generation, data }, host.sink.into_inner()))
+                match operation {
+                    ViewerRead::ViewerData | ViewerRead::ViewerSlice => {
+                        let file_op = match operation {
+                            ViewerRead::ViewerData => FileOperation::ReadViewerData,
+                            ViewerRead::ViewerSlice => FileOperation::ReadViewerSlice,
+                            ViewerRead::PageSizes | ViewerRead::OpeningCatalog => unreachable!(),
+                        };
+                        let report =
+                            host.execute(file_op, 0, page.as_slice(), payload.get().as_bytes())?;
+                        let data = if report.data.is_empty() {
+                            None
+                        } else {
+                            Some(RawValue::from_string(String::from_utf8(report.data)?)?)
+                        };
+                        Ok((Reply::Data { generation, data }, host.sink.into_inner()))
+                    }
+                    ViewerRead::PageSizes | ViewerRead::OpeningCatalog => {
+                        if page.is_some() {
+                            return Err(NativeError::new(
+                                NativeErrorCode::InvalidRequest,
+                                "Opening metadata reads do not take a page",
+                            )
+                            .into());
+                        }
+                        let (file_op, after_page) = match operation {
+                            ViewerRead::PageSizes => (FileOperation::ReadPageSizes, 0),
+                            ViewerRead::OpeningCatalog => (FileOperation::ReadCatalog, 1),
+                            ViewerRead::ViewerData | ViewerRead::ViewerSlice => unreachable!(),
+                        };
+                        let report = host.execute(file_op, after_page, &[], &[])?;
+                        if report.data.len() > MAX_READ_BYTES {
+                            return Err(NativeError::new(
+                                NativeErrorCode::TooLarge,
+                                "Opening metadata exceeds the view payload limit",
+                            )
+                            .into());
+                        }
+                        Ok((
+                            Reply::Data {
+                                generation,
+                                data: None,
+                            },
+                            report.data,
+                        ))
+                    }
+                }
             }
             Request::Intern { digest, document } => {
                 if hex(&Sha256::digest(document.as_bytes())) != digest {
@@ -420,13 +465,14 @@ impl<'a> Host<'a> {
     fn execute(
         &self,
         operation: FileOperation,
+        after_page: u32,
         pages: &[u32],
         payload: &[u8],
     ) -> Result<FileReport> {
         FileRequestRunner::new(self).execute(FileRequest {
             operation,
             source_count: 1,
-            after_page: 0,
+            after_page,
             pages,
             payload,
         })

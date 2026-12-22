@@ -506,20 +506,36 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 FileReport::json(serde_json::to_vec(&append_admission_json(admission))?)
             }
             ReadCatalog => {
-                let source =
-                    &SourcePdf::open_for_catalog_with_open_action(self.source(0), len)?.document;
-                let catalog = if tail.is_empty() {
-                    let mut catalog = read_pdf_document_catalog_with_opening_page(source);
+                let catalog = if after_page == 0 {
+                    let source =
+                        &SourcePdf::open_for_catalog_with_open_action(self.source(0), len)?
+                            .document;
+                    if tail.is_empty() {
+                        let mut catalog = read_pdf_document_catalog_with_opening_page(source);
+                        if let Some(kind) = catalog_xfa_form(source) {
+                            catalog["xfaForm"] = kind.into();
+                        }
+                        catalog
+                    } else {
+                        let mutations: NativeMutationsFile =
+                            parse_json_sidecar_bytes(tail, "native mutations")?;
+                        let mut bookmarks = mutations.bookmarks.ok_or("Missing bookmarks")?;
+                        outline::names::resolve_bookmark_source_targets(
+                            source,
+                            &mut bookmarks.items,
+                        )?;
+                        serde_json::json!({ "bookmarks": bookmarks.items })
+                    }
+                } else if after_page == 1 && tail.is_empty() {
+                    let source =
+                        &SourcePdf::open_for_opening_catalog(self.source(0), len)?.document;
+                    let mut catalog = read_pdf_opening_catalog(source);
                     if let Some(kind) = catalog_xfa_form(source) {
                         catalog["xfaForm"] = kind.into();
                     }
                     catalog
                 } else {
-                    let mutations: NativeMutationsFile =
-                        parse_json_sidecar_bytes(tail, "native mutations")?;
-                    let mut bookmarks = mutations.bookmarks.ok_or("Missing bookmarks")?;
-                    outline::names::resolve_bookmark_source_targets(source, &mut bookmarks.items)?;
-                    serde_json::json!({ "bookmarks": bookmarks.items })
+                    return Err("Invalid readCatalog flags".into());
                 };
                 FileReport::json(serde_json::to_vec(&catalog)?)
             }

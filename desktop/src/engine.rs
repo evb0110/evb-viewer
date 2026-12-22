@@ -79,6 +79,18 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     validate_page_sizes(report.data)
 }
 
+/// Decodes and validates a `readPageSizes` JSON payload directly into `PageSizes`.
+pub(crate) fn decode_page_sizes(bytes: &[u8]) -> Result<PageSizes, Error> {
+    let sizes: PageSizes =
+        serde_json::from_slice(bytes).map_err(|error| Error::new("protocol", error))?;
+    validate_page_sizes(sizes)
+}
+
+/// Decodes a `readOpeningCatalog` JSON payload directly into `PdfCatalog`.
+pub(crate) fn decode_pdf_catalog(bytes: &[u8]) -> Result<PdfCatalog, Error> {
+    serde_json::from_slice(bytes).map_err(|error| Error::new("protocol", error))
+}
+
 /// The PDF catalog is optional. Failure to resolve an opening destination
 /// must not make an otherwise readable document fail to open.
 #[derive(Deserialize)]
@@ -118,6 +130,7 @@ impl PdfCatalog {
     }
 }
 
+#[cfg(test)]
 pub fn read_pdf_catalog(pdf: &Path) -> Result<PdfCatalog, Error> {
     #[derive(Deserialize)]
     struct Report {

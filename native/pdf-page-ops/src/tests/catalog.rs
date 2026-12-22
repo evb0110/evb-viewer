@@ -2667,3 +2667,116 @@ fn reads_opening_page_from_goto_actions_named_dests_and_ignores_non_goto() {
     .unwrap_err();
     assert!(err.to_string().contains("outside valid bounds"));
 }
+
+#[test]
+fn opening_catalog_skips_outlines_while_preserving_page_labels_open_action_and_xfa() {
+    let mut document = create_opening_page_test_document(65);
+    let page40_id = *document.get_pages().get(&40).unwrap();
+    let root_id = document.root_id().unwrap();
+
+    // Build a 1,024-entry /Outlines chain that must not be loaded or serialized at open.
+    let outlines_id = document.new_object_id();
+    let mut item_ids = Vec::with_capacity(1024);
+    for index in 0..1024 {
+        item_ids.push(document.add_object(dictionary! {
+            "Title" => Object::string_literal(format!("Chapter {index:04} — detailed bookmark title")),
+            "Parent" => outlines_id,
+            "Dest" => vec![Object::Reference(page40_id), "Fit".into()],
+        }));
+    }
+    for index in 0..item_ids.len() {
+        let dict = document.get_dictionary_mut(item_ids[index]).unwrap();
+        if index > 0 {
+            dict.set("Prev", item_ids[index - 1]);
+        }
+        if index + 1 < item_ids.len() {
+            dict.set("Next", item_ids[index + 1]);
+        }
+    }
+    document.objects.insert(
+        outlines_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Outlines",
+            "First" => *item_ids.first().unwrap(),
+            "Last" => *item_ids.last().unwrap(),
+            "Count" => 1024,
+        }),
+    );
+
+    let xfa_stream = document.add_object(Stream::new(dictionary! {}, b"<xdp/>".to_vec()));
+    let acro_form = document.add_object(dictionary! {
+        "XFA" => xfa_stream,
+    });
+    let page_labels = document.add_object(dictionary! {
+        "Nums" => vec![
+            0.into(),
+            dictionary! { "S" => "r" }.into(),
+            10.into(),
+            dictionary! { "S" => "D", "St" => 1 }.into(),
+        ],
+    });
+    {
+        let cat = document.get_dictionary_mut(root_id).unwrap();
+        cat.set("Outlines", outlines_id);
+        cat.set("PageLabels", page_labels);
+        cat.set("AcroForm", acro_form);
+        cat.set(
+            "OpenAction",
+            Object::Array(vec![Object::Reference(page40_id), "Fit".into()]),
+        );
+    }
+
+    let path = temp_pdf_path("opening-catalog-1024-bookmarks");
+    document.save(&path).unwrap();
+
+    let (file, len) = open_source_file(&path).unwrap();
+    let full_source = SourcePdf::open_for_catalog_with_open_action(file, len).unwrap();
+    let mut full = read_pdf_document_catalog_with_opening_page(&full_source.document);
+    if let Some(kind) = catalog_xfa_form(&full_source.document) {
+        full["xfaForm"] = kind.into();
+    }
+
+    let (file, len) = open_source_file(&path).unwrap();
+    let opening_source = SourcePdf::open_for_opening_catalog(file, len).unwrap();
+    let mut opening = read_pdf_opening_catalog(&opening_source.document);
+    if let Some(kind) = catalog_xfa_form(&opening_source.document) {
+        opening["xfaForm"] = kind.into();
+    }
+
+    assert!(opening.get("bookmarks").is_none());
+    assert_eq!(opening["openingPageIndex"], 39);
+    assert_eq!(opening["openingPageIndex"], full["openingPageIndex"]);
+    assert_eq!(opening["pageLabels"], full["pageLabels"]);
+    assert_eq!(opening["xfaForm"], full["xfaForm"]);
+    assert!(
+        !opening_source.document.objects.contains_key(&outlines_id),
+        "opening catalog must not load /Outlines"
+    );
+    assert!(
+        serde_json::to_vec(&opening).unwrap().len() < 1024,
+        "opening catalog JSON should stay compact"
+    );
+    assert!(
+        serde_json::to_vec(&full).unwrap().len() > 50_000,
+        "full catalog JSON includes all 1,024 bookmarks"
+    );
+
+    // Without /OpenAction, opening catalog skips both /Outlines and the full page tree.
+    document
+        .get_dictionary_mut(root_id)
+        .unwrap()
+        .remove(b"OpenAction");
+    document.save(&path).unwrap();
+    let (file, len) = open_source_file(&path).unwrap();
+    let no_open_action = SourcePdf::open_for_opening_catalog(file, len).unwrap();
+    let opening_no_action = read_pdf_opening_catalog(&no_open_action.document);
+    assert!(opening_no_action["openingPageIndex"].is_null());
+    assert_eq!(opening_no_action["pageLabels"], full["pageLabels"]);
+    assert!(
+        no_open_action.document.objects.len() < 20,
+        "without /OpenAction, opening catalog should load only root, labels, and XFA hints, got {} objects",
+        no_open_action.document.objects.len()
+    );
+
+    let _ = remove_file(path);
+}

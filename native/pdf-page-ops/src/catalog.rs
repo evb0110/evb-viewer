@@ -1768,6 +1768,47 @@ pub(crate) fn read_pdf_opening_page_index(document: &impl PdfObjectSource) -> Re
     }
 }
 
+fn read_pdf_opening_page_labels(
+    document: &impl PdfObjectSource,
+) -> Result<Vec<PdfCombinePageLabelRange>> {
+    match document.dictionary(document.root_id()?)?.get(b"PageLabels") {
+        Ok(page_labels_object) => {
+            let page_count = PageTreeResolver::new(document)?.page_count();
+            read_page_label_ranges(document, page_labels_object, page_count)
+        }
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
+/// Reads only the catalog parts needed before first paint: `/PageLabels` and
+/// `/OpenAction` (`openingPageIndex`), skipping the `/Outlines` bookmark tree.
+pub(crate) fn read_pdf_opening_catalog(document: &impl PdfObjectSource) -> serde_json::Value {
+    let mut catalog = serde_json::Map::new();
+    match read_pdf_opening_page_labels(document) {
+        Ok(ranges) => {
+            catalog.insert("pageLabels".to_string(), serde_json::json!(ranges));
+        }
+        Err(error) => {
+            catalog.insert("pageLabelsError".to_string(), error.to_string().into());
+        }
+    }
+    match read_pdf_opening_page_index(document) {
+        Ok(page_index) => {
+            catalog.insert(
+                "openingPageIndex".to_string(),
+                serde_json::json!(page_index),
+            );
+        }
+        Err(error) => {
+            catalog.insert(
+                "openingPageIndexError".to_string(),
+                error.to_string().into(),
+            );
+        }
+    }
+    catalog.into()
+}
+
 pub(crate) fn read_pdf_document_catalog_with_opening_page(
     document: &impl PdfObjectSource,
 ) -> serde_json::Value {

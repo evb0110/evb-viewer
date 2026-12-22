@@ -46,6 +46,8 @@ pub(crate) use viewer::{viewer_page_needs_appearance, ViewerSourceSession};
 pub(crate) trait SourcePdfPageOpsExt<S: ByteSource>: Sized {
     fn open_for_catalog_with_open_action(bytes: S, len: u64) -> Result<Self>;
 
+    fn open_for_opening_catalog(bytes: S, len: u64) -> Result<Self>;
+
     fn open_page_geometry_append_base(
         bytes: S,
         len: u64,
@@ -193,6 +195,48 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                 if let Object::Dictionary(names) = target.ensure_resolved_object(names)? {
                     if let Ok(dests) = names.get(b"Dests") {
                         collect_object_references(dests, &mut seeds);
+                    }
+                }
+            }
+            target.load_subgraph_stopping_at_pages(seeds)?;
+            target.into_parts()
+        };
+        Ok(SourcePdf::from_targeted_parts_pub(parts, bytes, len))
+    }
+
+    fn open_for_opening_catalog(bytes: S, len: u64) -> Result<Self> {
+        let parts = {
+            let (reader, index) = open_append_base_index(&bytes, len)?;
+            let mut target = TargetedLoader::new(&reader, &index);
+            let _ = target.viewer_root()?;
+            let mut seeds = Vec::new();
+            let mut has_open_action = false;
+            let mut names = None;
+            if let Ok(catalog) = target.document.catalog() {
+                if let Ok(value) = catalog.get(b"PageLabels") {
+                    collect_object_references(value, &mut seeds);
+                }
+                if let Ok(value) = catalog.get(b"OpenAction") {
+                    has_open_action = true;
+                    collect_object_references(value, &mut seeds);
+                    if !matches!(value, Object::Array(_)) {
+                        if let Ok(dests) = catalog.get(b"Dests") {
+                            collect_object_references(dests, &mut seeds);
+                        }
+                        names = catalog.get(b"Names").ok().cloned();
+                    }
+                }
+            }
+            // Only what the XFA notice reads; a form that fails to load gets no notice.
+            let _ = load_xfa_form_hints(&mut target);
+            if has_open_action {
+                target.load_page_tree_all(true)?;
+                check_indexed_page_count(&target.document)?;
+                if let Some(names) = names {
+                    if let Object::Dictionary(names) = target.ensure_resolved_object(names)? {
+                        if let Ok(dests) = names.get(b"Dests") {
+                            collect_object_references(dests, &mut seeds);
+                        }
                     }
                 }
             }

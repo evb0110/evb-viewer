@@ -426,23 +426,11 @@ impl Opened {
                 view.outline = Arc::new(opened.outline);
                 (Some(view), pages, None, opened.session)
             } else {
-                // Single owner for opening geometry: read exact page sizes,
-                // catalog (/OpenAction, /PageLabels), and start the view
-                // session in parallel so the first page-shaped frame uses the
-                // final layout with no provisional-size zoom jump.
-                let (sizes, catalog, session) = thread::scope(|scope| {
-                    let catalog = scope.spawn(|| engine::read_pdf_catalog(&path).ok());
-                    let session = scope.spawn(|| Session::open(path.clone(), revision.clone()));
-                    let sizes = engine::read_page_sizes(&path)
-                        .map_err(|error| application::pdf_open_error(&path, error));
-                    (sizes, catalog.join().ok().flatten(), session.join().ok())
-                });
-                let sizes = sizes?;
-                let pages = page_boxes_from_sizes(&sizes);
-                let session = match session {
-                    Some(result) => result?,
-                    None => Session::open(path.clone(), revision.clone())?,
-                };
+                // Single owner for opening geometry: read exact page sizes and
+                // narrow opening catalog (/OpenAction, /PageLabels, XFA) over
+                // the one `evb-engine view` session that will serve tiles, with
+                // no extra engine subprocesses or scratch directories.
+                let (pages, catalog, session) = open_pdf_session(&path, revision.clone())?;
                 (None, pages, catalog, session)
             };
             grant.recheck()?;
@@ -468,6 +456,59 @@ impl Opened {
             source,
         })
     }
+}
+
+/// Opens one PDF view session and pipelines `readPageSizes` and
+/// `readOpeningCatalog` over the same `evb-engine view` process.
+fn open_pdf_session(
+    path: &std::path::Path,
+    revision: String,
+) -> Result<(Vec<PageBox>, Option<engine::PdfCatalog>, Session), Error> {
+    let mut session = Session::open(path.to_path_buf(), revision)?;
+    session.read_page_sizes(0)?;
+    session.read_opening_catalog(0)?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let next = |session: &mut Session| -> Result<Reply, Error> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match session.next(left) {
+            None => Err(Error::new("timeout", "no reply from the view process")),
+            Some(reply) => reply,
+        }
+    };
+    match next(&mut session)? {
+        Reply::Opened => {}
+        Reply::DjvuOpened(_) => {
+            return Err(Error::new("invalid-request", "The file is not a valid PDF"));
+        }
+        Reply::Failed { error, .. } => return Err(application::pdf_open_error(path, error)),
+        reply => {
+            return Err(Error::new(
+                "protocol",
+                format!("expected an opened PDF view session, got {reply:?}"),
+            ));
+        }
+    }
+    let sizes = match next(&mut session)? {
+        Reply::Data { payload, .. } => engine::decode_page_sizes(&payload)?,
+        Reply::Failed { error, .. } => return Err(application::pdf_open_error(path, error)),
+        reply => {
+            return Err(Error::new(
+                "protocol",
+                format!("expected page sizes from the view process, got {reply:?}"),
+            ));
+        }
+    };
+    let catalog = match next(&mut session)? {
+        Reply::Data { payload, .. } => engine::decode_pdf_catalog(&payload).ok(),
+        Reply::Failed { .. } => None,
+        reply => {
+            return Err(Error::new(
+                "protocol",
+                format!("expected opening catalog from the view process, got {reply:?}"),
+            ));
+        }
+    };
+    Ok((page_boxes_from_sizes(&sizes), catalog, session))
 }
 
 /// One page as this frame paints it.

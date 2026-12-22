@@ -474,3 +474,43 @@ fn cancel_skips_queued_pdf_renders_without_restarting_the_session() {
     assert_eq!(replies[3].header["generation"], 3);
     assert_eq!(replies[4].header["type"], "closed");
 }
+
+#[test]
+fn view_opening_metadata_matches_run_and_serves_tiles_on_same_session() {
+    let scratch = Scratch::new("opening-meta");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pdf = root.join("tests/fixtures/optimize-typeset-photo.pdf");
+    let (run_sizes, _) = run_job(&scratch.0, &[&pdf], json!({"operation": "readPageSizes"}));
+    let (run_catalog, _) = run_job(&scratch.0, &[&pdf], json!({"operation": "readCatalog"}));
+    let plain = r#"{"intent":"display"}"#;
+    let replies = view(&[
+        open(&pdf, "open-meta"),
+        json!({"read": {"generation": 0, "operation": "readPageSizes", "payload": null}})
+            .to_string(),
+        json!({"read": {"generation": 0, "operation": "readOpeningCatalog", "payload": null}})
+            .to_string(),
+        render(1, 1, (306, 396), 0.5, plain),
+        json!("close").to_string(),
+    ]);
+    assert_eq!(replies[0].header, json!({"type": "opened", "bytes": 0}));
+    assert_eq!(replies[1].header["type"], "data", "{}", replies[1].header);
+    assert!(replies[1].header["data"].is_null());
+    let view_sizes: Value = serde_json::from_slice(&replies[1].payload).unwrap();
+    assert_eq!(view_sizes, run_sizes["data"]);
+
+    assert_eq!(replies[2].header["type"], "data", "{}", replies[2].header);
+    assert!(replies[2].header["data"].is_null());
+    let view_catalog: Value = serde_json::from_slice(&replies[2].payload).unwrap();
+    assert!(view_catalog.get("bookmarks").is_none());
+    assert_eq!(
+        view_catalog["openingPageIndex"],
+        run_catalog["data"]["openingPageIndex"]
+    );
+    assert_eq!(
+        view_catalog["pageLabels"],
+        run_catalog["data"]["pageLabels"]
+    );
+
+    assert_eq!(replies[3].header["type"], "tile", "{}", replies[3].header);
+    assert_eq!(replies[4].header["type"], "closed");
+}

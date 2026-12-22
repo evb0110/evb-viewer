@@ -285,6 +285,26 @@ impl Session {
         self.send(generation, &request)
     }
 
+    pub fn read_page_sizes(&mut self, generation: u64) -> Result<(), Error> {
+        let request = Request::Read {
+            generation,
+            operation: "readPageSizes",
+            page: None,
+            payload: Value::Null,
+        };
+        self.send(generation, &request)
+    }
+
+    pub fn read_opening_catalog(&mut self, generation: u64) -> Result<(), Error> {
+        let request = Request::Read {
+            generation,
+            operation: "readOpeningCatalog",
+            page: None,
+            payload: Value::Null,
+        };
+        self.send(generation, &request)
+    }
+
     /// Waits up to `timeout` for the next reply the session still wants. An
     /// error means the process ended or broke the protocol, and it is gone.
     pub fn next(&mut self, timeout: Duration) -> Option<Result<Reply, Error>> {
