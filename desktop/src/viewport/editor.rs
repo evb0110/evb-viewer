@@ -16,6 +16,7 @@ use crate::{
         status,
         theme::{KeyboardControl, Theme},
     },
+    ui::TooltipExt as _,
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Entity, Focusable, MouseButton, MouseDownEvent,
@@ -1398,8 +1399,7 @@ impl Viewer {
                     .keyboard_swatch(theme)
                     .aria_label(swatch_label.clone())
                     .aria_selected(picked)
-                    .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
-                    .tooltip(crate::ui::tooltip(swatch_label, ""))
+                    .app_tooltip(swatch_label, "")
                     .flex_none()
                     .size(px(16.))
                     .rounded_full()

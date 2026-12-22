@@ -19,7 +19,7 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::{KeyboardControl, Theme},
     },
-    ui,
+    ui::{self, TooltipExt as _},
 };
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Role,
@@ -343,10 +343,7 @@ impl Viewer {
             } else {
                 accesskit::Toggled::False
             })
-            .when_some(tooltip_text, |el, tip| {
-                el.tooltip_show_delay(ui::TOOLTIP_DELAY)
-                    .tooltip(ui::tooltip(tip, ""))
-            })
+            .when_some(tooltip_text, |el, tip| el.app_tooltip(tip, ""))
             .flex()
             .items_center()
             .gap_2()
@@ -577,8 +574,7 @@ impl Viewer {
                         .keyboard_swatch(theme)
                         .aria_label(swatch_label.clone())
                         .aria_selected(picked)
-                        .tooltip_show_delay(ui::TOOLTIP_DELAY)
-                        .tooltip(ui::tooltip(swatch_label, ""))
+                        .app_tooltip(swatch_label, "")
                         .flex_none()
                         .size(px(16.0 * scale))
                         .rounded_full()
@@ -780,15 +776,14 @@ impl Viewer {
                 .role(Role::Button)
                 .keyboard_swatch(theme)
                 .aria_label(fill_label.clone())
-                .tooltip_show_delay(ui::TOOLTIP_DELAY)
-                .tooltip(ui::tooltip(
+                .app_tooltip(
                     if well_tip.is_empty() {
                         fill_label.clone()
                     } else {
                         format!("{fill_label}: {well_tip}")
                     },
                     "",
-                ))
+                )
                 .size(px(22.0 * scale))
                 .rounded_sm()
                 .border_1()

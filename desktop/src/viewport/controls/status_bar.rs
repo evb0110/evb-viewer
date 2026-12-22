@@ -10,29 +10,12 @@ use crate::{
         commands, icons, reveal,
         theme::{KeyboardControl, Theme},
     },
-    ui::tokens,
+    ui::{TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, MouseButton, Render, Role, SharedString, Window, div,
-    prelude::*, px, svg,
+    AnyElement, App, ClickEvent, Context, MouseButton, Role, SharedString, Window, div, prelude::*,
+    px, svg,
 };
-
-struct StatusTip(String, Theme);
-
-impl Render for StatusTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(self.1.border)
-            .bg(self.1.overlay)
-            .text_color(self.1.text)
-            .text_sm()
-            .child(self.0.clone())
-    }
-}
 
 /// Stable's status-bar save indicator state (`TSaveDotState`), evaluated in
 /// exact precedence order: `Saving` > `Failed` > `Dirty` > `Clean` > `Idle`.
@@ -239,8 +222,7 @@ impl Viewer {
                 folder_btn.a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
         }
         let folder_tip = show_in_folder_label;
-        let folder_btn = folder_btn
-            .tooltip(move |_, cx| cx.new(|_| StatusTip(folder_tip.clone(), theme)).into());
+        let folder_btn = folder_btn.app_tooltip(folder_tip, "");
 
         let path_tip = full_path.unwrap_or_else(|| display_name.clone());
         let path_label = div()
@@ -251,7 +233,7 @@ impl Viewer {
             .truncate()
             .text_ellipsis_middle()
             .child(format!("\u{2068}{display_name}\u{2069}"))
-            .tooltip(move |_, cx| cx.new(|_| StatusTip(path_tip.clone(), theme)).into());
+            .app_tooltip(path_tip, "");
 
         let left = div()
             .flex_1()
@@ -366,11 +348,7 @@ impl Viewer {
                 save_btn =
                     save_btn.a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
             }
-            metrics =
-                metrics
-                    .child(save_btn.tooltip(move |_, cx| {
-                        cx.new(|_| StatusTip(tooltip.clone(), theme)).into()
-                    }));
+            metrics = metrics.child(save_btn.app_tooltip(tooltip, ""));
             has_metric = true;
         }
 
@@ -470,10 +448,7 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .justify_end()
-                .child(
-                    control
-                        .tooltip(move |_, cx| cx.new(|_| StatusTip(tooltip.clone(), theme)).into()),
-                );
+                .child(control.app_tooltip(tooltip, ""));
             metrics = metrics.child(slot);
         }
 

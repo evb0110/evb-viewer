@@ -7,7 +7,7 @@ use crate::shell::{
     icons, reveal, status,
     theme::{KeyboardControl, Theme},
 };
-use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, tokens};
+use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens};
 use crate::workspace::{recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Edges, Focusable, IntoElement, MouseButton,
@@ -505,11 +505,7 @@ impl Viewer {
                         );
                     }));
             }
-            track_button(
-                display.tooltip(crate::ui::tooltip(tip.clone(), "")),
-                "page-navigation",
-                cx,
-            )
+            track_button(display.app_tooltip(tip.clone(), ""), "page-navigation", cx)
         };
 
         div()
@@ -575,11 +571,7 @@ impl Viewer {
                     viewer.toggle_zoom_popover(window, cx);
                 }));
         }
-        let display = track_button(
-            display.tooltip(crate::ui::tooltip(tip.clone(), "")),
-            "actual-size",
-            cx,
-        );
+        let display = track_button(display.app_tooltip(tip.clone(), ""), "actual-size", cx);
 
         div()
             .flex_none()
@@ -1020,11 +1012,7 @@ impl Viewer {
                     viewer.open_command_menu(actions, id, key, window, cx);
                 }));
         }
-        track_button(
-            btn.tooltip(crate::ui::tooltip(label.clone(), "")),
-            trigger.id,
-            cx,
-        )
+        track_button(btn.app_tooltip(label.clone(), ""), trigger.id, cx)
     }
 
     fn set_button_bounds(&mut self, id: &'static str, rect: gpui::Bounds<gpui::Pixels>) {
@@ -2038,7 +2026,7 @@ impl Viewer {
                 .overflow_y_scroll()
                 .child(col_head);
 
-            for (index, entry) in filtered.iter().enumerate() {
+            for entry in &filtered {
                 let location = entry.location(entries);
                 let name = recent_name(entry, cx);
                 let opened = crate::workspace::recent::format_relative_time(
@@ -2051,7 +2039,7 @@ impl Viewer {
                 let remove_path = open_path.clone();
                 let reveal_target = recent_reveal_target(&tip, entry.unavailable);
                 let mut reveal_btn = crate::ui::IconButton::new(
-                    ("recent-reveal", index),
+                    SharedString::from(format!("recent-reveal:{tip}")),
                     "ph:folder-open",
                     format!("{reveal_label}: {}", entry.file_name),
                 )
@@ -2071,12 +2059,12 @@ impl Viewer {
                     });
                 }
                 let row = div()
-                    .id(("recent-file", index))
+                    .id(SharedString::from(format!("recent-file:{tip}")))
                     .role(Role::Button)
                     .keyboard_control(theme)
                     .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
                     .aria_description(tip.clone())
-                    .tooltip(crate::ui::tooltip(tip.clone(), ""))
+                    .app_tooltip(tip.clone(), "")
                     .flex()
                     .flex_none()
                     .items_center()
@@ -2138,7 +2126,7 @@ impl Viewer {
                     .child(reveal_btn)
                     .child(
                         crate::ui::IconButton::new(
-                            ("recent-remove", index),
+                            SharedString::from(format!("recent-remove:{tip}")),
                             "ph:x",
                             format!("{remove_label}: {}", entry.file_name),
                         )

@@ -30,7 +30,7 @@
 
 ## 5. Strings
 - `ui/` holds no user-facing English literals and never calls `rust-i18n` directly.
-- Callers resolve localized labels from `Settings.active.strings` and pass `SharedString` values or label structs (e.g. `ColorPickerLabels`, `Dialog::new(..., title)`, `MenuItem::new(v, label)`, `ui::tooltip(label, shortcut)`) into `ui/` (`desktop/src/ui/color_picker.rs`, `desktop/src/ui/tooltip.rs`).
+- Callers resolve localized labels from `Settings.active.strings` and pass `SharedString` values or label structs (e.g. `ColorPickerLabels`, `Dialog::new(..., title)`, `MenuItem::new(v, label)`, `TooltipExt::app_tooltip(label, shortcut)`) into `ui/` (`desktop/src/ui/color_picker.rs`, `desktop/src/ui/tooltip.rs`).
 
 ## 6. Icons
 - Every icon uses a `ph:<name>` identifier backed by byte-exact Phosphor SVGs in `desktop/src/shell/icons.rs`, served through `ui::Assets` (`gpui::AssetSource`).

@@ -18,7 +18,7 @@ use crate::{
         },
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, SegmentOption, SelectIcon, SelectOption, SwitchSize, tokens},
+    ui::{self, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _, tokens},
     workspace::session,
 };
 use gpui::{
@@ -528,6 +528,7 @@ impl Viewer {
         let rail_item = |id: &'static str,
                          icon: &'static str,
                          label: String,
+                         tip: String,
                          badge: Option<usize>,
                          is_active: bool| {
             let icon_color = if is_active {
@@ -535,7 +536,6 @@ impl Viewer {
             } else {
                 rail_item_fg
             };
-            let tip = label.clone();
             div()
                 .id(id)
                 .role(Role::Button)
@@ -576,7 +576,7 @@ impl Viewer {
                         .text_color(theme.muted)
                         .child(count.to_string())
                 }))
-                .tooltip(ui::tooltip(tip, ""))
+                .app_tooltip(tip, "")
         };
 
         let combine_busy = self.combine_busy();
@@ -584,14 +584,18 @@ impl Viewer {
         let recent_btn = rail_item(
             "start-rail-recent",
             "ph:clock",
-            recent_label,
+            recent_label.clone(),
+            if combine_busy {
+                leave_tip.clone()
+            } else {
+                recent_label
+            },
             Some(recent_count),
             active == StartRailSection::Recent,
         )
         .when(combine_busy, |b| {
             b.opacity(tokens::OPACITY_DISABLED)
                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                .tooltip(ui::tooltip(leave_tip.clone(), ""))
         })
         .when(!combine_busy, |b| {
             b.on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
@@ -603,6 +607,7 @@ impl Viewer {
         let combine_btn = rail_item(
             "start-rail-combine",
             "ph:stack-plus",
+            combine_label.clone(),
             combine_label,
             None,
             active == StartRailSection::Combine,
@@ -614,14 +619,18 @@ impl Viewer {
         let settings_btn = rail_item(
             "start-rail-settings",
             "ph:gear",
-            settings_label,
+            settings_label.clone(),
+            if combine_busy {
+                leave_tip
+            } else {
+                settings_label
+            },
             None,
             active == StartRailSection::Settings,
         )
         .when(combine_busy, |b| {
             b.opacity(tokens::OPACITY_DISABLED)
                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                .tooltip(ui::tooltip(leave_tip, ""))
         })
         .when(!combine_busy, |b| {
             b.on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {

@@ -17,6 +17,7 @@ use crate::{
     search::{self, Event, Hit, Offset, Query, Request, Search},
     selection::layer::Mark,
     shell::{settings::Settings, theme::Theme},
+    ui::TooltipExt as _,
 };
 use futures::StreamExt;
 use gpui::{
@@ -1610,8 +1611,7 @@ impl Viewer {
                     .role(Role::Button)
                     .aria_label(label.clone())
                     .when_some(handle, |el, h| el.track_focus(h))
-                    .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
-                    .tooltip(crate::ui::tooltip(label, ""))
+                    .app_tooltip(label, "")
                     .flex_none()
                     .flex()
                     .items_center()

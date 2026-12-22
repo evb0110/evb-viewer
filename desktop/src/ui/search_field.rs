@@ -10,9 +10,12 @@
 //!   `Field::range(...).with_inline_style()` or an author-name field) and want
 //!   the same 32 px bordered frame, optional leading icon, placeholder, and
 //!   focus ring while keeping direct `Field` ownership.
-use super::tokens::{
-    CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
-    FONT_SIZE_SM, OPACITY_DISABLED, SPACE_3XL, SPACE_6XL, SPACE_SM,
+use super::{
+    tokens::{
+        CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
+        FONT_SIZE_SM, OPACITY_DISABLED, SPACE_3XL, SPACE_6XL, SPACE_SM,
+    },
+    tooltip::TooltipExt as _,
 };
 use crate::{
     field::Field,
@@ -312,8 +315,7 @@ impl RenderOnce for FieldFrame {
                     .id((self.id, "clear"))
                     .role(Role::Button)
                     .aria_label(clear_label.clone())
-                    .tooltip_show_delay(super::tooltip::TOOLTIP_DELAY)
-                    .tooltip(super::tooltip::tooltip(clear_label, ""))
+                    .app_tooltip(clear_label, "")
                     .flex()
                     .items_center()
                     .justify_center()

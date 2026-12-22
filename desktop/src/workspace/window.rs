@@ -32,7 +32,7 @@ use crate::{
         theme::{KeyboardControl, Theme},
     },
     ui::{
-        self,
+        self, TooltipExt as _,
         chrome::{self, Frame},
         tokens,
     },
@@ -3308,8 +3308,7 @@ impl WorkspaceWindow {
                         }),
                     )
                     .when(self.shortened_tabs.contains(tab), |el| {
-                        el.tooltip(ui::tooltip(title.clone(), ""))
-                            .tooltip_show_delay(Duration::from_millis(800))
+                        el.app_tooltip_with(title.clone(), "", "", Duration::from_millis(800))
                     })
                     .child({
                         let text = gpui::SharedString::from(format!("\u{2068}{title}\u{2069}"));

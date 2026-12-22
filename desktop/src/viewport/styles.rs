@@ -19,7 +19,7 @@ use crate::{
         settings::{AnnotationStyles, Settings},
         theme::{KeyboardControl, Theme},
     },
-    ui,
+    ui::{self, TooltipExt as _},
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Entity, MouseButton, MouseDownEvent, Pixels, Role,
@@ -869,8 +869,7 @@ impl Viewer {
                     .keyboard_swatch(theme)
                     .aria_label(no_fill_label.clone())
                     .aria_selected(none)
-                    .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
-                    .tooltip(crate::ui::tooltip(no_fill_label, ""))
+                    .app_tooltip(no_fill_label, "")
                     .flex_none()
                     .size(px(14.))
                     .rounded_full()
@@ -898,8 +897,7 @@ impl Viewer {
                         .keyboard_swatch(theme)
                         .aria_label(swatch_label.clone())
                         .aria_selected(picked)
-                        .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
-                        .tooltip(crate::ui::tooltip(swatch_label, ""))
+                        .app_tooltip(swatch_label, "")
                         .flex_none()
                         .size(px(14.))
                         .rounded_full()

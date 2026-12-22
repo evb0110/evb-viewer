@@ -15,7 +15,7 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, tokens},
+    ui::{self, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Focusable, FontWeight, HighlightStyle, ListAlignment,
@@ -956,10 +956,7 @@ impl Viewer {
                 } else {
                     theme.muted
                 }))
-                .when(compact, |d| {
-                    d.tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
-                        .tooltip(crate::ui::tooltip(label.clone(), ""))
-                })
+                .when(compact, |d| d.app_tooltip(label.clone(), ""))
                 .when(!compact, |d| d.child(div().truncate().child(label)))
                 .when(on, |d| {
                     d.child(
