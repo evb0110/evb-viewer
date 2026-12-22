@@ -58,9 +58,9 @@ const CURRENT_BAR_WIDTH: f32 = 2.0;
 /// Width reserved on the right edge for the rail scrollbar when overflowing (SB-T8).
 const SCROLLBAR_WIDTH: f32 = 10.0;
 const MIN_THUMB: f64 = 24.0;
-/// The page list keeps room for about one page row, at 1x interface scale, however tall the
+/// The page list keeps room for its smallest row, at 1x interface scale, however tall the
 /// footer below it wants to be.
-const RAIL_MIN_HEIGHT: f32 = 160.0;
+const RAIL_MIN_HEIGHT: f32 = ROW_MIN_HEIGHT + 2.0 * RAIL_PADDING;
 /// Default A4 portrait aspect ratio cap (`DEFAULT_DOCUMENT_THUMBNAIL_ASPECT_RATIO`).
 const DEFAULT_ASPECT_RATIO: f64 = 297.0 / 210.0;
 /// Widest spread aspect ratio floor (`MIN_DOCUMENT_THUMBNAIL_ASPECT_RATIO`).

@@ -328,6 +328,8 @@ pub(super) struct Sidebar {
     pub live_width: Option<f32>,
     /// Collapsible "Number Pages" footer disclosure state in `Panel::Pages`.
     pub numbering_open: bool,
+    /// Where the Number Pages fields are scrolled to in a low window.
+    numbering_scroll: gpui::ScrollHandle,
     /// Inline Number Pages form state when expanded in `Panel::Pages`.
     pub numbering: Option<super::controls::numbering::SidebarNumbering>,
     /// Last measured viewer body width (logical pixels) for the 548 px dock threshold.
@@ -351,6 +353,7 @@ impl Sidebar {
             dragging: None,
             live_width: None,
             numbering_open: false,
+            numbering_scroll: Default::default(),
             numbering: None,
             pane_width: 0.0,
         }
@@ -420,6 +423,34 @@ fn whiteboard_initial_zoom(default_zoom: Zoom, viewport: (f64, f64)) -> Zoom {
             }
         }
     }
+}
+
+/// A thumb on the right edge of a scrolled block, shown only while some of it is out of sight.
+fn scroll_hint(scroll: gpui::ScrollHandle, color: gpui::Hsla) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let hidden = scroll.max_offset().y;
+            if hidden <= px(0.5) {
+                return;
+            }
+            let height = bounds.size.height;
+            let thumb = height * (height / (height + hidden));
+            let top = (height - thumb) * (-scroll.offset().y / hidden).clamp(0., 1.);
+            window.paint_quad(
+                gpui::fill(
+                    gpui::Bounds::new(
+                        gpui::point(bounds.right() - px(3.), bounds.top() + top),
+                        gpui::size(px(3.), thumb),
+                    ),
+                    color.opacity(0.65),
+                )
+                .corner_radii(px(1.5)),
+            );
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 impl Viewer {
@@ -1589,6 +1620,12 @@ impl Viewer {
             .then(|| self.render_sidebar_numbering(can_number, cx))
             .flatten()
             .unzip();
+        let scroll = self
+            .tab
+            .sidebar
+            .as_ref()
+            .map(|sidebar| sidebar.numbering_scroll.clone())
+            .unwrap_or_default();
 
         Some(
             div()
@@ -1650,118 +1687,120 @@ impl Viewer {
                                 .text_color(theme.muted),
                         ),
                 )
-                .when(open, |d| {
+                // Only the fields scroll, and only in a window too low for them: Apply
+                // and the opening page stay in sight.
+                .when_some(inline_form, |d, form| {
                     d.child(
                         div()
-                            .id("sidebar-number-pages-body")
+                            .relative()
                             .flex()
                             .flex_col()
                             .min_h_0()
-                            .gap_2()
-                            .overflow_y_scroll()
-                            .px_1()
-                            .pb_1()
-                            .children(inline_form)
+                            .child(
+                                div()
+                                    .id("sidebar-number-pages-body")
+                                    .flex()
+                                    .flex_col()
+                                    .min_h_0()
+                                    .px_1()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&scroll)
+                                    .child(form),
+                            )
+                            .child(scroll_hint(scroll.clone(), theme.muted)),
+                    )
+                })
+                .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))
+                .when(open, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(theme.border)
                             .child(
                                 div()
                                     .flex()
-                                    .flex_col()
+                                    .items_center()
+                                    .justify_between()
                                     .gap_1()
-                                    .pt_1()
-                                    .border_t_1()
-                                    .border_color(theme.border)
                                     .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.muted)
-                                                    .truncate()
-                                                    .child(match opening_page {
-                                                        Some(p) => format!(
-                                                            "{}: {p}",
-                                                            strings
-                                                                .text("pageNumbering.openingPage")
-                                                        ),
-                                                        None => strings
-                                                            .text("pageNumbering.openingPage")
-                                                            .to_owned(),
-                                                    }),
-                                            )
-                                            .when(opening_page.is_some(), |row| {
-                                                row.child(
-                                                    div()
-                                                        .id("sidebar-opening-page-reset")
-                                                        .role(Role::Button)
-                                                        .keyboard_control(theme)
-                                                        .text_xs()
-                                                        .text_color(theme.primary)
-                                                        .cursor_pointer()
-                                                        .child(
-                                                            strings
-                                                                .text(
-                                                                    "pageNumbering.resetOpeningPage",
-                                                                )
-                                                                .to_owned(),
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            |viewer,
-                                                             _: &ClickEvent,
-                                                             window,
-                                                             cx| {
-                                                                viewer.run_action(
-                                                                    Action::ResetOpeningPage,
-                                                                    Origin::Toolbar,
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                )
-                                            }),
+                                        div().text_xs().text_color(theme.muted).truncate().child(
+                                            match opening_page {
+                                                Some(p) => format!(
+                                                    "{}: {p}",
+                                                    strings.text("pageNumbering.openingPage")
+                                                ),
+                                                None => strings
+                                                    .text("pageNumbering.openingPage")
+                                                    .to_owned(),
+                                            },
+                                        ),
                                     )
-                                    .child(
-                                        div()
-                                            .id("sidebar-opening-page-set")
-                                            .role(Role::Button)
-                                            .keyboard_control(theme)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .px_2()
-                                            .py_1()
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .text_xs()
-                                            .text_color(theme.text)
-                                            .hover(move |s| s.bg(theme.hover))
-                                            .cursor_pointer()
-                                            .child(format!(
-                                                "{} ({})",
-                                                strings.text("pageNumbering.openingPage"),
-                                                self.page
-                                            ))
-                                            .on_click(cx.listener(
-                                                |viewer, _: &ClickEvent, window, cx| {
-                                                    viewer.run_action(
-                                                        Action::SetOpeningPage,
-                                                        Origin::Toolbar,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                },
-                                            )),
-                                    ),
-                            ),
+                                    .when(opening_page.is_some(), |row| {
+                                        row.child(
+                                            div()
+                                                .id("sidebar-opening-page-reset")
+                                                .role(Role::Button)
+                                                .keyboard_control(theme)
+                                                .text_xs()
+                                                .text_color(theme.primary)
+                                                .cursor_pointer()
+                                                .child(
+                                                    strings
+                                                        .text("pageNumbering.resetOpeningPage")
+                                                        .to_owned(),
+                                                )
+                                                .on_click(cx.listener(
+                                                    |viewer, _: &ClickEvent, window, cx| {
+                                                        viewer.run_action(
+                                                            Action::ResetOpeningPage,
+                                                            Origin::Toolbar,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("sidebar-opening-page-set")
+                                    .role(Role::Button)
+                                    .keyboard_control(theme)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .text_xs()
+                                    .text_color(theme.text)
+                                    .hover(move |s| s.bg(theme.hover))
+                                    .cursor_pointer()
+                                    .child(format!(
+                                        "{} ({})",
+                                        strings.text("pageNumbering.openingPage"),
+                                        self.page
+                                    ))
+                                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                        viewer.run_action(
+                                            Action::SetOpeningPage,
+                                            Origin::Toolbar,
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .flex_none()
+                            .px_1(),
                     )
                 })
-                // Outside the scrolling part, so a short window never hides it.
-                .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))
                 .into_any_element(),
         )
     }

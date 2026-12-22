@@ -475,6 +475,7 @@ impl Viewer {
             scope_options,
             state.scope,
         )
+        .stacked()
         .on_change(move |scope, _, cx| {
             entity.update(cx, |viewer, cx| {
                 if let Some(state) = viewer
@@ -496,7 +497,8 @@ impl Viewer {
             "sidebar-numbering-range",
             range_placeholder,
             cx,
-        );
+        )
+        .compact();
 
         let style_label = text(cx, "pageNumbering.style");
         let style_field = ui::select(
@@ -504,7 +506,8 @@ impl Viewer {
             "sidebar-numbering-style",
             style_label.clone(),
             cx,
-        );
+        )
+        .compact();
 
         let prefix_label = text(cx, "pageNumbering.prefix");
         let prefix_placeholder = text(cx, "pageNumbering.prefixPlaceholder");
@@ -513,7 +516,8 @@ impl Viewer {
             "sidebar-numbering-prefix",
             prefix_placeholder,
             cx,
-        );
+        )
+        .compact();
 
         let start_label = text(cx, "pageNumbering.startAt");
         let start_value = state.start;
@@ -523,7 +527,7 @@ impl Viewer {
             .flex()
             .items_center()
             .justify_between()
-            .h(px(ui::tokens::CONTROL_HEIGHT_SM * scale))
+            .h(px(ui::tokens::CONTROL_HEIGHT_XS * scale))
             .rounded(px(ui::tokens::CONTROL_RADIUS))
             .border_1()
             .border_color(theme.border)
@@ -616,7 +620,7 @@ impl Viewer {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(3. * scale))
+                .gap(px(2. * scale))
                 .child(div().text_xs().text_color(theme.muted).child(label))
                 .child(control)
         };
@@ -633,6 +637,7 @@ impl Viewer {
             .items_center()
             .justify_center()
             .w_full()
+            .flex_none()
             .px_2()
             .py_1()
             .rounded_md()
@@ -660,7 +665,8 @@ impl Viewer {
                 .id("sidebar-numbering-form")
                 .flex()
                 .flex_col()
-                .gap_2()
+                .flex_none()
+                .gap_1p5()
                 .on_action(cx.listener(|viewer, _: &field::CommitSearch, _, cx| {
                     cx.stop_propagation();
                     viewer.apply_sidebar_numbering(cx);

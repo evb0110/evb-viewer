@@ -7,9 +7,9 @@
 //! `gpui_component::select` or `Input`, keeping `gdiplus.dll` out of the
 //! Windows executable).
 use super::tokens::{
-    self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH, FONT_SIZE_XS,
-    OPACITY_DISABLED, SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_LG, SPACE_SM,
-    TEXT_SIZE_BODY_SM,
+    self, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
+    FONT_SIZE_XS, OPACITY_DISABLED, SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_LG,
+    SPACE_SM, TEXT_SIZE_BODY_SM,
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
@@ -239,6 +239,7 @@ pub fn select<T: Clone + PartialEq + 'static>(
         label: label.into(),
         placeholder: None,
         disabled: false,
+        compact: false,
     }
 }
 
@@ -250,9 +251,16 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
     label: SharedString,
     placeholder: Option<SharedString>,
     disabled: bool,
+    compact: bool,
 }
 
 impl<T: Clone + PartialEq + 'static> SelectElement<T> {
+    /// Stable's `size="xs"` trigger, for dense sidebar forms.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = Some(placeholder.into());
         self
@@ -311,9 +319,13 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             .flex()
             .items_center()
             .w_full()
-            .min_h(px(CONTROL_HEIGHT_SM))
+            .min_h(px(if self.compact {
+                CONTROL_HEIGHT_XS
+            } else {
+                CONTROL_HEIGHT_SM
+            }))
             .px(px(SPACE_6XL))
-            .py(px(SPACE_SM))
+            .py(px(if self.compact { 0. } else { SPACE_SM }))
             .gap(px(SPACE_3XL))
             .rounded(px(CONTROL_RADIUS))
             .bg(theme.chrome)
