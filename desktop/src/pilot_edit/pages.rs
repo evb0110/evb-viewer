@@ -431,16 +431,17 @@ impl PageTicket {
         } = self;
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("page-operation");
-        let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
-        let state = directory.state();
-        let expected = state.current.as_ref().map(|current| current.id);
-        let lease = directory.lease_current();
-        let input = match (&lease, &state.destination) {
-            (Some(lease), _) => lease.path.clone(),
-            (None, Some(destination)) => PathBuf::from(destination),
-            (None, None) => source.clone(),
-        };
-        let (_edited, base) = with_edits(&document, &input, &deletes, &written, &metadata, &pages)?;
+        let directory = ensure_directory(&mut slot, &document, &source, &revision, false)?;
+        let expected = directory.state().current.map(|current| current.id);
+        let input = document.base(directory)?;
+        let (_edited, base) = with_edits(
+            &document,
+            &input.path,
+            &deletes,
+            &written,
+            &metadata,
+            &pages,
+        )?;
         if page_count(&base)? != count {
             return Err(Error::new(
                 "revision",
@@ -489,7 +490,8 @@ impl PageTicket {
         let output = pruned.as_ref().map_or(output, |(_, pruned)| pruned.clone());
         let parsed = kinds::read(&output)?;
         let read_metadata = super::metadata::read(&output, predicted)?;
-        drop(lease);
+        input.check()?;
+        drop(input);
         let mutation = Mutation {
             change: Change::Rewrite {
                 source: Source::Path(&output),
