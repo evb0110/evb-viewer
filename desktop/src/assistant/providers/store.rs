@@ -21,6 +21,10 @@ pub const LAUNCH_ARGS: &str = "launchArgs";
 /// `customModelSchema`: the longest slug or name, in UTF-16 units.
 const MODEL_TEXT_LIMIT: usize = 128;
 
+pub(super) fn model_text_fits(text: &str) -> bool {
+    text.encode_utf16().count() <= MODEL_TEXT_LIMIT
+}
+
 /// The credential field of a secret variable.
 pub fn env_field(name: &str) -> String {
     format!("env:{name}")
@@ -251,8 +255,7 @@ fn normalize(instance: &mut Instance) -> Result<(), Refused> {
         let name = name
             .map(|n| n.trim().to_owned())
             .filter(|n| !n.is_empty() && *n != slug);
-        let long = |text: &str| text.encode_utf16().count() > MODEL_TEXT_LIMIT;
-        if long(&slug) || name.as_deref().is_some_and(long) {
+        if !model_text_fits(&slug) || !name.as_deref().is_none_or(model_text_fits) {
             return Err(Refused::notice("assistant.customModelTooLong", &[]));
         }
         if !slug.is_empty() && !models.iter().any(|(known, _)| *known == slug) {

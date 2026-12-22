@@ -470,6 +470,21 @@ fn the_writer_changes_one_record_and_keeps_what_it_does_not_know() {
 }
 
 #[test]
+fn a_model_id_that_was_saved_is_read_back() {
+    let files = Files::new(OWN);
+    // 128 UTF-16 units, 256 bytes.
+    let slug = "\u{436}".repeat(128);
+    let model = (slug.clone(), None);
+    files
+        .edit("codex", &[], |i| i.custom_models.push(model.clone()))
+        .unwrap();
+    let Load::Ok(instances) = load(files.dir.path()) else {
+        panic!()
+    };
+    assert!(instances[0].custom_models.contains(&model));
+}
+
+#[test]
 fn a_file_the_writer_does_not_understand_stays_as_it_is() {
     for text in [
         "{",
