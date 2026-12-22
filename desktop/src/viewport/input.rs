@@ -54,7 +54,7 @@ impl Viewer {
         let doc = self.document.as_ref()?;
         let (page, page_point) = doc.text.pdf_point(position)?;
         let annotation = doc
-            .entity_at(position)
+            .entity_at_with_selection(position, &self.editor.selected)
             .map(|entity| entity.identity.id.clone());
         Some(PointHit {
             page,
@@ -440,10 +440,20 @@ impl Viewer {
         if self.hand {
             return gpui::CursorStyle::OpenHand;
         }
-        self.editor
-            .tool
-            .filter(|_| doc.text.pdf_point(position).is_some())
-            .map_or_else(|| doc.text.cursor(position), editor::Tool::cursor)
+        if let Some(tool) = self.editor.tool {
+            return if doc.text.pdf_point(position).is_some() {
+                tool.cursor()
+            } else {
+                doc.text.cursor(position)
+            };
+        }
+        if doc
+            .entity_at_with_selection(position, &self.editor.selected)
+            .is_some_and(|entity| entity.kind == crate::history::annotations::Kind::Shape)
+        {
+            return gpui::CursorStyle::PointingHand;
+        }
+        doc.text.cursor(position)
     }
 
     /// Page elements only get moves inside their bounds. Watch the window

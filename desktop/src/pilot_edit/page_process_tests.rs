@@ -1004,6 +1004,123 @@ fn image_placement_saves_the_free_turn_and_preserves_the_source_size() {
     assert!((after.rect.height - frame.rect.height).abs() < 1e-5);
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn image_placement_saves_upright_appearance_for_all_eight_exif_orientations_and_rotated_page() {
+    let mut doc = check("exif-orientations", 9);
+    // Rotate page 9 by 90° so orientation 6 is verified on a rotated page too.
+    run(
+        &mut doc,
+        PageOp::Rotate {
+            pages: vec![8],
+            angle: 90,
+        },
+    )
+    .unwrap();
+    let pages = boxes(&doc);
+    assert_eq!(pages[8].rotation, 90);
+
+    let cases: [(usize, u8); 9] = [
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 4),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 8),
+        (8, 6),
+    ];
+    for (page_index, orientation) in cases {
+        let jpeg = super::tests::exif_oriented_portrait_jpeg(orientation);
+        let draft = PilotEdit::image_draft(page_index as u32, pages[page_index], &jpeg).unwrap();
+        doc.edits.accept_image(draft).unwrap();
+    }
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+
+    for (page_index, orientation) in cases {
+        let result = Command::new("pdftoppm")
+            .args([
+                "-r",
+                "144",
+                "-f",
+                &(page_index + 1).to_string(),
+                "-singlefile",
+                "-png",
+            ])
+            .arg(&doc.source)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "pdftoppm failed on page {}",
+            page_index + 1
+        );
+        let rendered = image::load_from_memory(&result.stdout).unwrap().to_rgb8();
+        let (w, h) = rendered.dimensions();
+        // Find bounding box of saturated colored pixels (ignoring any black page text).
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0u32, 0u32);
+        for (x, y, px) in rendered.enumerate_pixels() {
+            let [r, g, b] = px.0;
+            if r.abs_diff(g) > 40 || g.abs_diff(b) > 40 || r.abs_diff(b) > 40 {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+        assert!(
+            max_x > min_x && max_y > min_y,
+            "page {} orientation {orientation}: no rendered image pixels found",
+            page_index + 1
+        );
+        let crop = image::imageops::crop_imm(
+            &rendered,
+            min_x,
+            min_y,
+            max_x - min_x + 1,
+            max_y - min_y + 1,
+        )
+        .to_image();
+        let (cw, ch) = crop.dimensions();
+        assert!(
+            ch > cw,
+            "page {} orientation {orientation}: saved PDF image must be portrait, got {cw}x{ch}",
+            page_index + 1
+        );
+        let sample = |u: f32, v: f32| {
+            crop.get_pixel((cw as f32 * u) as u32, (ch as f32 * v) as u32)
+                .0
+        };
+        let (tl, tr, bl, br) = (
+            sample(0.25, 0.25),
+            sample(0.75, 0.25),
+            sample(0.25, 0.75),
+            sample(0.75, 0.75),
+        );
+        assert!(
+            tl[0] > 170 && tl[1] < 90 && tl[2] < 90,
+            "page {} orientation {orientation}: TL must be red, got {tl:?}",
+            page_index + 1
+        );
+        assert!(
+            tr[1] > 170 && tr[0] < 90 && tr[2] < 90,
+            "page {} orientation {orientation}: TR must be green, got {tr:?}",
+            page_index + 1
+        );
+        assert!(
+            bl[2] > 170 && bl[0] < 90 && bl[1] < 90,
+            "page {} orientation {orientation}: BL must be blue, got {bl:?}",
+            page_index + 1
+        );
+        assert!(
+            br[0] > 170 && br[1] > 170 && br[2] < 90,
+            "page {} orientation {orientation}: BR must be yellow, got {br:?}",
+            page_index + 1
+        );
+    }
+}
+
 /// ED-36: editing a partial inventory must never turn an omission into a deletion.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
