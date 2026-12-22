@@ -76,6 +76,19 @@ pub trait FileRequestIo: Clone {
         None
     }
 
+    /// Only a desktop host opts in to validating and drawing larger pictures in bands.
+    #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+    fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {
+        evb_pdf_tile::ImageBudget::default()
+    }
+
+    /// Duplicate the open source only when an oversized compressed image
+    /// needs range reads beyond the lifetime of this request.
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn tile_scan_file(&self) -> io::Result<std::fs::File> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// Expands what a host interned in a tile's slice options. Only preparing
     /// a page calls it, so the prepared-page key keeps the compact options.
     fn tile_slice<'a>(&self, options: &'a str) -> io::Result<std::borrow::Cow<'a, str>> {
@@ -300,16 +313,33 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 }
                 let len = self.source_len(0)?;
                 let options = tile.slice.get();
+                let images = self.host.tile_image_budget();
                 let prepare = || -> Result<SinglePageSlice> {
                     let options = self.host.tile_slice(options).map_err(io_domain_error)?;
                     let mut session = ViewerSourceSession::request(self.source(0), len)?;
-                    let slice = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
+                    let range = images.accepts_file_scans().then(Cell::default);
+                    let slice = pdf_source::viewer::appearances::read_selected_slice(
                         &mut session,
                         *page,
                         options.as_bytes(),
                         0,
+                        range.as_ref(),
                     )?;
-                    Ok(SinglePageSlice::open(slice)?)
+                    let budget = images.clone();
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    let budget = if let Some(scan) = range.and_then(Cell::into_inner) {
+                        let file = self.host.tile_scan_file().map_err(io_domain_error)?;
+                        // The reader checked the source range. The inflater
+                        // limits every read to that range, including replays.
+                        budget.with_file_scan(
+                            scan.object,
+                            scan.len.try_into()?,
+                            move |start, dst| ByteSource::read_at(&file, scan.offset + start, dst),
+                        )
+                    } else {
+                        budget
+                    };
+                    Ok(SinglePageSlice::open_with_image_budget(slice, budget)?)
                 };
                 #[cfg(any(target_family = "wasm", target_os = "android"))]
                 let mut page = prepare()?;
@@ -334,11 +364,14 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     });
                     let cached = PREPARED_PAGE
                         .take()
-                        .filter(|(old, _)| Some(old) == key.as_ref());
+                        .filter(|(old, _)| Some(old) == key.as_ref())
+                        .and_then(|(_, mut page)| {
+                            page.reuse_with_image_budget(&images).then_some(page)
+                        });
                     (
                         key,
                         match cached {
-                            Some((_, raster)) => raster,
+                            Some(raster) => raster,
                             None => prepare()?,
                         },
                     )

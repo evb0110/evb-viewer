@@ -23,28 +23,33 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// The engine's ceiling for a password, in UTF-8 bytes (`PDF_DECRYPT_PASSWORD_MAX_BYTES`).
-pub(super) const MAX_PASSWORD_BYTES: usize = 1024;
+pub(crate) const MAX_PASSWORD_BYTES: usize = 4_095;
 
 /// A typed password. Its bytes are wiped when it is dropped; it has no `Debug` or `Display`.
 #[derive(Default)]
 pub struct Secret(String);
 
 impl Secret {
-    pub fn push(&mut self, text: &str) {
+    pub fn from_owned(text: String) -> Self {
+        Self(text)
+    }
+
+    #[cfg(test)]
+    pub fn push(&mut self, text: &str) -> bool {
         if self.0.len() + text.len() <= MAX_PASSWORD_BYTES {
             self.0.push_str(text);
+            true
+        } else {
+            false
         }
     }
 
+    #[cfg(test)]
     pub fn pop(&mut self) {
         self.0.pop();
     }
 
-    pub fn clear(&mut self) {
-        wipe(&mut self.0);
-    }
-
-    /// The number of characters, for the dots the field shows.
+    #[cfg(test)]
     pub fn chars(&self) -> usize {
         self.0.chars().count()
     }
@@ -54,12 +59,13 @@ impl Secret {
     }
 
     /// Moves the typed password out, leaving this one empty.
+    #[cfg(test)]
     pub fn take(&mut self) -> Self {
         Self(std::mem::take(&mut self.0))
     }
 }
 
-fn wipe(text: &mut String) {
+pub(crate) fn wipe_string(text: &mut String) {
     // SAFETY: zero bytes are valid UTF-8, and the string is emptied right after.
     unsafe { text.as_bytes_mut().fill(0) };
     text.clear();
@@ -67,7 +73,7 @@ fn wipe(text: &mut String) {
 
 impl Drop for Secret {
     fn drop(&mut self) {
-        wipe(&mut self.0);
+        wipe_string(&mut self.0);
     }
 }
 
@@ -233,5 +239,20 @@ pub(super) fn repaired_copy(
             "validation",
             "The repaired PDF did not pass its validity check, so nothing was written.",
         )),
+    }
+}
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    #[test]
+    fn secret_accepts_up_to_4095_bytes_and_signals_overflow() {
+        let mut secret = Secret::default();
+        assert!(secret.push(&"a".repeat(2_000)));
+        assert_eq!(secret.chars(), 2_000);
+        assert!(secret.push(&"b".repeat(2_095)));
+        assert_eq!(secret.chars(), MAX_PASSWORD_BYTES);
+        assert!(!secret.push("x"));
+        assert_eq!(secret.chars(), MAX_PASSWORD_BYTES);
     }
 }

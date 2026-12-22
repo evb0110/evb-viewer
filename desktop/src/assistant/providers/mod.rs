@@ -582,7 +582,6 @@ pub trait Session: Send {
     fn interrupt(&mut self) -> Result<(), String>;
     /// Ends the process tree. Idempotent.
     fn stop(&mut self);
-    #[cfg(all(test, unix))]
     fn process_id(&self) -> Option<u32>;
 }
 

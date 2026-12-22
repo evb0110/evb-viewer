@@ -50,8 +50,8 @@ fn document(sandbox: &Sandbox, id: &str, recover: bool) -> Value {
         assert_eq!(digest(&open.read(0, current.length).unwrap()), committed);
     }
     let drafts = manifest.drafts.as_ref().map(|name| {
-        let data = match &state {
-            Some(state) => state.drafts.clone().unwrap(),
+        let data = match &doc {
+            Some(doc) => doc.drafts().unwrap().unwrap(),
             None => json_file(&dir.join(name)),
         };
         let draft = &data["annotationRecovery"];

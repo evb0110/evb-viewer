@@ -103,11 +103,18 @@ fn freetext_pdf() -> Vec<u8> {
             form.len()
         ),
     ];
-    let mut pdf = String::from("%PDF-1.7\n");
+    test_pdf(&objects)
+}
+
+fn test_pdf(objects: &[impl AsRef<[u8]>]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut pdf = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (index, body) in objects.iter().enumerate() {
         offsets.push(pdf.len());
-        writeln!(pdf, "{} 0 obj\n{body}\nendobj", index + 1).unwrap();
+        writeln!(pdf, "{} 0 obj", index + 1).unwrap();
+        pdf.extend_from_slice(body.as_ref());
+        pdf.extend_from_slice(b"\nendobj\n");
     }
     let xref = pdf.len();
     write!(pdf, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).unwrap();
@@ -120,7 +127,7 @@ fn freetext_pdf() -> Vec<u8> {
         objects.len() + 1
     )
     .unwrap();
-    pdf.into_bytes()
+    pdf
 }
 
 fn blue_pixels(pixels: &[u8]) -> usize {
@@ -235,6 +242,80 @@ fn view_tiles_are_identical_to_run_tiles() {
         }
         assert_eq!(replies.len(), expected.len() + 1);
     }
+}
+
+#[test]
+fn saved_24mp_png_reopens_with_its_opacity_on_both_desktop_tile_paths() {
+    use std::io::Write as _;
+
+    let scratch = Scratch::new("placed-photo");
+    let original = scratch.0.join("before.pdf");
+    let saved = scratch.0.join("saved.pdf");
+    fs::write(&original, freetext_pdf()).unwrap();
+
+    // Its 72,000,000 RGB bytes alone exceed the ordinary stream limit.
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, 6000, 4000);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_compression(png::Compression::Fast);
+        enc.set_filter(png::Filter::NoFilter);
+        let mut writer = enc.write_header().unwrap();
+        let mut stream = writer.stream_writer().unwrap();
+        let row = [255, 0, 0, 128].repeat(6000);
+        for _ in 0..4000 {
+            stream.write_all(&row).unwrap();
+        }
+        stream.finish().unwrap();
+        writer.finish().unwrap();
+    }
+    let (_, output) = run_job(
+        &scratch.0,
+        &[&original],
+        json!({
+            "operation": "saveMutations",
+            "payload": {
+                "modifiedAt": "D:20260101000000Z",
+                "placedImages": [{
+                    "pageIndex": 0, "stableKey": "photo", "rotationDegrees": 0,
+                    "x": 0.125, "y": 0.25, "width": 0.75, "height": 0.5,
+                    "mimeType": "image/png", "byteLength": png.len(),
+                    "bytesBase64": base64(&png), "sha256": hex(&Sha256::digest(&png))
+                }]
+            }
+        }),
+    );
+    fs::write(&saved, output.unwrap()).unwrap();
+    let slice = r#"{"intent":"display"}"#;
+    let replies = view(&[
+        open(&saved, "saved"),
+        render(1, 1, (128, 128), 1.0, slice),
+        render(2, 1, (128, 128), 1.0, slice),
+    ]);
+    assert_eq!(replies[1].header["type"], "tile", "{}", replies[1].header);
+    let pixels = &replies[1].payload;
+    assert_eq!(replies[2].header["reused"], true);
+    assert_eq!(&replies[2].payload, pixels);
+    let pixel = |x: usize, y: usize| {
+        let i = (y * 128 + x) * 4;
+        &pixels[i..i + 4]
+    };
+    assert_eq!(pixel(12, 72), [0, 0, 255, 255]); // Outside the photo.
+    assert_eq!(pixel(40, 72), [128, 0, 127, 255]); // Over blue.
+    assert_eq!(pixel(90, 72), [255, 127, 127, 255]); // Over paper.
+
+    let (_, job) = run_job(
+        &scratch.0,
+        &[&saved],
+        json!({
+            "operation": "renderPageTile", "pages": [1],
+            "payload": {
+                "width": 128, "height": 128, "opaque": true,
+                "matrix": [1, 0, 0, -1, 0, 128], "slice": {"intent": "display"}
+            }
+        }),
+    );
+    assert_eq!(job.as_ref(), Some(pixels));
 }
 
 #[test]
@@ -473,4 +554,130 @@ fn cancel_skips_queued_pdf_renders_without_restarting_the_session() {
     assert_eq!(replies[3].header["type"], "tile", "{}", replies[3].header);
     assert_eq!(replies[3].header["generation"], 3);
     assert_eq!(replies[4].header["type"], "closed");
+}
+
+#[test]
+fn dense_viewer_data_preserves_all_fonts_and_resumes_after_invisible_annotations() {
+    let scratch = Scratch::new("dense");
+    let path = scratch.0.join("page.pdf");
+    let mut fonts = String::new();
+    let mut marks = String::new();
+    for i in 0..130 {
+        write!(fonts, "/F{i} {} 0 R ", i + 5).unwrap();
+        writeln!(marks, "BT /F{i} 10 Tf 10 {} Td (x) Tj ET", i * 5 + 10).unwrap();
+    }
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << {fonts} >> >> /Contents 4 0 R /Annots [{} << /Subtype /Link /Rect [10 10 20 20] /A << /S /URI /URI (https://example.org/last) >> >>] >>", "null ".repeat(4096)),
+        format!("<< /Length {} >>\nstream\n{marks}\nendstream", marks.len()),
+    ];
+    objects.extend((0..130).map(|_| {
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_string()
+    }));
+    fs::write(&path, test_pdf(&objects)).unwrap();
+    let read = |generation: u64, payload: Value| {
+        json!({"read":{"generation":generation,"operation":"readViewerData","payload":payload}})
+            .to_string()
+    };
+    let replies = view(&[
+        open(&path, "v1"),
+        read(1, json!({"kind":"text","pageNumber":1,"options":{}})),
+        read(
+            2,
+            json!({"kind":"annotations","pageNumber":1,"intent":"display","startIndex":0}),
+        ),
+        read(
+            3,
+            json!({"kind":"annotations","pageNumber":1,"intent":"display","startIndex":4096}),
+        ),
+        read(
+            4,
+            json!({"kind":"annotations","pageNumber":1,"intent":"display"}),
+        ),
+    ]);
+    let text = &replies[1].header["data"];
+    assert_eq!(text["kind"], "text");
+    let items = text["content"]["items"].as_array().unwrap();
+    assert_eq!(items.iter().filter(|i| i["str"] == "x").count(), 130);
+    assert_eq!(
+        replies[2].header["data"],
+        json!({"kind":"annotations","annotations":[],"nextIndex":4096})
+    );
+    let last = &replies[3].header["data"];
+    assert_eq!(last["annotations"][0]["url"], "https://example.org/last");
+    assert_eq!(last, &replies[4].header["data"]);
+}
+
+#[test]
+fn desktop_direct_scan_checks_the_last_row_and_matches_both_tile_paths() {
+    use std::io::Write as _;
+    let scratch = Scratch::new("direct-scan");
+    let path = scratch.0.join("scan.pdf");
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, 4961, 7016);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_compression(png::Compression::Fast);
+        enc.set_filter(png::Filter::NoFilter);
+        let mut writer = enc.write_header().unwrap();
+        let mut target = writer.stream_writer().unwrap();
+        let row = [53, 102, 145].repeat(4961);
+        for _ in 0..7016 {
+            target.write_all(&row).unwrap();
+        }
+        target.finish().unwrap();
+    }
+    // PNG's IDAT chunks are one Flate stream with a predictor byte per row.
+    let mut plane = Vec::new();
+    let mut chunks = &png[8..];
+    while !chunks.is_empty() {
+        let n = u32::from_be_bytes(chunks[..4].try_into().unwrap()) as usize;
+        if &chunks[4..8] == b"IDAT" {
+            plane.extend_from_slice(&chunks[8..8 + n]);
+        }
+        chunks = &chunks[n + 12..];
+    }
+    let save = |bytes: &[u8]| {
+        let mut image = format!("<< /Type /XObject /Subtype /Image /Width 4961 /Height 7016 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /Columns 4961 >> /Length {} >>\nstream\n",bytes.len()).into_bytes();
+        image.extend_from_slice(bytes);
+        image.extend_from_slice(b"\nendstream");
+        let ops = "q 4961 0 0 7016 0 0 cm /Scan Do Q";
+        fs::write(&path, test_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4961 7016] /Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            format!("<< /Length {} >>\nstream\n{ops}\nendstream",ops.len()).into_bytes(),
+            image,
+        ])).unwrap();
+    };
+    save(&plane);
+    let lines = [
+        json!({"open":{"path":path,"revision":"v1","memoryMb":1024}}).to_string(),
+        render(1, 1, (32, 32), 1., r#"{"intent":"display"}"#),
+        render(2, 1, (64, 32), 1., r#"{"intent":"display"}"#),
+    ];
+    let replies = view(&lines);
+    assert_eq!(replies[1].header["type"], "tile", "{}", replies[1].header);
+    assert_eq!(replies[1].payload, [53, 102, 145, 255].repeat(32 * 32));
+    assert_eq!(replies[2].header["reused"], true);
+    assert_eq!(replies[2].payload, [53, 102, 145, 255].repeat(64 * 32));
+    let (_, pixels) = run_job(
+        &scratch.0,
+        &[&path],
+        json!({
+            "operation":"renderPageTile","pages":[1],"payload":{
+            "width":32,"height":32,"opaque":true,"matrix":[1,0,0,-1,0,32],"slice":{"intent":"display"}
+        }}),
+    );
+    assert_eq!(pixels.unwrap(), replies[1].payload);
+    plane.pop();
+    save(&plane);
+    let rejected = view(&[
+        open(&path, "v2"),
+        render(1, 1, (32, 32), 1., r#"{"intent":"display"}"#),
+    ]);
+    assert_eq!(rejected[1].header["code"], "too-large");
+    assert!(rejected[1].payload.is_empty());
 }

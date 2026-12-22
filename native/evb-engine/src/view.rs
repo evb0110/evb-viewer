@@ -25,7 +25,7 @@ use std::{
     io::{self, BufRead, Read, Seek, SeekFrom, Write},
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc,
+        mpsc, Arc,
     },
     thread,
     time::SystemTime,
@@ -48,6 +48,8 @@ enum Request {
     Open {
         path: String,
         revision: String,
+        /// Available memory at open. Older clients use the job protocol's default.
+        memory_mb: Option<usize>,
         /// Sibling files an indirect DjVu document may read.
         #[serde(default)]
         components: Vec<djvu::ComponentGrant>,
@@ -76,7 +78,7 @@ enum Request {
         generation: u64,
         task: DjvuReadTask,
     },
-    /// Cancels queued requests at or below `generation` without restarting the process.
+    /// Cancels queued requests and in-flight image bands at or below `generation`.
     Cancel {
         generation: u64,
     },
@@ -187,6 +189,8 @@ struct View {
     interned: HashMap<String, String>,
     djvu: Option<djvu::Session>,
     djvu_opens: u64,
+    memory_mb: Option<usize>,
+    cancelled_before: Arc<AtomicU64>,
 }
 
 impl View {
@@ -208,6 +212,7 @@ impl View {
             Request::Open {
                 path,
                 revision,
+                memory_mb,
                 components,
             } => {
                 let file = File::open(&path)?;
@@ -249,6 +254,7 @@ impl View {
                 self.djvu_opens += u64::from(djvu.is_some());
                 let (session, opened) = djvu.unzip();
                 self.djvu = session;
+                self.memory_mb = memory_mb;
                 self.document = Some(document);
                 Ok((Reply::Opened { djvu: opened }, Vec::new()))
             }
@@ -289,7 +295,11 @@ impl View {
                 })?;
                 // The executor enforces the pixel limits before it writes.
                 let size = (u64::from(width) * u64::from(height) * 4).try_into()?;
-                let host = Host::new(document, &self.interned, size, true);
+                let cancelled = self.cancelled_before.clone();
+                let images = crate::page::image_budget(self.memory_mb, move || {
+                    generation < cancelled.load(Ordering::Acquire)
+                });
+                let host = Host::new(document, &self.interned, size, Some(images));
                 host.execute(FileOperation::RenderPageTile, &[page], payload.as_slice())?;
                 let pixels = host.sink.into_inner();
                 if pixels.len() != size {
@@ -312,7 +322,7 @@ impl View {
                 page,
                 payload,
             } => {
-                let host = Host::new(self.document()?, &self.interned, MAX_READ_BYTES, false);
+                let host = Host::new(self.document()?, &self.interned, MAX_READ_BYTES, None);
                 let operation = match operation {
                     ViewerRead::ReadViewerData => FileOperation::ReadViewerData,
                     ViewerRead::ReadViewerSlice => FileOperation::ReadViewerSlice,
@@ -396,7 +406,7 @@ struct Host<'a> {
     interned: &'a HashMap<String, String>,
     sink: RefCell<Vec<u8>>,
     limit: usize,
-    exact: bool,
+    images: Option<evb_pdf_tile::ImageBudget>,
     expanded: Cell<bool>,
 }
 
@@ -405,14 +415,14 @@ impl<'a> Host<'a> {
         document: &'a Document,
         interned: &'a HashMap<String, String>,
         limit: usize,
-        exact: bool,
+        images: Option<evb_pdf_tile::ImageBudget>,
     ) -> Self {
         Self {
             document,
             interned,
             sink: RefCell::new(Vec::new()),
             limit,
-            exact,
+            images,
             expanded: Cell::new(false),
         }
     }
@@ -436,6 +446,14 @@ impl<'a> Host<'a> {
 impl FileRequestIo for &Host<'_> {
     fn tile_source(&self) -> Option<(&str, SystemTime)> {
         Some((&self.document.path, self.document.modified))
+    }
+
+    fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {
+        self.images.clone().unwrap_or_default()
+    }
+
+    fn tile_scan_file(&self) -> io::Result<File> {
+        self.document.file.try_clone()
     }
 
     fn tile_slice<'s>(&self, options: &'s str) -> io::Result<Cow<'s, str>> {
@@ -468,7 +486,7 @@ impl FileRequestIo for &Host<'_> {
         if offset != sink.len() as u64 || self.limit - sink.len() < bytes.len() {
             return Err(io::Error::other("Unexpected view reply offset or size"));
         }
-        if self.exact && sink.capacity() == 0 {
+        if self.images.is_some() && sink.capacity() == 0 {
             sink.reserve_exact(self.limit);
         }
         sink.extend_from_slice(bytes);
@@ -499,7 +517,7 @@ enum Incoming {
 pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
     let mut output = io::BufWriter::with_capacity(1 << 16, output);
     let mut view = View::default();
-    let cancelled_before = AtomicU64::new(0);
+    let cancelled_before = view.cancelled_before.clone();
     let (tx, rx) = mpsc::channel::<Incoming>();
     thread::scope(|scope| {
         let cancelled = &cancelled_before;
@@ -563,41 +581,41 @@ pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
                 _ => None,
             };
             let close = matches!(request, Ok(Request::Close));
-            let reply = match request {
-                Ok(_)
-                    if generation
-                        .is_some_and(|id| id < cancelled_before.load(Ordering::Acquire)) =>
-                {
-                    Ok((
-                        Reply::Error {
-                            generation,
-                            code: "cancelled".into(),
-                            message: "The request was cancelled".into(),
-                        },
-                        Vec::new(),
-                    ))
-                }
-                request => request
+            let cancelled =
+                || generation.is_some_and(|id| id < cancelled_before.load(Ordering::Acquire));
+            let reply = (!cancelled()).then(|| {
+                request
                     .map_err(|error| NativeError::new(NativeErrorCode::InvalidRequest, error))
                     .map_err(Into::into)
-                    .and_then(|request| view.respond(request)),
-            };
-            let (reply, payload) = reply.unwrap_or_else(|error| {
-                let code = if error.is::<Stale>() {
-                    "stale-revision".to_string()
-                } else {
-                    NativeErrorEnvelope::from_error(error.as_ref())
-                        .code
-                        .to_string()
-                };
-                let message = error.to_string();
-                let reply = Reply::Error {
-                    generation,
-                    code,
-                    message,
-                };
-                (reply, Vec::new())
+                    .and_then(|request| view.respond(request))
             });
+            let (reply, payload) = match reply {
+                Some(Ok(result)) => result,
+                Some(Err(error)) if !cancelled() => {
+                    let code = if error.is::<Stale>() {
+                        "stale-revision".to_string()
+                    } else {
+                        NativeErrorEnvelope::from_error(error.as_ref())
+                            .code
+                            .to_string()
+                    };
+                    let message = error.to_string();
+                    let reply = Reply::Error {
+                        generation,
+                        code,
+                        message,
+                    };
+                    (reply, Vec::new())
+                }
+                _ => (
+                    Reply::Error {
+                        generation,
+                        code: "cancelled".into(),
+                        message: "The request was cancelled".into(),
+                    },
+                    Vec::new(),
+                ),
+            };
             serde_json::to_writer(
                 &mut output,
                 &Header {

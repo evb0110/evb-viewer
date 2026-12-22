@@ -511,7 +511,7 @@ fn broken_and_oversized_text_reads_leave_other_pages_usable() {
     assert_eq!(text.status(1), layer::TextStatus::Unavailable);
     assert_eq!(text.request(1, 1), Some(text_query(2)));
     let mut too_large = inventory("emoji");
-    too_large.text.reserve(8 << 20);
+    too_large.text.reserve(layer::MAX_SINGLE_PAGE_TEXT_BYTES);
     text.receive(1, 1, Some(layer::PageData::Text(too_large)));
     assert_eq!(text.status(2), layer::TextStatus::Unavailable);
     assert_eq!(text.bytes(), 0);
@@ -1493,18 +1493,25 @@ fn untagged_and_very_long_tagged_pages_stay_fast_and_bounded(cx: &mut gpui::Test
     let tagged_elapsed = tagged_start.elapsed();
     let parsed: Value = serde_json::from_str(&tagged_json).unwrap();
     let nodes = parsed["nodes"].as_object().unwrap();
-    // Bounded at MAX_ELEMENTS (4096) plus the window and outer Pages container.
+    // All 10,000 cells + 2,500 rows + 10,000 text runs survive (well past the old 4,096 ceiling).
+    let cell_count = nodes
+        .values()
+        .filter(|n| n["aria"]["role"] == "Cell")
+        .count();
+    assert_eq!(
+        cell_count, 10_000,
+        "all 10,000 tagged table cells must survive under MAX_ELEMENTS = 100,000"
+    );
     assert!(
-        nodes.len() <= 4096 + 10,
+        nodes.len() <= layer::MAX_ELEMENTS + 10,
         "very long tagged page exceeded node budget: {}",
         nodes.len()
     );
-    // Even after truncation at MAX_ELEMENTS, Table -> RowGroup -> Row -> Cell nesting stays valid.
     assert!(nodes.values().any(|n| n["aria"]["role"] == "Table"));
     assert!(nodes.values().any(|n| n["aria"]["role"] == "RowGroup"));
     assert!(nodes.values().any(|n| n["aria"]["role"] == "Row"));
     assert!(nodes.values().any(|n| n["aria"]["role"] == "Cell"));
-    // Every emitted child has exactly one parent (no orphans/duplicates on truncation).
+    // Every emitted child has exactly one parent (no orphans/duplicates).
     let mut parents: HashMap<&str, usize> = HashMap::new();
     for node in nodes.values() {
         if let Some(children) = node.get("children").and_then(Value::as_array) {
@@ -1514,10 +1521,423 @@ fn untagged_and_very_long_tagged_pages_stay_fast_and_bounded(cx: &mut gpui::Test
         }
     }
     for (id, &count) in &parents {
-        assert_eq!(count, 1, "truncated tree node {id} has {count} parents");
+        assert_eq!(count, 1, "tree node {id} has {count} parents");
     }
     assert!(
-        tagged_elapsed.as_millis() < 2_000 && untagged_elapsed.as_millis() < 2_000,
+        tagged_elapsed.as_millis() < 5_000 && untagged_elapsed.as_millis() < 2_000,
         "frame emit too slow: untagged={untagged_elapsed:?} tagged={tagged_elapsed:?}"
     );
+
+    // 4. Verify 100,000-element cap directly on a 60,000-cell (120,000+ node) table:
+    // truncates cleanly at MAX_ELEMENTS with Table -> RowGroup -> Row -> Cell intact.
+    let huge_entries: Vec<(String, String, f64, f64)> = (0..60_000)
+        .map(|i| (format!("h{i}"), format!("V{i}"), 72.0, 760.0))
+        .collect();
+    let huge_refs: Vec<(&str, &str, f64, f64)> = huge_entries
+        .iter()
+        .map(|(id, text, x, y)| (id.as_str(), text.as_str(), *x, *y))
+        .collect();
+    let huge_inv = marked_inventory(&huge_refs);
+    let mut huge_rows = Vec::with_capacity(15_000);
+    for r in 0..15_000 {
+        let base = r * 4;
+        huge_rows.push(json!({
+            "role": "TR",
+            "children": [
+                {"role": "TD", "children": [{"type": "content", "id": format!("h{}", base)}]},
+                {"role": "TD", "children": [{"type": "content", "id": format!("h{}", base + 1)}]},
+                {"role": "TD", "children": [{"type": "content", "id": format!("h{}", base + 2)}]},
+                {"role": "TD", "children": [{"type": "content", "id": format!("h{}", base + 3)}]},
+            ]
+        }));
+    }
+    let huge_tree: layer::Element = serde_json::from_value(json!({
+        "role": "Document",
+        "children": [{
+            "role": "Table",
+            "children": [{
+                "role": "TBody",
+                "children": huge_rows
+            }]
+        }]
+    }))
+    .unwrap();
+    let huge_start = Instant::now();
+    let huge_plan = layer::structure::TaggedPlan::build(1, &huge_inv, &huge_tree, &[]);
+    let huge_elapsed = huge_start.elapsed();
+    assert!(
+        huge_plan.node_count() <= layer::MAX_ELEMENTS,
+        "huge tagged plan exceeded MAX_ELEMENTS: {}",
+        huge_plan.node_count()
+    );
+    assert!(
+        huge_plan.node_count() > 50_000,
+        "huge tagged plan should emit well past 4,096 nodes, got {}",
+        huge_plan.node_count()
+    );
+    assert!(huge_plan.has_role(gpui::Role::Table));
+    assert!(huge_plan.has_role(gpui::Role::RowGroup));
+    assert!(huge_plan.has_role(gpui::Role::Row));
+    assert!(huge_plan.has_role(gpui::Role::Cell));
+    assert!(
+        huge_elapsed.as_millis() < 5_000,
+        "120k-node tagged plan build took {huge_elapsed:?}"
+    );
+}
+
+#[test]
+fn links_past_256_stay_clickable_and_notes_budget_never_drops_links_or_pagination() {
+    let mut text = layer::Layer::default();
+    text.read_notes = true;
+    text.place([placed(1)].into_iter());
+    assert!(text.request(1, 1).is_some());
+    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
+
+    // Batch 1: an oversized >32 MiB note followed by a small note and 200 links, with nextIndex.
+    let mut batch1 = Vec::new();
+    batch1.push(json!({
+        "subtype": "FreeText",
+        "id": "huge-note",
+        "rect": [10, 10, 100, 30],
+        "contentsObj": {"str": "x".repeat(layer::NOTE_BYTES + 1024)}
+    }));
+    batch1.push(json!({
+        "subtype": "FreeText",
+        "id": "small-note",
+        "rect": [10, 40, 100, 60],
+        "contentsObj": {"str": "kept after huge note"}
+    }));
+    for i in 0..200usize {
+        let y = 780.0 - (i as f64) * 1.5;
+        batch1.push(json!({
+            "subtype": "Link",
+            "id": format!("L{i}"),
+            "rect": [10.0, y - 1.0, 50.0, y],
+            "url": format!("https://example.invalid/link-{i}")
+        }));
+    }
+    text.receive(
+        1,
+        1,
+        layer::PageData::decode(json!({
+            "kind": "annotations",
+            "nextIndex": 202,
+            "annotations": batch1
+        })),
+    );
+    // Pagination must continue despite the skipped oversized note.
+    let next_req = text.request(1, 1).expect("second annotation batch");
+    assert_eq!(next_req["kind"], "annotations");
+    assert_eq!(next_req["startIndex"], 202);
+
+    // Batch 2: 200 more links (total 400 links, well past 256).
+    let mut batch2 = Vec::new();
+    for i in 200..400usize {
+        let y = 780.0 - (i as f64) * 1.5;
+        batch2.push(json!({
+            "subtype": "Link",
+            "id": format!("L{i}"),
+            "rect": [10.0, y - 1.0, 50.0, y],
+            "url": format!("https://example.invalid/link-{i}")
+        }));
+    }
+    text.receive(
+        1,
+        1,
+        layer::PageData::decode(json!({
+            "kind": "annotations",
+            "annotations": batch2
+        })),
+    );
+    assert!(text.note_bytes() > 0 && text.note_bytes() <= layer::NOTE_BYTES);
+    assert!(text.link_bytes() > 0 && text.link_bytes() <= layer::LINK_BYTES);
+
+    // Link #1, Link #257 (index 256), and Link #400 (index 399) must all resolve on hit-test.
+    for idx in [0usize, 256, 399] {
+        let pdf_y = 780.0 - (idx as f32) * 1.5 - 0.5;
+        let win_y = 792.0 - pdf_y;
+        let Some(layer::LinkTarget::External(url)) = text.target_at(pointer(20.0, win_y)) else {
+            panic!("link #{idx} was dropped or unclickable");
+        };
+        assert_eq!(url.as_str(), format!("https://example.invalid/link-{idx}"));
+    }
+}
+
+#[test]
+fn dense_visible_page_evicts_offscreen_retained_text_instead_of_becoming_unselectable() {
+    let mut text = layer::Layer::default();
+    // Place and load page 1 (~12 MiB) and page 2, start a selection spanning pages 1..=3.
+    let mut p1 = inventory("emoji");
+    p1.text.reserve(12 << 20);
+    text.place([placed(1)].into_iter());
+    assert!(text.request(1, 1).is_some());
+    text.receive(1, 1, Some(layer::PageData::Text(p1)));
+    assert_eq!(text.status(1), layer::TextStatus::Ready);
+    text.begin(pointer(110., 92.), 1);
+    text.end();
+
+    // Move viewport to page 2 (page 1 moves to `retained`), load a dense 24 MiB visible page 2.
+    text.place([placed(2)].into_iter());
+    let mut p2 = inventory("emoji");
+    p2.text.reserve(24 << 20);
+    assert_eq!(text.request(2, 2), Some(text_query(2)));
+    text.receive(2, 2, Some(layer::PageData::Text(p2)));
+    // Page 2 must stay selectable (evicting off-screen retained page 1 instead of becoming Unavailable).
+    assert_eq!(text.status(2), layer::TextStatus::Ready);
+    assert!(
+        text.text_bytes() <= layer::MAX_SINGLE_PAGE_TEXT_BYTES,
+        "text bytes should stay bounded"
+    );
+
+    // Shift-click on page 2: page 1 was evicted/deferred so Copy uses portioned streaming, not silent drop.
+    text.shift_click(pointer(130., 92. + 812.));
+    text.end();
+    assert!(text.has_selection());
+    match text.copy_plan() {
+        layer::CopyPlan::Portioned(req) => {
+            assert_eq!(req.first_page, 1);
+            assert_eq!(req.last_page, 2);
+            assert!(req.last_text.is_some());
+        }
+        other => panic!("expected portioned copy after evicting page 1, got {other:?}"),
+    }
+}
+
+#[test]
+fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_failures() {
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    assert!(text.request(1, 1).is_some());
+    text.receive(1, 1, Some(layer::PageData::Text(inventory("emoji"))));
+
+    // Select All on a 2,000-page document must NOT retain 2,000 pages in memory.
+    let before_bytes = text.text_bytes();
+    assert!(text.select_all_document(2_000));
+    assert!(text.has_selection());
+    assert_eq!(text.text_bytes(), before_bytes);
+    // It must not spam 2,000 background text reads while idle.
+    assert_eq!(text.request(2, 1).unwrap()["kind"], "structure");
+
+    let layer::CopyPlan::Portioned(req) = text.copy_plan() else {
+        panic!("2,000-page select_all must plan a portioned copy");
+    };
+    assert_eq!(req.first_page, 1);
+    assert_eq!(req.last_page, 2_000);
+    assert_eq!(req.first_text.as_deref(), Some("A😀"));
+
+    let mut chunk_sizes = Vec::new();
+    let outcome = copy::copy_in_portions(&req, false, copy::MAX_COPY_BYTES, |chunk, emit| {
+        assert!(
+            chunk.len() <= copy::COPY_PORTION_PAGES,
+            "portion exceeded COPY_PORTION_PAGES: {}",
+            chunk.len()
+        );
+        chunk_sizes.push(chunk.len());
+        for &p in chunk {
+            emit(p, Ok(format!("Page {p}")));
+        }
+    });
+    assert_eq!(outcome.copied_pages, 2_000);
+    assert_eq!(outcome.failed_pages, 0);
+    assert!(!outcome.truncated);
+    assert!(chunk_sizes.len() >= 31);
+    assert!(outcome.text.starts_with("A😀\nPage 2\n"));
+    assert!(outcome.text.ends_with("\nPage 2000"));
+
+    // Partial failure reporting: failed pages are counted and remaining pages still copy.
+    let partial = copy::copy_in_portions(&req, false, copy::MAX_COPY_BYTES, |chunk, emit| {
+        for &p in chunk {
+            if p == 500 || p == 1500 {
+                emit(p, Err(format!("page {p} unreadable")));
+            } else {
+                emit(p, Ok(format!("P{p}")));
+            }
+        }
+    });
+    assert_eq!(partial.copied_pages, 1_998);
+    assert_eq!(partial.failed_pages, 2);
+    assert!(!partial.truncated);
+
+    // Tight byte ceiling sets `truncated = true` instead of silently losing text.
+    let truncated = copy::copy_in_portions(&req, false, 64, |chunk, emit| {
+        for &p in chunk {
+            emit(p, Ok(format!("Page {p} body text")));
+        }
+    });
+    assert!(truncated.truncated);
+    assert!(truncated.text.len() <= 64);
+}
+
+#[test]
+#[ignore = "needs evb-engine beside the test binary"]
+fn real_engine_proves_links_past_256_and_portioned_multipage_copy() {
+    use crate::{engine::Reply, session::Session};
+    use std::{fs, time::Duration};
+
+    let dir =
+        std::env::temp_dir().join(format!("evb-selection-real-engine-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    // 1. Build a 1-page PDF with 300 Link annotations and read through real evb-engine.
+    let links_pdf = dir.join("links-300.pdf");
+    {
+        let mut objs: Vec<String> = Vec::new();
+        objs.push("<< /Type /Catalog /Pages 2 0 R >>".into());
+        objs.push("<< /Type /Pages /Kids [4 0 R] /Count 1 >>".into());
+        objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
+        let annot_refs: String = (0..300)
+            .map(|i| format!("{} 0 R", 6 + i))
+            .collect::<Vec<_>>()
+            .join(" ");
+        objs.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R /Annots [{annot_refs}] >>"
+        ));
+        let stream = "BT /F1 12 Tf 72 750 Td (Links page) Tj ET";
+        objs.push(format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len()
+        ));
+        for i in 0..300usize {
+            let y = 780.0 - (i as f64) * 2.0;
+            objs.push(format!(
+                "<< /Type /Annot /Subtype /Link /Rect [10 {:.1} 60 {:.1}] /A << /S /URI /URI (https://example.invalid/p/{i}) >> >>",
+                y - 1.5,
+                y
+            ));
+        }
+        write_minimal_pdf(&links_pdf, &objs);
+    }
+
+    let rev = crate::engine::file_revision(&links_pdf).unwrap();
+    let mut session = Session::open(links_pdf.clone(), rev).unwrap();
+    loop {
+        match session.next(Duration::from_secs(20)).unwrap().unwrap() {
+            Reply::Opened => break,
+            _ => continue,
+        }
+    }
+    let mut layer = layer::Layer::default();
+    layer.place([placed(1)].into_iter());
+    let mut req_gen = 1u64;
+    while let Some(query) = layer.request(req_gen, 1) {
+        session.read_viewer_data(req_gen, query).unwrap();
+        let data = loop {
+            match session.next(Duration::from_secs(20)).unwrap().unwrap() {
+                Reply::Data {
+                    generation, data, ..
+                } if generation == req_gen => break data,
+                _ => continue,
+            }
+        };
+        let decoded = data.and_then(layer::PageData::decode);
+        layer.receive(req_gen, req_gen, decoded);
+        req_gen += 1;
+    }
+    let _ = session.close();
+    for idx in [0usize, 256, 299] {
+        let pdf_y = 780.0 - (idx as f32) * 2.0 - 0.75;
+        let win_y = 792.0 - pdf_y;
+        let Some(layer::LinkTarget::External(url)) = layer.target_at(pointer(25.0, win_y)) else {
+            panic!("real engine link #{idx} missing or unclickable");
+        };
+        assert_eq!(url.as_str(), format!("https://example.invalid/p/{idx}"));
+    }
+
+    // 2. Build a real 2,000-page PDF and copy all 2,000 pages in portions through real evb-engine.
+    let book_pdf = dir.join("book-2000.pdf");
+    {
+        let pages = 2_000usize;
+        let mut objs: Vec<String> = Vec::with_capacity(3 + pages * 2);
+        objs.push("<< /Type /Catalog /Pages 2 0 R >>".into());
+        let kids: String = (0..pages)
+            .map(|i| format!("{} 0 R", 4 + i * 2))
+            .collect::<Vec<_>>()
+            .join(" ");
+        objs.push(format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>"));
+        objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
+        for i in 0..pages {
+            let page_obj = 4 + i * 2;
+            let content_obj = page_obj + 1;
+            let stream = format!("BT /F1 12 Tf 72 720 Td (Book page {}) Tj ET", i + 1);
+            objs.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_obj} 0 R >>"
+            ));
+            objs.push(format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            ));
+        }
+        write_minimal_pdf(&book_pdf, &objs);
+    }
+    let book_rev = crate::engine::file_revision(&book_pdf).unwrap();
+    let req = copy::CopyRequest {
+        first_page: 1,
+        first_offset: 0,
+        last_page: 2_000,
+        last_offset: None,
+        first_text: None,
+        last_text: None,
+    };
+    let outcome = copy::copy_pdf_file(book_pdf, book_rev, &req, false).unwrap();
+    assert_eq!(outcome.copied_pages, 2_000);
+    assert_eq!(outcome.failed_pages, 0);
+    assert!(!outcome.truncated);
+    assert!(outcome.text.starts_with("Book page 1\n"));
+    assert!(outcome.text.contains("\nBook page 1000\n"));
+    assert!(outcome.text.ends_with("Book page 2000"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[allow(dead_code)]
+fn write_minimal_pdf(path: &std::path::Path, objs: &[String]) {
+    let mut out = Vec::<u8>::from(&b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"[..]);
+    let mut offsets = vec![0usize];
+    for (i, body) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for &off in &offsets[1..] {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    std::fs::write(path, out).unwrap();
+}
+
+#[test]
+fn review_paragraph_quads_handles_format_chars_syriac_and_ligature_fallback() {
+    let syriac = inventory("syriac");
+    // Format characters (\u{200F} RLM, \u{00AD} soft hyphen) and whitespace are ignored.
+    let quads = syriac.review_paragraph_quads(&["\u{200F}ܫܠܡܐ"], "  ܫܠܵ\u{00AD}ܡܵܐ  ");
+    assert_eq!(quads.len(), 1);
+    assert_eq!(
+        quads,
+        syriac.select(5, 11).unwrap().quads,
+        "second Syriac line must resolve to exact PDF-space quads"
+    );
+
+    // Empty / whitespace-only / non-matching sources return no quads.
+    assert!(
+        syriac
+            .review_paragraph_quads(&[], " \t\n\u{200F} ")
+            .is_empty()
+    );
+    assert!(syriac.review_paragraph_quads(&[], "missing").is_empty());
+
+    // Ligature page: indexed search text falls back when normalized source ("office") differs
+    // from raw PDF text ("oﬃce").
+    let mut ligature = inventory("ligature");
+    ligature.index_search([0., 0., 600., 800.]);
+    let ligature_quads = ligature.review_paragraph_quads(&[], "office");
+    assert_eq!(ligature_quads, ligature.select(0, 4).unwrap().quads);
 }

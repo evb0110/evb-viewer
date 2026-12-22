@@ -267,21 +267,21 @@ fn dict_splits_component_over_symbol_limit() {
 /// so the large ones are cut finer and the stream still decodes.
 #[test]
 fn dict_splits_finer_when_boxes_exceed_page_budget() {
-    let size = 7000u32;
+    let size = 8500u32;
     let page = make_bitmap(size, size, |x, y| {
         (0..4u32).any(|k| {
             let m = k * 600;
             x >= m && y >= m && outline(x - m, y - m, 0, size - 2 * m, 2, None)
         })
     });
-    let boxes: usize = (0..4usize).map(|k| (7000 - 1200 * k).pow(2)).sum();
+    let boxes: usize = (0..4usize).map(|k| (8500 - 1200 * k).pow(2)).sum();
     assert!(boxes > crate::MAX_PAGE_SYMBOL_WORK);
     let decoded = jb2::decode(&encode_jb2_dict(&page), None).expect("decode failed");
     assert_eq!(decoded.data, page.data);
 }
 
 /// Three near-identical 9 MP outlines: refining both copies would cost
-/// 9 + 2 × 36 M work units, over the decoder's 64 M page budget. The
+/// 9 + 2 × 90 M work units, over the decoder's page budget. The
 /// encoder refines only while the page stays within it.
 #[test]
 fn aligned_refinement_stays_within_page_budget() {

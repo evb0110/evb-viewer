@@ -37,8 +37,8 @@ use crate::{
         tokens,
     },
     viewport::{
-        ChoiceRow, Opened, Options, TabEvent, TabLifecycleInput, TabSeed, TabTemperature,
-        ViewState, Viewer, WorkspaceContext, pool_tier, resolve_tab_lifecycle,
+        ChoiceRow, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput, TabSeed,
+        TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier, resolve_tab_lifecycle,
     },
 };
 use futures::channel::oneshot;
@@ -72,8 +72,8 @@ const CHECKPOINT_DELAY: Duration = Duration::from_millis(400);
 pub struct Seed {
     pub tab: TabSeed,
     pub pane: Option<String>,
-    /// Restored with a note that it could not reopen the unsaved changes.
-    lost: Option<String>,
+    /// Restored with this message about the unsaved changes of the named file.
+    notice: Option<(&'static str, String)>,
     from: Option<String>,
 }
 
@@ -93,7 +93,7 @@ impl Seed {
         Self {
             tab,
             pane: None,
-            lost: None,
+            notice: None,
             from: None,
         }
     }
@@ -103,7 +103,7 @@ impl Seed {
 pub fn seeds(
     stored: &Stored,
     shared: &BTreeMap<String, Entity<SharedDocument>>,
-    lost: &BTreeSet<String>,
+    notices: &BTreeMap<String, &'static str>,
     cx: &App,
 ) -> Vec<Seed> {
     stored
@@ -130,9 +130,9 @@ pub fn seeds(
                     ..TabSeed::default()
                 },
                 pane: tab.pane_id.clone(),
-                lost: directory
-                    .filter(|d| lost.contains(*d))
-                    .map(|_| tab.file_name.clone().unwrap_or_default()),
+                notice: directory
+                    .and_then(|d| notices.get(d))
+                    .map(|key| (*key, tab.file_name.clone().unwrap_or_default())),
                 from: None,
             }
         })
@@ -287,7 +287,7 @@ impl Render for DraggedTab {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct MenuSnapshot {
     pub focus: commands::Focus,
-    pub text_field_focused: bool,
+    pub text_edit: Option<field::EditState>,
     pub scan_undo: bool,
     pub scan_redo: bool,
 }
@@ -362,6 +362,8 @@ pub struct WorkspaceWindow {
     merge: Option<(WorkspaceHandle, VecDeque<String>)>,
     notices: Vec<WindowNotice>,
     next_notice_id: u64,
+    /// Window-owned shared toolbar and status bar entities (R17.1).
+    chrome: SharedChrome,
     toasts: Entity<ui::ToastHost>,
     /// Last document destination checked for a persisted kept-original notice per tab (ED-24).
     checked_kept_notices: HashMap<String, PathBuf>,
@@ -581,6 +583,7 @@ impl WorkspaceWindow {
             },
         );
         let toasts = ui::ToastHost::new(toast_labels(cx), cx);
+        let chrome = SharedChrome::new(cx);
         let mut workspace = Self {
             id: id.unwrap_or_else(|| new_id("window")),
             model,
@@ -599,6 +602,7 @@ impl WorkspaceWindow {
             merge: None,
             notices: Vec::new(),
             next_notice_id: 1,
+            chrome,
             toasts,
             checked_kept_notices: HashMap::new(),
             split_bounds: HashMap::new(),
@@ -655,12 +659,8 @@ impl WorkspaceWindow {
         };
         for seed in seeds {
             let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
-            if let Some(name) = &seed.lost {
-                workspace.persistent_notice(
-                    "errors.workspace.workingCopyLostDescription",
-                    name,
-                    cx,
-                );
+            if let Some((key, name)) = &seed.notice {
+                workspace.persistent_notice(key, name, cx);
                 // Lost work with no file to show as last saved (#1609): only the notice comes back.
                 if !has_document {
                     continue;
@@ -696,6 +696,7 @@ impl WorkspaceWindow {
             workspace.add(Seed::blank(), false, window, cx);
         }
         workspace.focus_active(window, cx);
+        workspace.sync_chrome(window, cx);
         session::set_front(window.window_handle(), cx);
         workspace.sync_menus(window, cx);
         if let Some(ready) = workspace.ready.take() {
@@ -745,11 +746,22 @@ impl WorkspaceWindow {
             self.model.insert(id.clone(), pane.as_deref(), true);
         }
         self.record_activation(&id);
+        self.sync_chrome(window, cx);
         self.sync_context(cx);
         self.sync_menus(window, cx);
         self.reconcile_tab_lifecycle(cx);
         self.schedule_checkpoint(cx);
         id
+    }
+
+    fn sync_chrome(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active_viewer().cloned();
+        self.chrome.bind(active, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn chrome(&self) -> &SharedChrome {
+        &self.chrome
     }
 
     fn record_activation(&mut self, tab: &str) {
@@ -870,6 +882,7 @@ impl WorkspaceWindow {
         }
         self.record_activation(tab);
         self.focus_active(window, cx);
+        self.sync_chrome(window, cx);
         self.sync_context(cx);
         self.sync_menus(window, cx);
         self.reconcile_tab_lifecycle(cx);
@@ -1014,12 +1027,7 @@ impl WorkspaceWindow {
         let Some(pane) = self.model.pane_of(tab) else {
             return;
         };
-        let Some(surface) = pane
-            .active
-            .as_deref()
-            .and_then(|shown| self.interactive_viewer(shown))
-            .cloned()
-        else {
+        let Some(surface) = self.active_viewer().cloned() else {
             return;
         };
         let me = window.window_handle().window_id();
@@ -1354,20 +1362,27 @@ impl WorkspaceWindow {
             .active_viewer()
             .map(|viewer| viewer.read(cx).menu_focus(window, cx))
             .unwrap_or_default();
-        // `is_action_available` reads the rendered dispatch tree, which is empty
-        // during a window's first render before GPUI finishes painting it.
-        let text_field_focused = if self.frame_rendered {
-            window.is_action_available(&field::Cut, cx)
+        let password_can_paste = self
+            .active_viewer()
+            .is_some_and(|viewer| viewer.read(cx).password_can_paste());
+        let text_edit = if self.frame_rendered {
+            field::focused_edit_state(window, cx).or_else(|| {
+                password_can_paste.then_some(field::EditState {
+                    can_cut: false,
+                    can_copy: false,
+                    can_paste: true,
+                })
+            })
         } else {
             let entity = cx.entity();
             window.on_next_frame(move |_, cx| {
                 entity.update(cx, |workspace, _| workspace.frame_rendered = true);
             });
-            false
+            None
         };
         let next = MenuSnapshot {
             focus,
-            text_field_focused,
+            text_edit,
             scan_undo,
             scan_redo,
         };
@@ -1560,6 +1575,44 @@ impl WorkspaceWindow {
                 });
             });
         self.toasts.update(cx, |host, cx| host.push(item, cx));
+    }
+
+    /// Shows one toast summarizing what the one-time Stable-to-Next profile import copied,
+    /// with an action button to open Settings. Never shown when nothing was copied.
+    pub(super) fn show_stable_import_notice(
+        &mut self,
+        summary: &crate::stable_import::ImportSummary,
+        cx: &mut Context<Self>,
+    ) {
+        let strings = &cx.global::<Settings>().active.strings;
+        let Some((title, description)) = crate::stable_import::format_summary(summary, strings)
+        else {
+            return;
+        };
+        let open_label = strings.text("stableImport.openSettings").to_owned();
+        let weak = cx.weak_entity();
+        let toast_id = "stable-import-notice";
+        let item = ui::ToastItem::new(toast_id, ui::ToastTone::Info, title)
+            .description(description)
+            .lifetime(ui::ToastLifetime::Persistent)
+            .action(
+                ui::ToastAction::new("open-settings", open_label, move |window, cx| {
+                    let _ = weak.update(cx, |workspace, cx| {
+                        workspace.toasts.update(cx, |host, cx| {
+                            host.dismiss(toast_id, window, cx);
+                        });
+                        workspace.dispatch_viewer_action(
+                            Action::Reader(Command::Settings),
+                            Origin::Platform,
+                            window,
+                            cx,
+                        );
+                    });
+                })
+                .primary(),
+            );
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+        cx.notify();
     }
 
     fn sync_toasts(&self, cx: &mut Context<Self>) {
@@ -1982,7 +2035,7 @@ impl WorkspaceWindow {
             }
             TabEvent::OpenInNewTab(path) => {
                 if let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone()) {
-                    self.select_pane(&pane, cx);
+                    self.select_pane(&pane, window, cx);
                 }
                 session::open_recent_in_new_tab(path.clone(), cx);
             }
@@ -2001,7 +2054,10 @@ impl WorkspaceWindow {
                     Ok(path) => {
                         let has_doc = self.active_viewer().is_some_and(|v| {
                             let v = v.read(cx);
-                            !v.vacant() && !v.is_settings_page() && !v.is_combine_page()
+                            !v.vacant()
+                                && !v.is_settings_page()
+                                && !v.is_combine_page()
+                                && !v.is_task_manager_page()
                         });
                         if has_doc {
                             self.split(Direction::Right, false, window, cx);
@@ -2022,6 +2078,43 @@ impl WorkspaceWindow {
                             .to_owned();
                         self.add_notices(vec![format!("{message} ({error})")], cx);
                     }
+                }
+            }
+            Action::TaskManager => {
+                if let Some(tab) = self
+                    .model
+                    .tabs()
+                    .into_iter()
+                    .find(|tab| self.tabs[tab].read(cx).is_task_manager_page())
+                {
+                    self.activate(&tab, window, cx);
+                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
+                        viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
+                    }
+                    return;
+                }
+                if let Some(viewer) = self.active_viewer().cloned()
+                    && viewer.read(cx).vacant()
+                {
+                    viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
+                    return;
+                }
+                if let Some(tab) = self
+                    .model
+                    .tabs()
+                    .into_iter()
+                    .find(|tab| self.tabs[tab].read(cx).vacant())
+                {
+                    self.activate(&tab, window, cx);
+                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
+                        viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
+                    }
+                    return;
+                }
+                let id = self.add(Seed::blank(), false, window, cx);
+                self.activate(&id, window, cx);
+                if let Some(viewer) = self.tabs.get(&id).cloned() {
+                    viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
                 }
             }
             Action::CombineFiles => {
@@ -2392,7 +2485,9 @@ impl WorkspaceWindow {
                 if self.model.move_to(&tab_id, &new_pane, None) {
                     self.record_activation(&tab_id);
                     self.focus_active(window, cx);
+                    self.sync_chrome(window, cx);
                     self.sync_context(cx);
+                    self.sync_menus(window, cx);
                     self.reconcile_tab_lifecycle(cx);
                     self.schedule_checkpoint(cx);
                     cx.notify();
@@ -2516,12 +2611,24 @@ impl WorkspaceWindow {
         for id in incoming {
             self.model.move_to(&id, target, None);
         }
+        if self.split_menu.read(cx).is_open() {
+            self.split_menu
+                .update(cx, |menu, cx| menu.close(window, cx));
+            self.split_menu_pane = None;
+        }
+        if let Some(viewer) = self.active_viewer().cloned() {
+            viewer.update(cx, |viewer, cx| {
+                viewer.cancel_toolbar_transients(window, cx)
+            });
+        }
         self.maximized_pane = None;
         if self.tabs.contains_key(&selected) {
             self.activate(&selected, window, cx);
         } else {
             self.focus_active(window, cx);
+            self.sync_chrome(window, cx);
             self.sync_context(cx);
+            self.sync_menus(window, cx);
             self.reconcile_tab_lifecycle(cx);
             self.schedule_checkpoint(cx);
             cx.notify();
@@ -2632,6 +2739,7 @@ impl WorkspaceWindow {
             Decision::Ready => self.remove_tab(tab, window, cx),
             Decision::Prompted => {
                 self.model.activate(tab);
+                self.sync_chrome(window, cx);
                 self.reconcile_tab_lifecycle(cx);
                 cx.notify();
             }
@@ -2670,7 +2778,17 @@ impl WorkspaceWindow {
                 cx,
             );
         }
+        if self
+            .split_menu_pane
+            .as_deref()
+            .is_some_and(|pane| self.model.pane(pane).is_none())
+        {
+            self.split_menu
+                .update(cx, |menu, cx| menu.close(window, cx));
+            self.split_menu_pane = None;
+        }
         self.focus_active(window, cx);
+        self.sync_chrome(window, cx);
         self.sync_context(cx);
         self.sync_menus(window, cx);
         self.reconcile_tab_lifecycle(cx);
@@ -2805,6 +2923,7 @@ impl WorkspaceWindow {
             if decision != Decision::Ready {
                 if decision == Decision::Prompted {
                     self.model.activate(&tab);
+                    self.sync_chrome(window, cx);
                     self.reconcile_tab_lifecycle(cx);
                     cx.notify();
                 }
@@ -2848,6 +2967,7 @@ impl WorkspaceWindow {
         let attempt = Rc::new(());
         let pending = Rc::downgrade(&attempt);
         self.outgoing.insert(tab.to_owned(), attempt);
+        self.sync_chrome(window, cx);
         self.sync_context(cx);
         if self.model.active_tab().is_some_and(|id| id == tab) {
             window.blur(cx);
@@ -2860,7 +2980,7 @@ impl WorkspaceWindow {
         let seed = Seed {
             tab: snapshot,
             pane: None,
-            lost: None,
+            notice: None,
             from: Some(self.id.clone()),
         };
         let tab = tab.to_owned();
@@ -2996,6 +3116,7 @@ impl WorkspaceWindow {
                 let _ = me.update(cx, |workspace, window, cx| {
                     if committed {
                         workspace.incoming.remove(&tab);
+                        workspace.sync_chrome(window, cx);
                         workspace.sync_context(cx);
                         if workspace.model.active_tab() == Some(&tab) {
                             workspace.focus_active(window, cx);
@@ -3020,6 +3141,7 @@ impl WorkspaceWindow {
         }
         if !ok {
             self.merge = None;
+            self.sync_chrome(window, cx);
             self.sync_context(cx);
             if self.model.active_tab().is_some_and(|id| id == tab) {
                 self.focus_active(window, cx);
@@ -3045,6 +3167,7 @@ impl WorkspaceWindow {
             }
             self.checkpoint_due = true;
             self.write_tagged(Some("transfer-source-written"), cx);
+            self.sync_chrome(window, cx);
             self.sync_context(cx);
             self.focus_active(window, cx);
             self.merge_next(window, cx);
@@ -3068,6 +3191,7 @@ impl WorkspaceWindow {
             window.remove_window();
             return;
         }
+        self.sync_chrome(window, cx);
         self.sync_context(cx);
         if active {
             self.focus_active(window, cx);
@@ -3234,31 +3358,70 @@ impl WorkspaceWindow {
         session::checkpoint(&self.id, stored, tag, written, cx);
     }
 
-    fn select_pane(&mut self, pane: &str, cx: &mut Context<Self>) {
+    fn select_pane(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.active_pane != pane {
             self.model.activate_pane(pane);
+            self.sync_chrome(window, cx);
+            self.sync_menus(window, cx);
             self.schedule_checkpoint(cx);
             cx.notify();
         }
     }
 
-    fn pane_element(&self, pane: &Pane, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        // Focus can enter either the tab strip or the reader without a mouse
-        // event. Keep the focused control in place while changing panes.
-        let workspace = cx.weak_entity();
-        let pane_id = pane.id.clone();
-        let scope = window.use_keyed_state(
-            gpui::SharedString::from(format!("pane-focus-{pane_id}")),
-            cx,
-            |window, cx| {
-                let handle = cx.focus_handle();
-                let subscription = window.on_focus_in(&handle, cx, move |_, cx| {
-                    let _ =
-                        workspace.update(cx, |workspace, cx| workspace.select_pane(&pane_id, cx));
-                });
-                (handle, subscription)
+    fn top_strips_element(
+        &self,
+        node: &Node,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match node {
+            Node::Leaf { pane_id } => match self.model.pane(pane_id) {
+                Some(pane) => self.pane_strip(&pane.clone(), window, cx),
+                None => div().into_any_element(),
             },
-        );
+            Node::Split {
+                orientation: Orientation::Vertical,
+                first,
+                ..
+            } => self.top_strips_element(first, window, cx),
+            Node::Split {
+                id,
+                orientation: Orientation::Horizontal,
+                ratio,
+                first,
+                second,
+            } => {
+                let theme = Theme::new(cx.global::<Settings>().active.dark);
+                let available_size = self
+                    .split_bounds
+                    .get(id)
+                    .map(|(_, b)| (f64::from(b.size.width) - f64::from(SASH)).max(0.0))
+                    .unwrap_or(0.0);
+                let share = Node::clamp_ratio_for_size(*ratio, available_size) as f32;
+                div()
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .w(relative(share))
+                            .min_w_0()
+                            .child(self.top_strips_element(first, window, cx)),
+                    )
+                    .child(div().flex_none().w(px(SASH)).bg(theme.border))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.top_strips_element(second, window, cx)),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn pane_strip(&self, pane: &Pane, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let active_pane = pane.id == self.model.active_pane;
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
@@ -3266,6 +3429,23 @@ impl WorkspaceWindow {
         let scale = settings.active.scale();
         // The top panes' strips are the title row of a drawn frame (`--pane-tab-start/end`).
         let (top, left_edge, right_edge) = self.shown_layout(window).edges(&pane.id);
+        let strip_scope = top.then(|| {
+            let workspace = cx.weak_entity();
+            let pane_id = pane.id.clone();
+            window.use_keyed_state(
+                gpui::SharedString::from(format!("pane-strip-focus-{pane_id}")),
+                cx,
+                |window, cx| {
+                    let handle = cx.focus_handle();
+                    let subscription = window.on_focus_in(&handle, cx, move |window, cx| {
+                        let _ = workspace.update(cx, |workspace, cx| {
+                            workspace.select_pane(&pane_id, window, cx)
+                        });
+                    });
+                    (handle, subscription)
+                },
+            )
+        });
         let title_row = top && self.frame.drawn(window);
         let (reserve_start, reserve_end) = if title_row {
             self.frame.reserve(window)
@@ -3745,6 +3925,9 @@ impl WorkspaceWindow {
         let mut strip = div()
             .id(gpui::SharedString::from(format!("tabs-{}", pane.id)))
             .debug_selector(|| format!("tabs-{}", pane.id))
+            .when_some(strip_scope.as_ref(), |el, scope| {
+                el.track_focus(&scope.read(cx).0)
+            })
             .flex()
             .flex_none()
             .items_stretch()
@@ -3802,13 +3985,45 @@ impl WorkspaceWindow {
                 workspace.drop_on_strip(&dragged.tab, &strip_pane, window, cx)
             }),
         );
+        strip.into_any_element()
+    }
+
+    fn pane_element(&self, pane: &Pane, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Focus can enter the reader without a mouse event. Keep the focused
+        // control in place while changing panes.
+        let workspace = cx.weak_entity();
         let pane_id = pane.id.clone();
+        let scope = window.use_keyed_state(
+            gpui::SharedString::from(format!("pane-focus-{pane_id}")),
+            cx,
+            |window, cx| {
+                let handle = cx.focus_handle();
+                let subscription = window.on_focus_in(&handle, cx, move |window, cx| {
+                    let _ = workspace.update(cx, |workspace, cx| {
+                        workspace.select_pane(&pane_id, window, cx)
+                    });
+                });
+                (handle, subscription)
+            },
+        );
+        let settings = cx.global::<Settings>();
+        let theme = Theme::new(settings.active.dark);
+        let strings = settings.active.strings.clone();
+        let (top, _, _) = self.shown_layout(window).edges(&pane.id);
+        // Top-edge panes render their tab strips above the shared toolbar (Row 0);
+        // lower panes in vertical splits keep their own strip above their content.
+        let lower_strip =
+            (!top && !shell::fullscreen(window)).then(|| self.pane_strip(pane, window, cx));
+        let pane_id = pane.id.clone();
+        let capture_pane_id = pane.id.clone();
         let content = pane.active.as_ref().and_then(|tab| {
             if !self.moving(tab) {
-                return self
-                    .tabs
-                    .get(tab)
-                    .map(|viewer| viewer.clone().into_any_element());
+                return self.tabs.get(tab).map(|viewer| {
+                    viewer
+                        .clone()
+                        .cached(gpui::StyleRefinement::default().size_full())
+                        .into_any_element()
+                });
             }
             let message = strings.text("tabs.moving").to_owned();
             Some(
@@ -3834,15 +4049,22 @@ impl WorkspaceWindow {
             .size_full()
             .min_w_0()
             .min_h_0()
+            .capture_any_mouse_down(cx.listener(
+                move |workspace, event: &MouseDownEvent, window, cx| {
+                    if matches!(event.button, MouseButton::Left | MouseButton::Right) {
+                        workspace.select_pane(&capture_pane_id, window, cx);
+                    }
+                },
+            ))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |workspace, _: &MouseDownEvent, window, cx| {
-                    workspace.select_pane(&pane_id, cx);
+                    workspace.select_pane(&pane_id, window, cx);
                     window.prevent_default();
                 }),
             )
             // Fullscreen is Stable's Zen mode: the page without its chrome.
-            .children((!shell::fullscreen(window)).then_some(strip))
+            .children(lower_strip)
             .child(
                 div()
                     .debug_selector(|| format!("content-{}", pane.id))
@@ -3866,7 +4088,9 @@ impl WorkspaceWindow {
             .as_ref()
             .filter(|(target, _)| target == pane)
             .map(|(_, direction)| {
+                let preview_pane = pane.to_owned();
                 let half = div()
+                    .debug_selector(move || format!("drop-preview-{preview_pane}"))
                     .absolute()
                     .bg(theme.primary.opacity(0.14))
                     .border_2()
@@ -3973,7 +4197,7 @@ impl WorkspaceWindow {
             return;
         }
         cx.stop_propagation();
-        self.select_pane(pane, cx);
+        self.select_pane(pane, window, cx);
         window.activate_window();
         if let Some(handle) = WorkspaceHandle::of(window.window_handle()) {
             crate::application::submit_in_pane(
@@ -4202,12 +4426,17 @@ impl Render for WorkspaceWindow {
         if !cx.has_active_drag() {
             self.split_preview = None;
         }
+        self.sync_chrome(window, cx);
         self.sync_menus(window, cx);
         self.sync_toasts(cx);
-        let theme = Theme::new(cx.global::<Settings>().active.dark);
+        let active_settings = &cx.global::<Settings>().active;
+        let theme = Theme::new(active_settings.dark);
+        let scale = active_settings.scale();
         let zen = shell::fullscreen(window);
         let layout = self.shown_layout(window);
-        // The assistant sits beside the panes: on a drawn frame it keeps the title row's end.
+        // The assistant sits beside the panes below the shared toolbar; Row 0
+        // reserves the matching right-end width so top tab strips align with
+        // the panes underneath and clear drawn caption controls.
         let assistant = (!zen)
             .then(|| {
                 crate::assistant::panel::mount(
@@ -4220,23 +4449,71 @@ impl Render for WorkspaceWindow {
             .flatten();
         self.assistant_reserve = assistant.as_ref().map_or(px(0.), |(_, width)| *width);
         let assistant = assistant.map(|(panel, _)| {
-            let (_, end) = self.frame.reserve(window);
             div()
                 .flex()
                 .flex_col()
                 .h_full()
-                .when(end > px(0.), |column| {
-                    column.child(chrome::drag_area(
-                        div()
-                            .id("assistant-title-row")
-                            .flex_none()
-                            .h(px(chrome::ROW))
-                            .bg(theme.tab_bar),
-                        &self.title_drag,
-                    ))
-                })
                 .child(div().flex_1().min_h_0().child(panel))
                 .into_any_element()
+        });
+        let top_strip = (!zen).then(|| {
+            let drawn = self.frame.drawn(window);
+            let row = (chrome::ROW * scale).max(if drawn { chrome::ROW } else { 0. });
+            let (_, end) = self.frame.reserve(window);
+            let assistant_stub = (self.assistant_reserve > px(0.)).then(|| {
+                let stub = div()
+                    .id("assistant-title-row")
+                    .flex_none()
+                    .w(self.assistant_reserve)
+                    .h(px(row.round()))
+                    .bg(theme.tab_bar);
+                if drawn && end > px(0.) {
+                    chrome::drag_area(stub, &self.title_drag).into_any_element()
+                } else {
+                    stub.into_any_element()
+                }
+            });
+            div()
+                .id("workspace-top-strip")
+                .debug_selector(|| "workspace-top-strip".to_owned())
+                .flex()
+                .flex_none()
+                .w_full()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.top_strips_element(&layout, window, cx)),
+                )
+                .children(assistant_stub)
+        });
+        let shared_toolbar = (!zen).then(|| {
+            let cacheable = self
+                .active_viewer()
+                .is_none_or(|viewer| viewer.read(cx).toolbar_cacheable(cx));
+            if cacheable {
+                self.chrome
+                    .toolbar()
+                    .clone()
+                    .cached(
+                        gpui::StyleRefinement::default()
+                            .flex_none()
+                            .w_full()
+                            .h(px((tokens::TOOLBAR_ROW_HEIGHT * scale).round())),
+                    )
+                    .into_any_element()
+            } else {
+                self.chrome.toolbar().clone().into_any_element()
+            }
+        });
+        let shared_status_bar = (!zen).then(|| {
+            self.chrome.status_bar().clone().cached(
+                gpui::StyleRefinement::default()
+                    .flex_none()
+                    .w_full()
+                    .h(px((tokens::STATUSBAR_HEIGHT * scale).round())),
+            )
         });
         let overlays = self.caption_overlays(theme, window, cx);
         let root = div()
@@ -4291,6 +4568,7 @@ impl Render for WorkspaceWindow {
             commands::RepairAndSave => Action::RepairAndSave,
             commands::OptimizePdf => Action::Reader(Command::OptimizePdfForInteraction),
             commands::CombineFiles => Action::CombineFiles,
+            commands::TaskManager => Action::TaskManager,
             commands::Find => Action::Find,
             commands::PageNavigation => Action::Reader(Command::PageNavigation),
             commands::PreviousPage => Action::PreviousPage,
@@ -4471,6 +4749,8 @@ impl Render for WorkspaceWindow {
                 workspace.middle_press = None;
             }),
         )
+        .children(top_strip)
+        .children(shared_toolbar)
         .child(
             div()
                 .flex_1()
@@ -4485,6 +4765,7 @@ impl Render for WorkspaceWindow {
                 )
                 .children(assistant),
         )
+        .children(shared_status_bar)
         .children(overlays)
         .children(ui::menu_layer(&self.split_menu, cx))
         .child(ui::toast_layer(&self.toasts, cx))

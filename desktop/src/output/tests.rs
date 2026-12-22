@@ -132,7 +132,7 @@ fn export(source: &Source, path: &Path, format: Format, pages: &[u32]) -> Outcom
 
 fn saved(result: Outcome) -> (Vec<PathBuf>, bool) {
     match result {
-        Outcome::Saved { paths, omitted } => (paths, omitted),
+        Outcome::Saved { paths, omitted, .. } => (paths, omitted),
         Outcome::Cancelled => panic!("unexpected cancellation"),
         Outcome::Warning(message) => panic!("{message}"),
     }

@@ -952,15 +952,25 @@ fn downscale_grayscale_iw44(
     })
 }
 
+// Native builds render 600 DPI A3 and larger; wasm32 has a 32-bit heap.
+const WASM: bool = cfg!(target_arch = "wasm32");
+const MAX_NATIVE_PIXELS: usize = if WASM { 128_000_000 } else { 160_000_000 };
+const MAX_TARGET_PIXELS: usize = if WASM { 100_000_000 } else { 160_000_000 };
+const MAX_RASTER_BYTES: usize = if WASM {
+    256 * 1024 * 1024
+} else {
+    MAX_TARGET_PIXELS * 4
+};
+
 /// Render in upright coordinates. Rectangles are measured on the scaled page.
 pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>> {
     let (w, h, rotation) = dimensions(page);
-    if w == 0 || h == 0 || w > 32768 || h > 32768 || w * h > 128_000_000 {
+    if w == 0 || h == 0 || w > 32768 || h > 32768 || w * h > MAX_NATIVE_PIXELS {
         return Err(Error::Invalid("DjVu native dimensions exceed limit"));
     }
     let tw = options.target_width.unwrap_or(w);
     let th = options.target_height.unwrap_or(h);
-    if tw == 0 || th == 0 || tw > 32768 || th > 32768 || tw * th > 100_000_000 {
+    if tw == 0 || th == 0 || tw > 32768 || th > 32768 || tw * th > MAX_TARGET_PIXELS {
         return Err(Error::Invalid("DjVu target dimensions exceed limit"));
     }
     let rect = options.rect.unwrap_or(Rectangle {
@@ -983,7 +993,7 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
         PixelFormat::Rgb => width * 3,
         PixelFormat::Rgba => width * 4,
     };
-    if stride * height > 256 * 1024 * 1024 {
+    if stride * height > MAX_RASTER_BYTES {
         return Err(Error::Invalid("DjVu render buffer exceeds limit"));
     }
     if options.mode == Mode::Mask
@@ -1003,7 +1013,11 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
             }));
         }
     }
-    if tw <= w && th <= h && (tw < w || th < h) {
+    let reduced = tw <= w && th <= h && (tw < w || th < h);
+    // A bitonal page above the RGBA pixmap ceiling is composed from its mask
+    // at full size too.
+    let oversized = (tw, th) == (w, h) && w * h > Pixmap::MAX_PIXELS;
+    if reduced || oversized {
         let has_mask = mask_bytes(page).is_some();
         let bitonal_mask = options.mode == Mode::Mask
             || (has_mask
@@ -1038,7 +1052,8 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
                 _ => {}
             }
         }
-        if has_mask
+        if reduced
+            && has_mask
             && options.mode == Mode::Color
             && page.raw_chunk(b"FGbz").is_none()
             && page.raw_chunk(b"BG2k").is_none()
@@ -1071,7 +1086,8 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
                 }
             }
         }
-        if !has_mask
+        if reduced
+            && !has_mask
             && !matches!(options.mode, Mode::Mask | Mode::Foreground)
             && is_grayscale_bg44(page)
         {
@@ -1085,7 +1101,8 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
                 stride,
             )?));
         }
-        if !has_mask
+        if reduced
+            && !has_mask
             && w * h >= 2_000_000
             && !matches!(options.mode, Mode::Mask | Mode::Foreground)
             && page.raw_chunk(b"BG44").is_some()

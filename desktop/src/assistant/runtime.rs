@@ -43,8 +43,16 @@ pub struct Panel {
     pub images: Vec<super::panel::Pasted>,
     /// The composer's last refusal, shown until the next change.
     pub error: Option<String>,
-    /// Whether the model choice is unfolded.
-    pub picker: bool,
+    /// Shared anchored popover owning the model picker's open/focus state.
+    pub popover: Entity<crate::ui::Popover>,
+    /// Single-line search input inside the model picker.
+    pub picker_search: Entity<Field>,
+    /// Tab, highlight, and legacy-expansion state inside the model picker.
+    pub picker_state: super::panel::PickerState,
+    /// Index into `images` when the full-window image lightbox is open.
+    pub expanded_image: Option<usize>,
+    /// Status key of the provider banner the user dismissed (reappears on status change).
+    pub dismissed_banner: Option<String>,
     /// The provider instance this tab shows; `None` follows the default.
     pub instance: Option<String>,
     /// Last copied transcript message or code block for "Copied" feedback (W39).
@@ -162,6 +170,70 @@ pub fn trace_guide(cx: &App) {
 
 pub fn enabled(cx: &App) -> bool {
     cx.try_global::<Assistant>().is_some_and(|a| a.applied.0)
+}
+
+/// Read-only snapshot of running assistant programs and servers for Task Manager.
+#[derive(Default)]
+pub struct TaskManagerAssistantInfo {
+    pub programs: Vec<AssistantProgramInfo>,
+    pub external_server: Option<AssistantServerInfo>,
+    pub embedded_server: Option<AssistantServerInfo>,
+}
+
+pub struct AssistantProgramInfo {
+    pub key: super::chat::Key,
+    pub driver_label: &'static str,
+    pub pid: u32,
+    pub status: super::chat::Status,
+    pub tool: Option<String>,
+}
+
+pub struct AssistantServerInfo {
+    pub port: u16,
+    pub active_requests: usize,
+}
+
+/// Never waits for a worker that starts or stops a provider or a server.
+pub fn task_manager_info(cx: &App) -> TaskManagerAssistantInfo {
+    let Some(assistant) = cx.try_global::<Assistant>() else {
+        return TaskManagerAssistantInfo::default();
+    };
+    let chats = assistant.chats.iter().flat_map(|c| &c.conversations);
+    let mut programs: Vec<_> = chats
+        .filter_map(|(key, conversation)| {
+            Some(AssistantProgramInfo {
+                key: key.clone(),
+                driver_label: conversation.driver.label(),
+                pid: conversation.idle_process_id()?,
+                status: conversation.status.clone(),
+                tool: conversation.tool.clone(),
+            })
+        })
+        .collect();
+    programs.sort_by(|a, b| {
+        (&a.key.instance, &a.key.owner.tab).cmp(&(&b.key.instance, &b.key.owner.tab))
+    });
+    let info = |running: &server::Running| AssistantServerInfo {
+        port: running.server.port(),
+        active_requests: running.server.active_requests(),
+    };
+    TaskManagerAssistantInfo {
+        programs,
+        external_server: assistant.external.as_ref().map(info),
+        embedded_server: assistant
+            .embedded
+            .try_lock()
+            .ok()
+            .and_then(|running| running.as_ref().map(info)),
+    }
+}
+
+/// Ends one provider's process and keeps its conversation.
+pub fn stop_provider(key: &super::chat::Key, cx: &mut App) {
+    if let Some(chats) = &mut cx.global_mut::<Assistant>().chats {
+        chats.stop_provider_process(key);
+    }
+    cx.refresh_windows();
 }
 
 /// Installs the owner. `profile` is `None` for diagnostic runs: they get no
@@ -587,7 +659,7 @@ pub fn trace(cx: &App) {
         .iter()
         .filter(|(_, p)| p.open)
         .map(|(owner, p)| serde_json::json!({"tab": owner.tab, "images": p.images.iter().map(|i| &i.attachment.name).collect::<Vec<_>>(),
-            "error": p.error.is_some(), "picker": p.picker}))
+            "error": p.error.is_some(), "picker": p.popover.read(cx).is_open()}))
         .collect();
     crate::workspace::session::log(
         serde_json::json!({"event": "assistant", "conversations": conversations, "catalogs": catalogs,
@@ -731,6 +803,85 @@ pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Result<(), sec
     };
     store(&profile).revoke(instance, &format!("env:{name}"))?;
     refresh_secrets(instance, cx);
+    Ok(())
+}
+
+/// Persists updated environment entries for one provider instance in
+/// `<profile>/assistant/providers.json` while preserving all other fields
+/// (such as binary path, launch arguments, custom models, and account folders).
+/// Secret values are never written to JSON; callers store them via `store_secret`.
+pub fn save_instance_environment(
+    instance: &Instance,
+    entries: Vec<providers::EnvEntry>,
+    cx: &mut App,
+) -> Result<(), String> {
+    let profile = cx.global::<Assistant>().profile.clone();
+    if let Some(profile) = profile {
+        let dir = profile.join("assistant");
+        let path = dir.join("providers.json");
+        let mut root: serde_json::Value = match std::fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str(&raw).map_err(|e| format!("providers.json: {e}"))?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                serde_json::json!({ "version": 1, "instances": [] })
+            }
+            Err(err) => return Err(format!("providers.json: {err}")),
+        };
+        let Some(obj) = root.as_object_mut() else {
+            return Err("providers.json root must be an object".into());
+        };
+        obj.entry("version").or_insert_with(|| serde_json::json!(1));
+        let instances = obj
+            .entry("instances")
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()
+            .ok_or_else(|| "providers.json instances must be an array".to_owned())?;
+
+        let serialized_env: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|entry| {
+                let mut map = serde_json::Map::new();
+                map.insert("name".into(), serde_json::Value::String(entry.name.clone()));
+                map.insert("secret".into(), serde_json::Value::Bool(entry.secret));
+                if !entry.secret
+                    && let Some(val) = &entry.value
+                {
+                    map.insert("value".into(), serde_json::Value::String(val.clone()));
+                }
+                serde_json::Value::Object(map)
+            })
+            .collect();
+
+        if let Some(existing) = instances
+            .iter_mut()
+            .find(|item| item.get("id").and_then(|v| v.as_str()) == Some(instance.id.as_str()))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            existing.insert(
+                "environment".into(),
+                serde_json::Value::Array(serialized_env),
+            );
+        } else {
+            instances.push(serde_json::json!({
+                "id": instance.id,
+                "driver": instance.driver.id(),
+                "displayName": instance.display_name,
+                "enabled": instance.enabled,
+                "environment": serialized_env,
+            }));
+        }
+
+        std::fs::create_dir_all(&dir).map_err(|e| format!("providers.json: {e}"))?;
+        let bytes = serde_json::to_vec_pretty(&root).map_err(|e| format!("providers.json: {e}"))?;
+        crate::store::fsio::write_atomic(&path, &bytes)
+            .map_err(|e| format!("providers.json: {e}"))?;
+        load_instances(cx);
+        refresh_secrets(&instance.id, cx);
+    } else if let Some(list) = cx.global_mut::<Assistant>().instances.as_mut()
+        && let Some(item) = list.iter_mut().find(|i| i.id == instance.id)
+    {
+        item.environment = entries;
+    }
+    cx.refresh_windows();
     Ok(())
 }
 
@@ -910,6 +1061,19 @@ pub fn probe(instance: &Instance, cx: &mut App) {
         }));
     });
     trace(cx);
+}
+
+/// Probes every enabled provider instance whose catalog is not yet ready or checking.
+pub fn probe_enabled(cx: &mut App) {
+    let enabled: Vec<Instance> = cx
+        .global::<Assistant>()
+        .instances
+        .as_ref()
+        .map(|all| all.iter().filter(|i| i.enabled).cloned().collect())
+        .unwrap_or_default();
+    for instance in enabled {
+        probe(&instance, cx);
+    }
 }
 
 fn environment(assistant: &Assistant, profile: PathBuf) -> Arc<Environment> {

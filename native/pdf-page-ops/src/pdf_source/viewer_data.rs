@@ -68,6 +68,8 @@ pub(crate) fn evb_read_viewer_data<S: ByteSource>(
     tail: &[u8],
 ) -> Result<Vec<u8>> {
     let query: EvbQuery = crate::parse_json_sidecar_bytes(tail, "viewer query")?;
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    session.use_desktop_limits();
     match query {
         EvbQuery::StampSize {
             page_number,
@@ -110,7 +112,7 @@ pub(crate) fn evb_read_viewer_data<S: ByteSource>(
         EvbQuery::Labels => session.execute_reader_query(ReaderQuery::Labels, None),
         EvbQuery::LabelRanges => {
             let response = viewer_label_ranges(session)?;
-            serialize_viewer_data_response(&response)
+            session.serialize_viewer_data(&response)
         }
         EvbQuery::Outline => session.execute_reader_query(ReaderQuery::Outline, None),
         EvbQuery::Metadata => session.execute_reader_query(ReaderQuery::Metadata, None),

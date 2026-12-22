@@ -27,6 +27,7 @@ actions!(
         CheckForUpdates,
         About,
         Acknowledgements,
+        TaskManager,
         Hide,
         HideOthers,
         ShowAll,
@@ -189,6 +190,8 @@ pub enum Action {
     RepairAndSave,
     /// Combine Files to PDF (M18): files and images into one new PDF.
     CombineFiles,
+    /// Task Manager page showing live memory, CPU, caches, and safe stop/restart controls.
+    TaskManager,
     // Workspace commands (M14): the window in front runs them.
     NewTab,
     NextTab,
@@ -403,6 +406,7 @@ impl Action {
             ),
             Self::RepairAndSave => ("repair-and-save", "menu.repairAndSave", "ph:wrench"),
             Self::CombineFiles => ("combine-files", "menu.combineFiles", "ph:stack"),
+            Self::TaskManager => ("task-manager", "menu.taskManager", "ph:gauge"),
             Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
             Self::NextTab => ("next-tab", "menu.nextTab", "ph:arrow-right"),
             Self::PreviousTab => ("previous-tab", "menu.previousTab", "ph:arrow-left"),
@@ -713,7 +717,7 @@ impl Action {
             // Unlike Save it runs on a clean document too (`canRepairSave`).
             RepairAndSave => (focus.pdf, editing && !focus.saving),
             // M18: neither needs a document open, as BASE's Combine page.
-            CombineFiles => (true, true),
+            CombineFiles | TaskManager => (true, true),
             // A14: the copy is made from the saved bytes, after a Save of any edits.
             Reader(OptimizePdfForInteraction) => (focus.pdf, editing && !focus.saving),
             Reader(NavigateBack) => (open, focus.back && !composing),
@@ -838,6 +842,7 @@ impl Action {
             Self::ResetOpeningPage => Box::new(ResetOpeningPage),
             Self::RepairAndSave => Box::new(RepairAndSave),
             Self::CombineFiles => Box::new(CombineFiles),
+            Self::TaskManager => Box::new(TaskManager),
             Self::NewTab => Box::new(NewTab),
             Self::NextTab => Box::new(NextTab),
             Self::PreviousTab => Box::new(PreviousTab),
@@ -1016,6 +1021,8 @@ impl Action {
             Some(Self::RepairAndSave)
         } else if any.is::<CombineFiles>() {
             Some(Self::CombineFiles)
+        } else if any.is::<TaskManager>() {
+            Some(Self::TaskManager)
         } else if any.is::<NewTab>() {
             Some(Self::NewTab)
         } else if any.is::<NextTab>() {
@@ -1119,6 +1126,43 @@ pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
         });
         rows.push((label, keys));
     }
+    // Stable's document-first shortcut order (`app/constants/shortcuts.ts`),
+    // followed by the remaining desktop shortcuts in binding order.
+    const SHORTCUT_ORDER: &[&str] = &[
+        "toolbar.openPdf",
+        "toolbar.save",
+        "toolbar.saveAs",
+        "menu.find",
+        "toolbar.navigateBack",
+        "toolbar.navigateForward",
+        "zoom.fitWidth",
+        "zoom.fitHeight",
+        "zoom.zoomIn",
+        "zoom.zoomOut",
+        "settings.actualSize",
+        "menu.cut",
+        "menu.copy",
+        "menu.paste",
+        "menu.selectAll",
+        "menu.maximizePane",
+        "annotations.penTabletMode",
+        "menu.newWhiteboard",
+        "toolbar.print",
+        "pageDropdown.goToPage",
+        "toolbar.undo",
+        "toolbar.redo",
+        "toolbar.exportDocx",
+        "annotations.createNotes",
+        "toolbar.toggleSidebar",
+        "search.nextMatch",
+        "search.previousMatch",
+    ];
+    rows.sort_by_key(|(label, _)| {
+        SHORTCUT_ORDER
+            .iter()
+            .position(|&candidate| candidate == *label)
+            .unwrap_or(usize::MAX)
+    });
     rows
 }
 
@@ -1877,6 +1921,7 @@ mod tests {
             ResetOpeningPage,
             RepairAndSave,
             CombineFiles,
+            TaskManager,
             NewTab,
             NextTab,
             PreviousTab,
@@ -1945,6 +1990,7 @@ mod tests {
                 | ResetOpeningPage
                 | RepairAndSave
                 | CombineFiles
+                | TaskManager
                 | NewTab
                 | NextTab
                 | PreviousTab

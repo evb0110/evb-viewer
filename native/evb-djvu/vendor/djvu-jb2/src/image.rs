@@ -94,10 +94,8 @@ pub(super) fn decode_image_with_pool(
     };
     let mut dict = JbmDict::new(initial_symbols);
 
-    // Safety cap: ~64M pixels (same guard, but now the backing store is 8× smaller).
-    const MAX_PIXELS: usize = 64 * 1024 * 1024;
     let page_size = (image_width as usize).saturating_mul(image_height as usize);
-    if page_size > MAX_PIXELS {
+    if page_size > MAX_PAGE_PIXELS {
         return Err(Jb2Error::ImageTooLarge);
     }
     // Use a packed 1-bit-per-pixel bitmap as the page buffer instead of a
@@ -470,6 +468,8 @@ pub(super) fn decode_image_indexed_with_pool(
     };
     let mut dict = JbmDict::new(initial_symbols_idx);
 
+    // The blit map takes 4 bytes per pixel, sized from the header alone. It
+    // serves color pages, which cannot render above 64 MP anyway.
     const MAX_PIXELS: usize = 64 * 1024 * 1024;
     let page_size = (image_width as usize).saturating_mul(image_height as usize);
     if page_size > MAX_PIXELS {

@@ -17,6 +17,7 @@ use crate::{
         settings::{PreferenceEdit, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings},
         theme::{KeyboardControl, Theme},
     },
+    ui::tokens,
     workspace::{
         checkpoint::TabState,
         close::{Changes, Scope},
@@ -726,7 +727,15 @@ impl Viewer {
                 .global::<crate::shell::settings::Settings>()
                 .active
                 .strings
-                .text("combinePdf.title")
+                .text("dialogs.combineFiles")
+                .to_owned();
+        }
+        if self.is_task_manager_page() {
+            return cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings
+                .text("taskManager.title")
                 .to_owned();
         }
         match (self.shared(), &self.document, &self.tab.cold) {
@@ -1546,7 +1555,11 @@ impl Viewer {
     pub(super) fn record_sidebar_pane_width(&mut self, width: f32, cx: &mut Context<Self>) {
         if width > 0.0 && (self.controls.pane_width - width).abs() >= 1.0 {
             self.controls.pane_width = width;
-            if self.document.is_none() || self.is_settings_page() || self.is_combine_page() {
+            if self.document.is_none()
+                || self.is_settings_page()
+                || self.is_combine_page()
+                || self.is_task_manager_page()
+            {
                 let entity = cx.entity();
                 cx.defer(move |cx| {
                     entity.update(cx, |_, cx| cx.notify());
@@ -1671,6 +1684,12 @@ impl Viewer {
             .then(|| self.render_sidebar_numbering(can_number, cx))
             .flatten()
             .unzip();
+        let opening_field = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|sidebar| sidebar.numbering.as_ref())
+            .map(|numbering| numbering.opening_field().clone());
         let scroll = self
             .tab
             .sidebar
@@ -1722,8 +1741,8 @@ impl Viewer {
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if open { theme.primary } else { theme.text })
                                         .truncate()
                                         .child(
@@ -1779,15 +1798,7 @@ impl Viewer {
                                     .gap_1()
                                     .child(
                                         div().text_xs().text_color(theme.muted).truncate().child(
-                                            match opening_page {
-                                                Some(p) => format!(
-                                                    "{}: {p}",
-                                                    strings.text("pageNumbering.openingPage")
-                                                ),
-                                                None => strings
-                                                    .text("pageNumbering.openingPage")
-                                                    .to_owned(),
-                                            },
+                                            strings.text("pageNumbering.openingPage").to_owned(),
                                         ),
                                     )
                                     .when(opening_page.is_some(), |row| {
@@ -1817,37 +1828,17 @@ impl Viewer {
                                         )
                                     }),
                             )
-                            .child(
-                                div()
-                                    .id("sidebar-opening-page-set")
-                                    .role(Role::Button)
-                                    .keyboard_control(theme)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .text_xs()
-                                    .text_color(theme.text)
-                                    .hover(move |s| s.bg(theme.hover))
-                                    .cursor_pointer()
-                                    .child(format!(
-                                        "{} ({})",
-                                        strings.text("pageNumbering.openingPage"),
-                                        self.page
-                                    ))
-                                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                        viewer.run_action(
-                                            Action::SetOpeningPage,
-                                            Origin::Toolbar,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
+                            .children(opening_field.map(|field| {
+                                crate::ui::number_field(
+                                    &field,
+                                    "sidebar-opening-page",
+                                    strings.text("pageNumbering.openingPage").to_owned(),
+                                    strings.text("common.decrement").to_owned(),
+                                    strings.text("common.increment").to_owned(),
+                                    cx,
+                                )
+                                .compact()
+                            }))
                             .flex_none()
                             .px_1(),
                     )
@@ -1916,10 +1907,15 @@ impl Viewer {
         });
         let search = (panel == Panel::Search).then(|| {
             self.rail.hide();
+            let ring = self
+                .tab
+                .sidebar
+                .as_ref()
+                .is_some_and(|sidebar| sidebar.focuses.list.is_focused(window));
             (
                 query,
                 self.search_step_buttons(cx),
-                self.results_element(cx),
+                self.results_element(ring, cx),
             )
         });
         let notes = (panel == Panel::Annotations).then(|| {
@@ -1996,9 +1992,7 @@ impl Viewer {
                     let mut search_input = crate::ui::text_field(
                         &query,
                         "sidebar-search-input",
-                        strings
-                            .text("documentSourceSidebar.searchPlaceholder")
-                            .to_owned(),
+                        strings.text("search.placeholder").to_owned(),
                         cx,
                     )
                     .icon(Some("ph:magnifying-glass"))
@@ -2025,10 +2019,14 @@ impl Viewer {
                             .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .gap_2()
-                            .px_2()
-                            .pb_2()
-                            .child(search_input)
+                            // The list runs the sidebar's width (`DocumentSearchPanel.vue`).
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                                    .py(px(tokens::SPACE_3XL * scale))
+                                    .child(search_input),
+                            )
                             .children(body),
                     )
                 })
@@ -2326,10 +2324,12 @@ pub(super) mod tests {
         });
         install(cx, None, None);
         cx.update(crate::field::install);
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (host, cx) = cx.add_window_view(|window, cx| {
             let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), edits, cx));
-            test_tab("editing", shared, &grant, window, cx)
+            let viewer = cx.new(|cx| test_tab("editing", shared, &grant, window, cx));
+            crate::viewport::chrome::ChromeViewerHost::new(viewer, window, cx)
         });
+        let view = cx.update(|_, cx| host.read(cx).viewer());
         cx.refresh().unwrap();
         cx.run_until_parked();
         (dir, view, cx)
@@ -2580,6 +2580,7 @@ pub(super) mod tests {
         note.text.push_str(" newest");
         let permit = Arc::new(());
         edits
+            .clone()
             .store_drafts(
                 &revision,
                 &[("right".into(), note.clone())].into(),
@@ -2650,6 +2651,7 @@ pub(super) mod tests {
         let edits = PilotEdit::new(path.clone(), Some(store.clone()));
         let permit = Arc::new(());
         edits
+            .clone()
             .store_drafts(
                 &revision,
                 &[("tab".into(), note.clone())].into(),
@@ -2659,7 +2661,7 @@ pub(super) mod tests {
         let id = edits.directory_id().unwrap();
         drop(edits);
         let directory = DocumentDirectory::open(&store, &id).unwrap();
-        let original = directory.state().drafts.unwrap();
+        let original = directory.drafts().unwrap().unwrap();
         let (edits, notes) =
             PilotEdit::recover(path.clone(), &store, directory, "tab", |_| Some(PAGE)).unwrap();
         install(cx, Some(dir.clone()), Some(store.clone()));
@@ -2681,7 +2683,35 @@ pub(super) mod tests {
         cx.run_until_parked();
         drop(shared);
         let directory = DocumentDirectory::open(&store, &id).unwrap();
-        assert_eq!(directory.state().drafts, Some(original));
+        assert_eq!(directory.drafts().unwrap(), Some(original));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_gone_recent_file_is_a_titled_warning_as_in_stable(cx: &mut TestAppContext) {
+        let dir = crate::store::testing::scratch("gone-recent-toast");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        install(cx, Some(dir.clone()), None);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, None, cx));
+            test_tab("gone", shared, &grant, window, cx)
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                let gone = Some(dir.join("gone.pdf"));
+                v.open_error("errors.recent.notFoundDescription", gone, cx);
+                let toast = v.notice(cx).unwrap();
+                assert_eq!(toast.tone, crate::ui::toast::ToastTone::Warning);
+                assert_eq!(toast.title.as_ref(), "Recent file is no longer available");
+                assert_eq!(
+                    toast.description.as_deref(),
+                    Some("\"\u{2068}gone.pdf\u{2069}\" could not be found and was removed from recent files")
+                );
+            })
+        });
         fs::remove_dir_all(dir).unwrap();
     }
 

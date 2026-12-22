@@ -111,6 +111,16 @@ impl Prepared {
         #[cfg(windows)] stop: Stop,
         #[cfg(target_os = "linux")] parent: String,
     ) -> Result<Value, Error> {
+        #[cfg(test)]
+        if matches!(self.pdf, Pdf::Test(_)) {
+            #[cfg(target_os = "linux")]
+            let _ = parent;
+            return Ok(json!({
+                "route": "test",
+                "printer": printer,
+                "confirmed": true,
+            }));
+        }
         print::deliver_prepared(
             self.pdf.path(),
             self.title,

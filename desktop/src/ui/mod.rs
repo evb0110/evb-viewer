@@ -1,13 +1,18 @@
 //! The component layer (D32): Stable's design tokens, the theme built on
 //! them and the only code that calls `gpui-component`. Feature code reads
 //! colours through `shell::theme::Theme` and never names the library.
+pub mod checkbox;
 pub mod choice;
 pub mod chrome;
 pub mod color_picker;
 pub mod dialog;
+pub mod disclosure;
 pub mod icon_button;
 pub mod markdown;
 pub mod menu;
+pub mod number_field;
+pub mod popover;
+pub mod progress_bar;
 pub mod search_field;
 pub mod segmented;
 pub mod select;
@@ -17,21 +22,41 @@ pub mod toast;
 pub mod tokens;
 pub mod tooltip;
 
-pub use choice::{ChoiceRow, RadioGroup};
+#[allow(unused_imports)]
+pub use checkbox::{Checkbox, CheckboxColor, CheckboxSize, CheckboxState, CheckboxVariant};
+#[allow(unused_imports)]
+pub use choice::{
+    Badge, BadgeSize, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup,
+    RadioCardVariant, RadioGroup, RadioIndicator, RadioOrientation,
+};
 pub use color_picker::{
     ColorCancelled, ColorChanged, ColorCommitted, ColorPicker, ColorPickerLabels, color_picker,
 };
 pub use dialog::{Dialog, DialogButton};
 #[allow(unused_imports)]
+pub use disclosure::{CaretSide, Disclosure};
+#[allow(unused_imports)]
 pub use icon_button::IconButton;
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
-pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuIconButton, MenuItem, menu_layer};
+pub use menu::{
+    Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuIconButton, MenuItem,
+    MenuStyleFlagState, MenuStyleToggle, menu_layer,
+};
+#[allow(unused_imports)]
+pub use number_field::{
+    NumberChanged, NumberCommitted, NumberDensity, NumberField, NumberFieldConfig,
+    NumberFieldElement, format_localized_number, number_field, parse_localized_number,
+};
+#[allow(unused_imports)]
+pub use popover::{Popover, PopoverAlign, PopoverClosed, PopoverElement, PopoverSide, popover};
+#[allow(unused_imports)]
+pub use progress_bar::{ProgressBar, ProgressBarVariant};
 #[allow(unused_imports)]
 pub use search_field::{
     FieldFrame, SearchChanged, SearchCleared, SearchField, search_field, text_field,
 };
 #[allow(unused_imports)]
-pub use segmented::{SegmentOption, SegmentedControl};
+pub use segmented::{SegmentOption, SegmentedControl, SegmentedVariant};
 #[allow(unused_imports)]
 pub use select::{Select, SelectChanged, SelectElement, SelectIcon, SelectOption, select};
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
@@ -55,6 +80,18 @@ use std::borrow::Cow;
 /// it as each window's root view.
 pub type Root = gpui_component::Root;
 
+/// The window as the app sees it: Stable's `100vw` by `100vh`. A
+/// client-decorated Linux window is larger than this by the shadow margin the
+/// root draws around the frame, and `viewport_size` includes that margin.
+pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
+    let margin = gpui_component::window_paddings(window);
+    let viewport = window.viewport_size();
+    gpui::size(
+        viewport.width - margin.left - margin.right,
+        viewport.height - margin.top - margin.bottom,
+    )
+}
+
 /// Stable's UI family (`--app-font-ui`), embedded as static faces made by
 /// desktop/scripts/ui-font.py from Stable's own Noto Sans subsets.
 pub const FONT: &str = tokens::FONT_UI[0];
@@ -77,6 +114,43 @@ pub fn display_font(cx: &App) -> &'static str {
         }
         tokens::FONT_DISPLAY[0]
     })
+}
+
+/// Resolves the first installed monospace family from Stable's `--app-font-mono`
+/// stack plus common Linux monospace faces, so Linux hosts never fall back to
+/// the proportional UI font when CSS's generic `"ui-monospace"` name is absent.
+pub fn mono_font(cx: &App) -> &'static str {
+    static MONO: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    MONO.get_or_init(|| {
+        let installed = cx.text_system().all_font_names();
+        const LINUX_FALLBACKS: &[&str] = &[
+            "DejaVu Sans Mono",
+            "Noto Sans Mono",
+            "Ubuntu Mono",
+            "Droid Sans Mono",
+            "JetBrains Mono",
+            "Fira Code",
+        ];
+        for &candidate in tokens::FONT_MONO.iter().chain(LINUX_FALLBACKS.iter()) {
+            if matches!(candidate, "ui-monospace" | "monospace") {
+                continue;
+            }
+            if installed
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(candidate))
+            {
+                return candidate;
+            }
+        }
+        "monospace"
+    })
+}
+
+/// Attaches an always-visible vertical scrollbar to a `relative()` parent
+/// whose child tracks `handle` (D32 wrapper around `gpui_component::scroll`).
+pub fn vertical_scrollbar(parent: gpui::Div, handle: &gpui::ScrollHandle) -> gpui::Div {
+    use gpui_component::scroll::ScrollableElement as _;
+    parent.vertical_scrollbar(handle)
 }
 
 fn fonts() -> Vec<Cow<'static, [u8]>> {
@@ -185,6 +259,7 @@ fn sync(cx: &mut App) {
     let colors = Colors::new(dark);
     let palette = if dark { tokens::DARK } else { tokens::LIGHT };
     let hsla = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
+    let mono = mono_font(cx);
     Theme::update(cx, |theme| {
         theme.background = colors.chrome;
         theme.foreground = colors.text;
@@ -227,6 +302,7 @@ fn sync(cx: &mut App) {
         theme.link = colors.primary;
         theme.window_border = colors.border;
         theme.font_family = FONT.into();
+        theme.mono_font_family = mono.into();
         theme.radius = px(tokens::CONTROL_RADIUS);
         theme.radius_lg = px(tokens::RADIUS_3XL);
     });

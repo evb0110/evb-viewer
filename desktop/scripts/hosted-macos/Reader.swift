@@ -76,18 +76,50 @@ extension Milestone {
         try await pause(250)
         reference = try content(await control.capture(name + "-0"), width: width, height: height)
       }
+      let firstFrameBudgetMs = 1500
       for broken in [true, false] {
         for attempt in 1...4 {
           let label = (broken ? "broken" : "valid") + "-\(ext)-\(attempt)"
           let viewer = try Viewer(self, broken ? fixture("broken." + ext) : valid, log: nil)
           defer { viewer.finish() }
           _ = try await viewer.window()
-          try await pause(3000)
-          let image = try await viewer.capture(label)
-          let ok =
-            try broken
-            ? errorVisible(image, ext: ext) : content(image, width: width, height: height) == reference
-          print("first-frame \(label) pass=\(ok)")
+          let windowShown = Date()
+          let deadline = windowShown.addingTimeInterval(Double(firstFrameBudgetMs) / 1000.0)
+          var matched = false
+          var samples = 0
+          var elapsedMs = firstFrameBudgetMs
+          var captured: CGImage?
+          while Date() <= deadline {
+            let image = try await viewer.captureImage(label)
+            samples += 1
+            captured = image
+            let ok =
+              try broken
+              ? errorVisible(image, ext: ext) : content(image, width: width, height: height) == reference
+            if ok {
+              elapsedMs = Int((Date().timeIntervalSince(windowShown) * 1000.0).rounded())
+              matched = true
+              break
+            }
+            try await pause(100)
+          }
+          // Verify the painted frame stays stable and does not regress to blank.
+          var stable = matched
+          if matched {
+            try await pause(250)
+            let settled = try await viewer.captureImage(label)
+            captured = settled
+            stable =
+              try broken
+              ? errorVisible(settled, ext: ext) : content(settled, width: width, height: height) == reference
+          }
+          if let captured {
+            try viewer.saveImage(captured, as: label)
+          }
+          let ok = matched && stable
+          print(
+            "first-frame \(label) pass=\(ok) matched=\(matched) stable=\(stable) elapsedMs=\(elapsedMs) samples=\(samples)"
+          )
           if !ok { failed.append(label) }
         }
       }

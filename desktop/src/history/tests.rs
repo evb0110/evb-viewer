@@ -245,6 +245,7 @@ fn note(input: &Value, persisted: bool) -> Entity {
         deleted: false,
         author: None,
         materialized: false,
+        image_data: None,
         fields,
     }
 }
@@ -883,5 +884,116 @@ fn saving_a_page_operation_leaves_the_document_clean() {
     assert!(
         history.dirty(),
         "Undo after the Save differs from the file again"
+    );
+}
+
+#[test]
+fn placing_and_editing_a_large_photo_keeps_30_earlier_undo_steps_and_shares_image_bytes() {
+    use std::sync::Arc;
+
+    let mut history = DocumentHistory::default();
+    for i in 0..30 {
+        history
+            .create(note(
+                &json!({ "id": format!("note-{i}"), "contents": format!("Step {i}") }),
+                false,
+            ))
+            .unwrap();
+    }
+
+    // ~26 MiB base64 payload (~52 MiB UTF-16 estimate) exceeds MAX_COMMAND_BYTES (32 MiB).
+    let large_b64 = "A".repeat(26 * 1024 * 1024);
+    let mut fields = Map::new();
+    fields.insert("createdAt".into(), 1.into());
+    fields.insert("modifiedAt".into(), Value::Null);
+    fields.insert(
+        "rect".into(),
+        json!({ "left": 0.1, "top": 0.1, "width": 0.4, "height": 0.4 }),
+    );
+    fields.insert("rotation".into(), 0.into());
+    fields.insert(
+        "image".into(),
+        json!({
+            "kind": "raster",
+            "mimeType": "image/jpeg",
+            "dataBase64": large_b64,
+            "byteLength": 19_500_000,
+            "sha256": "a".repeat(64),
+            "width": 4000,
+            "height": 3000,
+        }),
+    );
+    let image_entity = Entity {
+        kind: Kind::PlacedImage,
+        identity: Identity {
+            id: "large-photo".into(),
+            pdf_ref: None,
+        },
+        page_index: 0,
+        revision: 0,
+        persisted_revision: -1,
+        deleted: false,
+        author: None,
+        materialized: false,
+        image_data: None,
+        fields,
+    };
+    history.create(image_entity).unwrap();
+
+    let placed = history.annotations().get("large-photo").unwrap();
+    assert!(
+        placed.fields["image"].get("dataBase64").is_none(),
+        "base64 bytes must be detached out of JSON fields"
+    );
+    let initial_arc = Arc::clone(placed.image_data.as_ref().expect("detached image_data"));
+    assert_eq!(initial_arc.len(), 26 * 1024 * 1024);
+
+    // Move the placed image; before/after snapshots must share the same Arc<str> allocation.
+    let mut move_patch = Map::new();
+    move_patch.insert(
+        "rect".into(),
+        json!({ "left": 0.25, "top": 0.2, "width": 0.4, "height": 0.4 }),
+    );
+    history.update("large-photo", move_patch, 2).unwrap();
+    let moved = history.annotations().get("large-photo").unwrap();
+    assert!(
+        Arc::ptr_eq(&initial_arc, moved.image_data.as_ref().unwrap()),
+        "updating a placed image must share its raster buffer by reference"
+    );
+
+    // Undo move, undo image placement, and undo all 30 earlier steps.
+    assert!(history.undo());
+    let unmoved = history.annotations().get("large-photo").unwrap();
+    assert_eq!(unmoved.fields["rect"]["left"], json!(0.1));
+    assert!(Arc::ptr_eq(
+        &initial_arc,
+        unmoved.image_data.as_ref().unwrap()
+    ));
+
+    assert!(history.undo());
+    assert!(history.annotations().get("large-photo").is_none());
+
+    for remaining in (0..30).rev() {
+        assert!(
+            history.undo(),
+            "earlier step {remaining} must remain undoable after placing a large photo"
+        );
+    }
+    assert!(!history.can_undo());
+    assert_eq!(history.annotations().list().count(), 0);
+
+    // Redo all 32 steps and confirm the shared image buffer survives intact.
+    for _ in 0..32 {
+        assert!(history.redo());
+    }
+    let restored = history.annotations().get("large-photo").unwrap();
+    assert_eq!(restored.fields["rect"]["left"], json!(0.25));
+    assert!(Arc::ptr_eq(
+        &initial_arc,
+        restored.image_data.as_ref().unwrap()
+    ));
+    assert_eq!(
+        restored.image_data_base64().unwrap().len(),
+        26 * 1024 * 1024
     );
 }

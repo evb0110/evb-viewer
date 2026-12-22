@@ -5,7 +5,7 @@
 //! annotation ID, link target, or bookmark path) when opened so scrolling
 //! while the menu is open never redirects an action, and closes cleanly when
 //! the document's page set changes.
-use super::{Source, Viewer, controls::Choice, pages::Targets};
+use super::{Source, Viewer, controls::Choice};
 use crate::{
     application::update,
     history::annotations::{Entity, Kind},
@@ -183,36 +183,22 @@ fn annotation_copy_text(entity: &Entity) -> String {
 }
 
 fn annotation_color(entity: &Entity) -> Option<String> {
-    let key = if entity.kind == Kind::Shape {
-        "strokeColor"
+    let raw = if entity.kind == Kind::Shape {
+        entity
+            .fields
+            .get("strokeColor")
+            .or_else(|| entity.fields.get("color"))
     } else {
-        "color"
+        entity.fields.get("color")
     };
-    entity
-        .fields
-        .get(key)
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_lowercase())
+    match crate::history::semantic::color(raw) {
+        Value::String(s) if !s.is_empty() => Some(s),
+        _ => None,
+    }
 }
 
 fn annotation_supports_color(entity: &Entity) -> bool {
     matches!(entity.kind, Kind::TextMarkup | Kind::Note | Kind::Shape)
-}
-
-fn collapse_paragraphs(text: &str) -> String {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    normalized
-        .split("\n\n")
-        .map(|para| {
-            para.lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .filter(|para| !para.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
 }
 
 fn push_separator(entries: &mut Vec<ui::MenuEntry<Choice>>) {
@@ -235,9 +221,7 @@ impl Viewer {
     ///
     /// Samples `point_hit(position)` once, captures every target (`page`,
     /// `page_point`, `annotation`, `selected_text`, `link`, and `generation`),
-    /// and opens Stable's `PdfAnnotationContextMenu` (plus link actions and
-    /// Page actions submenu), falling back to `page_menu` on empty canvas or
-    /// non-PDF pages without a link or text selection.
+    /// and opens the annotation menu. Page actions stay in the separate page menu.
     pub(super) fn canvas_context_menu(
         &mut self,
         position: Point<Pixels>,
@@ -273,13 +257,8 @@ impl Viewer {
         // 1. Link actions (handoff 7: activate_link(target, "context", cx)).
         if let Some(link) = hit.link {
             let label = link_label(&link, &strings);
-            let icon = match &link {
-                LinkTarget::External(_) => "ph:arrow-square-out",
-                _ => "ph:arrow-up-right",
-            };
             entries.push(
                 ui::MenuItem::new(Choice::Canvas(CanvasChoice::OpenLink(link.clone())), label)
-                    .icon(icon)
                     .into(),
             );
             if let LinkTarget::External(url) = link {
@@ -288,7 +267,6 @@ impl Viewer {
                         Choice::Canvas(CanvasChoice::CopyLink(url.to_string())),
                         strings.text("contextMenu.copyTextToClipboard"),
                     )
-                    .icon("ph:copy")
                     .into(),
                 );
             }
@@ -303,10 +281,22 @@ impl Viewer {
                 .and_then(|edits| edits.get(&annot_id))
                 .cloned()
         {
+            // Match Stable: right-clicking an unselected annotation selects it
+            // so the Annotations sidebar and Style Inspector reflect it at once.
+            if !self.editor.selected.contains(&annot_id) {
+                self.editor.select(Some(annot_id.clone()));
+                if let Some(doc) = &mut self.document {
+                    doc.text.clear();
+                }
+            }
             push_separator(&mut entries);
-            entries.push(ui::MenuEntry::Label(
-                strings.text(annotation_kind_key(&entity)).to_owned().into(),
-            ));
+            entries.push(ui::MenuEntry::LabelWithDot {
+                label: strings
+                    .text(annotation_kind_key(&entity))
+                    .to_uppercase()
+                    .into(),
+                color: annotation_color(&entity).map(Into::into),
+            });
             let is_image = entity.kind == Kind::PlacedImage;
             let read_only = entity.fields.get("readOnly") == Some(&Value::Bool(true));
             if !is_image && NoteDraft::editing(&entity).is_some() {
@@ -318,7 +308,6 @@ impl Viewer {
                         }),
                         strings.text("contextMenu.openPopUpNote"),
                     )
-                    .icon("ph:chat")
                     .disabled(!editable)
                     .into(),
                 );
@@ -331,7 +320,6 @@ impl Viewer {
                         Choice::Canvas(CanvasChoice::CopyAnnotationText(copy_text)),
                         strings.text("contextMenu.copyTextToClipboard"),
                     )
-                    .icon("ph:copy")
                     .disabled(disabled)
                     .into(),
                 );
@@ -341,25 +329,21 @@ impl Viewer {
                 let swatches = ANNOTATION_COLOR_SWATCHES
                     .iter()
                     .map(|&hex| {
-                        let mut item = ui::MenuItem::new(
+                        ui::MenuColorSwatch::new(
                             Choice::Canvas(CanvasChoice::SetAnnotationColor {
                                 id: annot_id.clone(),
                                 color: hex,
                                 generation,
                             }),
                             hex,
-                        );
-                        if current.as_deref() == Some(hex) {
-                            item = item.checked(true);
-                        }
-                        item.into()
+                            Some(hex),
+                        )
+                        .selected(current.as_deref() == Some(hex))
                     })
                     .collect();
-                entries.push(ui::MenuEntry::Submenu {
+                entries.push(ui::MenuEntry::ColorSwatches {
                     label: strings.text("annotationProperties.color").to_owned().into(),
-                    icon: Some("ph:palette"),
-                    disabled: false,
-                    entries: swatches,
+                    swatches,
                 });
             }
             if read_only {
@@ -378,7 +362,6 @@ impl Viewer {
                         }),
                         strings.text(annotation_delete_key(&entity)),
                     )
-                    .icon("ph:trash")
                     .danger()
                     .into(),
                 );
@@ -391,7 +374,7 @@ impl Viewer {
             entries.push(ui::MenuEntry::Label(
                 strings
                     .text("contextMenu.markupSelection")
-                    .to_owned()
+                    .to_uppercase()
                     .into(),
             ));
             entries.push(
@@ -399,7 +382,6 @@ impl Viewer {
                     Choice::Canvas(CanvasChoice::CopySelection),
                     strings.text("contextMenu.copyTextToClipboard"),
                 )
-                .icon("ph:copy")
                 .into(),
             );
             entries.push(
@@ -407,30 +389,20 @@ impl Viewer {
                     Choice::Canvas(CanvasChoice::CopySelectionParagraphs),
                     strings.text("textReview.paragraphs"),
                 )
-                .icon("ph:copy")
                 .into(),
             );
             if is_pdf {
-                for (action, key, icon) in [
-                    (Action::Highlight, "contextMenu.highlight", "ph:highlighter"),
-                    (
-                        Action::Underline,
-                        "contextMenu.underline",
-                        "ph:text-underline",
-                    ),
-                    (
-                        Action::StrikeOut,
-                        "contextMenu.strikethrough",
-                        "ph:text-strikethrough",
-                    ),
-                    (Action::Squiggly, "contextMenu.squiggly", "ph:wave-sine"),
+                for (action, key) in [
+                    (Action::Highlight, "contextMenu.highlight"),
+                    (Action::Underline, "contextMenu.underline"),
+                    (Action::StrikeOut, "contextMenu.strikethrough"),
+                    (Action::Squiggly, "contextMenu.squiggly"),
                 ] {
                     entries.push(
                         ui::MenuItem::new(
                             Choice::Canvas(CanvasChoice::MarkupSelection(action)),
                             strings.text(key),
                         )
-                        .icon(icon)
                         .disabled(!editable)
                         .into(),
                     );
@@ -442,7 +414,7 @@ impl Viewer {
         if is_pdf {
             push_separator(&mut entries);
             entries.push(ui::MenuEntry::Label(
-                strings.text("contextMenu.addNote").to_owned().into(),
+                strings.text("contextMenu.addNote").to_uppercase().into(),
             ));
             entries.push(
                 ui::MenuItem::new(
@@ -453,7 +425,6 @@ impl Viewer {
                     }),
                     strings.text("contextMenu.addNoteHere"),
                 )
-                .icon("ph:note")
                 .disabled(!editable)
                 .into(),
             );
@@ -463,7 +434,6 @@ impl Viewer {
                         Choice::Canvas(CanvasChoice::AddNoteToSelection { generation }),
                         strings.text("contextMenu.addNoteToSelection"),
                     )
-                    .icon("ph:chat")
                     .disabled(!editable)
                     .into(),
                 );
@@ -472,14 +442,16 @@ impl Viewer {
             // 5. Insert Image section (`PdfAnnotationContextMenu.vue`).
             push_separator(&mut entries);
             entries.push(ui::MenuEntry::Label(
-                strings.text("contextMenu.insertImage").to_owned().into(),
+                strings
+                    .text("contextMenu.insertImage")
+                    .to_uppercase()
+                    .into(),
             ));
             entries.push(
                 ui::MenuItem::new(
                     Choice::Canvas(CanvasChoice::InsertImageFromFile),
                     strings.text("contextMenu.insertImageFromFile"),
                 )
-                .icon("ph:image")
                 .disabled(!editable)
                 .into(),
             );
@@ -488,23 +460,9 @@ impl Viewer {
                     Choice::Canvas(CanvasChoice::PasteImageFromClipboard),
                     strings.text("contextMenu.pasteImageFromClipboard"),
                 )
-                .icon("ph:clipboard-text")
                 .disabled(!editable)
                 .into(),
             );
-
-            // 6. Page actions submenu (captured targets for fast-scroll safety).
-            let targets: Targets = self.page_targets_at(hit.page);
-            let page_entries = self.page_menu_entries(targets, focus, cx);
-            if !page_entries.is_empty() {
-                push_separator(&mut entries);
-                entries.push(ui::MenuEntry::Submenu {
-                    label: strings.text("contextMenu.pageMenu").to_owned().into(),
-                    icon: Some("ph:file"),
-                    disabled: false,
-                    entries: page_entries,
-                });
-            }
         }
 
         self.open_menu(
@@ -585,13 +543,7 @@ impl Viewer {
                 self.dispatch(Action::Copy, Origin::Menu, target, window, cx);
             }
             CanvasChoice::CopySelectionParagraphs => {
-                if let Some(doc) = &self.document {
-                    let selected = doc.text.copy_text();
-                    let formatted = collapse_paragraphs(&selected);
-                    if !formatted.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(formatted));
-                    }
-                }
+                self.copy_selection(true, cx);
             }
             CanvasChoice::MarkupSelection(action) => {
                 self.mark_selection(action, cx);
@@ -671,29 +623,59 @@ impl Viewer {
         };
         let item_choice = |choice| Choice::Bookmark(target.clone(), choice);
         let strings = cx.global::<Settings>().active.strings.clone();
-        let color_entries: Vec<ui::MenuEntry<Choice>> = std::iter::once({
-            let mut item = ui::MenuItem::new(
+        let toggles = vec![
+            ui::MenuStyleToggle::new(
+                item_choice(BookmarkChoice::ToggleBold),
+                strings.text(if bold {
+                    "bookmarks.disableBold"
+                } else {
+                    "bookmarks.enableBold"
+                }),
+                "ph:text-b",
+                if bold {
+                    ui::MenuStyleFlagState::On
+                } else {
+                    ui::MenuStyleFlagState::Off
+                },
+            ),
+            ui::MenuStyleToggle::new(
+                item_choice(BookmarkChoice::ToggleItalic),
+                strings.text(if italic {
+                    "bookmarks.disableItalic"
+                } else {
+                    "bookmarks.enableItalic"
+                }),
+                "ph:text-italic",
+                if italic {
+                    ui::MenuStyleFlagState::On
+                } else {
+                    ui::MenuStyleFlagState::Off
+                },
+            ),
+        ];
+        let swatches: Vec<ui::MenuColorSwatch<Choice>> = std::iter::once(
+            ui::MenuColorSwatch::new(
                 item_choice(BookmarkChoice::SetColor(None)),
                 strings.text("bookmarks.defaultColor"),
-            );
-            if color.is_none() && !state.color_mixed {
-                item = item.checked(true);
-            }
-            item.into()
-        })
+                None,
+            )
+            .selected(color.is_none() && !state.color_mixed),
+        )
         .chain(BOOKMARK_COLOR_PRESETS.iter().map(|&preset| {
             let label = strings
                 .text("bookmarks.setColor")
                 .replace("{color}", preset);
-            let mut item =
-                ui::MenuItem::new(item_choice(BookmarkChoice::SetColor(Some(preset))), label);
-            if color
-                .as_deref()
-                .is_some_and(|c| c.eq_ignore_ascii_case(preset))
-            {
-                item = item.checked(true);
-            }
-            item.into()
+            ui::MenuColorSwatch::new(
+                item_choice(BookmarkChoice::SetColor(Some(preset))),
+                label,
+                Some(preset),
+            )
+            .selected(
+                !state.color_mixed
+                    && color
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(preset)),
+            )
         }))
         .collect();
 
@@ -723,33 +705,10 @@ impl Viewer {
             .icon("ph:plus")
             .into(),
             ui::MenuEntry::Separator,
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::ToggleBold),
-                strings.text(if bold {
-                    "bookmarks.disableBold"
-                } else {
-                    "bookmarks.enableBold"
-                }),
-            )
-            .icon("ph:text-b")
-            .checked(bold)
-            .into(),
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::ToggleItalic),
-                strings.text(if italic {
-                    "bookmarks.disableItalic"
-                } else {
-                    "bookmarks.enableItalic"
-                }),
-            )
-            .icon("ph:text-italic")
-            .checked(italic)
-            .into(),
-            ui::MenuEntry::Submenu {
-                label: strings.text("annotationProperties.color").to_owned().into(),
-                icon: Some("ph:palette"),
-                disabled: false,
-                entries: color_entries,
+            ui::MenuEntry::BookmarkStyle {
+                scope: None,
+                toggles,
+                swatches,
             },
             ui::MenuEntry::Separator,
             ui::MenuItem::new(
@@ -837,7 +796,6 @@ mod tests {
             "bookmarks.removeBookmark",
             "contextMenu.annotationMenu",
             "contextMenu.outlineMenu",
-            "contextMenu.pageMenu",
             "contextMenu.addNote",
             "contextMenu.addNoteHere",
             "contextMenu.addNoteToSelection",
@@ -914,9 +872,14 @@ mod tests {
                 viewer.canvas_context_menu(click_at, window, cx);
                 assert!(viewer.controls.menu_open(cx));
                 let names = viewer.controls.choices(cx);
-                assert!(names.contains(&"add-note-here"), "{names:?}");
-                assert!(names.contains(&"insert-image-from-file"), "{names:?}");
-                assert!(names.contains(&"paste-image-from-clipboard"), "{names:?}");
+                assert_eq!(
+                    names,
+                    [
+                        "add-note-here",
+                        "insert-image-from-file",
+                        "paste-image-from-clipboard"
+                    ]
+                );
                 // Fast scroll to page 4 while the context menu stays open.
                 viewer.jump(4);
                 assert_eq!(viewer.page, 4);

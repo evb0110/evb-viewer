@@ -90,7 +90,7 @@ const AUTO_FOLLOW_SETTLE_POLL: Duration = Duration::from_millis(50);
 /// of thumbnails reveals together in one calm step instead of popping in one by one.
 pub(super) const THUMBNAIL_BATCH_REVEAL_WINDOW: Duration = Duration::from_millis(120);
 
-/// Calm reveal coordinator shared by the PDF Pages sidebar and Scan Cleanup rail:
+/// Calm reveal coordinator for the PDF Pages sidebar:
 /// - If every visible thumbnail is ready (including within the 120 ms open window),
 ///   reveals all of them together in one step.
 /// - Otherwise waits up to 120 ms on initial open, then reveals strictly the
@@ -1404,7 +1404,7 @@ impl Viewer {
             return;
         };
         let (key, items): ((u64, u64), Option<&[serde_json::Value]>) = match &document.source {
-            Source::Djvu(view) => ((document.id, 0), Some(view.outline.as_slice())),
+            Source::Djvu(view) => ((document.id, 0), view.outline.as_deref().map(Vec::as_slice)),
             Source::Pdf(_) => {
                 let Some(edits) = document.edits.as_ref() else {
                     self.rail.section_cache = None;
