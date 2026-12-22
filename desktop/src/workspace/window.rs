@@ -4072,7 +4072,10 @@ impl WorkspaceWindow {
                     .flex_1()
                     .min_h_0()
                     .children(content)
-                    .children(self.drop_zone(&pane.id, theme, cx)),
+                    .children(self.drop_zone(&pane.id, theme, cx))
+                    .when(pane.id == self.model.active_pane, |content| {
+                        content.children(crate::assistant::panel::guide_dialog(window, cx))
+                    }),
             )
             .into_any_element()
     }
