@@ -703,7 +703,7 @@ impl Viewer {
         } else {
             0.0
         };
-        let row_w = (rail_w - 2.0 * f64::from(RAIL_INSET_X) - scrollbar_reserve).max(1.0);
+        let row_w = (rail_w - f64::from(RAIL_INSET_X + RAIL_PADDING) - scrollbar_reserve).max(1.0);
         let thumb_inset_x = f64::from(ROW_PAD_X + ROW_BORDER);
         let now = Instant::now();
 
@@ -1120,10 +1120,11 @@ impl Viewer {
                 .flex_col()
                 .flex_none()
                 .w_full()
-                .gap(px(3.0 * scale))
-                .px(px(12.0 * scale))
-                .pt(px(4.0 * scale))
-                .pb(px(7.0 * scale))
+                .gap(px(tokens::SPACE_3XS * scale))
+                .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                .pt(px(tokens::SPACE_SM * scale))
+                .pb(px(tokens::SPACE_3XL * scale))
+                .mb_2()
                 .border_t_1()
                 .border_color(theme.border)
                 .bg(theme.selected)
@@ -1151,7 +1152,7 @@ impl Viewer {
                                 .items_center()
                                 .min_h(px(32.0 * scale))
                                 .text_xs()
-                                .text_color(theme.text)
+                                .text_color(theme.primary)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                                     viewer.rail.selection.clear();
@@ -1165,7 +1166,7 @@ impl Viewer {
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_1()
+                        .gap(px(tokens::SPACE_3XS * scale))
                         .child(action_btn(
                             "page-selection-rotate-ccw",
                             rotate_ccw_label,
@@ -1881,15 +1882,7 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .w_full()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .px_2()
-                        .pt(px(5.0))
-                        .child(rail),
-                )
+                .child(div().flex().flex_col().flex_1().px_2().child(rail))
                 .children(selection_bar)
                 .into_any_element(),
         )
@@ -1904,7 +1897,10 @@ mod tests {
     fn letter_thumbnail_at_default_rail_width_matches_the_compact_preview() {
         let width = inline_preview_width(255.0, 540.0, 792.0 / 612.0);
         assert_eq!(width, 79.0);
-        assert_eq!((width * 792.0 / 612.0).ceil(), 103.0);
+        assert_eq!(
+            Rail::row_total_height(width * 792.0 / 612.0) + f64::from(ROW_GAP),
+            133.0
+        );
         assert!(inline_preview_width(375.0, 540.0, 792.0 / 612.0) > width);
     }
 

@@ -2470,7 +2470,7 @@ impl Viewer {
             .gap_x_6()
             .gap_y_1()
             .px_1()
-            .pt(px(13.0 * scale))
+            .pt(px(7.0 * scale))
             .pb_2()
             .border_b_1()
             .border_color(theme.border)
@@ -2589,7 +2589,7 @@ impl Viewer {
                 .flex_col()
                 .gap_2()
                 .px(px(12.0 * scale))
-                .py(px(24.0 * scale))
+                .py(px(14.0 * scale))
                 .text_sm()
                 .text_color(theme.text)
                 .child(
@@ -2602,7 +2602,7 @@ impl Viewer {
                             gpui::svg()
                                 .path("ph:book-open")
                                 .size(px(16.0 * scale))
-                                .text_color(theme.muted),
+                                .text_color(theme.primary),
                         )
                         .child(strings.text("bookmarks.noBookmarks").to_owned()),
                 );
