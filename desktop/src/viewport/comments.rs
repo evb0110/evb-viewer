@@ -1302,6 +1302,7 @@ mod tests {
             deleted: false,
             author: Some("Reviewer".into()),
             materialized: false,
+            image_data: None,
             fields: fields.as_object().unwrap().clone(),
         }
     }

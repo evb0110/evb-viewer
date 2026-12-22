@@ -408,6 +408,7 @@ fn known(kind: Kind, key: &str) -> bool {
 /// The record a draft holds of an entity: its canonical fields, without what only this app derives.
 fn portable(mut entity: Entity) -> Entity {
     entity.fields.remove("source");
+    entity.materialize_image_data();
     entity
 }
 
@@ -603,7 +604,7 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
                 && image["height"]
                     .as_u64()
                     .is_some_and(|n| (1..=32_768).contains(&n))
-                && media_resolves(image);
+                && media_resolves(image, entity.image_data_base64());
             let stored = image["objectNumber"].as_u64().is_some_and(|n| n > 0)
                 && image["generationNumber"].as_u64().is_some();
             rect(fields.get("rect")).is_some()
@@ -644,12 +645,11 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
 }
 
 /// A draft's image bytes are there and are the image its record names: its length and SHA-256.
-fn media_resolves(image: &Value) -> bool {
+fn media_resolves(image: &Value, data_base64: Option<&str>) -> bool {
     use base64::Engine as _;
     use sha2::{Digest, Sha256};
-    let Some(bytes) = image["dataBase64"]
-        .as_str()
-        .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+    let Some(bytes) =
+        data_base64.and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
     else {
         return false;
     };
@@ -855,6 +855,7 @@ pub(crate) fn decode(
             }
         }
         validate(&entity, page)?;
+        entity.detach_image_data();
         let Some(fields) = editor else {
             recovered.entities.push(entity);
             continue;

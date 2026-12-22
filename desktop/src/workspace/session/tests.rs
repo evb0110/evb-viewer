@@ -5094,6 +5094,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
         deleted: false,
         author: Some("Reviewer".into()),
         materialized: false,
+        image_data: None,
         fields: json!({
             "contents": "Read only text",
             "position": { "left": 0.1, "top": 0.15, "width": 0.04, "height": 0.04 },

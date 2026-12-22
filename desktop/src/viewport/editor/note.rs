@@ -909,6 +909,7 @@ mod tests {
                     deleted: false,
                     author: Some("Tester".into()),
                     materialized: false,
+                    image_data: None,
                     fields: serde_json::json!({
                         "subtype": "Highlight",
                         "quadPoints": [rect],
@@ -1603,6 +1604,7 @@ mod tests {
                     deleted: false,
                     author: None,
                     materialized: true,
+                    image_data: None,
                     fields: fields.as_object().unwrap().clone(),
                 };
                 edits
@@ -1737,6 +1739,7 @@ mod tests {
                     deleted: false,
                     author: None,
                     materialized: true,
+                    image_data: None,
                     fields: json!({
                         "contents": contents,
                         "position": {"left": left, "top": top, "width": 0.04, "height": 0.03},
