@@ -1042,7 +1042,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn arming_tool_from_annotations_panel_does_not_move_page_or_sidebar_and_keeps_image_and_text_strips(
+    fn annotations_panel_keeps_page_and_sidebar_still_while_editing_text_and_images(
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = editable_tab("annotations-panel-no-shift", cx);
@@ -1099,7 +1099,7 @@ mod tests {
             });
         }
 
-        // While placing an image with Annotations tab open, style_strip stays available until Track A (d).
+        // The image actions and text field remain on the page with the panel open.
         let mut png = Vec::new();
         image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
             4,
@@ -1112,36 +1112,37 @@ mod tests {
             view.update(cx, |viewer, cx| viewer.place_image(png, cx));
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                assert!(
-                    viewer.style_strip(window, cx).is_some(),
-                    "image placement Apply/Cancel/Rotate strip must remain reachable while Annotations tab is open"
-                );
+                for id in ["image-apply", "image-cancel", "image-rotate"] {
+                    assert!(
+                        viewer.edit_buttons.iter().any(|(key, _)| *key == id),
+                        "{id}"
+                    );
+                }
                 viewer.finish_image(false, cx);
             });
         });
 
-        // While composing a FreeText box with Annotations tab open, edit_header stays available until Track A (d).
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let page = viewer.document.as_ref().unwrap().pages[0];
                 let draft =
-                    crate::pilot_edit::NoteDraft::new(0, page, [0.1, 0.1, 0.4, 0.2], 14.0).unwrap();
+                    crate::pilot_edit::NoteDraft::new(0, page, [100., 620., 260., 665.], 14.)
+                        .unwrap();
                 viewer.edit_draft(draft, window, cx);
-                let focus = viewer.focus_state(window, cx);
-                assert!(
-                    viewer.edit_header(focus, cx).is_some(),
-                    "FreeText compose strip must remain reachable while Annotations tab is open"
-                );
-                viewer.cancel_note(window, cx);
-                let focus_after = viewer.focus_state(window, cx);
-                assert!(
-                    viewer.edit_header(focus_after, cx).is_none(),
-                    "closing FreeText compose must hide edit_header again when Annotations tab is open"
-                );
             });
         });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("label-editor").is_some());
+        assert_eq!(cx.read(|cx| view.read(cx).viewport), page_before);
+        assert_eq!(
+            cx.debug_bounds("annotations-tools").unwrap(),
+            sidebar_before
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).viewport), page_before);
 
         let _ = fs::remove_dir_all(dir);
     }

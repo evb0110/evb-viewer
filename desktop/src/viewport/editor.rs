@@ -1307,12 +1307,7 @@ impl Viewer {
     }
 
     pub(super) fn edit_header(&self, focus: Focus, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let composing_text_box = self
-            .editor
-            .draft
-            .as_ref()
-            .is_some_and(|draft| !draft.note.sticky_note());
-        if !composing_text_box && (self.annotations_panel_open() || !self.editor.tools_shown()) {
+        if self.annotations_panel_open() || !self.editor.tools_shown() {
             return None;
         }
         let active = &cx.global::<Settings>().active;

@@ -863,6 +863,58 @@ fn placing_a_label_waits_for_the_drag_width_before_editing(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn inline_label_replaces_only_the_edited_appearance_until_escape(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("inline-label-reopen", cx);
+    cx.simulate_accessibility_activation();
+    let start = at(&view, cx, 0.2, 0.15);
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let row = serde_json::from_value(json!({
+                "kind":"text-box","identity":{"id":"caption","pdfRef":"42 0 R"},
+                "pageIndex":0,"revision":1,"persistedRevision":1,"deleted":false,
+                "text":"Original","fontSize":14,"color":"#111827","rotation":0,
+                "rect":{"left":0.2,"top":0.15,"width":0.5,"height":0.06}
+            }))
+            .unwrap();
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.import(vec![row], "rev-1").unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.editor.select(Some("caption".into()));
+            assert!(viewer.edit_selected(window, cx));
+        });
+    });
+    cx.run_until_parked();
+    let frame = cx.debug_bounds("label-editor").unwrap();
+    assert_eq!(at(&view, cx, 0.2, 0.15), start, "reopening moved the page");
+    assert!(
+        (frame.left() - start.x).abs() < px(1.) && (frame.top() - start.y).abs() < px(1.),
+        "page anchor {start:?}, editor {frame:?}"
+    );
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let tree = window.debug_a11y_tree_json().unwrap();
+        assert!(tree.contains("note-field") && tree.contains("Original"));
+        assert!(!tree.contains("note-commit"));
+        let document = view.read(cx).document.as_ref().unwrap();
+        let slice = &document.changed_pages[&1].0;
+        assert_eq!(slice["edits"]["entries"][0]["action"], "delete");
+        assert_eq!(slice["edits"]["entries"][0]["id"], "42R");
+    });
+    cx.simulate_input(" draft");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("label-editor").is_none());
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+        assert_eq!(edits.get("caption").unwrap().fields["text"], "Original");
+        assert!(viewer.note_draft(cx).is_none());
+    });
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn inline_label_escape_discards_text_and_an_empty_click_away_closes_without_history(
     cx: &mut gpui::TestAppContext,
 ) {
