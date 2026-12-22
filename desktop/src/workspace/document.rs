@@ -457,7 +457,7 @@ impl SharedDocument {
     }
 
     /// The baseline on-disk stamp currently tracked by the watcher.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn disk_stamp(&self) -> Option<&DiskStamp> {
         self.disk_stamp.as_ref()
     }
