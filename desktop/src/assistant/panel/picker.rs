@@ -221,7 +221,11 @@ fn option(
         .id(id)
         .role(A11y::Button)
         .aria_label(SharedString::from(label))
-        .aria_selected(selected)
+        .aria_toggled(if selected {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
         .tab_index(0)
         .px_1()
         .rounded_md()

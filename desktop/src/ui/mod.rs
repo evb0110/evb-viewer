@@ -336,7 +336,6 @@ mod tests {
     fn no_button_has_a_selected_state() {
         // Open pull requests rewrite these; remove each entry as its file is fixed.
         const PENDING: &[&str] = &[
-            "assistant/panel.rs",
             "ui/menu.rs",
             "viewport/annotations_panel.rs",
             "viewport/controls/output.rs",
