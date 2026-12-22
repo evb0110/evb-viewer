@@ -195,6 +195,15 @@ pub enum RadioCardVariant {
     Table,
 }
 
+/// Flow direction for [`RadioGroup`] and [`RadioCardGroup`] (`AppRadioGroup orientation`).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RadioOrientation {
+    #[default]
+    Vertical,
+    Horizontal,
+}
+
 /// Whether each [`RadioCard`] renders a leading radio circle.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -280,6 +289,7 @@ pub struct RadioCardGroup<T: Clone + PartialEq + 'static> {
     options: Vec<RadioCard<T>>,
     selected: Option<T>,
     variant: RadioCardVariant,
+    orientation: RadioOrientation,
     indicator: RadioIndicator,
     compact: bool,
     disabled: bool,
@@ -301,6 +311,7 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
             options,
             selected,
             variant: RadioCardVariant::Table,
+            orientation: RadioOrientation::Vertical,
             indicator: RadioIndicator::Start,
             compact: false,
             disabled: false,
@@ -315,6 +326,16 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
 
     pub fn variant(mut self, variant: RadioCardVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    pub fn orientation(mut self, orientation: RadioOrientation) -> Self {
+        self.orientation = orientation;
+        self
+    }
+
+    pub fn horizontal(mut self) -> Self {
+        self.orientation = RadioOrientation::Horizontal;
         self
     }
 
@@ -433,9 +454,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             tokens::SPACE_LG
         };
 
+        let is_horizontal = self.orientation == RadioOrientation::Horizontal;
         let mut list = div()
             .flex()
-            .flex_col()
+            .when(is_horizontal, |el| el.flex_row().flex_wrap())
+            .when(!is_horizontal, |el| el.flex_col())
             .w_full()
             .min_w_0()
             .when(!is_table, |el| el.gap(s(tokens::SPACE_3XL)));
@@ -446,7 +469,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             let is_selected = self.selected.as_ref() == Some(&opt.value);
             let item_disabled = group_disabled || opt.disabled;
             let handle = handles[ix].clone();
-            let focused = handle.is_focused(window);
+            let focused = handle.is_focused(window) && window.last_input_was_keyboard();
             let value = opt.value.clone();
             let on_click = self.on_change.clone();
             let on_key = self.on_change.clone();
@@ -494,23 +517,33 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                     Toggled::False
                 })
                 .when_some(a11y_desc, |el, desc| el.aria_description(desc))
+                .when(item_disabled, |el| {
+                    el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                })
                 .track_focus(&handle)
                 .relative()
                 .flex()
                 .items_start()
-                .w_full()
-                .min_w_0()
+                .when(is_horizontal, |el| el.flex_1().min_w_0())
+                .when(!is_horizontal, |el| el.w_full().min_w_0())
                 .p(s(pad_block))
                 .gap(s(tokens::SPACE_3XL))
                 .border_1()
                 .border_color(border)
                 .bg(bg)
-                .when(is_table && ix > 0, |el| el.mt(px(-1.)))
-                .when(is_table && ix == 0, |el| {
+                .when(is_table && !is_horizontal && ix > 0, |el| el.mt(px(-1.)))
+                .when(is_table && is_horizontal && ix > 0, |el| el.ml(px(-1.)))
+                .when(is_table && !is_horizontal && ix == 0, |el| {
                     el.rounded_t(s(tokens::CONTROL_RADIUS))
                 })
-                .when(is_table && ix + 1 == count, |el| {
+                .when(is_table && !is_horizontal && ix + 1 == count, |el| {
                     el.rounded_b(s(tokens::CONTROL_RADIUS))
+                })
+                .when(is_table && is_horizontal && ix == 0, |el| {
+                    el.rounded_l(s(tokens::CONTROL_RADIUS))
+                })
+                .when(is_table && is_horizontal && ix + 1 == count, |el| {
+                    el.rounded_r(s(tokens::CONTROL_RADIUS))
                 })
                 .when(!is_table, |el| el.rounded(s(tokens::RADIUS_2XL)))
                 .when(item_disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
@@ -544,18 +577,28 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                     if group_disabled {
                         return;
                     }
+                    if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+                        if !item_disabled {
+                            cx.stop_propagation();
+                            if !is_selected && let Some(handler) = &on_key {
+                                handler(nav_options[ix].value.clone(), window, cx);
+                            }
+                        }
+                        return;
+                    }
                     let target = match event.keystroke.key.as_str() {
                         "down" | "right" => next_enabled_card(&nav_options, ix, 1, group_disabled),
                         "up" | "left" => next_enabled_card(&nav_options, ix, -1, group_disabled),
                         "home" => edge_enabled_card(&nav_options, false, group_disabled),
                         "end" => edge_enabled_card(&nav_options, true, group_disabled),
-                        "space" | "enter" if !item_disabled => Some(ix),
                         _ => None,
                     };
                     if let Some(next_ix) = target {
                         cx.stop_propagation();
                         window.focus(&nav_handles[next_ix], cx);
-                        if let Some(handler) = &on_key {
+                        if (next_ix != ix || !is_selected)
+                            && let Some(handler) = &on_key
+                        {
                             handler(nav_options[next_ix].value.clone(), window, cx);
                         }
                     }
@@ -634,8 +677,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                         theme.muted
                     } else if is_selected {
                         theme.strong
-                    } else {
+                    } else if is_table {
                         theme.text
+                    } else {
+                        theme.muted
                     })
                     .child(opt.title.clone()),
             );
@@ -699,6 +744,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             .id(self.id)
             .role(Role::RadioGroup)
             .aria_label(self.legend.clone())
+            .when(group_disabled, |el| {
+                el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
             .flex()
             .flex_col()
             .w_full()
@@ -816,11 +864,15 @@ impl RenderOnce for ChoiceRow {
     }
 }
 
-/// A vertical AppRadioGroup list, with its legend and fully clickable labels.
+/// An AppRadioGroup list (`vertical` by default, or `horizontal`), with its
+/// legend and fully clickable labels.
 #[derive(IntoElement)]
 pub struct RadioGroup {
     id: ElementId,
     legend: SharedString,
+    hide_legend: bool,
+    orientation: RadioOrientation,
+    disabled: bool,
     active: Option<usize>,
     options: Vec<ChoiceRow>,
 }
@@ -834,9 +886,36 @@ impl RadioGroup {
         Self {
             id: id.into(),
             legend: legend.into(),
+            hide_legend: false,
+            orientation: RadioOrientation::Vertical,
+            disabled: false,
             active,
             options: Vec::new(),
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn orientation(mut self, orientation: RadioOrientation) -> Self {
+        self.orientation = orientation;
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn horizontal(mut self) -> Self {
+        self.orientation = RadioOrientation::Horizontal;
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn hide_legend(mut self, hide: bool) -> Self {
+        self.hide_legend = hide;
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     pub fn option(mut self, row: ChoiceRow) -> Self {
@@ -855,61 +934,97 @@ impl RenderOnce for RadioGroup {
         } else {
             tokens::LIGHT
         };
+        let disabled = self.disabled;
+        let is_horizontal = self.orientation == RadioOrientation::Horizontal;
+        let items = self.options.into_iter().enumerate().map(|(index, option)| {
+            let active = !disabled && self.active == Some(index);
+            let label = option.label.clone();
+            let circle = h_flex()
+                .debug_selector(|| format!("{}-indicator", option.id))
+                .flex_none()
+                .justify_center()
+                .rounded_full()
+                .size(pad(tokens::CONTROL_ICON_SM))
+                .when_else(
+                    option.selected,
+                    |circle| {
+                        circle.bg(theme.primary).child(
+                            div()
+                                .size(pad(tokens::SPACE_LG))
+                                .rounded_full()
+                                .bg(rgba(colors.bg)),
+                        )
+                    },
+                    |circle| {
+                        circle
+                            .bg(rgba(colors.surface_overlay))
+                            .border_1()
+                            .border_color(theme.input)
+                    },
+                )
+                .when(active, |circle| {
+                    circle.shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), theme.primary.opacity(0.25))
+                            .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),
+                    ])
+                });
+            let row = if disabled {
+                h_flex()
+                    .debug_selector(|| option.id.to_string())
+                    .id(option.id)
+                    .role(Role::RadioButton)
+                    .aria_label(option.label)
+                    .aria_toggled(if option.selected {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                    .flex_none()
+                    .min_w_0()
+                    .opacity(tokens::OPACITY_DISABLED)
+            } else {
+                option.control(Role::RadioButton)
+            };
+            row.when(active, |row| row.aria_active_descendant())
+                .gap(pad(tokens::SPACE_3XL))
+                .child(circle)
+                .child(div().min_w_0().whitespace_normal().child(label))
+        });
+
+        let options_container = if is_horizontal {
+            h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(pad(tokens::SPACE_10XL))
+                .gap_y(pad(tokens::SPACE_SM))
+                .children(items)
+        } else {
+            v_flex().gap(pad(tokens::SPACE_3XL)).children(items)
+        };
+
         v_flex()
             .id(self.id)
             .role(Role::RadioGroup)
             .aria_label(self.legend.clone())
+            .when(disabled, |el| {
+                el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
             .flex_none()
             .gap(pad(tokens::SPACE_3XL))
             .text_size(pad(tokens::TEXT_SIZE_BODY))
             .text_color(theme.foreground)
             .line_height(pad(tokens::CONTROL_LINE_HEIGHT_SM))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(relative(tokens::LINE_HEIGHT_XS))
-                    .text_color(rgba(colors.text_highlighted))
-                    .child(self.legend),
-            )
-            .children(self.options.into_iter().enumerate().map(|(index, option)| {
-                let active = self.active == Some(index);
-                let label = option.label.clone();
-                let circle = h_flex()
-                    .debug_selector(|| format!("{}-indicator", option.id))
-                    .flex_none()
-                    .justify_center()
-                    .rounded_full()
-                    .size(pad(tokens::CONTROL_ICON_SM))
-                    .when_else(
-                        option.selected,
-                        |circle| {
-                            circle.bg(theme.primary).child(
-                                div()
-                                    .size(pad(tokens::SPACE_LG))
-                                    .rounded_full()
-                                    .bg(rgba(colors.bg)),
-                            )
-                        },
-                        |circle| {
-                            circle
-                                .bg(rgba(colors.surface_overlay))
-                                .border_1()
-                                .border_color(theme.input)
-                        },
-                    )
-                    .when(active, |circle| {
-                        circle.shadow(vec![
-                            BoxShadow::new(px(0.), px(0.), theme.primary.opacity(0.25))
-                                .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),
-                        ])
-                    });
-                option
-                    .control(Role::RadioButton)
-                    .when(active, |row| row.aria_active_descendant())
-                    .gap(pad(tokens::SPACE_3XL))
-                    .child(circle)
-                    .child(div().min_w_0().whitespace_normal().child(label))
-            }))
+            .when(!self.hide_legend, |el| {
+                el.child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(relative(tokens::LINE_HEIGHT_XS))
+                        .text_color(rgba(colors.text_highlighted))
+                        .child(self.legend),
+                )
+            })
+            .child(options_container)
     }
 }
 
@@ -1103,5 +1218,59 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(cx.debug_bounds("presets-0").unwrap(), first);
         assert_eq!(cx.debug_bounds("presets-1").unwrap(), second);
+    }
+
+    #[gpui::test]
+    fn horizontal_radio_group_lays_out_options_side_by_side(cx: &mut TestAppContext) {
+        use gpui::VisualTestContext;
+
+        struct UnitHost {
+            unit: usize,
+        }
+
+        impl Render for UnitHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let view = cx.entity();
+                let make = |ix: usize, id: &'static str, label: &'static str| {
+                    let view = view.clone();
+                    ChoiceRow::new(id, label, self.unit == ix, move |_, cx| {
+                        view.update(cx, |this, cx| {
+                            this.unit = ix;
+                            cx.notify();
+                        });
+                    })
+                };
+                div().p(px(12.)).w(px(320.)).child(
+                    RadioGroup::new("units", "Units", None)
+                        .horizontal()
+                        .option(make(0, "unit-pt", "pt"))
+                        .option(make(1, "unit-mm", "mm"))
+                        .option(make(2, "unit-in", "in")),
+                )
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            ui::install(cx);
+        });
+        let handle = cx.open_window(size(px(360.), px(120.)), |_, _| UnitHost { unit: 0 });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let pt = cx.debug_bounds("unit-pt").unwrap();
+        let mm = cx.debug_bounds("unit-mm").unwrap();
+        let inch = cx.debug_bounds("unit-in").unwrap();
+        // Horizontal row: same baseline y, strictly left-to-right x.
+        assert!((f32::from(pt.origin.y) - f32::from(mm.origin.y)).abs() < 1.0);
+        assert!((f32::from(mm.origin.y) - f32::from(inch.origin.y)).abs() < 1.0);
+        assert!(pt.right() < mm.left());
+        assert!(mm.right() < inch.left());
+
+        cx.simulate_click(mm.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |h, _| h.unit), 1);
     }
 }
