@@ -39,6 +39,8 @@ pub const SAVED_FILE_LIFETIME: Duration = Duration::from_secs(8);
 const CLOCK_TICK: Duration = Duration::from_millis(100);
 /// Maximum non-persistent cards shown at once (persistent cards are never hidden).
 const MAX_TRANSIENT_CARDS: usize = 5;
+/// Budget for a collapsed failure card with a two-line description and actions.
+const FAILURE_CARD_HEIGHT: f32 = 156.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToastTone {
@@ -298,6 +300,7 @@ impl Entry {
 pub struct ToastHost {
     labels: ToastLabels,
     entries: Vec<Entry>,
+    transient_slots: usize,
     /// Declarative `(group, id) -> signature` entries already dismissed or
     /// expired so steady-state renders do not immediately reopen them.
     retired: HashMap<(&'static str, SharedString), u64>,
@@ -311,6 +314,7 @@ impl ToastHost {
         cx.new(|_| Self {
             labels,
             entries: Vec::new(),
+            transient_slots: MAX_TRANSIENT_CARDS,
             retired: HashMap::new(),
             hovered: false,
             last_tick: None,
@@ -532,7 +536,7 @@ impl ToastHost {
     }
 
     fn queued_visibility(&self) -> impl FnMut(&Entry) -> bool + use<> {
-        let mut slots = MAX_TRANSIENT_CARDS.saturating_sub(
+        let mut slots = self.transient_slots.saturating_sub(
             self.entries
                 .iter()
                 .filter(|entry| entry.trimmable())
@@ -717,7 +721,7 @@ fn popup_shadows(dark: bool) -> Vec<BoxShadow> {
 }
 
 impl Render for ToastHost {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.entries.is_empty() {
             return div().size_0().into_any_element();
         }
@@ -770,6 +774,13 @@ impl Render for ToastHost {
         let shadows = popup_shadows(dark);
         let labels = self.labels.clone();
         let show_dismiss_all = self.dismissible_count() >= 2;
+        let scale = cx.global::<Settings>().active.scale();
+        let bottom = (tokens::STATUSBAR_HEIGHT * scale).round() + tokens::TOAST_STATUSBAR_GAP;
+        let gap = tokens::TOAST_DISMISS_ALL_GAP;
+        let available =
+            f32::from(window.viewport_size().height) - bottom - tokens::TOAST_DISMISS_ALL_HEIGHT;
+        self.transient_slots = ((available / (FAILURE_CARD_HEIGHT * scale.max(1.) + gap)) as usize)
+            .clamp(1, MAX_TRANSIENT_CARDS);
 
         let mut visible = self.queued_visibility();
         let cards: Vec<AnyElement> = self
@@ -992,6 +1003,7 @@ impl Render for ToastHost {
 
                 div()
                     .id(SharedString::from(format!("toast-{id}")))
+                    .debug_selector(|| format!("toast-{id}"))
                     .occlude()
                     .relative()
                     .overflow_hidden()
@@ -1131,8 +1143,6 @@ impl Render for ToastHost {
             )
         });
 
-        let scale = cx.global::<Settings>().active.scale();
-        let bottom = (tokens::STATUSBAR_HEIGHT * scale).round() + tokens::TOAST_STATUSBAR_GAP;
         let stack = div()
             .id("toast-stack")
             .debug_selector(|| "toast-stack".to_owned())
@@ -1142,7 +1152,7 @@ impl Render for ToastHost {
             .flex()
             .flex_col()
             .items_end()
-            .gap(px(tokens::TOAST_DISMISS_ALL_GAP))
+            .gap(px(gap))
             .on_hover(cx.listener(|host, hovered: &bool, _, cx| {
                 host.hovered = *hovered;
                 host.last_tick = Some(cx.background_executor().now());
@@ -1294,8 +1304,64 @@ mod tests {
     }
 
     #[gpui::test]
+    fn queued_failures_fit_the_window_and_fill_a_dismissed_slot(cx: &mut TestAppContext) {
+        let (toasts, visual) = setup(cx);
+        visual.simulate_resize(gpui::size(px(1280.), px(800.)));
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                for index in 0..5 {
+                    host.push(
+                        ToastItem::new(index.to_string(), ToastTone::Error, "Failed to open file")
+                            .description(
+                                "Damaged.pdf: The file is damaged or is not a supported document.",
+                            )
+                            .details("Invalid PDF")
+                            .copy_text("Invalid PDF")
+                            .action(ToastAction::new("retry", "Retry", |_, _| {}).primary())
+                            .lifetime(ToastLifetime::QueuedFailure),
+                        cx,
+                    );
+                }
+            });
+        });
+        visual.run_until_parked();
+        for id in ["toast-0", "toast-1", "toast-2", "toast-3"] {
+            let card = visual.debug_bounds(id).unwrap();
+            assert!(card.origin.y >= px(0.) && card.bottom() <= px(800.));
+        }
+        assert!(visual.debug_bounds("toast-4").is_none());
+
+        let first = visual.debug_bounds("toast-0").unwrap();
+        visual.simulate_click(
+            point(first.right() - px(29.), first.origin.y + px(24.)),
+            gpui::Modifiers::none(),
+        );
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("toast-0").is_none());
+        let next = visual.debug_bounds("toast-4").unwrap();
+        assert!(next.origin.y >= px(0.) && next.bottom() <= px(800.));
+
+        visual.simulate_resize(gpui::size(px(1280.), px(1100.)));
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.push(
+                    ToastItem::new("5", ToastTone::Error, "Failed to open file")
+                        .lifetime(ToastLifetime::QueuedFailure),
+                    cx,
+                );
+            });
+        });
+        visual.run_until_parked();
+        for id in ["toast-1", "toast-2", "toast-3", "toast-4", "toast-5"] {
+            let card = visual.debug_bounds(id).unwrap();
+            assert!(card.origin.y >= px(0.) && card.bottom() <= px(1100.));
+        }
+    }
+
+    #[gpui::test]
     fn queued_failures_keep_their_full_lifetime_until_shown(cx: &mut TestAppContext) {
         let (toasts, visual) = setup(cx);
+        visual.simulate_resize(gpui::size(px(1280.), px(1100.)));
         visual.update(|_, cx| {
             toasts.update(cx, |host, cx| {
                 for index in 0..20 {
