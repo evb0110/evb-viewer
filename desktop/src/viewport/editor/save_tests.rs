@@ -800,6 +800,7 @@ fn emptying_an_existing_sticky_note_counts_as_unsaved_and_saves_empty_text(
         .as_object()
         .unwrap()
         .clone(),
+        image_data: None,
     };
     let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
     edits.import(vec![saved_note.clone()], &revision).unwrap();
