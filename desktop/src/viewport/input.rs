@@ -17,6 +17,7 @@ pub(super) struct PointHit {
 
 impl Viewer {
     pub(super) fn cancel_pointer(&mut self, cx: &mut Context<Self>) {
+        self.release_held_picture(cx);
         self.cancel_capture(cx);
         self.cancel_annotation();
         self.editor.pen_hover = None;
@@ -148,7 +149,8 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.page_turn_hold.is_none()
+        // A zoom keeps its marks and text under the shown picture, so a press works on it.
+        if self.page_turn_hold.as_ref().is_none_or(|hold| hold.zoom)
             || self
                 .document
                 .as_ref()
@@ -167,6 +169,12 @@ impl Viewer {
 
     pub(super) fn primary_pointer<E: InteractiveElement>(area: E, cx: &mut Context<Self>) -> E {
         let mut area = area
+            .capture_any_mouse_down(cx.listener(|viewer, _, _, _| {
+                if let Some(hold) = viewer.page_turn_hold.as_mut() {
+                    hold.pressed = hold.zoom;
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|viewer, _, _, cx| viewer.release_held_picture(cx)))
             .on_any_mouse_down(cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
                 // A page of the start shell covers the canvas. A press on one of
                 // its fields leaves the keyboard there.
@@ -324,6 +332,9 @@ impl Viewer {
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, window, cx| {
+                if event.pressed_button.is_none() {
+                    viewer.release_held_picture(cx);
+                }
                 if matches!(viewer.drag, Some(Drag::HeldPage(_))) {
                     return;
                 }
