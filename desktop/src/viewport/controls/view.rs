@@ -590,7 +590,15 @@ impl Viewer {
                 })
             };
             let editor = editor
-                .child(div().flex_1().min_w_0().flex().items_center().child(field))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .child(field),
+                )
                 .when(show_edges && count > 0, |row| {
                     row.child(
                         div()
