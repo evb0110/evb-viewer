@@ -1412,7 +1412,25 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(super) fn effective_pane_width(&self, window: &Window) -> f32 {
+        let viewport_width = f32::from(window.viewport_size().width);
+        if self.controls.pane_width > 0.0 {
+            self.controls.pane_width.min(viewport_width)
+        } else {
+            viewport_width
+        }
+    }
+
     pub(super) fn record_sidebar_pane_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if width > 0.0 && (self.controls.pane_width - width).abs() >= 1.0 {
+            self.controls.pane_width = width;
+            if self.document.is_none() || self.is_settings_page() || self.is_combine_page() {
+                let entity = cx.entity();
+                cx.defer(move |cx| {
+                    entity.update(cx, |_, cx| cx.notify());
+                });
+            }
+        }
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let persisted =
@@ -1766,7 +1784,11 @@ impl Viewer {
         });
         let search = (panel == Panel::Search).then(|| {
             self.rail.hide();
-            (query, self.results_element(cx))
+            (
+                query,
+                self.search_step_buttons(cx),
+                self.results_element(cx),
+            )
         });
         let notes = (panel == Panel::Annotations).then(|| {
             self.rail.hide();
@@ -1824,10 +1846,10 @@ impl Viewer {
                             .children(footer),
                     )
                 })
-                .when_some(search, |d, (query, body)| {
+                .when_some(search, |d, (query, steps, body)| {
                     let entity = cx.entity();
                     let clear_query = query.clone();
-                    let search_input = crate::ui::text_field(
+                    let mut search_input = crate::ui::text_field(
                         &query,
                         "sidebar-search-input",
                         strings
@@ -1850,6 +1872,9 @@ impl Viewer {
                             });
                         },
                     );
+                    if let Some(steps) = steps {
+                        search_input = search_input.trailing(steps);
+                    }
                     d.child(
                         div()
                             .flex()
@@ -2400,23 +2425,39 @@ pub(super) mod tests {
         let path = dir.join("sample.pdf");
         fs::write(&path, b"%PDF-1.4\n").unwrap();
         let grant = Grant::acquire(path.clone()).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], "rev-1").unwrap();
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
         let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "initial".into();
         edits.accept_sticky(note.clone()).unwrap();
+        let mut note = NoteDraft::editing(edits.get(note.id()).unwrap()).unwrap();
         note.text.push_str(" newest");
+        let permit = Arc::new(());
+        edits
+            .store_drafts(
+                &revision,
+                &[("right".into(), note.clone())].into(),
+                &Arc::downgrade(&permit),
+            )
+            .unwrap();
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let directory = crate::store::directory::DocumentDirectory::open(&store, &id).unwrap();
+        let (mut edits, notes) =
+            PilotEdit::recover(path.clone(), &store, directory, "left", |_| Some(PAGE)).unwrap();
+        edits.import(vec![], &revision).unwrap();
         install(cx, None, None);
-        let (left, cx) = cx.add_window_view(|window, cx| {
-            let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), Some(edits), cx));
-            test_tab("left", shared, &grant, window, cx)
-        });
+        cx.update(crate::field::install);
+        let shared = cx.update(|cx| document::recovered(path, edits, notes, cx));
+        let (left, cx) =
+            cx.add_window_view(|window, cx| test_tab("left", shared.clone(), &grant, window, cx));
         let right = cx.update(|window, cx| {
-            let shared = left.read(cx).shared().unwrap().clone();
-            let right = cx.new(|cx| test_tab("right", shared, &grant, window, cx));
+            let draft = shared.read(cx).note("right").unwrap().clone();
+            let right = cx.new(|cx| test_tab("right", shared.clone(), &grant, window, cx));
             right.update(cx, |view, cx| {
-                view.editor.restore_note(note.clone(), cx);
-                view.sync_note(cx);
+                view.editor.restore_note(draft, cx);
             });
             right
         });
@@ -2430,6 +2471,23 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         cx.update(|_, cx| assert!(right.read(cx).note_draft(cx).is_none()));
+        // Escape accepts a changed sticky. The second view must see exactly
+        // that one edit, then the original committed text after one Undo.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let check = |text: &str, can_undo: bool, cx: &gpui::App| {
+            for view in [&left, &right] {
+                let viewer = view.read(cx);
+                assert!(viewer.note_draft(cx).is_none());
+                let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+                assert_eq!(edits.get(note.id()).unwrap().fields["contents"], text);
+                assert_eq!(edits.can_undo(), can_undo);
+            }
+        };
+        cx.read(|cx| check("initial newest", true, cx));
+        cx.update(|_, cx| left.update(cx, |view, cx| view.history(false, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| check("initial", false, cx));
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -816,6 +816,38 @@ fn label_write_restores_both_painted_forms_after_edit_save_undo_save() {
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_commits_style_and_text_together_and_undo_restores_both() {
+    let mut doc = check("styled-label", 1);
+    let pages = boxes(&doc);
+    doc.edits
+        .free_text(0, pages[0], [10., 50., 180., 80.], 14., "Before")
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let mut doc = check_pdf("styled-label-reopened", |path| {
+        fs::copy(&doc.source, path).unwrap();
+    });
+    let original = doc.edits.live().next().unwrap().clone();
+    let mut draft = super::NoteDraft::editing(&original).unwrap();
+    draft.text = "After".into();
+    draft.restyle_label("fontSize", serde_json::json!(22.));
+    draft.restyle_label("color", serde_json::json!("#123456"));
+    doc.edits
+        .accept_note(PilotEdit::prepare_note(draft, pages[0]).unwrap())
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
+    assert_eq!(saved.fields["text"], "After");
+    assert_eq!(saved.fields["fontSize"].as_f64(), Some(22.));
+    assert_eq!(saved.fields["color"], "#123456");
+    assert!(doc.edits.undo() && !doc.edits.can_undo());
+    let undone = doc.edits.get(&original.identity.id).unwrap();
+    for field in ["text", "color", "fontSize", "rect"] {
+        assert_eq!(undone.fields[field], original.fields[field]);
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn label_write_grows_a_reopened_box_at_the_chosen_type_size() {
     let mut doc = check_pdf("long-label", |path| {
         write_pdf(
@@ -1032,4 +1064,75 @@ fn large_book_includes_notes_after_page_two_thousand() {
     assert_eq!(entities[1].identity.id, "marker-2279");
     assert_eq!(entities[1].page_index as usize, COUNT - 1);
     assert_eq!(entities[1].fields["contents"], "Preserve 2279");
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_recovers_a_second_edit_before_the_first_save() {
+    use crate::store::directory::DocumentDirectory;
+    let name = "recover-label";
+    let mut doc = check(name, 1);
+    let pages = boxes(&doc);
+    doc.edits
+        .free_text(0, pages[0], [10., 50., 180., 80.], 14., "First")
+        .unwrap();
+    let first = doc.edits.live().next().unwrap().clone();
+    let mut draft = super::NoteDraft::editing(&first).unwrap();
+    draft.text = "Second".into();
+    draft.restyle_label("fontSize", serde_json::json!(22.));
+    draft.restyle_label("color", serde_json::json!("#123456"));
+    let permit = Arc::new(());
+    doc.edits
+        .store_drafts(
+            &doc.revision,
+            &[("right".into(), draft)].into(),
+            &Arc::downgrade(&permit),
+        )
+        .unwrap();
+    let id = doc.edits.directory_id().unwrap();
+    drop(doc.edits);
+
+    let store =
+        Store::open(&PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join(name)).unwrap();
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (mut edits, mut notes) =
+        PilotEdit::recover(doc.source.clone(), &store, directory, "left", |_| {
+            Some(pages[0])
+        })
+        .unwrap();
+    edits
+        .import(
+            PilotEdit::read_annotations(&doc.source).unwrap(),
+            &doc.revision,
+        )
+        .unwrap();
+    edits.regenerate_previews(|_| Some(pages[0]));
+    assert_eq!(edits.live().count(), 1);
+    assert_eq!(edits.get(&first.identity.id).unwrap().fields, first.fields);
+    assert!(edits.preview(&first).is_some());
+    assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
+    let note = notes.remove("right").unwrap();
+    assert_eq!(note.text, "Second");
+    assert!(!edits.can_undo());
+    edits
+        .accept_note(PilotEdit::prepare_note(note, pages[0]).unwrap())
+        .unwrap();
+    edits.save(None, &doc.revision, &pages).unwrap();
+    let read = || {
+        let mut labels = PilotEdit::read_annotations(&doc.source).unwrap();
+        assert_eq!(labels.len(), 1);
+        let label = labels.remove(0);
+        assert_eq!(label.identity.id, first.identity.id);
+        label.fields
+    };
+    let saved = read();
+    assert_eq!(saved["text"], "Second");
+    assert_eq!(saved["fontSize"].as_f64(), Some(22.));
+    assert_eq!(saved["color"], "#123456");
+    assert!(edits.undo() && !edits.can_undo());
+    edits.save(None, &doc.revision, &pages).unwrap();
+    let undone = read();
+    assert_eq!(undone["text"], "First");
+    assert_eq!(undone["fontSize"].as_f64(), Some(14.));
+    assert_eq!(undone["color"], "#111827");
 }

@@ -21,9 +21,9 @@ use crate::{
 };
 use futures::StreamExt;
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent,
-    MouseButton, ParentElement, Role, ScrollStrategy, Styled, StyledText, UniformListScrollHandle,
-    Window, div, prelude::*, px, svg, uniform_list,
+    AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
+    KeyDownEvent, MouseButton, ParentElement, Role, ScrollStrategy, Styled, StyledText,
+    UniformListScrollHandle, Window, div, prelude::*, px, svg, uniform_list,
 };
 use serde_json::json;
 use std::time::Instant;
@@ -820,6 +820,45 @@ mod tests {
     }
 
     #[gpui::test]
+    fn search_panel_puts_step_carets_inside_field_and_search_button_beside_options(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-layout", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let bounds = &view.read(cx).sidebar_bounds;
+            let prev = *bounds.get("search-previous").expect("search-previous bounds");
+            let next = *bounds.get("search-next").expect("search-next bounds");
+            let case = *bounds.get("search-case").expect("search-case bounds");
+            let regex = *bounds.get("search-regex").expect("search-regex bounds");
+            let run = *bounds.get("search-run").expect("search-run bounds");
+            assert!(
+                prev.bottom() <= case.top(),
+                "Prev/Next carets ({prev:?}) must sit inside the search input row above the options row ({case:?})"
+            );
+            assert!(
+                (f32::from(prev.origin.y) - f32::from(next.origin.y)).abs() <= 1.0,
+                "Prev ({prev:?}) and Next ({next:?}) must share the same row inside the search field"
+            );
+            assert!(
+                (f32::from(run.origin.y) - f32::from(case.origin.y)).abs() <= 2.0,
+                "Search button ({run:?}) must align with the Aa/W/.* options row ({case:?})"
+            );
+            assert!(
+                run.left() > regex.right(),
+                "Search button ({run:?}) must sit to the right of Aa/W/.* ({regex:?})"
+            );
+        });
+    }
+
+    #[gpui::test]
     fn rendered_surfaces_expose_accessible_names_on_all_buttons_and_tabs(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1593,37 +1632,17 @@ impl Viewer {
         cx.stop_propagation();
     }
 
-    /// The panel below the query: options, Previous and Next, a status
-    /// line and the window of matches.
-    pub(super) fn results_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Previous (`^`) and Next (`v`) match buttons rendered inside the trailing
+    /// action cluster of the search input field, matching Stable's
+    /// `DocumentSearchBar.vue` `#actions` slot.
+    pub(super) fn search_step_buttons(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sidebar = self.tab.sidebar.as_ref()?;
         let found = sidebar.found.as_ref();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
-        let scale = active.scale();
         let focuses = &sidebar.focuses;
         let has_matches = found.is_some_and(|f| !f.results.is_empty());
-        let button =
-            |id: &'static str, label: String, content: AnyElement, handle: Option<&FocusHandle>| {
-                div()
-                    .id(id)
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .when_some(handle, |el, h| el.track_focus(h))
-                    .app_tooltip(label, "")
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .focus(move |s| s.border_color(theme.primary))
-                    .child(content)
-            };
         let step = |forward: bool, cx: &mut Context<Self>| {
             let (id, key, icon, handle) = if forward {
                 (
@@ -1641,32 +1660,76 @@ impl Viewer {
                 )
             };
             let handle = handle.clone();
-            let glyph = svg()
-                .path(icon)
-                .size(px(14. * scale))
-                .text_color(theme.text)
-                .into_any_element();
-            button(
-                id,
-                strings.text(key).to_owned(),
-                glyph,
-                has_matches.then_some(&handle),
-            )
-            .when(!has_matches, |b| {
-                b.opacity(0.45)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
-            .when(has_matches, |b| {
-                b.cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            let label = strings.text(key).to_owned();
+            let hover_bg = theme.hover;
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .when(has_matches, |el| el.track_focus(&handle))
+                .app_tooltip(label, "")
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(crate::ui::tokens::CONTROL_HEIGHT_XS))
+                .rounded(px(crate::ui::tokens::SPACE_SM))
+                .focus(move |s| s.border_1().border_color(theme.primary))
+                .child(svg().path(icon).size(px(14.)).text_color(theme.dimmed))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    // Stop the parent FieldFrame from stealing mouse-down before
+                    // on_click finishes, while keeping disabled clicks inert.
+                    cx.stop_propagation();
+                    if has_matches {
                         window.focus(&handle, cx);
-                    })
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        viewer.input("search-step", json!({"forward": forward}));
-                        viewer.submit_search(forward, cx)
-                    }))
-            })
+                    }
+                })
+                .when(!has_matches, |b| {
+                    b.opacity(0.45)
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                })
+                .when(has_matches, |b| {
+                    b.cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                            viewer.input("search-step", json!({"forward": forward}));
+                            viewer.submit_search(forward, cx)
+                        }))
+                })
         };
+        let entity = cx.entity();
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(crate::ui::tokens::SPACE_3XS))
+                .child(step(false, cx))
+                .child(step(true, cx))
+                .on_children_prepainted(move |bounds, _, cx| {
+                    let ids = ["search-previous", "search-next"];
+                    entity.update(cx, |viewer, _| {
+                        for (id, bounds) in ids.into_iter().zip(bounds) {
+                            viewer.sidebar_bounds.insert(id, bounds);
+                        }
+                    });
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// The panel below the query: borderless match options (`Aa`, `W`, `.*`),
+    /// solid primary `Search` button on the right, a status line, and the
+    /// window of matches.
+    pub(super) fn results_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sidebar = self.tab.sidebar.as_ref()?;
+        let found = sidebar.found.as_ref();
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let strings = active.strings.clone();
+        let scale = active.scale();
+        let focuses = &sidebar.focuses;
+        let has_query = !sidebar.text.trim().is_empty();
         let options = [
             ("search-case", "search.caseSensitive", "Aa"),
             ("search-word", "search.wholeWord", "W"),
@@ -1675,42 +1738,103 @@ impl Viewer {
         let flags = found.map_or([false; 3], |f| {
             [f.query.match_case, f.query.whole_word, f.query.use_regex]
         });
-        let mut controls = div().flex().flex_row().gap_1().items_center();
+        let action_size = px(crate::ui::tokens::CONTROL_HEIGHT_SM * scale);
+        let hover_bg = theme.hover;
+        let mut controls = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(crate::ui::tokens::SPACE_3XS * scale))
+            .pb(px(crate::ui::tokens::SPACE_9XL * scale))
+            .border_b_1()
+            .border_color(theme.border);
         for (index, (id, key, glyph)) in options.into_iter().enumerate() {
             let on = flags[index];
-            controls =
-                controls.child(
-                    button(
-                        id,
-                        strings.text(key).to_owned(),
-                        glyph.into_any_element(),
-                        Some(&focuses.options[index]),
-                    )
+            let label = strings.text(key).to_owned();
+            controls = controls.child(
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(label.clone())
                     .aria_toggled(if on {
                         accesskit::Toggled::True
                     } else {
                         accesskit::Toggled::False
                     })
+                    .track_focus(&focuses.options[index])
+                    .app_tooltip(label, "")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .min_w(action_size)
+                    .h(action_size)
+                    .px(px(crate::ui::tokens::SPACE_SM * scale))
+                    .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
+                    .text_size(px(crate::ui::tokens::SIDEBAR_ROW_FONT_SIZE * scale))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if on { theme.primary } else { theme.text })
                     .when(on, |b| b.bg(theme.selected))
+                    .when(!on, |b| b.hover(move |s| s.bg(hover_bg)))
+                    .focus(move |s| s.border_1().border_color(theme.primary))
                     .cursor_pointer()
-                    .on_click(cx.listener(
-                        move |viewer, _: &ClickEvent, _, cx| viewer.toggle_option(index, cx),
-                    )),
-                );
+                    .child(glyph)
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                        viewer.toggle_option(index, cx);
+                        if let Some(query) =
+                            viewer.tab.sidebar.as_ref().and_then(|s| s.query.clone())
+                        {
+                            window.focus(&query.focus_handle(cx), cx);
+                        }
+                    })),
+            );
         }
+        let run_label = strings.text("search.runSearch").to_owned();
+        let run_hint = strings.text("search.runSearchHint").to_owned();
+        let run_button = div()
+            .id("search-run")
+            .role(Role::Button)
+            .aria_label(run_label.clone())
+            .app_tooltip(run_hint, "")
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(action_size)
+            .px(px(crate::ui::tokens::SPACE_8XL * scale))
+            .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
+            .bg(theme.primary)
+            .text_size(px(crate::ui::tokens::SIDEBAR_ROW_FONT_SIZE * scale))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.chrome)
+            .child(run_label)
+            .when(!has_query, |b| {
+                b.opacity(crate::ui::tokens::OPACITY_DISABLED)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .when(has_query, |b| {
+                b.cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        viewer.submit_search(true, cx);
+                        if let Some(query) =
+                            viewer.tab.sidebar.as_ref().and_then(|s| s.query.clone())
+                        {
+                            window.focus(&query.focus_handle(cx), cx);
+                        }
+                    }))
+            });
         let entity = cx.entity();
         controls = controls
             .child(div().flex_1())
-            .child(step(false, cx))
-            .child(step(true, cx))
+            .child(run_button)
             .on_children_prepainted(move |bounds, _, cx| {
                 let ids = [
                     "search-case",
                     "search-word",
                     "search-regex",
                     "",
-                    "search-previous",
-                    "search-next",
+                    "search-run",
                 ];
                 entity.update(cx, |viewer, _| {
                     for (id, bounds) in ids.into_iter().zip(bounds) {
