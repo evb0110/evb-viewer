@@ -47,17 +47,20 @@ export const a11ySnapshotSchema = v.object({
     dialogs: v.array(a11yDialogSchema),
     updaterTexts: v.array(v.string()),
     invoked: v.boolean(),
+    installReady: v.optional(v.boolean()),
+    visibleElements: v.optional(v.array(v.string())),
     // Swift's JSONEncoder omits nil optionals; the Windows probe writes null.
     invokedButton: v.optional(v.nullable(v.string()), null),
     error: v.optional(v.nullable(v.string()), null),
 });
 
 export type TA11ySnapshot = v.InferOutput<typeof a11ySnapshotSchema>;
-export type TA11yProbeMode = 'inspect' | 'press-save';
+export type TA11yProbeMode = 'inspect' | 'press-install' | 'press-save';
 export type TA11yProbe = (pid: number, mode: TA11yProbeMode) => Promise<TA11ySnapshot>;
 
 const SAVE_CHANGES_LABEL = 'Save changes';
 const DISCARD_CHANGES_LABEL = 'Discard changes';
+const INSTALL_LABEL = 'Install and Restart';
 const HELD_PATTERNS = [/restart postponed/iu, /stayed open/iu] as const;
 
 const WINDOWS_A11Y_SCRIPT = String.raw`
@@ -171,6 +174,8 @@ struct Snap: Encodable {
   let invoked: Bool
   let invokedButton: String?
   let error: String?
+  var installReady: Bool = false
+  var visibleElements: [String] = []
 }
 
 func emit(_ snap: Snap) -> Never {
@@ -225,7 +230,7 @@ guard winErr == .success, let windows = winVal as? [AXUIElement] else {
 }
 
 let updaterRegex = try! NSRegularExpression(
-  pattern: "Restart postponed|EVB Viewer stayed open|Preparing update|Restarting to update|Updating to|is available|has been downloaded|Install and Restart|Failed to prepare|Update failed",
+  pattern: "Restart postponed|EVB Viewer stayed open|Preparing update|Restarting to update|Updating to|is available|has been downloaded|Install and Restart|Failed to prepare|Update failed|^(Restart to update|Check for Updates|Download)$",
   options: [.caseInsensitive]
 )
 
@@ -233,6 +238,12 @@ var dialogs: [DlgInfo] = []
 var texts: [String] = []
 var seenTexts = Set<String>()
 var saveTarget: AXUIElement?
+var installTarget: AXUIElement?
+let installLabel = "${INSTALL_LABEL}"
+let diagnosticLabels: Set<String> = [
+  "Settings", "Updates", "Close window with unsaved changes?", "Save changes", "Discard changes", installLabel
+]
+var visibleElements: [String] = []
 
 func collectButtons(_ root: AXUIElement, depth: Int = 0) -> [(AXUIElement, BtnInfo)] {
   if depth > 24 { return [] }
@@ -254,6 +265,15 @@ func walk(_ el: AXUIElement, depth: Int = 0) {
   let role = strAttr(el, kAXRoleAttribute as String)
   let subrole = strAttr(el, kAXSubroleAttribute as String)
   let name = labelOf(el)
+  // Include only known UI labels, never document titles or field values.
+  if visibleElements.count < 30, diagnosticLabels.contains(name) || depth < 4 {
+    let kind = subrole.isEmpty ? role : "\(role):\(subrole)"
+    visibleElements.append(diagnosticLabels.contains(name) ? "\(kind) \(name)" : kind)
+  }
+  if role == "AXButton", name == installLabel, installTarget == nil,
+     boolAttr(el, kAXEnabledAttribute as String, defaultValue: true) {
+    installTarget = el
+  }
   if !name.isEmpty {
     let range = NSRange(location: 0, length: (name as NSString).length)
     if updaterRegex.firstMatch(in: name, options: [], range: range) != nil && !seenTexts.contains(name) {
@@ -284,20 +304,25 @@ for w in windows { walk(w) }
 var invoked = false
 var invokedBtn: String? = nil
 var errMsg: String? = nil
-if mode == "press-save" {
-  guard let btn = saveTarget else {
-    errMsg = "Save changes button inside ConfirmClose dialog not found"
-    emit(Snap(pid: pid, alive: !appProc.isTerminated, dialogs: dialogs, updaterTexts: texts, invoked: false, invokedButton: nil, error: errMsg))
-  }
-  let actErr = AXUIElementPerformAction(btn, kAXPressAction as CFString)
-  if actErr == .success {
-    invoked = true
-    invokedBtn = labelOf(btn)
+if mode == "press-save" || mode == "press-install" {
+  let target = mode == "press-install" ? installTarget : saveTarget
+  if let btn = target {
+    let name = labelOf(btn)
+    let actErr = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+    if actErr == .success {
+      invoked = true
+      invokedBtn = name
+    } else {
+      errMsg = "AXPress failed with error \(actErr.rawValue)"
+    }
   } else {
-    errMsg = "AXPress failed with error \(actErr.rawValue)"
+    errMsg = mode == "press-install"
+      ? "Enabled Install and Restart button not found"
+      : "Save changes button inside ConfirmClose dialog not found"
   }
 }
-emit(Snap(pid: pid, alive: !appProc.isTerminated, dialogs: dialogs, updaterTexts: texts, invoked: invoked, invokedButton: invokedBtn, error: errMsg))
+emit(Snap(pid: pid, alive: !appProc.isTerminated, dialogs: dialogs, updaterTexts: texts, invoked: invoked, invokedButton: invokedBtn, error: errMsg,
+  installReady: installTarget != nil, visibleElements: visibleElements))
 `;
 
 function hasHeldText(snapshot: TA11ySnapshot) {
@@ -323,10 +348,14 @@ function formatA11yDiagnostics(phase: string, last: TA11ySnapshot | null, curren
         phase,
         lastDialogs: last?.dialogs ?? [],
         lastUpdaterTexts: last?.updaterTexts ?? [],
+        lastInstallReady: last?.installReady ?? null,
+        lastVisibleElements: last?.visibleElements ?? [],
         lastError: last?.error ?? null,
         currentAlive: current?.alive ?? null,
         currentDialogs: current?.dialogs ?? [],
         currentUpdaterTexts: current?.updaterTexts ?? [],
+        currentInstallReady: current?.installReady ?? null,
+        currentVisibleElements: current?.visibleElements ?? [],
         currentError: current?.error ?? null,
     });
 }
@@ -395,7 +424,30 @@ export async function installStagedUpdateWithDirtySave(
     };
 
     try {
-        await installStagedUpdate(reader);
+        if (options.platform === 'darwin') {
+            // A staged receipt cannot tell whether the UI has reached Ready or
+            // which control the next Tab would focus after the Ready toast.
+            await reader.keys('escape', ...SETTINGS_UPDATES_SEARCH);
+            phase = 'wait-install-ready';
+            await waitUntil(
+                'enabled Install and Restart button',
+                async () => {
+                    const snap = await probe(options.pid, 'inspect');
+                    lastSnapshot = snap;
+                    assert.ok(snap.alive, 'Reader exited before Install and Restart became available');
+                    assertNoHeld(snap, phase);
+                    return snap.installReady === true;
+                },
+                Math.min(timeoutMs, 25_000),
+            );
+
+            phase = 'press-install';
+            const snap = await probe(options.pid, 'press-install');
+            lastSnapshot = snap;
+            assert.ok(snap.invoked && snap.invokedButton === INSTALL_LABEL, 'Failed to invoke Install and Restart by role and label');
+        } else {
+            await installStagedUpdate(reader);
+        }
 
         phase = 'wait-confirm-close';
         await waitUntil(
@@ -476,7 +528,8 @@ const firstText = '2';
 // Replacing the filter with "updates" isolates the Updates section so one Tab
 // reaches its primary action button (Check in Idle, Download in Available,
 // Install in Ready, Cancel in Held).
-export const SETTINGS_UPDATES_ACTION = ['settings', 'select-all', 'u', 'p', 'd', 'a', 't', 'e', 's', 'tab', 'enter'] as const;
+const SETTINGS_UPDATES_SEARCH = ['settings', 'select-all', 'u', 'p', 'd', 'a', 't', 'e', 's'] as const;
+export const SETTINGS_UPDATES_ACTION = [...SETTINGS_UPDATES_SEARCH, 'tab', 'enter'] as const;
 
 export async function installStagedUpdate(reader: TInstalledReader) {
     // Dismiss Panel::Updates if manual staging opened it, then trigger Install
