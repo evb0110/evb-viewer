@@ -1053,7 +1053,11 @@ impl RenderOnce for RadioGroup {
                 option.control(Role::RadioButton)
             };
             row.when(active, |row| row.aria_active_descendant())
-                .gap(pad(tokens::SPACE_3XL))
+                .gap(pad(if is_horizontal {
+                    tokens::SPACE_SM
+                } else {
+                    tokens::SPACE_3XL
+                }))
                 .child(circle)
                 .child(div().min_w_0().whitespace_normal().child(label))
         });
@@ -1062,7 +1066,7 @@ impl RenderOnce for RadioGroup {
             h_flex()
                 .flex_wrap()
                 .items_center()
-                .gap_x(pad(tokens::SPACE_10XL))
+                .gap_x(pad(tokens::SPACE_9XL))
                 .gap_y(pad(tokens::SPACE_SM))
                 .children(items)
         } else {
