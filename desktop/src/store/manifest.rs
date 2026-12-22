@@ -143,6 +143,13 @@ impl HistoryRevision {
             Self::Destination { .. } => None,
         }
     }
+
+    pub fn as_file_mut(&mut self) -> Option<&mut Revision> {
+        match self {
+            Self::File(revision) => Some(revision),
+            Self::Destination { .. } => None,
+        }
+    }
 }
 
 /// A publish whose outcome is unknown (`IPendingPublish`).

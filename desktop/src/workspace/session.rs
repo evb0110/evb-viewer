@@ -1180,7 +1180,7 @@ struct Restore {
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
-    checkpoints.remove_unedited_prepared();
+    checkpoints.remove_leftovers();
     let claim = checkpoints.plan_claim()?;
     let mut recovered = BTreeMap::new();
     let mut kept_originals = Vec::new();

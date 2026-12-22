@@ -569,7 +569,7 @@ impl SharedDocument {
                         document.drafts.failure = None;
                         if let Some(edits) = document.edits.clone() {
                             cx.background_executor()
-                                .spawn(async move { edits.remember_content(u64::MAX) })
+                                .spawn(async move { edits.keep_copy() })
                                 .detach();
                         }
                     }

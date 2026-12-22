@@ -2,7 +2,7 @@
 //! profile. Follow packages/node-runtime/appTempNamespace.ts exactly. The
 //! profile comes from a live Instance, never a command-line argument.
 mod inspection;
-mod space;
+pub(super) mod space;
 #[cfg(test)]
 mod tests;
 use super::{drill, fsio, guard, witness};

@@ -142,7 +142,43 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
 /// `copyNewWorkingFile`: a private copy its owner can read and write, whatever the source's permissions.
 pub fn copy_new_working(source: &Path, target: &Path) -> io::Result<()> {
     copy_new(source, target)?;
+    own(target)
+}
+
+/// As `copy_new_working`, only where the disk shares the bytes instead of copying them.
+pub fn clone_new_working(source: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if NO_CLONE.get() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    reflink_copy::reflink(source, target)?;
+    own(target)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes this thread's disks ones that cannot clone.
+    pub static NO_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Lets the owner of a new copy read, write and remove it.
+fn own(target: &Path) -> io::Result<()> {
     let owned = (|| {
+        // A copy of a file locked in Finder is locked too: nothing could change or remove it. The other
+        // flags stay: clearing the compressed one would unpack the file.
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::{macos::fs::MetadataExt, unix::ffi::OsStrExt};
+            let flags = fs::metadata(target)?.st_flags();
+            let unlocked = flags & !(libc::UF_IMMUTABLE | libc::UF_APPEND);
+            if unlocked != flags {
+                let name = std::ffi::CString::new(target.as_os_str().as_bytes())?;
+                // SAFETY: the name is NUL-terminated.
+                if unsafe { libc::chflags(name.as_ptr(), unlocked) } != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+        }
         let mut permissions = fs::metadata(target)?.permissions();
         #[cfg(unix)]
         {
