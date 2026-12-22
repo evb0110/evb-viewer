@@ -22,7 +22,7 @@ use wasm::Files;
 
 use evb_native_support::{job::Host, NativeErrorEnvelope, MAX_WORKER_THREADS};
 pub use protocol::Event;
-use protocol::{ImageReport, Job, JobResult, Outcome, Request};
+use protocol::{Job, JobResult, Outcome, Request};
 use sha2::{Digest, Sha256};
 use std::{
     error::Error,
@@ -274,8 +274,7 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
             if request.inputs.len() != options.names.len() {
                 return Err("Each image needs one file name".into());
             }
-            let page_count = pdf::combine(&host, options)?;
-            Outcome::ImagesToPdf(ImageReport { page_count })
+            Outcome::ImagesToPdf(pdf::combine(&host, options)?)
         }
     };
     Ok(JobResult {

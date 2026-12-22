@@ -1,4 +1,7 @@
-use crate::{protocol::ImageOptions, Result};
+use crate::{
+    protocol::{ImageOptions, ImageReport},
+    Result,
+};
 use evb_native_support::job::Host;
 use evb_pdf_image_combine::job::write_images;
 use evb_pdf_page_ops::structure::{self, Operation, Report};
@@ -89,7 +92,7 @@ fn is_document(name: &str) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
-pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<usize> {
+pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageReport> {
     let names = &options.names;
     let width = options.image_page_width_points;
     if !names.iter().any(|name| is_document(name)) {
@@ -98,12 +101,16 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<usize>
         if result.is_err() {
             host.remove("output")?;
         }
-        return result;
+        return result.map(|page_count| ImageReport {
+            page_count,
+            source_text_not_preserved: None,
+        });
     }
     // Keep a run of images together, so a mixed book is assembled once. A made part waits in
     // the job's scratch, which goes with the job, rather than in memory.
     let mut parts = Vec::new();
     let mut at = 0;
+    let mut source_text_not_preserved = false;
     while at < names.len() {
         let name = format!("part-{}", parts.len());
         if is_document(&names[at]) && !is_djvu(&names[at]) {
@@ -113,7 +120,7 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<usize>
             continue;
         }
         if is_djvu(&names[at]) {
-            evb_djvu::convert_part(host, at, &name, |_, _| {
+            source_text_not_preserved |= evb_djvu::convert_part(host, at, &name, |_, _| {
                 host.progress(at as u32, names.len() as u32).is_ok()
             })?;
             at += 1;
@@ -142,5 +149,10 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<usize>
     let mut output = LazyOutput { host, file: None };
     let page_count = evb_pdf_page_ops::merge_sources(&parts, &mut output)?;
     output.flush()?;
-    Ok(page_count as usize)
+    Ok(ImageReport {
+        page_count: page_count as usize,
+        source_text_not_preserved: (options.report_source_text == Some(true)
+            && source_text_not_preserved)
+            .then_some(true),
+    })
 }
