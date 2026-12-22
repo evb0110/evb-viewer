@@ -3209,7 +3209,13 @@ impl Viewer {
         let Some(document) = self.document.as_mut().filter(|d| d.id == doc_id) else {
             return;
         };
-        if document.idle_preview_in_flight.is_some() || document.session.process_id() == 0 {
+        if document.idle_preview_in_flight.is_some()
+            || document.session.process_id() == 0
+            || document
+                .preview_cache
+                .as_ref()
+                .is_none_or(|cache| cache.budget_reached())
+        {
             return;
         }
         if document.tiles.in_flight_len() > 0 || document.tiles.rail_in_flight_len() > 0 {
