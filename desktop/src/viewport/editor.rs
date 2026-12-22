@@ -896,27 +896,37 @@ impl Viewer {
         true
     }
 
+    /// The open note or label draft when it represents an unsaved change:
+    /// a new draft with text, or an existing annotation whose text, style,
+    /// or place differs from the saved entity.
+    pub fn unsaved_note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
+        let note = self.editor.note_draft(cx)?;
+        let unsaved = match self.document.as_ref().and_then(|doc| doc.edits.as_ref()) {
+            Some(edits) => note.has_unsaved_changes(edits.get(note.id())),
+            None => match self.shared() {
+                Some(shared) => {
+                    let doc = shared.read(cx);
+                    note.has_unsaved_changes(doc.edits.as_ref().and_then(|e| e.get(note.id())))
+                }
+                None => note.has_unsaved_changes(None),
+            },
+        };
+        unsaved.then_some(note)
+    }
+
+    pub fn has_unsaved_note(&self, cx: &gpui::App) -> bool {
+        self.unsaved_note_draft(cx).is_some()
+    }
+
     pub(super) fn sync_note(&self, cx: &mut Context<Self>) {
         if let Some(shared) = self.shared() {
-            let note = self.editor.note_draft(cx);
+            let note = self.unsaved_note_draft(cx);
             shared.update(cx, |shared, cx| shared.set_note(&self.tab.id, note, cx));
         }
     }
 
     fn draft_is_empty_or_unchanged(&self, cx: &gpui::App) -> bool {
-        let Some(draft) = &self.editor.draft else {
-            return true;
-        };
-        let text = draft.field.read(cx).text();
-        text.trim().is_empty()
-            || self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.edits.as_ref()?.get(draft.note.id()))
-                .is_some_and(|saved| {
-                    !draft.note.style_changed(saved)
-                        && NoteDraft::editing(saved).is_some_and(|note| note.text == text)
-                })
+        !self.has_unsaved_note(cx)
     }
 
     /// Escape cancels an inline label. The floating note window keeps changed text.
@@ -1004,6 +1014,16 @@ impl Viewer {
         let Some(draft) = &self.editor.draft else {
             return;
         };
+        let existing_sticky = draft.note.sticky_note()
+            && self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.edits.as_ref())
+                .is_some_and(|edits| edits.get(draft.note.id()).is_some());
+        if matches!(intent, FinishNote::Commit) && existing_sticky && !self.has_unsaved_note(cx) {
+            self.cancel_note(window, cx);
+            return;
+        }
         self.editor.carry = None;
         let Some((doc, edits)) = self
             .document
@@ -1024,6 +1044,8 @@ impl Viewer {
         let field = draft.field.clone();
         let submitted = if matches!(intent, FinishNote::DeleteComment) && note.markup_comment() {
             Some(String::new())
+        } else if existing_sticky {
+            field.update(cx, Field::begin_commit_allow_empty)
         } else {
             field.update(cx, Field::begin_commit)
         };

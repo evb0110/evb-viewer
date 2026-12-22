@@ -476,6 +476,18 @@ impl Workspace for Bridge {
         let (path, revision) = self.reader_target(tab, cancel)?;
         read_page_data_from_file(path, revision, page, cancel)
     }
+
+    fn search(
+        &self,
+        tab: &TabView,
+        query: crate::search::Query,
+        pages: Option<&[u32]>,
+        limit: usize,
+        cancel: &Cancel,
+    ) -> Result<crate::search::Window, String> {
+        let (worker, events) = self.search_subscription(tab, cancel)?;
+        run_search(worker, events, query, pages, limit, cancel)
+    }
 }
 
 fn next_reply(
@@ -598,7 +610,123 @@ fn read_page_data_from_file(
     data?.ok_or_else(|| format!("Page {page} has no readable text."))
 }
 
+fn run_search(
+    worker: crate::search::Search,
+    mut events: futures::channel::mpsc::UnboundedReceiver<crate::search::Event>,
+    query: crate::search::Query,
+    pages: Option<&[u32]>,
+    limit: usize,
+    cancel: &Cancel,
+) -> Result<crate::search::Window, String> {
+    let allowed: Option<std::collections::BTreeSet<u32>> =
+        pages.map(|list| list.iter().copied().collect());
+    let max_page = allowed
+        .as_ref()
+        .and_then(|set| set.iter().next_back().copied());
+    let mut results = Vec::new();
+    let mut offset = 0usize;
+    let mut generation = 0u64;
+    let mut page_count;
+    let mut search_truncated = false;
+    loop {
+        generation += 1;
+        worker.query(crate::search::Request {
+            generation,
+            query: query.clone(),
+            offset: crate::search::Offset::At(offset),
+        });
+        let window = loop {
+            if cancel.is_cancelled() {
+                worker.cancel();
+                return Err("MCP HTTP request was aborted.".into());
+            }
+            match events.try_recv() {
+                Ok(crate::search::Event::Results {
+                    generation: got,
+                    provisional: false,
+                    window,
+                    ..
+                }) if got == generation => break window,
+                Ok(crate::search::Event::Failed {
+                    generation: got,
+                    message,
+                }) if got == generation => return Err(message),
+                Ok(_) => {}
+                Err(error) if error.is_closed() => {
+                    return Err("Search ended without a reply.".into());
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        page_count = window.page_count;
+        let window_len = window.results.len();
+        let mut past_scope = false;
+        for hit in window.results {
+            if let Some(max) = max_page
+                && hit.page_number > max
+            {
+                past_scope = true;
+                break;
+            }
+            if let Some(set) = &allowed
+                && !set.contains(&hit.page_number)
+            {
+                continue;
+            }
+            results.push(hit);
+        }
+        if results.len() > limit {
+            search_truncated = window.truncated;
+            break;
+        }
+        if past_scope || !window.truncated || window_len == 0 {
+            break;
+        }
+        offset += window_len;
+    }
+    Ok(crate::search::Window {
+        results,
+        truncated: search_truncated,
+        page_count,
+    })
+}
+
 impl Bridge {
+    /// Subscribes to the tab's shared `crate::search::Pool` at the revision it was planned on.
+    fn search_subscription(
+        &self,
+        tab: &TabView,
+        cancel: &Cancel,
+    ) -> Result<
+        (
+            crate::search::Search,
+            futures::channel::mpsc::UnboundedReceiver<crate::search::Event>,
+        ),
+        String,
+    > {
+        let id = tab.tab_id.clone();
+        let guard = tab.guard();
+        self.call(cancel, move |cx| {
+            for handle in session::workspaces(cx) {
+                let (view, _) = view_of(handle, cx)?;
+                if let Some(live) = view.tab(&id) {
+                    guard.check(Some(live))?;
+                    let viewer = handle
+                        .read(cx)
+                        .map_err(|_| "The window has closed.".to_owned())?
+                        .agent_tabs()
+                        .1
+                        .into_iter()
+                        .find(|(t, ..)| **t == id)
+                        .map(|(.., v)| v.clone())
+                        .ok_or_else(|| format!("Tab {id} is not open."))?;
+                    return crate::viewport::Viewer::agent_search(&viewer, cx);
+                }
+            }
+            Err(format!("Tab {id} is not open."))
+        })
+    }
+
     /// The bytes the tab's view shows and the revision it was planned on.
     fn reader_target(&self, tab: &TabView, cancel: &Cancel) -> Result<(PathBuf, String), String> {
         let id = tab.tab_id.clone();
@@ -744,5 +872,53 @@ mod tests {
             page_text(&data).contains("Packaged smoke searchable text page 1"),
             "page 1 data must contain page 1 text: {data}"
         );
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn real_engine_search_finds_ligatures_regex_and_scoped_pages() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/electron/semtext/search.pdf");
+        let revision = crate::engine::file_revision(&fixture).unwrap();
+        let cancel = Cancel::default();
+        let mut pool = crate::search::Pool::default();
+        let source = crate::search::Source::Pdf {
+            path: fixture,
+            pages: 2,
+        };
+
+        // Ligature normalization: "office" matches "oﬃce".
+        let (worker, events) = pool.subscribe(source.clone(), &revision).unwrap();
+        let ligature = run_search(
+            worker,
+            events,
+            crate::search::Query {
+                text: "office".into(),
+                ..Default::default()
+            },
+            Some(&[1]),
+            25,
+            &cancel,
+        )
+        .expect("ligature search should succeed");
+        assert!(!ligature.results.is_empty());
+        assert!(ligature.results.iter().all(|h| h.page_number == 1));
+
+        // Regex search works via crate::search.
+        let (worker, events) = pool.subscribe(source, &revision).unwrap();
+        let regex_hits = run_search(
+            worker,
+            events,
+            crate::search::Query {
+                text: "offi[a-z]+".into(),
+                use_regex: true,
+                ..Default::default()
+            },
+            None,
+            25,
+            &cancel,
+        )
+        .expect("regex search should succeed");
+        assert!(!regex_hits.results.is_empty());
     }
 }

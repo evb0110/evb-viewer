@@ -1,5 +1,6 @@
 //! Validate the whole store before DocumentDirectory::open may truncate an
-//! append, retire an orphan, or settle an interrupted publication.
+//! append, retire an orphan, or settle an interrupted publication. A document
+//! that fails is refused alone: the session opens without touching its files.
 use crate::{
     pilot_edit::recovery,
     store::{
@@ -19,6 +20,8 @@ pub(super) struct Checked {
     pub documents: usize,
     pub checkpoints: usize,
     pub write_budget: u64,
+    /// Documents this session must not open, by id.
+    pub refused: BTreeSet<String>,
 }
 
 fn files(dir: &Path) -> io::Result<Vec<String>> {
@@ -104,12 +107,9 @@ fn document(dir: &Path) -> io::Result<()> {
         }
     }
     if !names.iter().any(|name| name == MANIFEST_NAME) {
-        // A create can die before its first manifest. Nothing claims this
-        // directory, and recovery must not sweep it or report it as usable.
-        if names.iter().all(|name| interrupted_write(name).is_some()) {
-            return Ok(());
-        }
-        return Err(fsio::invalid("working copy has no manifest"));
+        // A create can die before its first manifest, after its first revision.
+        // Nothing claims this directory, and recovery skips it.
+        return Ok(());
     }
     let manifest =
         manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
@@ -171,12 +171,16 @@ pub(super) fn inspect(root: &Path) -> io::Result<Checked> {
     let documents = root.join(DOCUMENTS_DIR);
     fsio::assert_no_symlink(&documents)?;
     let mut ids = BTreeSet::new();
+    let mut refused = BTreeSet::new();
     for id in fsio::list(&documents)? {
         if !manifest::is_store_id(&id) {
             return Err(fsio::invalid("unrecognized document directory"));
         }
         let dir = documents.join(&id);
-        document(&dir)?;
+        if let Err(error) = document(&dir) {
+            eprintln!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
+            refused.insert(id.clone());
+        }
         if dir.join(MANIFEST_NAME).try_exists()? {
             ids.insert(id);
         }
@@ -200,6 +204,7 @@ pub(super) fn inspect(root: &Path) -> io::Result<Checked> {
         documents: ids.len(),
         checkpoints: 0,
         write_budget: 2 * 4096,
+        refused,
     };
     for name in files(&workspaces)? {
         if interrupted_write(&name).is_some() {

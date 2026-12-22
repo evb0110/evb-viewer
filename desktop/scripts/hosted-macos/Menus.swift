@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 
 private struct Titles: Decodable {
   let code, language, languageLabel, languageName, file, view, window, recent, close, settings: String
-  let edit, selectAll, pages, annotate, scanAndOcr, numberPages, prefix, applicationMenu: String
+  let edit, selectAll, pages, annotate, scanAndOcr, numberPages, prefix, moreTools: String
 }
 
 // A language or history change replaces the entire menu bar, including its
@@ -89,9 +89,13 @@ extension Viewer {
     print("AX caret \(location), length 0 in \(value)")
   }
 
-  private func pressButton(_ title: String, role: String = "AXButton") async throws {
-    let button = try await ready("reader \(role) \(title)") {
-      descendant(self.app) { node in
+  func pressButton(_ title: String, role: String = "AXButton") async throws {
+    let button = try await ready("reader \(role) \(title)") { () -> AXUIElement? in
+      // Number Pages also appears in AppKit's menu bar.
+      guard let window = attribute(self.app, "AXFocusedWindow"),
+        CFGetTypeID(window) == AXUIElementGetTypeID()
+      else { return nil }
+      return descendant(window as! AXUIElement) { node in
         attribute(node, "AXRole") as? String == role
           && ["AXTitle", "AXDescription"].contains {
             (attribute(node, $0) as? String)?.trimmingCharacters(in: .whitespaces) == title
@@ -109,9 +113,8 @@ extension Viewer {
   // E168. Send the first new character immediately after AppKit's Select All.
   // No focus probe or wait is allowed to serialize the two actions.
   private func checkPrefix(_ titles: Titles) async throws {
-    // The application menu is anchored under its button; Number Pages is in its Pages submenu
-    // and expands inline inside the Pages sidebar (#2868).
-    try await pressButton(titles.applicationMenu)
+    // More tools > Pages > Number Pages expands the inline sidebar editor.
+    try await pressButton(titles.moreTools)
     try await pressButton(titles.pages, role: "AXMenuItem")
     try await pressButton(titles.numberPages, role: "AXMenuItem")
     let prefixField = try await ready("numbering prefix field \(titles.prefix)") {

@@ -772,6 +772,18 @@ impl Chats {
                 conversation.status = Status::Blocked(notice.clone());
                 conversation.messages.push(Message::notice(notice));
             }
+            Ok(Event::FreshContext) => {
+                if conversation
+                    .messages
+                    .iter()
+                    .any(|m| m.role == Role::Assistant)
+                {
+                    conversation.messages.push(Message::notice(Notice::new(
+                        "dialogs.agentAssistant.freshContext",
+                        &[("provider", provider)],
+                    )));
+                }
+            }
             Ok(Event::Resumable(id)) => {
                 if !id.is_empty() {
                     conversation.resumable = Some(id);
@@ -886,6 +898,7 @@ fn start(
                 &[],
             ),
             Blocked::MissingNode => Notice::missing_node(instance.driver),
+            Blocked::Home(key) => Notice::new(key, &[]),
             Blocked::Disabled => Notice::new("dialogs.agentAssistant.instanceUnavailable", &[]),
             Blocked::Reauthorize(name) => Notice::new(
                 "dialogs.agentAssistant.secretUnreadable",

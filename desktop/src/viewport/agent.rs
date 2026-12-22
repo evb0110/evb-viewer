@@ -179,6 +179,45 @@ impl Viewer {
         self.save(cx);
     }
 
+    /// Subscribes to the document's shared search index at the revision this view shows.
+    pub fn agent_search(
+        viewer: &gpui::Entity<Self>,
+        cx: &mut App,
+    ) -> Result<
+        (
+            crate::search::Search,
+            futures::channel::mpsc::UnboundedReceiver<crate::search::Event>,
+        ),
+        String,
+    > {
+        let (source, revision, shared) = {
+            let view = viewer.read(cx);
+            let doc = view
+                .document
+                .as_ref()
+                .ok_or_else(|| format!("Tab {} does not have an open document.", view.tab.id))?;
+            let source = match &doc.source {
+                super::Source::Pdf(_) => crate::search::Source::Pdf {
+                    path: doc.path.clone(),
+                    pages: doc.pages.len() as u32,
+                },
+                super::Source::Djvu(_) => {
+                    return Err(format!(
+                        "Tab {} is a djvu document; convert/open it as PDF first.",
+                        view.tab.id
+                    ));
+                }
+            };
+            (source, doc.revision.to_string(), view.shared().cloned())
+        };
+        let sub = if let Some(shared) = shared {
+            shared.update(cx, |shared, _| shared.search.subscribe(source, &revision))
+        } else {
+            crate::search::Search::start(source, &revision)
+        };
+        sub.map_err(|e| e.message)
+    }
+
     /// The tab is shown in its pane and its document is open, for the actions that need its view.
     fn agent_ready(&self) -> Result<(), String> {
         match self.status {

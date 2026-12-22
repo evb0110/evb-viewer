@@ -597,6 +597,7 @@ impl Viewer {
         } else {
             format!("{field_label} {value}")
         };
+        let is_password = matches!(dialog.panel, Panel::Password(_));
         let field = div()
             .id(("protected-row", FIELD))
             .role(Role::Button)
@@ -621,6 +622,34 @@ impl Viewer {
                 let press = row(FIELD);
                 move |_: &ClickEvent, window, cx| press(window, cx)
             });
+        #[cfg(target_os = "linux")]
+        let field = field.when(is_password, |el| {
+            let entity = entity.clone();
+            el.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                entity.update(cx, |viewer, cx| {
+                    if let Some(Dialog {
+                        panel: Panel::Password(dialog),
+                        selected,
+                        ..
+                    }) = &mut viewer.controls.dialog
+                    {
+                        if dialog.checking {
+                            return;
+                        }
+                        *selected = FIELD;
+                        if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
+                            dialog.secret.push(text.trim_end_matches(['\r', '\n']));
+                            dialog.incorrect = false;
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+        });
+        #[cfg(not(target_os = "linux"))]
+        let _ = is_password;
         let (cancel, _) = rows.next().unwrap_or_default();
         let (action, _) = rows.next().unwrap_or_default();
         let dismiss = {
