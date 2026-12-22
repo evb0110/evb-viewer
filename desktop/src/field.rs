@@ -176,6 +176,15 @@ enum Mode {
     Paragraph,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum DragMode {
+    #[default]
+    None,
+    Char,
+    Word(Range<usize>),
+    Line(Range<usize>),
+}
+
 /// A multiline editor. The parent handles CommitNote and CancelNote actions
 /// and owns the PDF transaction. Only the synthetic probe logs field text.
 pub struct Field {
@@ -197,7 +206,7 @@ pub struct Field {
     laid_out: String,
     bounds: Option<Bounds<Pixels>>,
     first_line: usize,
-    selecting: bool,
+    drag: DragMode,
     logged: Option<String>,
     logged_layout: Option<String>,
     /// The accessible name of an annotation or a review paragraph.
@@ -216,6 +225,7 @@ pub struct Field {
     align: TextAlign,
     font_family: Option<&'static str>,
     disabled: bool,
+    read_only: bool,
 }
 
 impl Field {
@@ -527,6 +537,29 @@ impl Field {
         self.bare
     }
 
+    pub(crate) fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only == read_only {
+            return;
+        }
+        self.read_only = read_only;
+        if read_only {
+            if let Some(composition) = self.composition.take() {
+                self.text = composition.before.text;
+                self.anchor = composition.before.anchor;
+                self.head = composition.before.head;
+                self.affinity = composition.before.affinity;
+                self.goal_x = None;
+            }
+            self.typing = false;
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     fn new(focus_handle: FocusHandle, mode: Mode, width: f32) -> Self {
         Self {
             mode,
@@ -546,7 +579,7 @@ impl Field {
             laid_out: String::new(),
             bounds: None,
             first_line: 0,
-            selecting: false,
+            drag: DragMode::None,
             logged: None,
             logged_layout: None,
             label: None,
@@ -566,6 +599,7 @@ impl Field {
             align: TextAlign::Left,
             font_family: None,
             disabled: false,
+            read_only: false,
         }
     }
 
@@ -599,7 +633,7 @@ impl Field {
 
     /// Empties a field and its undo history, keeping its kind and focus.
     pub fn clear_text(&mut self, cx: &mut Context<Self>) {
-        if self.text.is_empty() || self.mode == Mode::Pending {
+        if self.text.is_empty() || self.mode == Mode::Pending || self.read_only {
             return;
         }
         self.reset();
@@ -618,6 +652,7 @@ impl Field {
             ink: self.ink,
             align: self.align,
             font_family: self.font_family,
+            read_only: self.read_only,
             ..Self::new(self.focus_handle.clone(), self.mode, self.width)
         };
     }
@@ -710,6 +745,9 @@ impl Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         if !self.accepts_replacement(&range, new_text) {
             self.cancel_composition(window, cx);
             return;
@@ -882,6 +920,9 @@ impl Field {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let mut range = self.selection();
         if range.is_empty() {
             range.start = self.previous_boundary(range.start);
@@ -893,6 +934,9 @@ impl Field {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let mut range = self.selection();
         if range.is_empty() {
             range.end = self.next_boundary(range.end);
@@ -904,6 +948,9 @@ impl Field {
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         self.edit(self.selection(), "\n", window, cx);
     }
 
@@ -918,6 +965,9 @@ impl Field {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let range = self.selection();
         if !range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
@@ -927,9 +977,24 @@ impl Field {
         }
     }
 
+    fn is_single_line(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix
+        )
+    }
+
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            let text = if self.is_single_line() {
+                text.replace('\n', " ")
+            } else {
+                text
+            };
             self.typing = false;
             self.edit(self.selection(), &text, window, cx);
             self.typing = false;
@@ -937,6 +1002,9 @@ impl Field {
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if self.cancel_composition(window, cx) {
             return;
         }
@@ -951,6 +1019,9 @@ impl Field {
     }
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if self.cancel_composition(window, cx) {
             return;
         }
@@ -1020,6 +1091,38 @@ impl Field {
         }
     }
 
+    fn word_range(&self, offset: usize, affinity: Affinity) -> Range<usize> {
+        if self.text.is_empty() {
+            return 0..0;
+        }
+        let probe = if affinity == Affinity::Upstream && offset > 0 {
+            self.previous_boundary(offset)
+        } else if offset >= self.text.len() {
+            self.previous_boundary(self.text.len())
+        } else {
+            offset
+        };
+        for (start, seg) in self.text.split_word_bound_indices() {
+            let end = start + seg.len();
+            if probe >= start && probe < end {
+                return start..end;
+            }
+        }
+        offset..offset
+    }
+
+    fn line_range(&self, offset: usize, affinity: Affinity) -> Range<usize> {
+        if self.is_single_line() {
+            return 0..self.text.len();
+        }
+        let Some(layout) = self.layout.as_ref() else {
+            return 0..self.text.len();
+        };
+        layout.lines[layout.line_for(offset, affinity)]
+            .range
+            .clone()
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -1031,12 +1134,24 @@ impl Field {
         }
         window.focus(&self.focus_handle, cx);
         if let Some((offset, affinity)) = self.hit(event.position) {
-            self.selecting = true;
             self.goal_x = None;
             if self.mode == Mode::Probe {
                 log::info!(target: "probe", "field pointer down x={:.1} y={:.1} offset={offset}", f32::from(event.position.x), f32::from(event.position.y));
             }
-            self.set_caret(offset, affinity, event.modifiers.shift, window, cx);
+            if event.click_count >= 3 {
+                let range = self.line_range(offset, affinity);
+                self.drag = DragMode::Line(range.clone());
+                self.anchor = range.start;
+                self.set_caret(range.end, Affinity::Upstream, true, window, cx);
+            } else if event.click_count == 2 {
+                let range = self.word_range(offset, affinity);
+                self.drag = DragMode::Word(range.clone());
+                self.anchor = range.start;
+                self.set_caret(range.end, Affinity::Upstream, true, window, cx);
+            } else {
+                self.drag = DragMode::Char;
+                self.set_caret(offset, affinity, event.modifiers.shift, window, cx);
+            }
         }
     }
 
@@ -1046,16 +1161,41 @@ impl Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.selecting
-            && let Some((offset, affinity)) = self.hit(event.position)
-            && offset != self.head
-        {
-            self.set_caret(offset, affinity, true, window, cx);
+        let Some((offset, affinity)) = self.hit(event.position) else {
+            return;
+        };
+        match self.drag.clone() {
+            DragMode::None => {}
+            DragMode::Char => {
+                if offset != self.head {
+                    self.set_caret(offset, affinity, true, window, cx);
+                }
+            }
+            DragMode::Word(base) => {
+                let cur = self.word_range(offset, affinity);
+                if cur.start < base.start {
+                    self.anchor = base.end;
+                    self.set_caret(cur.start, Affinity::Downstream, true, window, cx);
+                } else {
+                    self.anchor = base.start;
+                    self.set_caret(cur.end, Affinity::Upstream, true, window, cx);
+                }
+            }
+            DragMode::Line(base) => {
+                let cur = self.line_range(offset, affinity);
+                if cur.start < base.start {
+                    self.anchor = base.end;
+                    self.set_caret(cur.start, Affinity::Downstream, true, window, cx);
+                } else {
+                    self.anchor = base.start;
+                    self.set_caret(cur.end, Affinity::Upstream, true, window, cx);
+                }
+            }
         }
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.selecting = false;
+        self.drag = DragMode::None;
     }
 
     fn utf16(&self, offset: usize) -> usize {
@@ -1212,7 +1352,7 @@ impl Field {
 
 impl EntityInputHandler for Field {
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.mode != Mode::Pending
+        self.mode != Mode::Pending && !self.read_only
     }
 
     fn text_for_range(
@@ -1262,6 +1402,9 @@ impl EntityInputHandler for Field {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Pending || self.read_only {
+            return;
+        }
         if self.mode == Mode::Probe {
             log::info!(target: "probe", "ime unmark marked={:?}", self.marked().map(|m| self.range_utf16(m)));
         }
@@ -1278,7 +1421,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled || self.mode == Mode::Pending {
+        if self.disabled || self.mode == Mode::Pending || self.read_only {
             return;
         }
         let range = range_utf16
@@ -1306,7 +1449,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled || self.mode == Mode::Pending {
+        if self.disabled || self.mode == Mode::Pending || self.read_only {
             return;
         }
         let range = range_utf16
@@ -2334,5 +2477,117 @@ mod tests {
             scroll_x > 0.0,
             "a long query typed after clear_text must still scroll horizontally (got {scroll_x})"
         );
+    }
+
+    #[gpui::test]
+    fn double_and_triple_click_select_word_line_and_all_in_single_line(cx: &mut TestAppContext) {
+        // 1. One-line search field: double-click selects clicked word, triple-click selects all.
+        let (single, visual) = cx.add_window_view(|_, cx| {
+            Field::inline_search("hello привет world", "Search".to_owned(), cx)
+        });
+        let (word_pos, second_word_pos) = visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let f = single.read(cx);
+            let bounds = f.bounds.expect("field painted");
+            let layout = f.layout.as_ref().expect("field laid out");
+            let (line0, x1) = layout.caret(2, Affinity::Downstream);
+            let (line1, x2) = layout.caret(8, Affinity::Downstream);
+            (
+                point(
+                    bounds.left() + px(x1),
+                    bounds.top() + px((line0 as f32 + 0.5) * f.line_height),
+                ),
+                point(
+                    bounds.left() + px(x2),
+                    bounds.top() + px((line1 as f32 + 0.5) * f.line_height),
+                ),
+            )
+        });
+
+        let click = |pos: Point<Pixels>, click_count: usize| MouseDownEvent {
+            button: MouseButton::Left,
+            position: pos,
+            modifiers: gpui::Modifiers::default(),
+            click_count,
+            first_mouse: false,
+        };
+
+        visual.update(|window, cx| {
+            single.update(cx, |f, cx| f.on_mouse_down(&click(word_pos, 2), window, cx));
+            let f = single.read(cx);
+            assert_eq!(&f.text[f.selection()], "hello");
+
+            single.update(cx, |f, cx| {
+                f.on_mouse_down(&click(second_word_pos, 2), window, cx)
+            });
+            let f = single.read(cx);
+            assert_eq!(&f.text[f.selection()], "привет");
+
+            single.update(cx, |f, cx| f.on_mouse_down(&click(word_pos, 3), window, cx));
+            let f = single.read(cx);
+            assert_eq!(&f.text[f.selection()], "hello привет world");
+        });
+
+        // 2. Multiline note field: double-click selects word, triple-click selects that line only.
+        let (multi, visual_m) = cx.add_window_view(|_, cx| {
+            Field::note("alpha beta\ngamma delta\nepsilon", "Note".to_owned(), cx)
+        });
+        let line2_pos = visual_m.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let f = multi.read(cx);
+            let bounds = f.bounds.expect("note painted");
+            let layout = f.layout.as_ref().expect("note laid out");
+            let gamma_offset = "alpha beta\ngam".len();
+            let (line, x) = layout.caret(gamma_offset, Affinity::Downstream);
+            point(
+                bounds.left() + px(x),
+                bounds.top() + px((line as f32 + 0.5) * f.line_height),
+            )
+        });
+
+        visual_m.update(|window, cx| {
+            multi.update(cx, |f, cx| {
+                f.on_mouse_down(&click(line2_pos, 2), window, cx)
+            });
+            let f = multi.read(cx);
+            assert_eq!(&f.text[f.selection()], "gamma");
+
+            multi.update(cx, |f, cx| {
+                f.on_mouse_down(&click(line2_pos, 3), window, cx)
+            });
+            let f = multi.read(cx);
+            assert_eq!(&f.text[f.selection()], "gamma delta");
+        });
+    }
+
+    #[gpui::test]
+    fn pasting_multiline_text_into_single_line_field_replaces_line_breaks_with_spaces(
+        cx: &mut TestAppContext,
+    ) {
+        let payload = "alpha\r\nbeta\ngamma\rdelta";
+
+        // Single-line fields (Search, Prefix, Page) turn line breaks into spaces.
+        let (search, v1) =
+            cx.add_window_view(|_, cx| Field::inline_search("", "Search".to_owned(), cx));
+        v1.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(payload.to_owned()));
+            search.update(cx, |f, cx| f.paste(&Paste, window, cx));
+            assert_eq!(search.read(cx).text(), "alpha beta gamma delta");
+        });
+
+        let (prefix, v2) = cx.add_window_view(|_, cx| Field::prefix("Prefix".to_owned(), cx));
+        v2.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("sec\n1".to_owned()));
+            prefix.update(cx, |f, cx| f.paste(&Paste, window, cx));
+            assert_eq!(prefix.read(cx).text(), "sec 1");
+        });
+
+        // Multiline note field preserves line breaks as `\n`.
+        let (note, v3) = cx.add_window_view(|_, cx| Field::note("", "Note".to_owned(), cx));
+        v3.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(payload.to_owned()));
+            note.update(cx, |f, cx| f.paste(&Paste, window, cx));
+            assert_eq!(note.read(cx).text(), "alpha\nbeta\ngamma\ndelta");
+        });
     }
 }

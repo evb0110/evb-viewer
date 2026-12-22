@@ -214,3 +214,37 @@ pub const MAX_LANGUAGES_PER_PAGE: usize = ${ocr.OCR_MAX_LANGUAGES_PER_PAGE};
 pub const NAME_ORDER: &[&[u16]] = &[${nameOrder.join(', ')}];
 `,
 );
+
+// Native save mutation caps, shared directly with Stable (`packages/contracts/`).
+const { PDF_NATIVE_MUTATION_LIMITS } = await import('../../packages/contracts/nativePdfMutationAdmission.ts');
+const { PDF_NATIVE_IDENTITY_BINDING_LIMITS } = await import('../../packages/contracts/nativePdfIdentityBindings.ts');
+const mutationLimits = [
+    ['COLLECTION_ITEMS', 'usize', PDF_NATIVE_MUTATION_LIMITS.collectionItems],
+    ['NOTE_TEXT_UPDATES', 'usize', PDF_NATIVE_MUTATION_LIMITS.noteTextUpdates],
+    ['NOTE_GEOMETRY_UPDATES', 'usize', PDF_NATIVE_MUTATION_LIMITS.noteGeometryUpdates],
+    ['NOTE_CHANGES', 'usize', PDF_NATIVE_MUTATION_LIMITS.noteChanges],
+    ['TEXT_BOXES', 'usize', PDF_NATIVE_MUTATION_LIMITS.textBoxes],
+    ['PAGE_LABEL_RANGES', 'usize', PDF_NATIVE_MUTATION_LIMITS.pageLabelRanges],
+    ['BOOKMARK_ITEMS', 'usize', PDF_NATIVE_MUTATION_LIMITS.bookmarkItems],
+    ['SHAPES', 'usize', PDF_NATIVE_MUTATION_LIMITS.shapes],
+    ['SHAPE_CHUNK_POINTS', 'usize', PDF_NATIVE_MUTATION_LIMITS.shapeChunkPoints],
+    ['MARKUP_GEOMETRY_ITEMS', 'usize', PDF_NATIVE_MUTATION_LIMITS.markupGeometryItems],
+    ['PLACED_IMAGES', 'usize', PDF_NATIVE_MUTATION_LIMITS.placedImages],
+    ['PLACED_IMAGE_BYTES', 'usize', PDF_NATIVE_MUTATION_LIMITS.placedImageBytes],
+    ['PLACED_IMAGES_TOTAL_BYTES', 'u64', PDF_NATIVE_MUTATION_LIMITS.placedImagesTotalBytes],
+    ['PLACED_IMAGES_INLINE_CHUNK_BYTES', 'usize', PDF_NATIVE_MUTATION_LIMITS.placedImagesInlineChunkBytes],
+    ['PLACED_IMAGE_GEOMETRY_UPDATES', 'usize', PDF_NATIVE_MUTATION_LIMITS.placedImageGeometryUpdates],
+    ['ANNOTATION_ID_BYTES', 'usize', PDF_NATIVE_IDENTITY_BINDING_LIMITS.annotationIdBytes],
+    ['IDENTITY_CHUNK_ITEMS', 'usize', PDF_NATIVE_IDENTITY_BINDING_LIMITS.chunkItems],
+    ['IDENTITY_CHUNK_BYTES', 'usize', PDF_NATIVE_IDENTITY_BINDING_LIMITS.chunkBytes],
+    ['IDENTITY_SAVE_ITEMS', 'usize', PDF_NATIVE_IDENTITY_BINDING_LIMITS.saveItems],
+];
+for (const [name, , value] of mutationLimits) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+        throw new Error(`Invalid native mutation limit ${name}`);
+    }
+}
+writeFileSync(
+    join(output, 'native_mutation_limits.rs'),
+    `${mutationLimits.map(([name, type, value]) => `pub const ${name}: ${type} = ${value};`).join('\n')}\n`,
+);

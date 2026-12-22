@@ -279,7 +279,11 @@ impl Viewer {
 
     /// A paste or file choice opens a placement draft. The document
     /// and its linked views see only the final geometry, on Apply.
-    pub(super) fn place_image(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+    pub(super) fn place_prepared_image(
+        &mut self,
+        prepared: crate::pilot_edit::PreparedImage,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.blocked() || !self.can_annotate() {
             return;
         }
@@ -290,17 +294,24 @@ impl Viewer {
         let Some(page) = doc.pages.get(page_index as usize).copied() else {
             return;
         };
-        match PilotEdit::image_draft(page_index, page, &bytes) {
-            Ok(image) => {
-                doc.text.clear();
-                self.editor.tool = None;
-                self.editor.select(None);
-                self.editor.image = Some(image);
-                self.record(json!({"event":"image-draft","page":page_index+1}));
-            }
-            Err(error) => self.editor.feedback(error.message),
-        }
+        let image = PilotEdit::image_draft_from_prepared(page_index, page, prepared);
+        doc.text.clear();
+        self.editor.tool = None;
+        self.editor.select(None);
+        self.editor.image = Some(image);
+        self.record(json!({"event":"image-draft","page":page_index+1}));
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn place_image(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        match crate::pilot_edit::prepare_image(&bytes) {
+            Ok(prepared) => self.place_prepared_image(prepared, cx),
+            Err(error) => {
+                self.editor.feedback(error.message);
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn finish_image(&mut self, apply: bool, cx: &mut Context<Self>) {
@@ -354,7 +365,7 @@ impl Viewer {
                     return;
                 }
                 match read {
-                    Ok(bytes) => viewer.place_image(bytes, cx),
+                    Ok(prepared) => viewer.place_prepared_image(prepared, cx),
                     Err(error) => {
                         viewer.editor.feedback(error.message);
                         cx.notify();
@@ -366,6 +377,7 @@ impl Viewer {
     }
 
     /// Paste with nothing to paste into: an image on the clipboard is placed on the page in view.
+    /// Preparing runs off the UI thread so mirrored EXIF images never block rendering.
     pub(super) fn paste_image(&mut self, cx: &mut Context<Self>) -> bool {
         if self.editor.blocked() || !self.can_annotate() {
             return false;
@@ -384,13 +396,30 @@ impl Viewer {
             }
             _ => None,
         });
-        match image {
-            Some(bytes) => {
-                self.place_image(bytes, cx);
-                true
-            }
-            None => false,
-        }
+        let Some(bytes) = image else {
+            return false;
+        };
+        let id = self.document.as_ref().map(|doc| doc.id);
+        cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_executor()
+                .spawn(async move { crate::pilot_edit::prepare_image(&bytes) })
+                .await;
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.document.as_ref().map(|doc| doc.id) != id {
+                    return;
+                }
+                match prepared {
+                    Ok(prepared) => viewer.place_prepared_image(prepared, cx),
+                    Err(error) => {
+                        viewer.editor.feedback(error.message);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        true
     }
 }
 
