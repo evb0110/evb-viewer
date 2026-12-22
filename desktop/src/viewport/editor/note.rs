@@ -1,9 +1,9 @@
 //! A note window belongs to its draft. Its position is a fraction of the anchor page, so a
 //! zoom, sidebar toggle or scroll carries the window without moving the annotation itself.
-use super::{Draft, Settings, Theme, Viewer};
+use super::{Draft, Editor, Settings, Theme, Viewer};
 use crate::{
     history::annotations::Kind,
-    pilot_edit::kinds,
+    pilot_edit::{AnnotationEdit, NoteDraft, kinds},
     shell::theme::{KeyboardControl, NoteTheme},
     ui::{self, tokens},
     viewport::comments::{display_timestamp_ms, time_label},
@@ -11,7 +11,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, CursorStyle, Focusable as _, FontWeight, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Role, SharedString,
-    Size, Window, canvas, container_query, div, hsla, point, prelude::*, px, size,
+    Size, Window, canvas, container_query, div, point, prelude::*, px, size, svg,
 };
 
 const NOTE_DEFAULT_WIDTH: f32 = 380.0;
@@ -102,7 +102,43 @@ fn paint_dashed_connector(
     }
 }
 
+impl Editor {
+    /// The open sticky note draft (`Kind::Note`), exposed to the live inspector.
+    pub(in crate::viewport) fn sticky_draft(&self) -> Option<&NoteDraft> {
+        let draft = self.draft.as_ref()?;
+        (draft.note.annotation().kind == Kind::Note).then_some(&draft.note)
+    }
+}
+
 impl Viewer {
+    /// Recolours the open sticky note draft live (header, pin, and saved entity if existing).
+    pub(super) fn recolor_sticky_draft(&mut self, color: &str, cx: &mut Context<Self>) {
+        if self.editor.busy() {
+            return;
+        }
+        let id = {
+            let Some(draft) = &mut self.editor.draft else {
+                return;
+            };
+            if draft.note.annotation().kind != Kind::Note {
+                return;
+            }
+            draft.note.set_color(color);
+            draft.note.id().to_owned()
+        };
+        if let Some((_, mut edits)) = self.edit_snapshot()
+            && edits.get(&id).is_some()
+        {
+            match edits.change_selection([(id.as_str(), AnnotationEdit::Color(color))]) {
+                Ok(true) => self.commit_edits(edits, cx),
+                Ok(false) => {}
+                Err(error) => self.editor.feedback(error.message),
+            }
+        }
+        self.sync_note(cx);
+        cx.notify();
+    }
+
     /// Layout after the page canvas prepaints, with this very frame's placement.
     pub(in crate::viewport) fn note_window(
         &self,
@@ -404,7 +440,9 @@ impl Viewer {
             origin,
             size: frame.size,
         };
-        let overlay = marker_corners.map(|corners| {
+        let pin_size = tokens::NOTE_ANCHOR_SIZE;
+        let pin_radius = pin_size * 0.5;
+        let (connector, new_pin) = if let Some(corners) = marker_corners {
             let mut cx_sum = 0.0_f32;
             let mut cy_sum = 0.0_f32;
             for corner in corners {
@@ -412,30 +450,57 @@ impl Viewer {
                 cy_sum += f32::from(corner.y);
             }
             let marker_center = point(px(cx_sum * 0.25), px(cy_sum * 0.25));
-            canvas(
-                |_, _, _| {},
-                move |_, _, window, _| {
-                    if is_new_sticky && pane.contains(&marker_center) {
-                        let mut fill_path = PathBuilder::fill();
-                        fill_path.add_polygon(&corners, true);
-                        if let Ok(path) = fill_path.build() {
-                            window.paint_path(path, note_theme.marker);
-                        }
-                        let mut stroke_path = PathBuilder::stroke(px(1.0));
-                        stroke_path.add_polygon(&corners, true);
-                        if let Ok(path) = stroke_path.build() {
-                            window.paint_path(path, hsla(0., 0., 0.2, 1.0));
-                        }
-                    }
-                    if pane.contains(&marker_center) {
-                        let edge = closest_point_on_rect(card_bounds, marker_center);
-                        paint_dashed_connector(window, edge, marker_center, note_theme.border);
-                    }
-                },
-            )
-            .absolute()
-            .inset_0()
-        });
+            let in_pane = pane.contains(&marker_center);
+            let connector = in_pane.then(|| {
+                let edge = closest_point_on_rect(card_bounds, marker_center);
+                let dx = f32::from(marker_center.x - edge.x);
+                let dy = f32::from(marker_center.y - edge.y);
+                let dist = (dx * dx + dy * dy).sqrt();
+                let target = if dist > pin_radius + 1.0 {
+                    point(
+                        marker_center.x - px(dx / dist * pin_radius),
+                        marker_center.y - px(dy / dist * pin_radius),
+                    )
+                } else {
+                    edge
+                };
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        paint_dashed_connector(window, edge, target, note_theme.border);
+                    },
+                )
+                .absolute()
+                .inset_0()
+            });
+            let pin = (is_new_sticky && in_pane).then(|| {
+                let pin_offset =
+                    marker_center - pane.origin - point(px(pin_radius), px(pin_radius));
+                div()
+                    .id("note-draft-pin")
+                    .debug_selector(|| "note-draft-pin".into())
+                    .absolute()
+                    .left(pin_offset.x)
+                    .top(pin_offset.y)
+                    .size(px(pin_size))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(note_theme.border)
+                    .bg(note_theme.pin_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        svg()
+                            .path("ph:chat-circle-dots")
+                            .size(px(12.0))
+                            .text_color(note_theme.pin_fg),
+                    )
+            });
+            (connector, pin)
+        } else {
+            (None, None)
+        };
 
         Some(
             div()
@@ -457,7 +522,8 @@ impl Viewer {
                         viewer.move_note_window(frame, event.position, false, cx);
                     }),
                 )
-                .children(overlay)
+                .children(connector)
+                .children(new_pin)
                 .child(note)
                 .into_any_element(),
         )
@@ -745,6 +811,90 @@ mod tests {
                 edits.get(&saved_id).is_none(),
                 "header delete must remove the existing sticky note"
             );
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn open_sticky_note_exposes_round_pin_and_live_inspector_color_editing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::{styles::Target, tab::Panel};
+
+        let (dir, view, cx) = editable_tab("note-live-inspector", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let draft = NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
+                viewer.open_sticky_draft(draft, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // New sticky note shows the round page pin and Selected inspector with colour swatches.
+        assert!(
+            cx.debug_bounds("note-draft-pin").is_some(),
+            "new sticky note must render its round pin marker while writing"
+        );
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let controls = viewer
+                .style_controls(cx)
+                .expect("open sticky note must show live inspector controls");
+            assert_eq!(controls.target, Target::Selected);
+            assert!(controls.has_color);
+            assert_eq!(viewer.current_color(cx), Some("#f59e0b"));
+        });
+
+        // Typing and picking a new colour recolours the draft live without losing text.
+        cx.simulate_input("Colored note");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| viewer.pick_color("#ef4444", cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.current_color(cx), Some("#ef4444"));
+            assert_eq!(viewer.note_draft(cx).unwrap().text, "Colored note");
+        });
+
+        // Committing keeps the recoloured sticky note, and reopening + recolouring updates live.
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.commit_note(window, cx)));
+        cx.run_until_parked();
+        let saved_id = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            let note = edits.live().find(|e| e.kind == Kind::Note).unwrap();
+            assert_eq!(note.fields["color"], "#ef4444");
+            assert_eq!(note.fields["contents"], "Colored note");
+            note.identity.id.clone()
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let saved = viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .get(&saved_id)
+                    .unwrap()
+                    .clone();
+                viewer.open_sticky_draft(Ok(NoteDraft::editing(&saved).unwrap()), window, cx);
+                viewer.pick_color("#2563eb", cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.current_color(cx), Some("#2563eb"));
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            assert_eq!(edits.get(&saved_id).unwrap().fields["color"], "#2563eb");
         });
         let _ = fs::remove_dir_all(dir);
     }

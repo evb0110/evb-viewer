@@ -328,8 +328,13 @@ impl NoteDraft {
 
     /// The label's text in `color`.
     pub fn colored(mut self, color: &str) -> Self {
-        Arc::make_mut(&mut self.base).fields["color"] = json!(color);
+        self.set_color(color);
         self
+    }
+
+    /// Updates this draft's annotation colour in place (for live inspector recolouring).
+    pub(crate) fn set_color(&mut self, color: &str) {
+        Arc::make_mut(&mut self.base).fields["color"] = json!(color);
     }
 
     /// Sets the author name on a new note or text-box draft (W25).

@@ -193,6 +193,16 @@ impl Viewer {
                 turn: None,
             });
         }
+        if self.editor.sticky_draft().is_some() {
+            return Some(Controls {
+                target: Target::Selected,
+                read_only: false,
+                has_color: true,
+                steppers: vec![],
+                fill: None,
+                turn: None,
+            });
+        }
         if let Some(image) = &self.editor.image {
             let frame = Frame::of(
                 image,
