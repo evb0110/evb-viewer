@@ -78,6 +78,14 @@ pub struct ExportFile {
     length: u64,
 }
 
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExportDpiLimit {
+    pub requested_dpi: u32,
+    pub used_dpi: u32,
+}
+
 #[derive(Serialize, Default)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +94,9 @@ pub struct ExportReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     page_sizes: Option<Vec<ExportPageSize>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    dpi_clamped: Option<ExportDpiLimit>,
 }
 
 impl ExportReport {
@@ -217,6 +228,22 @@ fn export_decoded(
     pages: &[u32],
     mut decode: impl FnMut(u32) -> Result<(RasterSize, Vec<u8>)>,
 ) -> Result<ExportReport> {
+    export_encoded(host, options, pages, |page| {
+        let (size, rgba) = decode(page)?;
+        if size.bytes()? != rgba.len() {
+            return Err("Unexpected decoded image length".into());
+        }
+        encode(options, size, rgba)
+    })
+}
+
+/// Streams already-encoded bytes for one 1-based page at a time into the output container.
+pub(super) fn export_encoded(
+    host: &impl Host,
+    options: &ExportOptions,
+    pages: &[u32],
+    mut encode_page: impl FnMut(u32) -> Result<Vec<u8>>,
+) -> Result<ExportReport> {
     let total = pages.len() as u32
         * if options.format == ExportFormat::MultipageTiff {
             2
@@ -234,11 +261,7 @@ fn export_decoded(
             let bytes = if let Some(bytes) = host.scratch(&name)? {
                 bytes
             } else {
-                let (size, rgba) = decode(page)?;
-                if size.bytes()? != rgba.len() {
-                    return Err("Unexpected decoded image length".into());
-                }
-                let encoded = encode(options, size, rgba)?;
+                let encoded = encode_page(page)?;
                 host.checkpoint(&name, &encoded)?;
                 encoded
             };

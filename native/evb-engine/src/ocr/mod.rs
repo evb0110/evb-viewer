@@ -450,21 +450,36 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         let mut page_errors: BTreeMap<usize, String> = BTreeMap::new();
 
         let prepare_page = |pdf: &mut OcrPdfSession<'_, _>, page: &PolicyPageRequest| {
-            let page_dpi = policy_raster::page_dpi(
+            let requested_page_dpi = policy_raster::page_dpi(
                 extraction_dpi,
                 source_dpi_by_page.get(&page.page_number).copied(),
             );
             let mut init_diags = Vec::new();
-            if page_dpi < extraction_dpi {
+            if requested_page_dpi < extraction_dpi {
                 init_diags.push(OcrDiagnostic {
                     code: OcrDiagnosticCode::SourceDpiLimited,
                     severity: OcrDiagnosticSeverity::Info,
                     page_number: Some(page.page_number),
                     message: format!(
-                        "Used {page_dpi} DPI instead of {extraction_dpi} DPI to avoid upscaling the embedded page image"
+                        "Used {requested_page_dpi} DPI instead of {extraction_dpi} DPI to avoid upscaling the embedded page image"
                     ),
                 });
             }
+            let page_dpi = match pdf.bounded_page_dpi(page.page_number, requested_page_dpi) {
+                Ok(Some(bounded)) if bounded < requested_page_dpi => {
+                    init_diags.push(OcrDiagnostic {
+                        code: OcrDiagnosticCode::SourceDpiLimited,
+                        severity: OcrDiagnosticSeverity::Warning,
+                        page_number: Some(page.page_number),
+                        message: format!(
+                            "Scaled OCR render from {requested_page_dpi} DPI to {bounded} DPI so page {} fits within the OCR raster limit",
+                            page.page_number
+                        ),
+                    });
+                    bounded
+                }
+                _ => requested_page_dpi,
+            };
             let prepared = pdf
                 .prepare_page_raster(page.page_number, page_dpi)
                 .map_err(|err| err.to_string());

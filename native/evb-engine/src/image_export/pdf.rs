@@ -1,4 +1,7 @@
-use super::{export_decoded, ExportOptions, ExportPageSize, ExportReport, RasterSize, Result};
+use super::{
+    export_encoded, tiff, ExportDpiLimit, ExportFormat, ExportOptions, ExportPageSize,
+    ExportReport, RasterSize, Result,
+};
 use evb_native_support::{job::Host, NativeError, NativeErrorCode};
 use evb_pdf_page_ops::{job_source, page_slice, page_source_dpi};
 use evb_pdf_reader::{
@@ -9,9 +12,16 @@ use evb_pdf_reader::{
 use evb_pdf_tile::{
     SinglePageSlice, TileBackground, MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH,
 };
+use jpeg_encoder::{ColorType, Encoder, PixelDensity, PixelDensityUnit};
+use std::io::Write;
 
-// The existing export ceiling (192 MiB RGB, less 64 KiB of rounding reserve).
-const MAX_EDGE: u32 = 8190;
+// Strip-rendered export edge ceiling (well below JPEG's u16::MAX = 65,535; covers A0 @ 300 DPI,
+// A4 @ 1200 DPI, and A3 @ 600 DPI with zero DPI drop).
+const MAX_EDGE: u32 = 32_768;
+// Per-page pixel ceilings: strip-streamed PNG/TIFF hold only one 8.5 MP strip in RAM; JPEG/Zip
+// buffers RGB8 (3 B/px) before encoding.
+const EXPORT_STRIP_MAX_PIXELS: u64 = 256_000_000;
+const EXPORT_BUFFERED_MAX_PIXELS: u64 = 160_000_000;
 // Print raster fallback policy: 180 physical DPI, JPEG u16 edge cap, 64 MP per page & job, 100 pages.
 const PRINT_DPI: u32 = 180;
 const PRINT_MAX_PAGES: u32 = 100;
@@ -29,15 +39,69 @@ fn probes(count: usize) -> Vec<usize> {
         .collect()
 }
 
-fn resolution(detected: Option<u64>, longest: f64) -> u32 {
+fn resolution_for_pages(
+    detected: Option<u64>,
+    pages: &[(f64, f64)],
+    max_edge: u32,
+    max_pixels: u64,
+) -> Result<(u32, Option<ExportDpiLimit>)> {
     let requested = detected.unwrap_or(300).clamp(72, 1200) as u32;
-    let mut dpi = requested
-        .min((MAX_EDGE as f64 * 72. / longest).floor() as u32)
-        .max(1);
-    while dpi > 1 && (longest * dpi as f64 / 72.).ceil() > MAX_EDGE as f64 {
+    let fits = |dpi: u32| -> bool {
+        pages.iter().all(|&(w_pts, h_pts)| {
+            let w = (w_pts * dpi as f64 / 72.).ceil();
+            let h = (h_pts * dpi as f64 / 72.).ceil();
+            if !(w.is_finite() && h.is_finite() && w > 0. && h > 0.) {
+                return false;
+            }
+            if w > max_edge as f64 || h > max_edge as f64 {
+                return false;
+            }
+            (w as u64).saturating_mul(h as u64) <= max_pixels
+        })
+    };
+    if fits(requested) {
+        return Ok((requested, None));
+    }
+    let mut dpi = requested;
+    for &(w_pts, h_pts) in pages {
+        let longest = w_pts.max(h_pts);
+        if !(longest.is_finite() && longest > 0.) {
+            return Err(too_large("Image exceeds the export raster limit"));
+        }
+        let by_edge = (max_edge as f64 * 72. / longest).floor();
+        let area = w_pts * h_pts;
+        let by_area = if area.is_finite() && area > 0. {
+            ((max_pixels as f64 / area).sqrt() * 72.).floor()
+        } else {
+            0.
+        };
+        dpi = dpi.min(by_edge.min(by_area).max(0.) as u32);
+    }
+    while dpi > 0 && !fits(dpi) {
         dpi -= 1;
     }
-    dpi
+    if dpi == 0 {
+        return Err(too_large("Image exceeds the export raster limit"));
+    }
+    Ok((
+        dpi,
+        Some(ExportDpiLimit {
+            requested_dpi: requested,
+            used_dpi: dpi,
+        }),
+    ))
+}
+
+#[cfg(test)]
+fn resolution(detected: Option<u64>, longest: f64) -> u32 {
+    resolution_for_pages(
+        detected,
+        &[(longest, 72.0)],
+        MAX_EDGE,
+        EXPORT_STRIP_MAX_PIXELS,
+    )
+    .map(|(dpi, _)| dpi)
+    .unwrap_or(1)
 }
 
 struct Page {
@@ -74,12 +138,21 @@ impl Page {
         })
     }
 
-    fn render(&self, dpi: u32, max_edge: u32, slice: Vec<u8>) -> Result<(RasterSize, Vec<u8>)> {
+    /// Renders the page one horizontal strip at a time (at most `MAX_TILE_PIXELS` per tile)
+    /// and passes each full-width RGBA8 strip to `on_strip`, keeping peak RAM O(one strip).
+    fn render_strips(
+        &self,
+        dpi: u32,
+        max_edge: u32,
+        max_pixels: u64,
+        slice: Vec<u8>,
+        mut on_strip: impl FnMut(&mut [u8]) -> Result<()>,
+    ) -> Result<RasterSize> {
         let size = self.size(dpi)?;
-        if size.width.max(size.height) > max_edge {
+        let pixels = u64::from(size.width).saturating_mul(u64::from(size.height));
+        if size.width.max(size.height) > max_edge || pixels == 0 || pixels > max_pixels {
             return Err(too_large("Image exceeds the export raster limit"));
         }
-        let bytes = size.bytes()?;
         let mut pdf = SinglePageSlice::open(slice)?;
         let s = self.unit * dpi as f64 / 72.;
         let PdfRect { x1, x2, y1, y2 } = self.view;
@@ -91,39 +164,24 @@ impl Page {
         };
         let tile_width = size.width.min(MAX_TILE_WIDTH);
         let tile_height = (MAX_TILE_PIXELS / tile_width).clamp(1, MAX_TILE_HEIGHT);
-        if tile_width >= size.width && tile_height >= size.height {
-            return Ok((
-                size,
-                pdf.render_tile(
-                    size.width,
-                    size.height,
-                    TileBackground::OpaqueWhite,
-                    transform,
-                )?,
-            ));
-        }
         if tile_width >= size.width {
-            let mut rgba = Vec::new();
-            rgba.try_reserve_exact(bytes)?;
             for y in (0..size.height).step_by(tile_height as usize) {
                 let mut matrix = transform;
                 matrix[5] -= y as f64;
-                let tile = pdf.render_tile(
+                let mut tile = pdf.render_tile(
                     size.width,
                     tile_height.min(size.height - y),
                     TileBackground::OpaqueWhite,
                     matrix,
                 )?;
-                rgba.extend_from_slice(&tile);
+                on_strip(&mut tile)?;
             }
-            return Ok((size, rgba));
+            return Ok(size);
         }
-        let mut rgba = Vec::new();
-        rgba.try_reserve_exact(bytes)?;
-        rgba.resize(bytes, 0);
         let stride = size.width as usize * 4;
         for y in (0..size.height).step_by(tile_height as usize) {
             let th = tile_height.min(size.height - y);
+            let mut strip = vec![0u8; th as usize * stride];
             for x in (0..size.width).step_by(tile_width as usize) {
                 let tw = tile_width.min(size.width - x);
                 let mut matrix = transform;
@@ -132,14 +190,99 @@ impl Page {
                 let tile = pdf.render_tile(tw, th, TileBackground::OpaqueWhite, matrix)?;
                 let tile_stride = tw as usize * 4;
                 for row in 0..th as usize {
-                    let dst_offset = (y as usize + row) * stride + x as usize * 4;
+                    let dst_offset = row * stride + x as usize * 4;
                     let src_offset = row * tile_stride;
-                    rgba[dst_offset..dst_offset + tile_stride]
+                    strip[dst_offset..dst_offset + tile_stride]
                         .copy_from_slice(&tile[src_offset..src_offset + tile_stride]);
                 }
             }
+            on_strip(&mut strip)?;
         }
-        Ok((size, rgba))
+        Ok(size)
+    }
+
+    fn encode_page(
+        &self,
+        options: &ExportOptions,
+        dpi: u32,
+        max_edge: u32,
+        max_pixels: u64,
+        slice: Vec<u8>,
+    ) -> Result<Vec<u8>> {
+        let size = self.size(dpi)?;
+        match options.format {
+            ExportFormat::Png => {
+                let mut bytes = Vec::new();
+                {
+                    let mut encoder = png::Encoder::new(&mut bytes, size.width, size.height);
+                    let ppm = |d: u32| (d as f64 / 0.0254).round() as u32;
+                    encoder.set_pixel_dims(Some(png::PixelDimensions {
+                        xppu: ppm(size.dpi_x),
+                        yppu: ppm(size.dpi_y),
+                        unit: png::Unit::Meter,
+                    }));
+                    encoder.set_filter(png::Filter::Up);
+                    encoder.set_color(png::ColorType::Rgb);
+                    let mut writer = encoder.write_header()?;
+                    let mut stream = writer.stream_writer()?;
+                    self.render_strips(dpi, max_edge, max_pixels, slice, |rgba| {
+                        let pixels = rgba.len() / 4;
+                        for i in 0..pixels {
+                            rgba.copy_within(4 * i..4 * i + 3, 3 * i);
+                        }
+                        stream.write_all(&rgba[..pixels * 3])?;
+                        Ok(())
+                    })?;
+                    stream.finish()?;
+                    writer.finish()?;
+                }
+                Ok(bytes)
+            }
+            ExportFormat::Tiff | ExportFormat::MultipageTiff => {
+                let mut encoder =
+                    tiff::StripEncoder::new(size, options.format == ExportFormat::Tiff);
+                self.render_strips(dpi, max_edge, max_pixels, slice, |rgba| {
+                    encoder.push_rgba_rows(rgba)
+                })?;
+                encoder.finish()
+            }
+            ExportFormat::Jpeg | ExportFormat::Zip => {
+                let rgb_bytes = (size.width as usize)
+                    .checked_mul(size.height as usize)
+                    .and_then(|p| p.checked_mul(3))
+                    .ok_or_else(|| too_large("Image exceeds the export raster limit"))?;
+                let mut rgb = Vec::new();
+                rgb.try_reserve_exact(rgb_bytes)?;
+                self.render_strips(dpi, max_edge, max_pixels, slice, |rgba| {
+                    let pixels = rgba.len() / 4;
+                    for i in 0..pixels {
+                        rgba.copy_within(4 * i..4 * i + 3, 3 * i);
+                    }
+                    rgb.extend_from_slice(&rgba[..pixels * 3]);
+                    Ok(())
+                })?;
+                let quality = if options.is_print() {
+                    90
+                } else if options.desktop {
+                    75
+                } else {
+                    92
+                };
+                let mut bytes = Vec::new();
+                let mut encoder = Encoder::new(&mut bytes, quality);
+                encoder.set_density(PixelDensity {
+                    density: (size.dpi_x.try_into()?, size.dpi_y.try_into()?),
+                    unit: PixelDensityUnit::Inches,
+                });
+                encoder.encode(
+                    &rgb,
+                    size.width.try_into()?,
+                    size.height.try_into()?,
+                    ColorType::Rgb,
+                )?;
+                Ok(bytes)
+            }
+        }
     }
 }
 
@@ -162,7 +305,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
     }
     let pages = options.pages(count)?;
     let mut geometry = std::collections::HashMap::new();
-    let mut longest = 0f64;
+    let mut page_dims = Vec::with_capacity(pages.len());
     let mut total_print_pixels = 0u64;
     let mut page_sizes = print.then(|| Vec::with_capacity(pages.len()));
     for &page in &pages {
@@ -198,26 +341,40 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                 });
             }
         } else {
-            longest = longest.max(view.width().max(view.height()) * unit);
+            page_dims.push(info.physical_points());
         }
         geometry.insert(page, info);
     }
-    let (dpi, max_edge, intent) = if print {
-        (PRINT_DPI, PRINT_MAX_EDGE, Intent::Print)
+    let (dpi, max_edge, max_pixels, intent, dpi_clamped) = if print {
+        (
+            PRINT_DPI,
+            PRINT_MAX_EDGE,
+            PRINT_MAX_PIXELS,
+            Intent::Print,
+            None,
+        )
     } else {
         // Unmeasurable scans do not prevent export. Use 300 DPI when no probe succeeds.
         let detected = probes(pages.len())
             .into_iter()
             .filter_map(|i| page_source_dpi(&mut session, pages[i]).ok().flatten())
             .max();
-        (resolution(detected, longest), MAX_EDGE, Intent::Display)
+        let max_pixels = match options.format {
+            ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff => {
+                EXPORT_STRIP_MAX_PIXELS
+            }
+            ExportFormat::Jpeg | ExportFormat::Zip => EXPORT_BUFFERED_MAX_PIXELS,
+        };
+        let (dpi, clamped) = resolution_for_pages(detected, &page_dims, MAX_EDGE, max_pixels)?;
+        (dpi, MAX_EDGE, max_pixels, Intent::Display, clamped)
     };
-    let mut report = export_decoded(host, options, &pages, |page| {
+    let mut report = export_encoded(host, options, &pages, |page| {
         let slice = page_slice(&mut session, page, intent)?;
         session.finish_request();
-        geometry[&page].render(dpi, max_edge, slice)
+        geometry[&page].encode_page(options, dpi, max_edge, max_pixels, slice)
     })?;
     report.page_sizes = page_sizes;
+    report.dpi_clamped = dpi_clamped;
     Ok(report)
 }
 
@@ -263,6 +420,7 @@ fn recorded_resolution() {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod print_tests {
+    use super::{resolution_for_pages, ExportDpiLimit, EXPORT_STRIP_MAX_PIXELS, MAX_EDGE};
     use evb_raster_io::{decode_png, DecodeLimits};
     use serde_json::{json, Value};
     use std::fs;
@@ -580,5 +738,74 @@ mod print_tests {
         let (ev, _) = run_print_job("refuse-pages", &over_pages, "jpeg");
         assert_eq!(ev["type"], "error", "{ev}");
         assert_eq!(ev["code"], "too-large", "{ev}");
+    }
+
+    #[test]
+    fn a0_exports_at_full_300_dpi_in_strips_and_extreme_banner_reports_dpi_clamp() {
+        // 1. A0 page (2384 x 3370 pt) exports at full 300 DPI (9934 x 14042 px) with no silent DPI drop.
+        let (dpi, clamped) = resolution_for_pages(
+            Some(300),
+            &[(2384.0, 3370.0)],
+            MAX_EDGE,
+            EXPORT_STRIP_MAX_PIXELS,
+        )
+        .unwrap();
+        assert_eq!(dpi, 300);
+        assert_eq!(clamped, None);
+
+        let a0 = build_raw_pdf("", &[("/MediaBox [0 0 2384 3370]", "")]);
+        let dir = std::env::temp_dir().join(format!("evb-export-a0-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("a0.pdf");
+        std::fs::write(&pdf_path, &a0).unwrap();
+        let scratch = dir.join("scratch");
+        let req = json!({
+            "inputs": [pdf_path],
+            "scratch": scratch,
+            "job": { "kind": "image-export", "options": { "source": "pdf", "format": "png", "desktop": true, "pageNumbers": [1] } }
+        });
+        let ev = serde_json::to_value(crate::run(
+            &serde_json::to_vec(&req).unwrap(),
+            &crate::Control::default(),
+            &|_, _| {},
+        ))
+        .unwrap();
+        assert_eq!(ev["type"], "result", "{ev}");
+        assert!(ev["result"]["report"].get("dpiClamped").is_none(), "{ev}");
+        let png_bytes =
+            std::fs::read(scratch.join(ev["result"]["output"].as_str().unwrap())).unwrap();
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let w = u32::from_be_bytes(png_bytes[16..20].try_into().unwrap());
+        let h = u32::from_be_bytes(png_bytes[20..24].try_into().unwrap());
+        assert_eq!((w, h), (9934, 14042));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 2. Extreme 20,000 pt banner still lowers DPI to fit MAX_EDGE and reports dpiClamped.
+        let (banner_dpi, banner_clamped) = resolution_for_pages(
+            Some(300),
+            &[(20_000.0, 72.0)],
+            MAX_EDGE,
+            EXPORT_STRIP_MAX_PIXELS,
+        )
+        .unwrap();
+        assert!(banner_dpi < 300);
+        assert_eq!(
+            banner_clamped,
+            Some(ExportDpiLimit {
+                requested_dpi: 300,
+                used_dpi: banner_dpi,
+            })
+        );
+
+        // 3. Hostile giant page where even 1 DPI exceeds MAX_EDGE is clearly refused.
+        let err = resolution_for_pages(
+            Some(300),
+            &[(10_000_000.0, 10_000_000.0)],
+            MAX_EDGE,
+            EXPORT_STRIP_MAX_PIXELS,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("export raster limit"), "{err}");
     }
 }
