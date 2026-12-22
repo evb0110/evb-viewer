@@ -366,7 +366,10 @@ impl Viewer {
         .icon_size(px(icon_size))
         .radius(px(radius))
         .icon_color(ink)
-        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+        .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+            if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                window.focus(&viewer.focus, cx);
+            }
             viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
         }));
         if action == Action::Reader(Command::ContinuousScroll) {
@@ -430,7 +433,10 @@ impl Viewer {
                 .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
                 .round_sides(true, false)
                 .icon_color(primary_ink)
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                    if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                        window.focus(&viewer.focus, cx);
+                    }
                     viewer.dispatch(save, Origin::Toolbar, save_state.target, window, cx);
                 })),
             "save",
@@ -499,7 +505,10 @@ impl Viewer {
             .height(px(control_h))
             .icon_size(px(15.0 * scale))
             .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                    window.focus(&viewer.focus, cx);
+                }
                 viewer.after_note(window, cx, move |viewer, _, cx| viewer.jump_edge(last, cx));
             }))
             .into_any_element()
@@ -939,7 +948,7 @@ impl Viewer {
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.close_zoom_popover(false, window, cx);
+                    viewer.close_zoom_popover(super::FocusReturn::Page, window, cx);
                     viewer.run_action(action, Origin::Toolbar, window, cx);
                 }))
                 .children(icon_el)
@@ -979,7 +988,16 @@ impl Viewer {
                     if trigger_bounds.is_some_and(|b| b.contains(&event.position)) {
                         return;
                     }
-                    viewer.close_zoom_popover(false, window, cx);
+                    let return_focus = if viewer
+                        .controls
+                        .zoom_popover_field()
+                        .is_some_and(|field| field.focus_handle(cx).is_focused(window))
+                    {
+                        super::FocusReturn::Page
+                    } else {
+                        super::FocusReturn::None
+                    };
+                    viewer.close_zoom_popover(return_focus, window, cx);
                 }),
             )
             .child(
@@ -1207,6 +1225,7 @@ impl Viewer {
             .debug_selector(|| "reader-toolbar".to_owned())
             .role(Role::Toolbar)
             .aria_label(text(cx, "toolbar.readerToolbar"))
+            .track_focus(&self.controls.toolbar_focus)
             .flex()
             .flex_none()
             .items_center()
@@ -1463,16 +1482,36 @@ impl Viewer {
             bar.child(left).child(center).child(right)
         };
 
+        let viewer_entity = cx.entity();
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .on_children_prepainted(move |bounds, _, cx| {
+            .on_children_prepainted(move |bounds, window, cx| {
                 if let Some(bar) = bounds.first()
                     && bar.size.width != *pane_width.read(cx)
                 {
                     pane_width.write(cx, bar.size.width);
                 }
+                let viewer_entity = viewer_entity.clone();
+                window.defer(cx, move |window, cx| {
+                    let page_focus = viewer_entity.update(cx, |viewer, cx| {
+                        if viewer.controls.toolbar_focus.contains_focused(window, cx) {
+                            viewer.controls.toolbar_focused = window.focused(cx);
+                            None
+                        } else if let Some(prev) = viewer.controls.toolbar_focused.take()
+                            && window.focused(cx).as_ref() == Some(&prev)
+                            && viewer.document.is_some()
+                        {
+                            Some(viewer.focus.clone())
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(page_focus) = page_focus {
+                        window.focus(&page_focus, cx);
+                    }
+                });
             })
             .child(bar)
             .into_any_element()
@@ -3160,7 +3199,7 @@ mod tests {
             "inline page editor must not shift toolbar width"
         );
 
-        // Enter commits valid page and returns keyboard focus to the page button.
+        // Enter commits valid page and returns keyboard focus to the reading surface.
         cx.update(|window, cx| {
             field.update(cx, |f, cx| f.replace_text_in_range(None, "2", window, cx));
             window.dispatch_action(Box::new(crate::field::CommitPage), cx);
@@ -3171,8 +3210,8 @@ mod tests {
             assert_eq!(viewer.page, 2);
             assert!(viewer.controls.page_editor_field().is_none());
             assert!(
-                viewer.controls.page_button_focus.is_focused(window),
-                "Enter commit must return keyboard focus to the page button"
+                viewer.focus.is_focused(window),
+                "Enter commit must return keyboard focus to the reading surface"
             );
         });
 
@@ -3242,7 +3281,7 @@ mod tests {
                     viewer.controls.page_editor_field().is_none(),
                     "invalid {invalid:?} must still close the inline editor"
                 );
-                assert!(viewer.controls.page_button_focus.is_focused(window));
+                assert!(viewer.focus.is_focused(window));
             });
         }
     }
@@ -3400,7 +3439,7 @@ mod tests {
             field
         });
 
-        // Valid custom percentage applies manual zoom and closes popover.
+        // Valid custom percentage applies manual zoom, closes popover, and returns focus to page.
         cx.update(|window, cx| {
             field.update(cx, |f, cx| f.replace_text_in_range(None, "175", window, cx));
             window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
@@ -3410,7 +3449,10 @@ mod tests {
             let viewer = view.read(cx);
             assert!(viewer.controls.zoom_popover_field().is_none());
             assert!((viewer.scale(viewer.viewport) - 1.75).abs() < 0.01);
-            assert!(viewer.controls.zoom_button_focus.is_focused(window));
+            assert!(
+                viewer.focus.is_focused(window),
+                "Enter commit in zoom field must return keyboard focus to the reading surface"
+            );
         });
 
         // Out-of-range percentage clamps cleanly to ZOOM.MAX (1000%).
@@ -4513,6 +4555,428 @@ mod tests {
             bounds_before,
             "long label commit must still keep Undo/Redo and Back/Forward at identical bounds"
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Regression: after Enter in the page or zoom field, or choosing a zoom preset,
+    /// fit mode, Annotate / Scan & OCR menu item, or dismissing Search, focus returns
+    /// to the reading surface so PageDown, Space, Home, and arrows work immediately.
+    #[gpui::test]
+    fn toolbar_fields_popovers_menus_and_search_restore_reading_keys(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler as _;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("toolbar-focus-return", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let total = cx.read(|cx| view.read(cx).pages().len());
+        assert!(total >= 3, "test fixture needs at least 3 pages");
+
+        // Helper: verify PageDown, Space, Home, and Down arrow all work right away.
+        let assert_reading_keys_live = |cx: &mut gpui::VisualTestContext, label: &str| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let viewer = view.read(cx);
+                assert!(
+                    viewer.focus.is_focused(window),
+                    "{label}: reading surface must be focused"
+                );
+            });
+            cx.update(|_, cx| view.update(cx, |v, _| v.jump(1)));
+            cx.simulate_keystrokes("pagedown");
+            assert_eq!(
+                cx.read(|cx| view.read(cx).page),
+                2,
+                "{label}: PageDown must advance from page 1 to 2"
+            );
+            cx.simulate_keystrokes("space");
+            assert_eq!(
+                cx.read(|cx| view.read(cx).page),
+                3,
+                "{label}: Space must advance from page 2 to 3"
+            );
+            cx.simulate_keystrokes("home");
+            assert_eq!(
+                cx.read(|cx| view.read(cx).page),
+                1,
+                "{label}: Home must jump back to page 1"
+            );
+            let before_scroll = cx.read(|cx| view.read(cx).scroll.top);
+            cx.simulate_keystrokes("down");
+            assert!(
+                cx.read(|cx| view.read(cx).scroll.top) > before_scroll,
+                "{label}: Down arrow must scroll the document"
+            );
+        };
+
+        // 1. Page field Enter -> returns focus to page, reading keys work immediately.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_page_editor(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.page_editor_field().unwrap().clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "2", window, cx));
+            window.dispatch_action(Box::new(crate::field::CommitPage), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 2);
+        assert_reading_keys_live(cx, "page field Enter");
+
+        // 2. Zoom custom input Enter -> returns focus to page, reading keys work immediately.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_zoom_popover(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "150", window, cx));
+            window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
+        });
+        cx.run_until_parked();
+        assert!((cx.read(|cx| view.read(cx).scale(view.read(cx).viewport)) - 1.5).abs() < 0.01);
+        assert_reading_keys_live(cx, "zoom custom input Enter");
+
+        // 3. Zoom popover preset button (`125%`) -> returns focus to page.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_zoom_popover(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.apply_zoom_preset(1.25, window, cx));
+        });
+        cx.run_until_parked();
+        assert!((cx.read(|cx| view.read(cx).scale(view.read(cx).viewport)) - 1.25).abs() < 0.01);
+        assert_reading_keys_live(cx, "zoom popover preset");
+
+        // 4. Zoom popover Fit Height button click -> returns focus to page.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_zoom_popover(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.close_zoom_popover(crate::viewport::controls::FocusReturn::Page, window, cx);
+                v.run_action(
+                    Action::Reader(Command::FitHeight),
+                    Origin::Toolbar,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).zoom),
+            super::super::Zoom::FitHeight
+        );
+        assert_reading_keys_live(cx, "zoom popover Fit Height");
+
+        // 5. Toolbar Fit Width button mouse click (starting from page_button_focus) -> returns focus to page.
+        cx.update(|window, cx| {
+            let btn_focus = view.read(cx).controls.page_button_focus.clone();
+            window.focus(&btn_focus, cx);
+            window.draw(cx).clear(cx);
+        });
+        let fit_width_pos = cx.read(|cx| {
+            view.read(cx)
+                .buttons
+                .iter()
+                .find(|(id, _)| *id == "fit-width")
+                .expect("fit-width toolbar button bounds")
+                .1
+                .center()
+        });
+        cx.simulate_click(fit_width_pos, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).zoom),
+            super::super::Zoom::FitWidth
+        );
+        assert_reading_keys_live(cx, "toolbar Fit Width click");
+
+        // 6. Annotate menu choice (`Draw`) -> returns focus to page; Escape disarms Draw.
+        let annotate_pos = cx.read(|cx| {
+            view.read(cx)
+                .buttons
+                .iter()
+                .find(|(id, _)| *id == "toolbar-annotate")
+                .expect("toolbar-annotate bounds")
+                .1
+                .center()
+        });
+        cx.simulate_click(annotate_pos, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).menu_open(cx)));
+        cx.update(|window, cx| {
+            let target = view.read(cx).document.as_ref().map(|d| d.id);
+            view.update(cx, |v, cx| {
+                v.chosen(
+                    crate::viewport::controls::Choice::Command {
+                        action: Action::Draw,
+                        target,
+                        pages: None,
+                    },
+                    window,
+                    cx,
+                );
+                v.close_menu(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).editor.tool),
+            Some(crate::viewport::editor::Tool::Draw)
+        );
+        assert_reading_keys_live(cx, "Annotate menu Draw");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).editor.tool),
+            None,
+            "Escape must disarm Draw when focus is back on the reading surface"
+        );
+
+        // 7. Scan & OCR menu Escape restores focus to page; picking OCR + dismissing returns to page.
+        let scan_pos = cx.read(|cx| {
+            view.read(cx)
+                .buttons
+                .iter()
+                .find(|(id, _)| *id == "toolbar-scan-ocr")
+                .expect("toolbar-scan-ocr bounds")
+                .1
+                .center()
+        });
+        cx.simulate_click(scan_pos, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).menu_open(cx)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| view.read(cx).menu_open(cx)));
+        assert_reading_keys_live(cx, "Scan & OCR menu Escape");
+
+        cx.simulate_click(scan_pos, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let target = view.read(cx).document.as_ref().map(|d| d.id);
+            view.update(cx, |v, cx| {
+                v.chosen(
+                    crate::viewport::controls::Choice::Command {
+                        action: Action::Reader(Command::Ocr),
+                        target,
+                        pages: None,
+                    },
+                    window,
+                    cx,
+                );
+                v.close_menu(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).dialog_kind()), Some("ocr"));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).dialog_kind()), None);
+        assert_reading_keys_live(cx, "Scan & OCR menu OCR dismiss");
+
+        // 8. Search box Escape (from query and from search panel option button) -> returns focus to page.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.focus_search(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_reading_keys_live(cx, "Search box query Escape");
+
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.focus_search(window, cx));
+            window.draw(cx).clear(cx);
+            let opt = view.read(cx).tab.sidebar.as_ref().unwrap().focuses.options[0].clone();
+            window.focus(&opt, cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_reading_keys_live(cx, "Search panel option Escape");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Regression: when a toolbar button has the keyboard focus ring from Tab (or Escape
+    /// returning from the page/zoom field), PageDown, PageUp, Home, and End still turn pages
+    /// as in Stable while Space and Enter press the focused button.
+    #[gpui::test]
+    fn tabbed_toolbar_button_turns_pages_on_paging_keys_and_activates_on_space_enter(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("toolbar-tab-paging", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let total = cx.read(|cx| view.read(cx).pages().len());
+        assert!(total >= 3);
+
+        // 1. Escape from page box puts focus on page_button_focus (inside toolbar_focus).
+        //    PageDown/PageUp/End/Home turn pages; Enter re-opens the page editor.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_page_editor(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let viewer = view.read(cx);
+            assert!(viewer.controls.page_button_focus.is_focused(window));
+            assert!(viewer.controls.toolbar_focus.contains_focused(window, cx));
+            assert!(!viewer.focus.is_focused(window));
+        });
+
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            2,
+            "PageDown on page button"
+        );
+        cx.simulate_keystrokes("end");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            total,
+            "End on page button"
+        );
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            total - 1,
+            "PageUp on page button"
+        );
+        cx.simulate_keystrokes("home");
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1, "Home on page button");
+
+        let activate_key = |cx: &mut gpui::VisualTestContext, key: &str| {
+            let keystroke = cx.update(|_, cx| {
+                gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap()
+            });
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        };
+
+        // Enter presses the focused page button (opens the inline page editor) instead of paging.
+        activate_key(cx, "enter");
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| view.read(cx).controls.page_editor_field().is_some()),
+            "Enter on focused page button must open the page editor"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // 2. Tab (`Workspace` -> `window.focus_next`) from page_button_focus lands on the next
+        //    toolbar button (`NextPage` IconButton). PageDown/PageUp/Home/End turn pages; Space
+        //    and Enter press the focused NextPage button.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let viewer = view.read(cx);
+            assert!(
+                !viewer.controls.page_button_focus.is_focused(window),
+                "Tab must move focus off page_button_focus onto the next toolbar button"
+            );
+            assert!(
+                viewer.controls.toolbar_focus.contains_focused(window, cx),
+                "Tabbed IconButton must be contained in toolbar_focus"
+            );
+            assert!(!viewer.focus.is_focused(window));
+        });
+
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            2,
+            "PageDown on Tab-focused IconButton"
+        );
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            1,
+            "PageUp on Tab-focused IconButton"
+        );
+        activate_key(cx, "space");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            2,
+            "Space on Tab-focused NextPage button must activate NextPage"
+        );
+        activate_key(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            3,
+            "Enter on Tab-focused NextPage button must activate NextPage"
+        );
+        // Reaching the last page disables NextPage; focus must be rescued to the
+        // reading surface instead of becoming orphaned, so Home works immediately.
+        cx.simulate_keystrokes("end");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            total,
+            "End on Tab-focused IconButton"
+        );
+        cx.simulate_keystrokes("home");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            1,
+            "Home after End disables focused NextPage button must still jump to page 1"
+        );
+
+        // 3. Focus on `zoom-label` -> PageDown turns pages; Space opens zoom popover!
+        cx.update(|window, cx| {
+            let z = view.read(cx).controls.zoom_button_focus.clone();
+            window.focus(&z, cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|_, cx| view.update(cx, |v, _| v.jump(1)));
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            2,
+            "PageDown on zoom button"
+        );
+        activate_key(cx, "space");
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| view.read(cx).controls.zoom_popover_field().is_some()),
+            "Space on focused zoom button must press the button and open the zoom popover"
+        );
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            2,
+            "Space on focused zoom button must press the button without turning the page"
+        );
+        // While zoom popover is open, Escape returns to zoom_button_focus.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.controls.zoom_popover_field().is_none());
+            assert!(viewer.controls.zoom_button_focus.is_focused(window));
+        });
 
         let _ = std::fs::remove_dir_all(dir);
     }
