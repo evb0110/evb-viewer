@@ -115,7 +115,6 @@ pub fn menus(cx: &mut App) {
         .is_some_and(|current| menus::matches(&current, &menus))
     {
         cx.set_menus(menus);
-        crate::ui::menu_bar::sync(cx);
     }
 }
 
