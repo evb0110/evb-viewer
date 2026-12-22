@@ -1880,7 +1880,8 @@ fn real_engine_proves_links_past_256_and_portioned_multipage_copy() {
         first_text: None,
         last_text: None,
     };
-    let outcome = copy::copy_pdf_file(book_pdf, book_rev, &req, false).unwrap();
+    let grant = crate::application::grant::Grant::acquire(book_pdf).unwrap();
+    let outcome = copy::copy_pdf_file(grant, book_rev, &req, false).unwrap();
     assert_eq!(outcome.copied_pages, 2_000);
     assert_eq!(outcome.failed_pages, 0);
     assert!(!outcome.truncated);
@@ -1889,6 +1890,30 @@ fn real_engine_proves_links_past_256_and_portioned_multipage_copy() {
     assert!(outcome.text.ends_with("Book page 2000"));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn portioned_copy_refuses_a_replaced_pdf_even_with_cached_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let grant = crate::application::grant::Grant::acquire(path.clone()).unwrap();
+    let revision = crate::engine::file_revision(&path).unwrap();
+    std::fs::rename(&path, dir.path().join("original.pdf")).unwrap();
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let request = copy::CopyRequest {
+        first_page: 1,
+        first_offset: 0,
+        last_page: 2,
+        last_offset: None,
+        first_text: Some("Old text".to_owned()),
+        last_text: None,
+    };
+    let error = copy::copy_pdf_file(grant, revision, &request, false).unwrap_err();
+    assert_eq!(
+        error,
+        "The document was replaced or modified. Reopen it before continuing."
+    );
 }
 
 #[allow(dead_code)]

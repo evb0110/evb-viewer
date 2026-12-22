@@ -566,11 +566,11 @@ impl Viewer {
             CopyPlan::Portioned(request) => {
                 let target = if matches!(document.source, Source::Pdf(_)) {
                     self.shared()
-                        .map(|shared| (shared.read(cx).view_path(), document.revision.to_string()))
+                        .map(|_| (document.grant.clone(), document.revision.to_string()))
                 } else {
                     None
                 };
-                let Some((path, revision)) = target else {
+                let Some((grant, revision)) = target else {
                     self.controls.copy_notice = Some(
                         "Some selected pages are not loaded and could not be copied.".to_owned(),
                     );
@@ -583,7 +583,7 @@ impl Viewer {
                     let result = cx
                         .background_executor()
                         .spawn(async move {
-                            copy_pdf_file(path, revision, &request, collapse_paragraphs)
+                            copy_pdf_file(grant, revision, &request, collapse_paragraphs)
                         })
                         .await;
                     let _ = this.update(cx, |viewer, cx| {
