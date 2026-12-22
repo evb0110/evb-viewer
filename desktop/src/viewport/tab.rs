@@ -1412,7 +1412,25 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(super) fn effective_pane_width(&self, window: &Window) -> f32 {
+        let viewport_width = f32::from(window.viewport_size().width);
+        if self.controls.pane_width > 0.0 {
+            self.controls.pane_width.min(viewport_width)
+        } else {
+            viewport_width
+        }
+    }
+
     pub(super) fn record_sidebar_pane_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if width > 0.0 && (self.controls.pane_width - width).abs() >= 1.0 {
+            self.controls.pane_width = width;
+            if self.document.is_none() || self.is_settings_page() || self.is_combine_page() {
+                let entity = cx.entity();
+                cx.defer(move |cx| {
+                    entity.update(cx, |_, cx| cx.notify());
+                });
+            }
+        }
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let persisted =
@@ -1766,7 +1784,11 @@ impl Viewer {
         });
         let search = (panel == Panel::Search).then(|| {
             self.rail.hide();
-            (query, self.results_element(cx))
+            (
+                query,
+                self.search_step_buttons(cx),
+                self.results_element(cx),
+            )
         });
         let notes = (panel == Panel::Annotations).then(|| {
             self.rail.hide();
@@ -1824,10 +1846,10 @@ impl Viewer {
                             .children(footer),
                     )
                 })
-                .when_some(search, |d, (query, body)| {
+                .when_some(search, |d, (query, steps, body)| {
                     let entity = cx.entity();
                     let clear_query = query.clone();
-                    let search_input = crate::ui::text_field(
+                    let mut search_input = crate::ui::text_field(
                         &query,
                         "sidebar-search-input",
                         strings
@@ -1850,6 +1872,9 @@ impl Viewer {
                             });
                         },
                     );
+                    if let Some(steps) = steps {
+                        search_input = search_input.trailing(steps);
+                    }
                     d.child(
                         div()
                             .flex()

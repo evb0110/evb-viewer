@@ -94,12 +94,14 @@ pub(super) enum StartRailSection {
     Settings,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct StartLayout {
     /// True when the rail sits on the left; false when it collapses into a top row.
     pub side_rail: bool,
     /// True when Settings form rows split into 34% label + control columns.
     pub two_column_rows: bool,
+    /// Available logical width inside `start-main` after shell padding and side rail.
+    pub main_width: f32,
 }
 
 /// Responsive layout breakpoints matching `PdfEmptyState.vue` (`880px`) and
@@ -112,10 +114,11 @@ pub(super) fn start_layout(viewport_width: f32, scale: f32) -> StartLayout {
     } else {
         padding
     };
-    let main_width = (viewport_width - rail_overhead).max(0.0);
+    let main_width = (viewport_width.min(START_SHELL_MAX_WIDTH * scale) - rail_overhead).max(0.0);
     StartLayout {
         side_rail,
         two_column_rows: main_width >= SETTINGS_TWO_COL_MIN_WIDTH * scale,
+        main_width,
     }
 }
 
@@ -515,7 +518,7 @@ impl Viewer {
         let dark = settings.dark;
         let theme = Theme::new(dark);
         let scale = settings.scale();
-        let viewport_width = f32::from(window.viewport_size().width);
+        let viewport_width = self.effective_pane_width(window);
         let layout = start_layout(viewport_width, scale);
         let (top_inset, bottom_inset) = settings_page_vertical_insets(scale);
         let recent_count = session::recent_entries(cx).len();
@@ -715,7 +718,7 @@ impl Viewer {
         let query = page.search.read(cx).text(cx).trim().to_owned();
         let editable = can_edit_settings(cx);
         let t = |key: &'static str| text(cx, key);
-        let layout = start_layout(f32::from(window.viewport_size().width), scale);
+        let layout = start_layout(self.effective_pane_width(window), scale);
         let two_col = layout.two_column_rows;
         let display_font = ui::display_font(cx);
 

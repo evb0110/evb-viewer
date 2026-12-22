@@ -1048,7 +1048,7 @@ impl WorkspaceWindow {
                 .unzip();
         let mut title = self.tabs[tab].read(cx).title(cx);
         if title.is_empty() {
-            title = settings.active.strings.text("tabs.newTab").to_owned();
+            title = settings.active.strings.text("emptyState.start").to_owned();
         }
         let labels: Vec<_> = rows.iter().map(|row| row.label.clone()).collect();
         session::log(json!({"event": "tab-menu", "tab": tab, "rows": labels}), cx);
@@ -2151,7 +2151,7 @@ impl WorkspaceWindow {
                 let viewer = self.tabs.get(tab)?;
                 let mut title = viewer.read(cx).title(cx);
                 if title.is_empty() {
-                    title = strings.text("tabs.newTab").to_owned();
+                    title = strings.text("emptyState.start").to_owned();
                 }
                 Some((tab.clone(), title))
             })
@@ -3118,7 +3118,7 @@ impl WorkspaceWindow {
             let reader = viewer.read(cx);
             let mut title = reader.title(cx);
             if title.is_empty() {
-                title = strings.text("tabs.newTab").to_owned();
+                title = strings.text("emptyState.start").to_owned();
             }
             let moving = self.moving(tab);
             let unsaved = reader.unsaved(cx);
