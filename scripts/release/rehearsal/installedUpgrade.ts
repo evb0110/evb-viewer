@@ -47,8 +47,9 @@ export const a11ySnapshotSchema = v.object({
     dialogs: v.array(a11yDialogSchema),
     updaterTexts: v.array(v.string()),
     invoked: v.boolean(),
-    invokedButton: v.nullable(v.string()),
-    error: v.nullable(v.string()),
+    // Swift's JSONEncoder omits nil optionals; the Windows probe writes null.
+    invokedButton: v.optional(v.nullable(v.string()), null),
+    error: v.optional(v.nullable(v.string()), null),
 });
 
 export type TA11ySnapshot = v.InferOutput<typeof a11ySnapshotSchema>;

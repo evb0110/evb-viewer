@@ -445,7 +445,9 @@ impl RenderOnce for Dialog {
                         .debug_selector(|| format!("dialog-button-{index}"))
                         .role(Role::Button)
                         .aria_label(button.label.clone())
-                        .aria_selected(Some(index) == selected)
+                        // A selected state would make UIA offer SelectionItem
+                        // instead of Invoke, so the ring reports focus instead.
+                        .when(ring, |s| s.aria_active_descendant())
                         .flex()
                         .items_center()
                         .justify_center()
@@ -688,6 +690,42 @@ mod tests {
             });
             press(cx, "tab");
         }
+    }
+
+    /// UIA offers Invoke only to a button without a selected state, so the
+    /// keyboard ring must reach assistive technology as focus.
+    #[gpui::test]
+    fn footer_buttons_stay_invocable_and_the_ring_reports_focus(cx: &mut TestAppContext) {
+        let (host, cx) = setup(cx);
+        cx.simulate_accessibility_activation();
+        host.update(cx, |host, cx| {
+            host.selected = Some(2);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let button = |name: &str| {
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .find(|(_, node)| {
+                        node["aria"]["role"] == "Button" && node["aria"]["label"] == name
+                    })
+                    .unwrap_or_else(|| panic!("no {name} button in {tree}"))
+            };
+            for name in ["Cancel", "Discard", "Save"] {
+                let (_, node) = button(name);
+                assert!(node["aria"].get("selected").is_none(), "{name}: {node}");
+            }
+            let (save, node) = button("Save");
+            let actions = node["aria"]["on_action"].as_array().unwrap();
+            assert!(actions.contains(&"Click".into()), "{node}");
+            assert_eq!(tree["active_descendant_focus"], save.as_str());
+        });
     }
 
     #[gpui::test]
