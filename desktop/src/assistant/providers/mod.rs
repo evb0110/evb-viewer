@@ -235,7 +235,7 @@ impl Instance {
                 .custom_models
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|m| !m.slug.trim().is_empty() && m.slug.trim().len() <= 128)
+                .filter(|m| !m.slug.trim().is_empty() && store::model_text_fits(m.slug.trim()))
                 .map(|m| (m.slug.trim().to_owned(), m.name))
                 .collect(),
             hidden_models: stored.hidden_models.unwrap_or_default(),

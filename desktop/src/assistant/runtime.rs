@@ -832,7 +832,7 @@ pub fn edit_instance(
     let result = providers::store::edit(&profile, &store(&profile), id, &values, change);
     let restart = match &result {
         Ok((before, after)) => !values.is_empty() || !before.starts_like(after),
-        Err(_) => false,
+        Err(refused) => *refused == Refused::SecretNotRemoved,
     };
     saved(id, restart, result.map(|_| ()), cx)
 }

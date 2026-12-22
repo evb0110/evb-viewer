@@ -68,14 +68,13 @@ pub(super) fn prepare_on_open(cx: &mut App) {
     if cx.global::<Settings>().active.assistant {
         runtime::probe_enabled(cx);
     }
-    let first_with_secrets = cx
+    let first = cx
         .global::<Assistant>()
         .instances
         .as_ref()
         .and_then(|list| list.first())
-        .filter(|inst| inst.environment.iter().any(|entry| entry.secret))
         .map(|inst| inst.id.clone());
-    if let Some(id) = first_with_secrets {
+    if let Some(id) = first {
         runtime::refresh_secrets(&id, cx);
     }
 }
@@ -378,9 +377,7 @@ fn refresh_single_provider(instance: Instance, cx: &mut App) {
         return;
     }
     runtime::load_instances(cx);
-    if instance.environment.iter().any(|entry| entry.secret) {
-        runtime::refresh_secrets(&instance.id, cx);
-    }
+    runtime::refresh_secrets(&instance.id, cx);
     if instance.enabled {
         {
             let assistant = cx.global_mut::<Assistant>();
@@ -406,11 +403,7 @@ fn refresh_all_providers(selected_id: Option<String>, cx: &mut App) {
         .instances
         .clone()
         .unwrap_or_default();
-    if let Some(id) = selected_id.or_else(|| instances.first().map(|inst| inst.id.clone()))
-        && instances
-            .iter()
-            .any(|inst| inst.id == id && inst.environment.iter().any(|entry| entry.secret))
-    {
+    if let Some(id) = selected_id.or_else(|| instances.first().map(|inst| inst.id.clone())) {
         runtime::refresh_secrets(&id, cx);
     }
     for instance in instances {
@@ -2575,7 +2568,21 @@ pub(super) fn render_modal(
         strings.text("assistant.addProvider").to_owned(),
         submit.clone(),
     ))
-    .child(render_add_form(state, form, layout, cx));
+    .child(render_add_form(state, form, layout, cx))
+    .children(
+        state
+            .read(cx)
+            .error
+            .clone()
+            .filter(|_| form.attempted)
+            .map(|error| {
+                hint(error, layout)
+                    .debug_selector(|| "settings-add-error".into())
+                    .id("settings-add-error")
+                    .role(Role::Alert)
+                    .text_color(layout.theme.error)
+            }),
+    );
     let (focus, escape) = (modal.focus.clone(), close.clone());
     Some(
         field_keys(div(), submit, close)
@@ -3418,6 +3425,7 @@ mod tests {
             "dialogs.agentAssistant.claudeMissing",
             "dialogs.agentAssistant.piMissing",
             "dialogs.agentAssistant.secureStorageUnavailable",
+            "dialogs.agentAssistant.secretNotRemoved",
             "dialogs.agentAssistant.secretUnreadable",
             "dialogs.agentAssistant.argsUnreadable",
         ];
@@ -3854,6 +3862,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_provider_that_was_not_added_keeps_its_form(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let before = rig.saved();
+        let state = rig.state(cx);
+        click("settings-providers-add", cx);
+        click("settings-add-display-name", cx);
+        cx.simulate_input("Work Account");
+        // The credential service of the tests refuses the secret arguments.
+        state.update(cx, |s, cx| {
+            s.toggle_new_secret_args(cx);
+            let form = s.add_form().unwrap();
+            let field = form.field(Setting::LaunchArgs).clone();
+            field.update(cx, |f, cx| f.sync_text("--synthetic", false, None, cx));
+        });
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert_eq!(rig.saved(), before);
+        assert!(has("Dialog", "Add provider", cx));
+        assert!(cx.debug_bounds("settings-add-error").is_some());
+        // Without the secret the same form is saved.
+        state.update(cx, |s, cx| s.toggle_new_secret_args(cx));
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert!(!has("Dialog", "Add provider", cx));
+        assert_eq!(
+            rig.record("codex_work_account")["displayName"],
+            "Work Account"
+        );
+    }
+
+    #[gpui::test]
     fn models_are_hidden_shown_added_and_removed(cx: &mut TestAppContext) {
         let (rig, mut cx) = setup_host(cx);
         let cx = &mut cx;
@@ -3941,6 +3981,169 @@ mod tests {
         scroll_to_end(&rig, cx);
         click("settings-env-remove-0", cx);
         assert_eq!(rig.record("codex")["environment"][0]["name"], "SECOND");
+    }
+
+    /// Two open Settings pages: each saves its own changes to the variables and
+    /// keeps what the other saved meanwhile.
+    #[gpui::test]
+    fn two_settings_pages_keep_each_others_variables(cx: &mut TestAppContext) {
+        use crate::assistant::{
+            providers::store,
+            secrets::{Store, double::Memory},
+        };
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let first = rig.state(cx);
+        let second =
+            cx.update(|window, cx| AssistantSettingsState::new(ScrollHandle::new(), window, cx));
+        // Edits the variable of that name, or the new row.
+        let write = |page: &Entity<AssistantSettingsState>,
+                     name: &str,
+                     value: &str,
+                     cx: &mut VisualTestContext| {
+            page.update(cx, |s, cx| {
+                let rows = &s.detail.as_ref().unwrap().rows;
+                let known = rows.iter().find(|r| r.name.read(cx).text() == name);
+                let row = known.or(rows.last()).unwrap();
+                for (field, text) in [(&row.name, name), (&row.value, value)] {
+                    field.update(cx, |f, cx| f.sync_text(text, false, None, cx));
+                }
+            });
+        };
+        let commit = |page: &Entity<AssistantSettingsState>, cx: &mut VisualTestContext| {
+            page.update_in(cx, |s, window, cx| s.commit_environment(window, cx));
+            draw(cx);
+        };
+        let value = |rig: &Rig, name: &str| -> Option<String> {
+            let record = rig.record("codex");
+            let list = record["environment"].as_array().unwrap();
+            let entry = list.iter().find(|e| e["name"] == name)?;
+            Some(entry["value"].as_str().unwrap_or("(secret)").to_owned())
+        };
+
+        // The second page has an empty new row when the first one saves a secret.
+        second.update_in(cx, |s, window, cx| s.add_variable(window, cx));
+        let secrets = Store::open(rig.profile.path(), Box::new(Memory::new()));
+        let secret = vec![(store::env_field("KEY"), "synthetic".to_owned())];
+        store::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
+            i.environment.push(EnvEntry {
+                name: "KEY".into(),
+                secret: true,
+                value: None,
+                legacy_blob: false,
+            });
+        })
+        .unwrap();
+        cx.update(|_, cx| runtime::load_instances(cx));
+        draw(cx);
+        let kept = |rig: &Rig| {
+            assert_eq!(value(rig, "KEY").as_deref(), Some("(secret)"));
+            let secret = secrets.get("codex", &store::env_field("KEY"), false);
+            assert!(matches!(secret, Secret::Value(_)), "the secret is gone");
+        };
+        commit(&second, cx);
+        kept(&rig);
+        // Its own row is then saved beside the secret.
+        write(&second, "SECOND", "2", cx);
+        commit(&second, cx);
+        kept(&rig);
+        assert_eq!(value(&rig, "SECOND").as_deref(), Some("2"));
+
+        // Different variables: both changes stay. The same one: the last wins.
+        second.update_in(cx, |s, window, cx| s.add_variable(window, cx));
+        write(&second, "OPENAI_BASE_URL", "from second", cx);
+        write(&first, "SECOND", "from first", cx);
+        commit(&first, cx);
+        commit(&second, cx);
+        kept(&rig);
+        assert_eq!(
+            value(&rig, "OPENAI_BASE_URL").as_deref(),
+            Some("from second")
+        );
+        assert_eq!(value(&rig, "SECOND").as_deref(), Some("from first"));
+        write(&second, "SECOND", "last", cx);
+        commit(&second, cx);
+        assert_eq!(value(&rig, "SECOND").as_deref(), Some("last"));
+
+        // A variable removed on one page does not come back from the other.
+        second.update_in(cx, |s, window, cx| s.add_variable(window, cx));
+        first.update_in(cx, |s, window, cx| {
+            let rows = &s.detail.as_ref().unwrap().rows;
+            let row = rows.iter().find(|r| r.name.read(cx).text() == "SECOND");
+            let id = row.unwrap().id;
+            s.remove_variable(id, window, cx);
+        });
+        draw(cx);
+        write(&second, "THIRD", "3", cx);
+        commit(&second, cx);
+        kept(&rig);
+        assert_eq!(value(&rig, "SECOND"), None);
+        assert_eq!(value(&rig, "THIRD").as_deref(), Some("3"));
+    }
+
+    /// The lock of a provider that is off, so that nothing but Settings reads its secrets.
+    #[gpui::test]
+    fn the_lock_keeps_secret_launch_arguments_it_does_not_know(cx: &mut TestAppContext) {
+        use crate::assistant::{
+            providers::store,
+            secrets::{Store, double::Memory},
+        };
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let secrets = Store::open(rig.profile.path(), Box::new(Memory::new()));
+        let secret = vec![(store::LAUNCH_ARGS.to_owned(), "--synthetic".to_owned())];
+        store::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
+            i.enabled = false;
+            i.launch_args_secret = true;
+        })
+        .unwrap();
+        cx.update(|_, cx| runtime::load_instances(cx));
+        draw(cx);
+        let state = rig.state(cx);
+        let toggle = |cx: &mut VisualTestContext| {
+            state.update(cx, |s, cx| s.toggle_secret_args(cx));
+            draw(cx);
+        };
+        let shown =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| args_configured(&instances(cx)[0], cx));
+        let forget = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let assistant = cx.global_mut::<Assistant>();
+                assistant.launch_args.clear();
+                // As after a start with every provider off: the panel reads none.
+                assistant.selected = None;
+            });
+        };
+        let kept = |rig: &Rig| {
+            assert_eq!(rig.record("codex")["launchArgsSecret"], true);
+            let secret = secrets.get("codex", store::LAUNCH_ARGS, false);
+            assert!(matches!(secret, Secret::Value(_)), "the secret is gone");
+        };
+        forget(cx);
+        assert!(!shown(cx), "not read yet");
+        toggle(cx);
+        kept(&rig);
+
+        let codex = cx.update(|_, cx| instances(cx)[0].clone());
+        let reads: [&dyn Fn(&mut App); 3] = [
+            &prepare_on_open,
+            &|cx| refresh_single_provider(codex.clone(), cx),
+            &|cx| refresh_all_providers(None, cx),
+        ];
+        for (case, read) in reads.into_iter().enumerate() {
+            forget(cx);
+            cx.update(|_, cx| read(cx));
+            assert!(shown(cx), "case {case}");
+            toggle(cx);
+            kept(&rig);
+        }
+
+        // Known to have no value: the lock opens it.
+        secrets.revoke("codex", store::LAUNCH_ARGS).unwrap();
+        cx.update(|_, cx| prepare_on_open(cx));
+        draw(cx);
+        toggle(cx);
+        assert!(rig.record("codex")["launchArgsSecret"].is_null());
     }
 
     #[gpui::test]

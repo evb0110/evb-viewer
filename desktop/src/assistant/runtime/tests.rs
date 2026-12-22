@@ -198,3 +198,60 @@ fn external_mcp_changes_are_confirmed_and_register_with_codex(cx: &mut gpui::Tes
     );
     cx.update(shutdown);
 }
+
+/// A saved change stops the process that still has the removed secret, even
+/// when the credential service keeps it. A change that was not saved stops nothing.
+#[gpui::test]
+fn only_a_saved_change_stops_the_running_provider(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{chat, secrets::double::Memory};
+    let profile = tempfile::tempdir().unwrap();
+    profile_with(profile.path(), true, false);
+    let path = providers::store_path(profile.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"version": 1, "instances": [{"id": "codex", "driver": "codex", "displayName": "Codex",
+            "enabled": true, "environment": [{"name": "KEY", "secret": true}]}]}"#,
+    )
+    .unwrap();
+    // The app's own store in tests is `Absent`, which refuses every call.
+    secrets::Store::open(profile.path(), Box::new(Memory::new()))
+        .set("codex", "env:KEY", "synthetic")
+        .unwrap();
+    let key = chat::Key {
+        instance: "codex".into(),
+        owner: DocumentTab {
+            tab: "tab".into(),
+            document: Some(1),
+        },
+    };
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(profile.path())));
+        // No CLI on PATH: reading the models again starts nothing.
+        let env = vec![
+            ("TERM".into(), "xterm".into()),
+            ("PATH".into(), profile.path().into()),
+        ];
+        install_with(Some(profile.path().to_owned()), false, env, cx);
+        load_instances(cx);
+        let running = chats(cx)
+            .unwrap()
+            .open_for_test(&key, providers::Driver::Codex);
+        running.status = chat::Status::Streaming;
+        let status = |cx: &App| {
+            let chats = cx.global::<Assistant>().chats.as_ref().unwrap();
+            chats.get(&key).unwrap().status.clone()
+        };
+
+        let values = vec![("env:KEY".to_owned(), "replacement".to_owned())];
+        assert!(edit_instance("codex", values, |_| {}, cx).is_err());
+        let bad_name = |i: &mut Instance| i.environment[0].name = "1BAD".into();
+        assert!(edit_instance("codex", Vec::new(), bad_name, cx).is_err());
+        assert_eq!(status(cx), chat::Status::Streaming);
+
+        let removed = edit_instance("codex", Vec::new(), |i| i.environment.clear(), cx);
+        assert_eq!(removed, Err(Refused::SecretNotRemoved));
+        assert_eq!(status(cx), chat::Status::Idle);
+        shutdown(cx);
+    });
+}
