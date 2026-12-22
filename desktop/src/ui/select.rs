@@ -1138,6 +1138,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn wrapped_trigger_keeps_its_height_when_a_short_option_is_selected(cx: &mut TestAppContext) {
+        struct OutputSelect(Entity<Select<&'static str>>);
+
+        impl Render for OutputSelect {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(230.))
+                    .child(select(&self.0, "page-output", "Output", cx).wrap_trigger_label())
+            }
+        }
+
+        cx.update(|cx| crate::ui::install(cx));
+        let output = cx.update(|cx| {
+            Select::new(
+                vec![
+                    SelectOption::new("inherit", "Dokumenteinstellung übernehmen · Farbe"),
+                    SelectOption::new("color", "Farbe"),
+                ],
+                Some("inherit"),
+                cx,
+            )
+        });
+        let view = output.clone();
+        let window = cx.open_window(size(px(360.), px(320.)), move |_, _| OutputSelect(view));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let before = output.read_with(&cx, |s, _| s.trigger_bounds.get());
+        assert!(before.size.height > px(CONTROL_HEIGHT_SM));
+
+        cx.simulate_click(before.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            output.read_with(&cx, |s, _| s.selected().copied()),
+            Some("color")
+        );
+        assert_eq!(output.read_with(&cx, |s, _| s.trigger_bounds.get()), before);
+    }
+
+    #[gpui::test]
     fn selecting_another_option_keeps_the_list_width(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
