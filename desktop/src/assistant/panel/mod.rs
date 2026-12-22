@@ -114,6 +114,7 @@ pub(super) fn set_open(
 ) {
     if open {
         runtime::load_instances(cx);
+        #[cfg(not(test))]
         runtime::probe_enabled(cx);
     }
     let Some((field, popover)) = cx
