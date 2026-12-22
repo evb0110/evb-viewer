@@ -87,8 +87,20 @@ writeFileSync(
     }`,
 );
 
+function localNumberFormat(code) {
+    const decimal =
+        new Intl.NumberFormat(code, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+            .formatToParts(1.5)
+            .find(({ type }) => type === 'decimal')?.value ?? '.';
+    const group = new Intl.NumberFormat(code).formatToParts(10000).find(({ type }) => type === 'group')?.value ?? '';
+    const groupsFourDigits = new Intl.NumberFormat(code).formatToParts(1000).some(({ type }) => type === 'group');
+    const minGroupDigits = group ? (groupsFourDigits ? 4 : 5) : 0;
+    return `NumberFormat { decimal: ${JSON.stringify(decimal)}, group: ${JSON.stringify(group)}, min_group_digits: ${minGroupDigits} }`;
+}
+
 const chunks = [];
 const names = [];
+const numberFormats = [];
 for (const { code, name } of LOCALE_DEFINITIONS) {
     const messages = LOCALE_MESSAGES[code];
     const values = Object.fromEntries(flatten(messages));
@@ -104,6 +116,7 @@ for (const { code, name } of LOCALE_DEFINITIONS) {
     writeFileSync(join(output, `${code}.json.gz`), gzipSync(JSON.stringify(values), { level: 9 }));
     names.push(`(${JSON.stringify(code)}, ${JSON.stringify(name)})`);
     chunks.push(`include_bytes!("${code}.json.gz")`);
+    numberFormats.push(localNumberFormat(code));
 }
 
 const variants = [];
@@ -125,6 +138,7 @@ writeFileSync(
     `
 pub const LANGUAGES: &[(&str, &str)] = &[${names.join(', ')}];
 const CATALOGS: &[&[u8]] = &[${chunks.join(', ')}];
+const NUMBER_FORMATS: &[NumberFormat] = &[${numberFormats.join(', ')}];
 const DEFAULT: &str = ${JSON.stringify(DEFAULT_LOCALE)};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -584,8 +584,8 @@ impl Viewer {
             } = outcome
             {
                 message = message
-                    .replace("{optimized}", &optimize::size(*optimized))
-                    .replace("{original}", &optimize::size(*original));
+                    .replace("{optimized}", &strings.format_bytes(*optimized))
+                    .replace("{original}", &strings.format_bytes(*original));
             }
             if let Some(dpi) = choice.settings().max_dpi {
                 message = message.replace("{dpi}", &dpi.to_string());
@@ -844,9 +844,11 @@ impl Viewer {
             return;
         }
         // Edited meanwhile: the copy is saved, and the tab keeps the edits.
-        let sizes = text(cx, "optimizePdf.savedSizes")
-            .replace("{original}", &optimize::size(original))
-            .replace("{optimized}", &optimize::size(optimized))
+        let strings = &cx.global::<Settings>().active.strings;
+        let sizes = strings
+            .text("optimizePdf.savedSizes")
+            .replace("{original}", &strings.format_bytes(original))
+            .replace("{optimized}", &strings.format_bytes(optimized))
             .replace("{percent}", &optimize::reduction(original, optimized));
         if let Some((_, dialog)) = self.optimize_dialog() {
             dialog.state = State::Notice("optimizePdf.successTitle", sizes, None);
@@ -876,7 +878,7 @@ impl Viewer {
             Some(None) => text(cx, "optimizePdf.summary.inspectFailed"),
             Some(Some(found)) => {
                 let mut parts = vec![
-                    optimize::size(found.file_bytes),
+                    strings.format_bytes(found.file_bytes),
                     strings.count("optimizePdf.summary.pages", found.page_count as usize),
                 ];
                 if found.image_count == 0 {
@@ -1115,8 +1117,8 @@ impl Viewer {
                 State::Saving => Some((text(cx, "optimizePdf.dirtyNote"), false)),
                 State::Ready(candidate, _) => {
                     let sizes = text(cx, "optimizePdf.ready.sizes")
-                        .replace("{original}", &optimize::size(candidate.original))
-                        .replace("{optimized}", &optimize::size(candidate.optimized));
+                        .replace("{original}", &strings.format_bytes(candidate.original))
+                        .replace("{optimized}", &strings.format_bytes(candidate.optimized));
                     let reduction = text(cx, "optimizePdf.ready.reduction").replace(
                         "{percent}",
                         &optimize::reduction(candidate.original, candidate.optimized),

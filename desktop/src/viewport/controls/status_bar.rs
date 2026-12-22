@@ -65,26 +65,7 @@ pub(crate) fn save_dot_actionable(
 
 /// Formats a byte count using Stable's `formatBytes` rules (`app/utils/formatters.ts`).
 pub(crate) fn format_bytes(bytes: u64, strings: &Strings) -> String {
-    const UNITS: [&str; 4] = [
-        "common.unitKilobyte",
-        "common.unitMegabyte",
-        "common.unitGigabyte",
-        "common.unitTerabyte",
-    ];
-    if bytes < 1024 {
-        return format!("{bytes} {}", strings.text("common.unitByte"));
-    }
-    let mut value = bytes as f64;
-    let mut unit_index = 0usize;
-    loop {
-        value /= 1024.0;
-        if value < 1024.0 || unit_index + 1 >= UNITS.len() {
-            break;
-        }
-        unit_index += 1;
-    }
-    let decimals = if value >= 10.0 { 1 } else { 2 };
-    format!("{value:.decimals$} {}", strings.text(UNITS[unit_index]))
+    strings.format_bytes(bytes)
 }
 
 fn revision_file_bytes(revision: &str) -> Option<u64> {
@@ -556,6 +537,10 @@ mod tests {
         assert_eq!(format_bytes(1536, &strings), "1.50 KB");
         assert_eq!(format_bytes(12 * 1024, &strings), "12.0 KB");
         assert_eq!(format_bytes(2 * 1024 * 1024, &strings), "2.00 MB");
+        let ru = Strings::new(crate::shell::catalog::language("ru"));
+        assert_eq!(format_bytes(1638, &ru), "1,60 КБ");
+        let fr = Strings::new(crate::shell::catalog::language("fr"));
+        assert_eq!(format_bytes(1638, &fr), "1,60 Ko");
     }
 
     #[test]

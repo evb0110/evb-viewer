@@ -4,6 +4,13 @@ use flate2::read::GzDecoder;
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
+#[derive(Clone, Copy)]
+struct NumberFormat {
+    decimal: &'static str,
+    group: &'static str,
+    min_group_digits: usize,
+}
+
 include!(concat!(env!("OUT_DIR"), "/catalog.rs"));
 
 pub fn language(code: &str) -> usize {
@@ -71,6 +78,70 @@ impl Strings {
             .unwrap_or(key)
             .replace("{count}", &count.to_string())
     }
+
+    /// Formats a byte count using Stable's `formatBytes` rules
+    /// (`app/utils/formatters.ts`): localized units (`common.unit*`), localized
+    /// decimal separator, and `Intl.NumberFormat`-matching thousands grouping.
+    pub fn format_bytes(&self, bytes: u64) -> String {
+        const UNITS: [&str; 4] = [
+            "common.unitKilobyte",
+            "common.unitMegabyte",
+            "common.unitGigabyte",
+            "common.unitTerabyte",
+        ];
+        let fmt = NUMBER_FORMATS
+            .get(self.language)
+            .copied()
+            .unwrap_or(NumberFormat {
+                decimal: ".",
+                group: ",",
+                min_group_digits: 4,
+            });
+        if bytes < 1024 {
+            let number = format_grouped_digits(&bytes.to_string(), fmt);
+            return format!("{number} {}", self.text("common.unitByte"));
+        }
+        let mut value = bytes as f64;
+        let mut unit_index = 0usize;
+        loop {
+            value /= 1024.0;
+            if value < 1024.0 || unit_index + 1 >= UNITS.len() {
+                break;
+            }
+            unit_index += 1;
+        }
+        let decimals = if value >= 10.0 { 1 } else { 2 };
+        let raw = format!("{value:.decimals$}");
+        let formatted = match raw.split_once('.') {
+            Some((int_part, frac_part)) => format!(
+                "{}{}{}",
+                format_grouped_digits(int_part, fmt),
+                fmt.decimal,
+                frac_part
+            ),
+            None => format_grouped_digits(&raw, fmt),
+        };
+        format!("{formatted} {}", self.text(UNITS[unit_index]))
+    }
+}
+
+fn format_grouped_digits(digits: &str, fmt: NumberFormat) -> String {
+    if fmt.group.is_empty() || fmt.min_group_digits == 0 || digits.len() < fmt.min_group_digits {
+        return digits.to_owned();
+    }
+    let mut out = String::with_capacity(digits.len() + (digits.len() / 3) * fmt.group.len());
+    let first_group = match digits.len() % 3 {
+        0 => 3,
+        rem => rem,
+    };
+    out.push_str(&digits[..first_group]);
+    let mut pos = first_group;
+    while pos < digits.len() {
+        out.push_str(fmt.group);
+        out.push_str(&digits[pos..pos + 3]);
+        pos += 3;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -108,5 +179,59 @@ mod tests {
         };
         assert_eq!(files(1), files(21));
         assert_ne!(files(2), files(12));
+    }
+
+    #[test]
+    fn format_bytes_matches_stables_intl_rules_in_every_locale() {
+        let cases: &[(&str, &str, &str, &str, &str, &str)] = &[
+            // (code, 512, 1023, 1638 (~1.60 KB), 12 KiB, 2 MiB)
+            ("en", "512 B", "1,023 B", "1.60 KB", "12.0 KB", "2.00 MB"),
+            (
+                "ru",
+                "512 Б",
+                "1\u{a0}023 Б",
+                "1,60 КБ",
+                "12,0 КБ",
+                "2,00 МБ",
+            ),
+            (
+                "fr",
+                "512 o",
+                "1\u{202f}023 o",
+                "1,60 Ko",
+                "12,0 Ko",
+                "2,00 Mo",
+            ),
+            ("de", "512 B", "1.023 B", "1,60 KB", "12,0 KB", "2,00 MB"),
+            ("es", "512 B", "1023 B", "1,60 KB", "12,0 KB", "2,00 MB"),
+            ("it", "512 B", "1023 B", "1,60 KB", "12,0 KB", "2,00 MB"),
+            ("pt", "512 B", "1.023 B", "1,60 KB", "12,0 KB", "2,00 MB"),
+            ("pt-BR", "512 B", "1.023 B", "1,60 KB", "12,0 KB", "2,00 MB"),
+            ("nl", "512 B", "1.023 B", "1,60 KB", "12,0 KB", "2,00 MB"),
+        ];
+        assert_eq!(cases.len(), LANGUAGES.len());
+        for &(code, b512, b1023, kb16, kb12, mb2) in cases {
+            let strings = Strings::new(language(code));
+            assert_eq!(strings.format_bytes(512), b512, "{code} 512");
+            assert_eq!(strings.format_bytes(1023), b1023, "{code} 1023");
+            assert_eq!(strings.format_bytes(1638), kb16, "{code} 1638");
+            assert_eq!(strings.format_bytes(12 * 1024), kb12, "{code} 12 KiB");
+            assert_eq!(strings.format_bytes(2 * 1024 * 1024), mb2, "{code} 2 MiB");
+        }
+        // Large TB values group in Spanish/Italian once 5 integer digits are reached,
+        // matching Intl.NumberFormat(locale).
+        let tb = 1024_u64.pow(4);
+        assert_eq!(
+            Strings::new(language("es")).format_bytes(10_000 * tb),
+            "10.000,0 TB"
+        );
+        assert_eq!(
+            Strings::new(language("en")).format_bytes(1_234 * tb),
+            "1,234.0 TB"
+        );
+        assert_eq!(
+            Strings::new(language("ru")).format_bytes(1_234 * tb),
+            "1\u{a0}234,0 ТБ"
+        );
     }
 }
