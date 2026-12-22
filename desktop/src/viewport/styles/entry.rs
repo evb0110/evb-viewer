@@ -113,7 +113,10 @@ impl Viewer {
             if entity.read(cx).config() != config {
                 entity.update(cx, |n, cx| n.set_config(config, Some(window), cx));
             }
-            if !entity.focus_handle(cx).is_focused(window) && entity.read(cx).value() != displayed {
+            if existing.target.is_none()
+                && !entity.focus_handle(cx).is_focused(window)
+                && entity.read(cx).value() != displayed
+            {
                 entity.update(cx, |n, cx| n.set_value(displayed, Some(window), cx));
             }
             return entity;
@@ -189,7 +192,20 @@ impl Viewer {
         // Commit before a render can remove the field and its subscription.
         let on_blur = cx.on_blur(&focus_handle, window, {
             let entity = entity.clone();
-            move |_, window, cx| entity.update(cx, |field, cx| field.commit(window, cx))
+            move |_, window, cx| {
+                entity.update(cx, |field, cx| field.commit(window, cx));
+                cx.defer_in(window, move |viewer, _, cx| {
+                    if let Some(entry) = viewer
+                        .editor
+                        .style_numbers
+                        .iter_mut()
+                        .find(|entry| entry.field == stepper.field)
+                    {
+                        entry.target = None;
+                        cx.notify();
+                    }
+                });
+            }
         });
         self.editor.style_numbers.push(StyleNumberField {
             field: stepper.field,
@@ -203,7 +219,7 @@ impl Viewer {
     pub(in crate::viewport) fn retain_style_numbers(&mut self, fields: &[&'static str]) {
         self.editor
             .style_numbers
-            .retain(|entry| fields.contains(&entry.field));
+            .retain(|entry| fields.contains(&entry.field) || entry.target.is_some());
     }
 
     /// Focuses and selects the inline numeric input for `stepper` right in its
