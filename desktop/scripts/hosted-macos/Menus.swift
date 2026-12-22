@@ -89,7 +89,7 @@ extension Viewer {
     print("AX caret \(location), length 0 in \(value)")
   }
 
-  private func pressButton(_ title: String, role: String = "AXButton") async throws {
+  func pressButton(_ title: String, role: String = "AXButton") async throws {
     let button = try await ready("reader \(role) \(title)") {
       descendant(self.app) { node in
         attribute(node, "AXRole") as? String == role

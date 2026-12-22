@@ -85,23 +85,6 @@ extension Viewer {
     }
   }
 
-  private func buttonPoint(_ id: String, in rest: Record) async throws -> CGPoint {
-    guard let buttons = rest["buttons"] as? [String: [Double]],
-      let rect = buttons[id], rect.count == 4,
-      let client = rest["clientSize"] as? [Double], client.count == 2
-    else {
-      throw Failure("missing button \(id)")
-    }
-    let frame = try await window().frame
-    let point = CGPoint(
-      x: frame.minX + rect[0] + rect[2] / 2,
-      y: frame.maxY - client[1] + rect[1] + rect[3] / 2)
-    try require(
-      frame.width == client[0] && frame.height >= client[1] && frame.contains(point),
-      "button \(id) outside window")
-    return point
-  }
-
   func pagePoint(_ x: Double, _ y: Double, in rest: Record) async throws -> CGPoint {
     guard let pages = rest["pages"] as? [Record], let first = pages.first,
       let device = first["device"] as? [Double], device.count == 4,
@@ -166,11 +149,9 @@ extension Viewer {
     let stickyUndone = try await event("undo", after: afterSticky.end)
     let readyForTextBox = try await event("rest", after: stickyUndone.end)
 
-    // FreeText (toolbar text-box): shapes embedded glyphs and refuses unsupported ones.
-    let textBox = try await buttonPoint("text-box", in: readyForTextBox.item)
-    try await pointer(.mouseMoved, textBox)
-    try await pointer(.leftMouseDown, textBox)
-    try await pointer(.leftMouseUp, textBox)
+    // The visible Annotate menu owns Text. There is no separate edit strip.
+    try await pressButton("Annotate")
+    try await pressButton("Text", role: "AXMenuItem")
     let textTool = try await event("tool", after: readyForTextBox.end)
     try require(textTool.item["tool"] as? String == "Some(Text)", "text-box tool not armed")
     let placing = try await event("rest", after: textTool.end)
@@ -259,7 +240,8 @@ extension Milestone {
     var names: [String: String] = [:]
     var current = source
     do {
-      let viewer = try Viewer(self, source, log: "edit")
+      // Keep the Annotate button visible above the toolbar's compact breakpoint.
+      let viewer = try Viewer(self, source, log: "edit", options: ["--size", "1180x780"])
       defer { viewer.finish() }
       try await viewer.input()
       for (index, step) in cases.enumerated() {
