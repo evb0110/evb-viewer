@@ -662,6 +662,14 @@ impl Viewer {
             }
         };
         if changed {
+            if self
+                .editor
+                .carry
+                .as_ref()
+                .is_some_and(|carry| edits.get(&carry.id).is_none())
+            {
+                self.take_carry();
+            }
             self.commit_edits(edits, cx);
             self.editor.feedback_key("");
             self.record(json!({"event": if redo { "redo" } else { "undo" }}));

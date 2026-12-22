@@ -275,6 +275,47 @@ fn group(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> [Point<Pixels>; 2
 }
 
 #[gpui::test]
+fn undo_removing_a_rectangle_ends_its_held_resize(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("undo-held-resize", cx);
+    view.update_in(cx, |viewer, _, cx| {
+        viewer.arm(Tool::Shape(Figure::Rectangle), cx)
+    });
+    cx.run_until_parked();
+    let start = at(&view, cx, 0.1, 0.1);
+    let end = at(&view, cx, 0.3, 0.3);
+    cx.simulate_mouse_down(start, Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Left, Modifiers::none());
+    cx.simulate_mouse_up(end, Left, Modifiers::none());
+    cx.run_until_parked();
+    let handle = at(&view, cx, 0.1, 0.2);
+    cx.simulate_click(handle, Modifiers::none());
+    let moved = at(&view, cx, 0.06, 0.2);
+    cx.simulate_mouse_down(handle, Left, Modifiers::none());
+    cx.simulate_mouse_move(moved, Left, Modifiers::none());
+    assert_eq!(
+        cx.read(|cx| view.read(cx).gesture_cursor()),
+        Some(gpui::CursorStyle::ResizeLeftRight)
+    );
+
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.handle_undo_redo(false, window, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 0);
+        assert_eq!(viewer.gesture_cursor(), None);
+    });
+    cx.simulate_mouse_up(moved, Left, Modifiers::none());
+    cx.read(|cx| {
+        let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+        assert_eq!(edits.live().count(), 0);
+        assert!(edits.can_redo());
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn every_resize_handle_moves_its_edges_and_keeps_the_opposite_fixed(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("resize-grips", cx);
     let p = saved_square(&view, cx);
