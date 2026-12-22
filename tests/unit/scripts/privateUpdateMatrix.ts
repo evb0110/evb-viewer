@@ -73,12 +73,22 @@ try {
 }
 
 // Run the actual landing handlers against one repository containing both
-// Electron channels and a newer Next release. Withdrawal is product scoped.
+// Electron channels and two Next releases. Withdrawing the newer Next release
+// falls back to the earlier non-withdrawn Next release without affecting Electron.
+const earlierNextTag = 'next-v0.1.631-nightly.20261220.1';
 const nextTag = 'next-v0.1.632-nightly.20261220.2';
 const mixed = await startPrivateUpdateFeed({
     workDir: join(root, 'mixed'),
-    releases: [...Object.values(smokeTags).map((tag) => syntheticDesktopRelease(tag)), syntheticNextRelease(nextTag)],
-    policy: { activeNextTag: nextTag, activeNightlyTag: smokeTags.nightly },
+    releases: [
+        ...Object.values(smokeTags).map((tag) => syntheticDesktopRelease(tag)),
+        syntheticNextRelease(earlierNextTag),
+        syntheticNextRelease(nextTag),
+    ],
+    policy: {
+        activeNextTag: nextTag,
+        publishedNextTags: [earlierNextTag, nextTag],
+        activeNightlyTag: smokeTags.nightly,
+    },
 });
 try {
     const selection = async (path: string, tag: string | null) => {
@@ -91,12 +101,18 @@ try {
             await response.arrayBuffer();
         }
     };
-    for (const withdrawn of [false, true]) {
-        mixed.setPolicy({ withdrawnTags: withdrawn ? [nextTag] : [] });
-        await selection(routes.landingNext, withdrawn ? null : nextTag);
-        await selection(routes.landingLatest, smokeTags.stable);
-        await selection(routes.landingLatest + '?channel=nightly', smokeTags.nightly);
-    }
+    await selection(routes.landingNext, nextTag);
+    // Withdrawing only the newer release falls back to the non-empty earlier release.
+    mixed.setPolicy({ withdrawnTags: [nextTag] });
+    await selection(routes.landingNext, earlierNextTag);
+    await selection(routes.landingLatest, smokeTags.stable);
+    await selection(routes.landingLatest + '?channel=nightly', smokeTags.nightly);
+    // Withdrawing every published Next release yields 503 while Electron stays intact.
+    mixed.setPolicy({ withdrawnTags: [earlierNextTag, nextTag] });
+    await selection(routes.landingNext, null);
+    await selection(routes.landingLatest, smokeTags.stable);
+    await selection(routes.landingLatest + '?channel=nightly', smokeTags.nightly);
+    console.log('Next withdrawal fell back to earlier release');
     console.log('Next withdrawal preserved both Electron channels');
 } finally {
     await mixed.close();

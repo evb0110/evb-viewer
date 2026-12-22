@@ -63,8 +63,10 @@ export interface IPrivateFeedPolicy {
     readonly canaryPercent: number;
     /** The activated Nightly (mirror pointer). `null` deactivates the Nightly channel. */
     readonly activeNightlyTag: string | null;
-    /** Only this Next tag is unwithdrawn during an installed upgrade. */
+    /** Only this Next tag is unwithdrawn during an installed upgrade (when `publishedNextTags` is null). */
     readonly activeNextTag: string | null;
+    /** Explicit set of published Next tags visible in the catalog (so withdrawing one falls back to earlier tags). */
+    readonly publishedNextTags: readonly string[] | null;
     /** The stable mirror pointer. `null` keeps it absent. */
     readonly activeStableTag: string | null;
 }
@@ -364,6 +366,7 @@ export const policySchema = v.strictObject({
     canaryPercent: v.exactOptional(v.pipe(v.number(), v.minValue(0), v.maxValue(100))),
     activeNightlyTag: v.exactOptional(v.nullable(v.string())),
     activeNextTag: v.exactOptional(v.nullable(v.string())),
+    publishedNextTags: v.exactOptional(v.nullable(v.array(v.string()))),
     activeStableTag: v.exactOptional(v.nullable(v.string())),
 });
 const faultSchema = v.object({
@@ -483,6 +486,7 @@ export async function startPrivateUpdateFeed(options: IStartPrivateFeedOptions):
         canaryPercent: 0,
         activeNightlyTag: newest(true),
         activeNextTag: null,
+        publishedNextTags: null,
         activeStableTag: newest(false),
         ...options.policy,
     };
@@ -575,8 +579,14 @@ export async function startPrivateUpdateFeed(options: IStartPrivateFeedOptions):
         releaseCanaryTag: policy.canaryTag ?? '',
         releaseCanaryPercent: String(policy.canaryPercent),
         // Keep the real GitHub catalog mixed, including previously built and
-        // future Next slots. Only the offered slot should be discoverable.
-        releaseWithdrawnTags: [...policy.withdrawnTags, ...nextTags.filter((tag) => tag !== policy.activeNextTag)].join(','),
+        // future Next slots. When `publishedNextTags` is set, those tags stay
+        // published so withdrawing a newer tag falls back to an earlier one.
+        releaseWithdrawnTags: [
+            ...policy.withdrawnTags,
+            ...nextTags.filter((tag) =>
+                policy.publishedNextTags !== null ? !policy.publishedNextTags.includes(tag) : tag !== policy.activeNextTag,
+            ),
+        ].join(','),
     }));
     function restoreRuntime() {
         globalThis.fetch = originalFetch;

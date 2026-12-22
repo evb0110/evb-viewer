@@ -4282,5 +4282,158 @@ fn split_open_file_preserves_destination_pane_after_focus_switches(cx: &mut gpui
         "beta.pdf must not open in the refocused left pane, got {placement:?}"
     );
 
+    // If the source pane is gone (or cannot split) when the picker returns, fall back to normal submit.
+    let fallback = root.join("fallback.pdf");
+    std::fs::write(&fallback, b"%PDF-1.4\n").unwrap();
+    let created = handle
+        .update(&mut view, |w, window, cx| {
+            w.split_open_files_for_test(
+                "missing-pane",
+                super::super::layout::Direction::Right,
+                vec![fallback.clone()],
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    assert!(created.is_none());
+    let queued = view.update(|_, cx| crate::application::queued_for_test(cx));
+    assert!(
+        queued.contains(&fallback),
+        "chosen files must fall back to application::submit when split_pane returns None: {queued:?}"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("split-open-dirty-shared");
+    let pdf = root.join("shared.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let mut edits = PilotEdit::new(pdf.clone(), None);
+        edits.import(vec![], &revision).unwrap();
+        let mut draft =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        draft.text = "Unsaved shared note".into();
+        edits.accept_sticky(draft).unwrap();
+        assert!(edits.dirty());
+        let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
+        register(&shared, cx);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+
+    let left_pane = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].1.clone())
+        .unwrap();
+    let right_pane = handle
+        .update(cx, |w, window, cx| {
+            w.split_open_files_for_test(
+                &left_pane,
+                super::super::layout::Direction::Right,
+                vec![pdf.clone()],
+                window,
+                cx,
+            )
+            .expect("split pane created")
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    // Present the already-open dirty file into the newly split pane.
+    cx.update(|cx| {
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        present_in(
+            opened,
+            false,
+            Some(crate::application::OpenTarget {
+                window: handle,
+                pane: right_pane.clone(),
+            }),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    // Both panes show the same dirty SharedDocument and unsaved edits.
+    let (left_viewer, right_viewer) = handle
+        .update(cx, |w, _, _| {
+            let tabs = w.agent_tabs().1;
+            let left = tabs
+                .iter()
+                .find(|t| *t.1 == left_pane)
+                .expect("left tab")
+                .3
+                .clone();
+            let right = tabs
+                .iter()
+                .find(|t| *t.1 == right_pane)
+                .expect("right tab")
+                .3
+                .clone();
+            (left, right)
+        })
+        .unwrap();
+    cx.read(|cx| {
+        assert_eq!(left_viewer.read(cx).shared(), Some(&shared));
+        assert_eq!(right_viewer.read(cx).shared(), Some(&shared));
+        assert_eq!(shared.read(cx).views(), 2);
+        assert!(left_viewer.read(cx).unsaved(cx));
+        assert!(right_viewer.read(cx).unsaved(cx));
+        let notes: Vec<_> = shared
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .filter_map(|e| e.fields.get("contents").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(notes, ["Unsaved shared note"]);
+    });
+
+    // Both views share one Save lock: a second begin_save while one is in flight is refused,
+    // and settling the shared edits clears unsaved state on both views at once.
+    let revision = crate::engine::file_revision(&pdf).unwrap();
+    let pages: std::sync::Arc<[crate::layout::PageBox]> = std::sync::Arc::from([page]);
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let first = doc.begin_save(None, &revision, pages.clone(), false, cx);
+            assert!(
+                matches!(first, Some(Ok(_))),
+                "first Save on shared document starts"
+            );
+            assert!(
+                doc.begin_save(None, &revision, pages.clone(), false, cx)
+                    .is_none(),
+                "second view cannot start a concurrent Save on the same SharedDocument"
+            );
+            let mut clean = doc.edits.as_ref().unwrap().clone();
+            clean.undo();
+            assert!(!clean.dirty());
+            doc.set_edits("tab-1", clean, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(!left_viewer.read(cx).unsaved(cx));
+        assert!(!right_viewer.read(cx).unsaved(cx));
+    });
+
     std::fs::remove_dir_all(root).unwrap();
 }

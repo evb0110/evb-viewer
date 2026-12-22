@@ -399,4 +399,10 @@ describe('installed-update rehearsal driver (R14.2)', () => {
         });
         expect(model.getState()).toBe('Ready');
     }, 15_000);
+
+    it('verifies non-empty fallback catalog withdrawal before all-withdrawn 503 in installedUpgrade', () => {
+        const upgradeSrc = readFileSync('scripts/release/rehearsal/installedUpgrade.ts', 'utf8');
+        expect(upgradeSrc).toContain('publishedNextTags: [candidate.tag, successor.tag]');
+        expect(upgradeSrc).toContain('assert.equal(fallback.release.tag, candidate.tag)');
+    });
 });

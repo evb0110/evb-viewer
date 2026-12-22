@@ -40,7 +40,7 @@ export async function installStagedUpdate(reader: TInstalledReader) {
 type TStageFeed = Pick<IPrivateFeedHandle, 'requests' | 'setPolicy' | 'asset'>;
 
 function offered(feed: TStageFeed, leg: ILeg) {
-    feed.setPolicy({ activeNextTag: leg.tag, withdrawnTags: [] });
+    feed.setPolicy({ activeNextTag: leg.tag, publishedNextTags: null, withdrawnTags: [] });
     return feed.requests.length;
 }
 
@@ -278,7 +278,21 @@ export async function exerciseInstalledUpdates(
         assert.notEqual(second.annotation, note.annotation);
         assert.equal(await fingerprint(source), published);
         await reader.interrupt();
-        feed.setPolicy({ activeNextTag: null, withdrawnTags: [successor.tag] });
+        // Withdraw only `successor` while leaving the earlier `candidate` published in the
+        // catalog: Landing must fall back to `candidate` instead of offering `successor` or `repair`.
+        feed.setPolicy({
+            activeNextTag: null,
+            publishedNextTags: [candidate.tag, successor.tag],
+            withdrawnTags: [successor.tag],
+        });
+        const fallbackResponse = await fetch(feed.httpsOrigin + PRIVATE_FEED_ROUTES.landingNext, {
+            signal: AbortSignal.timeout(15_000),
+        });
+        assert.equal(fallbackResponse.status, 200);
+        const fallback = v.parse(v.object({ release: v.object({ tag: v.string() }) }), await fallbackResponse.json());
+        assert.equal(fallback.release.tag, candidate.tag);
+        // When no non-withdrawn Next release remains, Landing refuses with 503.
+        feed.setPolicy({ activeNextTag: null, publishedNextTags: null, withdrawnTags: [successor.tag] });
         const response = await fetch(feed.httpsOrigin + PRIVATE_FEED_ROUTES.landingNext, {
             signal: AbortSignal.timeout(15_000),
         });

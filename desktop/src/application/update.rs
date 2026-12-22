@@ -131,6 +131,32 @@ pub(crate) struct UpdateToast {
     pub(crate) kind: UpdateToastKind,
 }
 
+/// Outcome of a manual update check that found no newer published release.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UpToDateStatus {
+    /// Running build matches the newest published release.
+    Current { version: String },
+    /// Running build is ahead of the newest published release (for example,
+    /// withdrawn after install or an unreleased higher build).
+    OlderPublished { latest: String },
+    /// No eligible release is currently published on the channel.
+    NoPublished,
+}
+
+impl UpToDateStatus {
+    pub(crate) fn from_latest(latest: Option<&ReleaseTag>, running: &str) -> Self {
+        match latest {
+            Some(tag) if tag.version() == running => Self::Current {
+                version: running.to_owned(),
+            },
+            Some(tag) => Self::OlderPublished {
+                latest: tag.version().to_owned(),
+            },
+            None => Self::NoPublished,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateToastKind {
     /// Automatic offer when `Panel::Updates` is not open.
@@ -138,7 +164,7 @@ pub(crate) enum UpdateToastKind {
     /// Automatic staged download ready to install when `Panel::Updates` is not open.
     ReadyToInstall { version: String },
     /// Manual check found no newer version; no action button.
-    UpToDate { version: String },
+    UpToDate(UpToDateStatus),
     /// Previous update successfully applied after relaunch; no action button.
     Applied { version: String },
     /// Restart postponed due to unsaved/busy work; dismissing cancels `State::Held`.
@@ -195,7 +221,7 @@ struct Owner {
     check_origin: Origin,
     download_failed: bool,
     download_progress_seen: bool,
-    last_up_to_date: bool,
+    last_up_to_date: Option<UpToDateStatus>,
     toast: Option<UpdateToast>,
     next_toast_seq: u64,
     changing: bool,
@@ -319,7 +345,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         check_origin: Origin::Auto,
         download_failed: false,
         download_progress_seen: false,
-        last_up_to_date: false,
+        last_up_to_date: None,
         toast: None,
         next_toast_seq: 0,
         changing: false,
@@ -476,7 +502,7 @@ pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
         &owner.summary(),
         owner.download_failed,
         owner.download_progress_seen,
-        owner.last_up_to_date,
+        owner.last_up_to_date.as_ref(),
         owner.toast.as_ref(),
         strings,
     )
@@ -505,6 +531,27 @@ pub(crate) fn format_error_text(
     match version {
         Some(version) => template.replace("{version}", version),
         None => template.to_owned(),
+    }
+}
+
+pub(crate) fn format_up_to_date_title(status: &UpToDateStatus, strings: &Strings) -> String {
+    match status {
+        UpToDateStatus::Current { .. } => strings.text("updates.upToDateTitle").to_owned(),
+        UpToDateStatus::OlderPublished { .. } | UpToDateStatus::NoPublished => {
+            strings.text("updates.noNewerVersionTitle").to_owned()
+        }
+    }
+}
+
+pub(crate) fn format_up_to_date_description(status: &UpToDateStatus, strings: &Strings) -> String {
+    match status {
+        UpToDateStatus::Current { version } => strings
+            .text("updates.upToDateDescription")
+            .replace("{version}", version),
+        UpToDateStatus::OlderPublished { latest } => strings
+            .text("updates.noNewerVersionWithLatestDescription")
+            .replace("{version}", latest),
+        UpToDateStatus::NoPublished => strings.text("updates.noNewerVersionDescription").to_owned(),
     }
 }
 
@@ -645,7 +692,7 @@ fn project_panel_status(
     state: &StateSummary,
     download_failed: bool,
     download_progress_seen: bool,
-    last_up_to_date: bool,
+    last_up_to_date: Option<&UpToDateStatus>,
     toast: Option<&UpdateToast>,
     strings: &Strings,
 ) -> Option<PanelStatus> {
@@ -711,11 +758,9 @@ fn project_panel_status(
             }
         }
         StateSummary::Idle | StateSummary::Suppressed => {
-            if last_up_to_date {
+            if let Some(status) = last_up_to_date {
                 Some(PanelStatus {
-                    text: strings
-                        .text("updates.upToDateDescription")
-                        .replace("{version}", APP_VERSION),
+                    text: format_up_to_date_description(status, strings),
                     error: false,
                     percent: None,
                 })
@@ -756,7 +801,7 @@ enum EventResolution {
         toast: UpdateToastKind,
         close_modal: bool,
         mark_download_failed: bool,
-        mark_up_to_date: bool,
+        mark_up_to_date: Option<UpToDateStatus>,
     },
 }
 
@@ -786,7 +831,7 @@ fn resolve_event(
                     toast,
                     close_modal: false,
                     mark_download_failed: false,
-                    mark_up_to_date: false,
+                    mark_up_to_date: None,
                 }
             }
         }
@@ -804,19 +849,20 @@ fn resolve_event(
                     toast,
                     close_modal: false,
                     mark_download_failed: false,
-                    mark_up_to_date: false,
+                    mark_up_to_date: None,
                 }
             }
         }
         _ if origin == Origin::Auto => EventResolution::Ignore,
-        Event::UpToDate(_) => EventResolution::ShowToast {
-            toast: UpdateToastKind::UpToDate {
-                version: APP_VERSION.to_owned(),
-            },
-            close_modal: true,
-            mark_download_failed: false,
-            mark_up_to_date: true,
-        },
+        Event::UpToDate(latest) => {
+            let status = UpToDateStatus::from_latest(latest.as_ref(), APP_VERSION);
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::UpToDate(status.clone()),
+                close_modal: true,
+                mark_download_failed: false,
+                mark_up_to_date: Some(status),
+            }
+        }
         Event::NoFeed(tag) => EventResolution::ShowToast {
             toast: UpdateToastKind::Error {
                 key: "updates.feedUnavailable",
@@ -825,7 +871,7 @@ fn resolve_event(
             },
             close_modal: true,
             mark_download_failed: false,
-            mark_up_to_date: false,
+            mark_up_to_date: None,
         },
         Event::Suppressed | Event::InstallFailed(_) => EventResolution::ShowToast {
             toast: UpdateToastKind::Error {
@@ -835,7 +881,7 @@ fn resolve_event(
             },
             close_modal: true,
             mark_download_failed: false,
-            mark_up_to_date: false,
+            mark_up_to_date: None,
         },
         Event::Refused(_) if was_installing => EventResolution::ShowToast {
             toast: UpdateToastKind::Error {
@@ -845,7 +891,7 @@ fn resolve_event(
             },
             close_modal: true,
             mark_download_failed: false,
-            mark_up_to_date: false,
+            mark_up_to_date: None,
         },
         Event::Refused(_) if was_download => {
             let retry_version = match state {
@@ -861,7 +907,7 @@ fn resolve_event(
                 },
                 close_modal: true,
                 mark_download_failed: retry_download,
-                mark_up_to_date: false,
+                mark_up_to_date: None,
             }
         }
         Event::Refused(Refusal::Unavailable(_)) => EventResolution::ShowToast {
@@ -872,7 +918,7 @@ fn resolve_event(
             },
             close_modal: true,
             mark_download_failed: false,
-            mark_up_to_date: false,
+            mark_up_to_date: None,
         },
         Event::Refused(_) => EventResolution::ShowToast {
             toast: UpdateToastKind::Error {
@@ -882,7 +928,7 @@ fn resolve_event(
             },
             close_modal: true,
             mark_download_failed: false,
-            mark_up_to_date: false,
+            mark_up_to_date: None,
         },
         Event::Stale | Event::Exit => EventResolution::Ignore,
     }
@@ -1028,7 +1074,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
             Command::Check => {
                 owner.check_origin = Origin::Manual;
                 owner.download_failed = false;
-                owner.last_up_to_date = false;
+                owner.last_up_to_date = None;
                 owner.clear_toast();
                 if let Source::Mock(mock) = &mut owner.source {
                     mock.state = StateSummary::Checking;
@@ -1037,7 +1083,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
             Command::Download => {
                 owner.download_failed = false;
                 owner.download_progress_seen = false;
-                owner.last_up_to_date = false;
+                owner.last_up_to_date = None;
                 owner.clear_toast();
                 if let Source::Mock(mock) = &mut owner.source
                     && let StateSummary::Available { version } = &mock.state
@@ -1128,7 +1174,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 let owner = cx.global_mut::<Owner>();
                 owner.download_failed = false;
                 owner.download_progress_seen = false;
-                owner.last_up_to_date = false;
+                owner.last_up_to_date = None;
                 owner.clear_toast();
                 session::close_updates_dialog(cx);
                 cx.spawn(async move |cx| {
@@ -1177,7 +1223,7 @@ fn check(origin: Origin, cx: &mut App) {
         let owner = cx.global_mut::<Owner>();
         owner.check_origin = origin;
         owner.download_failed = false;
-        owner.last_up_to_date = false;
+        owner.last_up_to_date = None;
         if origin == Origin::Manual {
             // Manual checking is shown exclusively in the status bar / Settings;
             // never emit a "Checking for updates..." toast, and clear any prior
@@ -1327,7 +1373,7 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
         EventResolution::OpenModalOrToast(toast) => {
             let owner = cx.global_mut::<Owner>();
             owner.download_failed = false;
-            owner.last_up_to_date = false;
+            owner.last_up_to_date = None;
             owner.clear_toast();
             if !session::open_updates_dialog(cx) {
                 cx.global_mut::<Owner>().set_toast(toast);
@@ -1416,7 +1462,7 @@ pub(crate) mod test_support {
             check_origin: Origin::Auto,
             download_failed: false,
             download_progress_seen: false,
-            last_up_to_date: false,
+            last_up_to_date: None,
             toast: None,
             next_toast_seq: 0,
             changing: false,
@@ -1552,6 +1598,7 @@ mod tests {
                 "updates.toolbarReadyTooltip",
                 "updates.readyTitle",
                 "updates.upToDateTitle",
+                "updates.noNewerVersionTitle",
                 "updates.errorTitle",
                 "updates.restartStatus",
                 "updates.restartingStatus",
@@ -1573,6 +1620,8 @@ mod tests {
                 "updates.readyDescription",
                 "updates.waitForStable",
                 "updates.upToDateDescription",
+                "updates.noNewerVersionDescription",
+                "updates.noNewerVersionWithLatestDescription",
                 "updates.feedUnavailable",
                 "updates.downloadFailed",
                 "updates.networkUnavailable",
@@ -1792,7 +1841,7 @@ mod tests {
                 },
                 close_modal: false,
                 mark_download_failed: false,
-                mark_up_to_date: false,
+                mark_up_to_date: None,
             }
         );
         // Manual Available opens modal (falling back to toast if no window).
@@ -1818,7 +1867,7 @@ mod tests {
                 },
                 close_modal: false,
                 mark_download_failed: false,
-                mark_up_to_date: false,
+                mark_up_to_date: None,
             }
         );
         assert_eq!(
@@ -1850,7 +1899,49 @@ mod tests {
             ),
             EventResolution::Ignore
         );
-        // Manual UpToDate emits UpToDate toast and closes modal.
+        // Manual UpToDate distinguishes matching latest, lower fallback after withdrawal, and empty feed.
+        let matching = ReleaseTag::parse_version(APP_VERSION).unwrap();
+        assert_eq!(
+            resolve_event(
+                &Event::UpToDate(Some(matching)),
+                &StateSummary::Idle,
+                Origin::Manual,
+                false,
+                false,
+                false
+            ),
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::UpToDate(UpToDateStatus::Current {
+                    version: APP_VERSION.to_owned(),
+                }),
+                close_modal: true,
+                mark_download_failed: false,
+                mark_up_to_date: Some(UpToDateStatus::Current {
+                    version: APP_VERSION.to_owned(),
+                }),
+            }
+        );
+        let lower = ReleaseTag::parse_version("0.1.1").unwrap();
+        assert_eq!(
+            resolve_event(
+                &Event::UpToDate(Some(lower)),
+                &StateSummary::Idle,
+                Origin::Manual,
+                false,
+                false,
+                false
+            ),
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::UpToDate(UpToDateStatus::OlderPublished {
+                    latest: "0.1.1".into(),
+                }),
+                close_modal: true,
+                mark_download_failed: false,
+                mark_up_to_date: Some(UpToDateStatus::OlderPublished {
+                    latest: "0.1.1".into(),
+                }),
+            }
+        );
         assert_eq!(
             resolve_event(
                 &Event::UpToDate(None),
@@ -1861,12 +1952,10 @@ mod tests {
                 false
             ),
             EventResolution::ShowToast {
-                toast: UpdateToastKind::UpToDate {
-                    version: APP_VERSION.to_owned(),
-                },
+                toast: UpdateToastKind::UpToDate(UpToDateStatus::NoPublished),
                 close_modal: true,
                 mark_download_failed: false,
-                mark_up_to_date: true,
+                mark_up_to_date: Some(UpToDateStatus::NoPublished),
             }
         );
         // Retryable download failure keeps State::Available and sets retry_download = true.
@@ -1887,7 +1976,7 @@ mod tests {
                 },
                 close_modal: true,
                 mark_download_failed: true,
-                mark_up_to_date: false,
+                mark_up_to_date: None,
             }
         );
         // Non-retryable download failure (state back to Idle) omits retry_download.
@@ -1908,7 +1997,7 @@ mod tests {
                 },
                 close_modal: true,
                 mark_download_failed: false,
-                mark_up_to_date: false,
+                mark_up_to_date: None,
             }
         );
         // Check failure (network vs generic), NoFeed, InstallFailed, InstallPrep failure.
@@ -1929,7 +2018,7 @@ mod tests {
                 },
                 close_modal: true,
                 mark_download_failed: false,
-                mark_up_to_date: false,
+                mark_up_to_date: None,
             }
         );
         assert_eq!(
@@ -1949,7 +2038,7 @@ mod tests {
                 },
                 close_modal: true,
                 mark_download_failed: false,
-                mark_up_to_date: false,
+                mark_up_to_date: None,
             }
         );
         assert_eq!(
@@ -1969,9 +2058,48 @@ mod tests {
                 },
                 close_modal: true,
                 mark_download_failed: false,
-                mark_up_to_date: false,
+                mark_up_to_date: None,
             }
         );
+    }
+
+    #[test]
+    fn manual_check_on_withdrawn_build_does_not_claim_running_version_is_latest() {
+        let strings = Strings::new(0);
+        let withdrawn_fallback = UpToDateStatus::OlderPublished {
+            latest: "0.1.631-nightly.20261220.1".into(),
+        };
+        let panel = project_panel_status(
+            &StateSummary::Idle,
+            false,
+            false,
+            Some(&withdrawn_fallback),
+            None,
+            &strings,
+        )
+        .expect("panel status present");
+        assert!(panel.text.contains("0.1.631-nightly.20261220.1"));
+        assert!(
+            !panel.text.contains(APP_VERSION),
+            "must not name the withdrawn running build as latest: {}",
+            panel.text
+        );
+        assert_ne!(
+            format_up_to_date_title(&withdrawn_fallback, &strings),
+            strings.text("updates.upToDateTitle")
+        );
+
+        let none = UpToDateStatus::NoPublished;
+        let empty_panel = project_panel_status(
+            &StateSummary::Idle,
+            false,
+            false,
+            Some(&none),
+            None,
+            &strings,
+        )
+        .expect("empty-feed panel status present");
+        assert!(!empty_panel.text.contains(APP_VERSION));
     }
 
     #[gpui::test]
@@ -1994,7 +2122,7 @@ mod tests {
 
             // 2. Up-to-date result returns status bar to v{APP_VERSION} and emits UpToDate toast.
             test_support::simulate_event(
-                Event::UpToDate(None),
+                Event::UpToDate(ReleaseTag::parse_version(APP_VERSION)),
                 StateSummary::Idle,
                 Origin::Manual,
                 false,
@@ -2012,9 +2140,9 @@ mod tests {
             assert_eq!(bar.action, Some(StatusAction::Check));
             assert_eq!(
                 toast(cx).map(|t| t.kind),
-                Some(UpdateToastKind::UpToDate {
+                Some(UpdateToastKind::UpToDate(UpToDateStatus::Current {
                     version: APP_VERSION.to_owned(),
-                })
+                }))
             );
         });
     }
