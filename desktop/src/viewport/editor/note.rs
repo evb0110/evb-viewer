@@ -605,6 +605,17 @@ impl Viewer {
                 window.focus(&field_focus, cx);
             })
             .child(draft.field.clone());
+        #[cfg(target_os = "linux")]
+        let field_slot = {
+            let paste_field = draft.field.clone();
+            field_slot.on_mouse_down(MouseButton::Middle, move |event, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                paste_field.update(cx, |field, cx| {
+                    field.paste_primary_at(event.position, window, cx);
+                });
+            })
+        };
 
         let note = div()
             .on_children_prepainted(move |bounds, _, cx| {

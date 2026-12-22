@@ -577,7 +577,19 @@ impl Viewer {
                 })
                 .on_mouse_down_out(cx.listener(|viewer, _, window, cx| {
                     viewer.blur_page_editor(window, cx);
-                }))
+                }));
+            #[cfg(target_os = "linux")]
+            let editor = {
+                let paste_field = field.clone();
+                editor.on_mouse_down(MouseButton::Middle, move |event, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    paste_field.update(cx, |field, cx| {
+                        field.paste_primary_at(event.position, window, cx);
+                    });
+                })
+            };
+            let editor = editor
                 .child(div().flex_1().min_w_0().flex().items_center().child(field))
                 .when(show_edges && count > 0, |row| {
                     row.child(
