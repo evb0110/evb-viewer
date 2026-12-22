@@ -5206,6 +5206,76 @@ fn seed_dirty_for_restart(
 }
 
 #[gpui::test]
+fn workspace_controls_stay_accessible_after_redraw(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("workspace-a11y");
+    cx.update(|cx| {
+        let options = test_session(cx);
+        Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(4), cx);
+        let (_, seed) = seed_dirty_for_restart(&root, "scan.pdf", false, cx);
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(800.)));
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
+        window.dispatch_action(Box::new(crate::shell::commands::Find), cx);
+    });
+    view.run_until_parked();
+    let focus = view.update(|window, cx| window.focused(cx)).unwrap();
+    let panes = handle
+        .update(&mut view, |w, _, _| {
+            w.agent_tabs()
+                .1
+                .iter()
+                .map(|tab| tab.1.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(panes.len(), 2);
+    assert_ne!(panes[0], panes[1]);
+    let selectors = panes
+        .into_iter()
+        .map(|pane| &*Box::leak(format!("content-{pane}").into_boxed_str()))
+        .chain(["reader-toolbar", "status-bar"])
+        .collect::<Vec<_>>();
+    let bounds = |view: &mut gpui::VisualTestContext| {
+        selectors
+            .iter()
+            .map(|&selector| view.debug_bounds(selector).unwrap())
+            .collect::<Vec<_>>()
+    };
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let before = bounds(&mut view);
+    view.simulate_accessibility_activation();
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert_eq!(window.focused(cx), Some(focus));
+    });
+    assert_eq!(bounds(&mut view), before);
+    view.simulate_keystrokes("escape");
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
+        window.draw(cx).clear(cx);
+    });
+    handle.update(&mut view, |_, _, cx| cx.notify()).unwrap();
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let nodes = crate::ui::a11y_nodes(window);
+        for label in ["Save changes", "Document toolbar", "Reveal in Folder"] {
+            assert!(
+                nodes.values().any(|node| node["aria"]["label"] == label),
+                "{label}"
+            );
+        }
+        assert!(nodes.values().any(|node| node["aria"]["role"] == "Dialog"));
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("w45-save-reopen-one");
     let store = Store::open(&root).unwrap();

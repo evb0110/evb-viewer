@@ -4229,10 +4229,15 @@ impl WorkspaceWindow {
         let content = pane.active.as_ref().and_then(|tab| {
             if !self.moving(tab) {
                 return self.tabs.get(tab).map(|viewer| {
-                    viewer
-                        .clone()
-                        .cached(gpui::StyleRefinement::default().size_full())
-                        .into_any_element()
+                    // GPUI rebuilds accessibility nodes during prepaint only.
+                    if window.is_a11y_active() {
+                        viewer.clone().into_any_element()
+                    } else {
+                        viewer
+                            .clone()
+                            .cached(gpui::StyleRefinement::default().size_full())
+                            .into_any_element()
+                    }
                 });
             }
             let message = strings.text("tabs.moving").to_owned();
@@ -4701,11 +4706,12 @@ impl Render for WorkspaceWindow {
                 )
                 .children(assistant_stub)
         });
+        let cache_chrome = !window.is_a11y_active();
         let shared_toolbar = (!zen).then(|| {
             let cacheable = self
                 .active_viewer()
                 .is_none_or(|viewer| viewer.read(cx).toolbar_cacheable(cx));
-            if cacheable {
+            if cache_chrome && cacheable {
                 self.chrome
                     .toolbar()
                     .clone()
@@ -4721,12 +4727,19 @@ impl Render for WorkspaceWindow {
             }
         });
         let shared_status_bar = (!zen).then(|| {
-            self.chrome.status_bar().clone().cached(
-                gpui::StyleRefinement::default()
-                    .flex_none()
-                    .w_full()
-                    .h(px((tokens::STATUSBAR_HEIGHT * scale).round())),
-            )
+            let status_bar = self.chrome.status_bar().clone();
+            if cache_chrome {
+                status_bar
+                    .cached(
+                        gpui::StyleRefinement::default()
+                            .flex_none()
+                            .w_full()
+                            .h(px((tokens::STATUSBAR_HEIGHT * scale).round())),
+                    )
+                    .into_any_element()
+            } else {
+                status_bar.into_any_element()
+            }
         });
         let overlays = self.caption_overlays(theme, window, cx);
         let root = div()

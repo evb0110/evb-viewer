@@ -26,7 +26,6 @@ export function createReaderToolbarSurface(capabilities: IReaderToolbarCapabilit
             ...menu,
             'open-file': false,
             'capture-region': false,
-            'continuous-scroll': false,
             crop: false,
             'export-docx': false,
             ocr: false,
