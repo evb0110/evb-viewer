@@ -311,6 +311,18 @@ impl AssistantSettingsState {
                 _subscriptions: subscriptions,
             };
             state.sync(window, cx);
+            // "Checked 2m ago" grows older while the page is open.
+            cx.spawn(async move |state, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(30))
+                        .await;
+                    if state.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
             state
         })
     }
@@ -512,10 +524,15 @@ impl AssistantSettingsState {
         let field = detail.field(Setting::LaunchArgs).clone();
         field.update(cx, |f, cx| f.set_masked(secret, cx));
         let text = read(&field, cx);
-        if secret {
-            // An empty secret has nothing to store until it is entered.
-            if !text.is_empty() && self.store_args(text, cx) {
+        if secret && text.is_empty() {
+            // Nothing to store until it is entered.
+        } else if secret {
+            if self.store_args(text, cx) {
                 set(&field, "", cx);
+            } else if let Some(detail) = &mut self.detail {
+                // Not stored: the arguments are still plain.
+                detail.secret_args = false;
+                field.update(cx, |f, cx| f.set_masked(false, cx));
             }
         } else if was_secret {
             self.edit(

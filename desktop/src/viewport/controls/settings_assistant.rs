@@ -15,7 +15,7 @@ use crate::{
         codex_registration::{self, State as Registration},
         models::Model,
         panel::provider_icon,
-        providers::{Driver, Instance},
+        providers::{Driver, Instance, account::Auth},
         runtime::{self, Assistant, Catalog},
         secrets::Secret,
     },
@@ -31,7 +31,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton,
     Role, SharedString, Toggled, Window, canvas, div, prelude::*, px, relative, rgba, svg,
 };
-use std::rc::Rc;
+use std::{rc::Rc, time::Instant};
 
 /// Minimum main-column logical width for the side-by-side provider rail and detail pane.
 pub(super) const PROVIDER_SPLIT_MIN_WIDTH: f32 = 640.0;
@@ -121,6 +121,7 @@ pub(super) fn provider_status(
     let catalog = assistant.and_then(|a| a.catalogs.get(&instance.id));
     let secrets = assistant.and_then(|a| a.secrets.get(&instance.id));
     let arguments = assistant.and_then(|a| a.launch_args.get(&instance.id));
+    let checked = assistant.and_then(|a| a.statuses.get(&instance.id));
     let display_name = instance.label();
     if !instance.enabled {
         return ProviderStatus {
@@ -180,6 +181,13 @@ pub(super) fn provider_status(
             }
         }
     }
+    if let Some(checked) = checked.filter(|c| c.auth == Auth::SignedOut) {
+        return ProviderStatus {
+            tone: ProviderTone::Warning,
+            headline: strings.text("assistant.statusNotAuthenticated").to_owned(),
+            message: Some(sign_in_message(instance, checked.home.as_deref(), strings)),
+        };
+    }
     if let Some(Catalog::Failed(why)) = catalog {
         if why == "Missing" {
             return ProviderStatus {
@@ -205,11 +213,84 @@ pub(super) fn provider_status(
             message: Some(why.clone()),
         };
     }
+    let method = match checked.map(|c| &c.auth) {
+        Some(Auth::SignedIn(method)) => Some(method.as_deref()),
+        Some(Auth::Endpoint) => Some(Some(strings.text("assistant.authCustomEndpoint"))),
+        Some(Auth::Unknown | Auth::SignedOut) | None => None,
+    };
     ProviderStatus {
         tone: ProviderTone::Ready,
-        headline: strings.text("assistant.statusAvailable").to_owned(),
+        headline: match method {
+            Some(Some(method)) => strings
+                .text("assistant.statusAuthenticatedWith")
+                .replace("{method}", method),
+            Some(None) => strings.text("assistant.statusAuthenticated").to_owned(),
+            None => strings.text("assistant.statusAvailable").to_owned(),
+        },
         message: None,
     }
+}
+
+/// How to sign in: with the CLI and the account directory this instance uses.
+fn sign_in_message(instance: &Instance, home: Option<&str>, strings: &Strings) -> String {
+    let key = match (instance.driver, home.is_some()) {
+        (Driver::Codex, false) => "dialogs.agentAssistant.codexSignIn",
+        (Driver::Codex, true) => "dialogs.agentAssistant.codexSignInHome",
+        (Driver::Claude, false) => "dialogs.agentAssistant.claudeSignIn",
+        (Driver::Claude, true) => "dialogs.agentAssistant.claudeSignInHome",
+        (Driver::Pi, false) => "dialogs.agentAssistant.piSignIn",
+        (Driver::Pi, true) => "dialogs.agentAssistant.piSignInHome",
+    };
+    let command = match &instance.binary_path {
+        None => instance.driver.id().to_owned(),
+        Some(path) if cfg!(windows) => {
+            format!("& '{}'", path.to_string_lossy().replace('\'', "''"))
+        }
+        Some(path) => format!("'{}'", path.to_string_lossy().replace('\'', r"'\''")),
+    };
+    strings
+        .text(key)
+        .replace("{command}", &command)
+        .replace("{home}", &format!("{:?}", home.unwrap_or_default()))
+}
+
+/// The version beside a provider's name (`formatSettingsAssistantVersion`).
+fn version_label(
+    instance: &Instance,
+    layout: AssistantSectionLayout,
+    cx: &App,
+) -> Option<gpui::Div> {
+    let status = cx.try_global::<Assistant>()?.statuses.get(&instance.id)?;
+    let version = status.version.as_ref()?;
+    Some(
+        div()
+            .flex_none()
+            .font_family(mono_font(cx))
+            .text_size(px(tokens::TEXT_SIZE_CAPTION * layout.scale))
+            .text_color(layout.theme.dimmed)
+            .child(format!("v{version}")),
+    )
+}
+
+/// The header's refresh button says when a provider was last checked.
+fn refresh_label(checking: bool, checked: Option<Instant>, strings: &Strings) -> String {
+    let Some(minutes) = checked
+        .map(|at| at.elapsed().as_secs() / 60)
+        .filter(|_| !checking)
+    else {
+        let key = if checking {
+            "assistant.refreshingProviders"
+        } else {
+            "assistant.refreshProviders"
+        };
+        return strings.text(key).to_owned();
+    };
+    let (key, count) = match minutes {
+        0 => return strings.text("assistant.checkedJustNow").to_owned(),
+        1..60 => ("assistant.checkedMinutesAgo", minutes),
+        _ => ("assistant.checkedHoursAgo", minutes / 60),
+    };
+    strings.text(key).replace("{count}", &count.to_string())
 }
 
 /// Merges reported, custom, and hidden models for Settings display (unlike the panel picker,
@@ -813,6 +894,8 @@ fn render_assistant_band(
             .values()
             .any(|catalog| matches!(catalog, Catalog::Checking))
     });
+    let last_checked =
+        assistant.and_then(|a| a.statuses.values().map(|status| status.checked).max());
     // A file this version cannot read is not changed either.
     let editable = layout.editable && assistant.is_some_and(|a| a.instances_error.is_none());
     let layout = AssistantSectionLayout { editable, ..layout };
@@ -879,13 +962,7 @@ fn render_assistant_band(
             } else {
                 "ph:arrows-clockwise"
             }),
-            strings
-                .text(if any_checking {
-                    "assistant.refreshingProviders"
-                } else {
-                    "assistant.refreshProviders"
-                })
-                .to_owned(),
+            refresh_label(any_checking, last_checked, strings),
             any_checking,
             layout,
             move |_, cx| refresh_all_providers(selected_for_refresh.clone(), cx),
@@ -1129,7 +1206,15 @@ fn render_rail_row(
                         .flex_1()
                         .min_w_0()
                         .gap(px(tokens::SPACE_3XS * scale))
-                        .child(row_title(name.clone(), layout).truncate())
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(px(tokens::SPACE_3XL * scale))
+                                .min_w_0()
+                                .child(row_title(name.clone(), layout).min_w_0().truncate())
+                                .children(version_label(instance, layout, cx)),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -1437,7 +1522,13 @@ fn render_provider_detail(
         .gap(px(tokens::SPACE_12XL * scale))
         .px(px(tokens::SPACE_12XL * scale))
         .pb(px(tokens::SPACE_10XL * scale))
-        .child(render_detail_header(state, instance, layout, strings))
+        .child(render_detail_header(
+            state,
+            instance,
+            version_label(instance, layout, cx),
+            layout,
+            strings,
+        ))
         .child(render_status_section(
             state,
             read,
@@ -1461,6 +1552,7 @@ fn render_provider_detail(
 fn render_detail_header(
     state: &Entity<AssistantSettingsState>,
     instance: &Instance,
+    version: Option<gpui::Div>,
     layout: AssistantSectionLayout,
     strings: &Strings,
 ) -> AnyElement {
@@ -1519,7 +1611,8 @@ fn render_detail_header(
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.text)
                         .child(instance.label()),
-                ),
+                )
+                .children(version),
         )
         .children(action.map(|button| {
             div()
@@ -3090,6 +3183,30 @@ mod tests {
             assistant.catalogs.insert("codex".into(), Catalog::Checking);
             assert_eq!(tone(&codex, assistant), ProviderTone::Checking);
             assistant.catalogs.remove("codex");
+            let headline =
+                |assistant: &Assistant| provider_status(&codex, Some(assistant), &strings).headline;
+            let mut signed = crate::assistant::providers::account::Status {
+                version: Some("1.2.3".into()),
+                auth: Auth::SignedIn(Some("ChatGPT".into())),
+                home: Some("/work".into()),
+                checked: Instant::now(),
+            };
+            assistant.statuses.insert("codex".into(), signed.clone());
+            assert_eq!(headline(assistant), "Authenticated \u{b7} ChatGPT");
+            signed.auth = Auth::SignedOut;
+            assistant.statuses.insert("codex".into(), signed);
+            assert_eq!(tone(&codex, assistant), ProviderTone::Warning);
+            let status = provider_status(&codex, Some(assistant), &strings);
+            assert!(
+                status
+                    .message
+                    .unwrap()
+                    .contains("CODEX_HOME set to \"/work\"")
+            );
+            assistant.statuses.clear();
+            assert_eq!(refresh_label(false, None, &strings), "Refresh status");
+            let now = Some(Instant::now());
+            assert_eq!(refresh_label(false, now, &strings), "Checked just now");
             codex.launch_args_secret = true;
             let stored = Secret::Value("--flag".into());
             assistant.launch_args.insert("codex".into(), stored);
@@ -3210,6 +3327,19 @@ mod tests {
             "assistant.noModelsFound",
             "assistant.noReportedModels",
             "assistant.effortDefault",
+            "assistant.statusNotAuthenticated",
+            "assistant.statusAuthenticated",
+            "assistant.statusAuthenticatedWith",
+            "assistant.authCustomEndpoint",
+            "assistant.checkedJustNow",
+            "assistant.checkedMinutesAgo",
+            "assistant.checkedHoursAgo",
+            "dialogs.agentAssistant.codexSignIn",
+            "dialogs.agentAssistant.codexSignInHome",
+            "dialogs.agentAssistant.claudeSignIn",
+            "dialogs.agentAssistant.claudeSignInHome",
+            "dialogs.agentAssistant.piSignIn",
+            "dialogs.agentAssistant.piSignInHome",
             "assistant.addProvider",
             "assistant.addProviderDescription",
             "assistant.driver",

@@ -12,7 +12,10 @@ use super::{
     chat::{Chats, DocumentTab, Environment, Tagged},
     codex_registration::{self as codex, State as Registration},
     models::{self, Choice, Model},
-    providers::{self, Instance},
+    providers::{
+        self, Instance,
+        account::{self, Auth, Status},
+    },
     scope::Scopes,
     secrets, server,
     shell_environment::ShellEnvironment,
@@ -89,6 +92,8 @@ pub struct Assistant {
     /// Ephemeral, like the provider sessions. Never written to a checkpoint.
     pub panels: HashMap<DocumentTab, Panel>,
     pub catalogs: HashMap<String, Catalog>,
+    /// The version and login each instance last reported.
+    pub statuses: HashMap<String, Status>,
     /// The last catalog run of an instance; an earlier one is dropped.
     probes: HashMap<String, u64>,
     next_probe: u64,
@@ -286,6 +291,7 @@ pub fn install_with(
         bridge: Arc::new(Bridge::new(jobs.clone())),
         jobs,
         catalogs: HashMap::new(),
+        statuses: HashMap::new(),
         probes: HashMap::new(),
         next_probe: 0,
         choices: stored_prefs.choices,
@@ -883,6 +889,7 @@ fn saved(
     if restart {
         assistant.catalogs.remove(id);
         assistant.probes.remove(id);
+        assistant.statuses.remove(id);
         if let Some(chats) = assistant.chats.as_mut() {
             chats.retire_instance(id, instance.is_none());
         }
@@ -1056,24 +1063,42 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     std::thread::spawn(move || {
         let cwd = profile.join("assistant").join("cwd");
         let _ = std::fs::create_dir_all(&cwd);
+        let mut status = Status {
+            version: None,
+            auth: Auth::Unknown,
+            home: None,
+            checked: Instant::now(),
+        };
+        let driver = instance.driver;
         let result = match providers::prepare(&instance, &store(&profile), &shell) {
-            Ok(launch) => providers::probe(instance.driver, launch, &cwd),
+            Ok(launch) => {
+                status.version = account::version(driver, &launch, &cwd);
+                status.home = account::home(driver, &launch);
+                providers::probe(driver, launch, &cwd)
+            }
             Err(providers::Blocked::MissingNode) => {
                 Err(super::chat::Notice::missing_node(instance.driver).render(&strings))
             }
             Err(providers::Blocked::Refused(key)) => Err(strings.text(key).to_owned()),
             Err(blocked) => Err(format!("{blocked:?}")),
         };
+        status.checked = Instant::now();
+        status.auth = match &result {
+            Ok(report) => report.auth.clone(),
+            Err(error) if account::is_signed_out(driver, error) => Auth::SignedOut,
+            Err(_) => Auth::Unknown,
+        };
         let id = instance.id;
         let _ = jobs.unbounded_send(Box::new(move |cx: &mut App| {
             let catalog = match result {
-                Ok(models) => Catalog::Ready(models),
+                Ok(report) => Catalog::Ready(report.models),
                 Err(error) => Catalog::Failed(super::sanitize(&error)),
             };
             let assistant = cx.global_mut::<Assistant>();
             if assistant.probes.get(&id) != Some(&run) {
                 return;
             }
+            assistant.statuses.insert(id.clone(), status);
             assistant.catalogs.insert(id, catalog);
             trace(cx);
             cx.refresh_windows();

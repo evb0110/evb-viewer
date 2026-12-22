@@ -424,7 +424,7 @@ impl Drop for Claude {
 /// The models Claude Code reports in its `initialize` control response, as
 /// the SDK's `initializationResult` reads them: no prompt is sent, so no
 /// model turn runs, and no session is written.
-pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<Vec<super::Model>, String> {
+pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<super::Report, String> {
     refuse_reserved(&launch.launch_args)?;
     let mut args: Vec<std::ffi::OsString> = [
         "--print",
@@ -485,9 +485,11 @@ pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<Vec<super::
                             .unwrap_or("Claude did not report its models."),
                     ));
                 }
-                return Ok(crate::assistant::models::claude(
-                    &message["response"]["response"]["models"],
-                ));
+                let report = &message["response"]["response"];
+                return Ok(super::Report {
+                    models: crate::assistant::models::claude(&report["models"]),
+                    auth: super::account::claude(&report["account"], &launch),
+                });
             }
         }
     })();

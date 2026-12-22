@@ -410,7 +410,7 @@ impl Drop for Codex {
 
 /// `model/list` through a bare `app-server`, as Electron's probe reads it:
 /// no isolation overrides are needed because no conversation starts.
-pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<Vec<super::Model>, String> {
+pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<super::Report, String> {
     refuse_reserved(&launch.launch_args)?;
     let (incoming, _received) = mpsc::channel();
     let mut args: Vec<std::ffi::OsString> = vec!["app-server".into()];
@@ -433,6 +433,17 @@ pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<Vec<super::
             INITIALIZE,
         )?;
         rpc.notify("initialized", None)?;
+        let account = rpc.request("account/read", json!({"refreshToken": false}), CONTROL)?;
+        let config = rpc
+            .request("config/read", json!({"includeLayers": false}), CONTROL)
+            .unwrap_or_default();
+        let auth = super::account::codex(&account, &config);
+        if auth == super::account::Auth::SignedOut {
+            return Ok(super::Report {
+                models: Vec::new(),
+                auth,
+            });
+        }
         let mut models: Vec<super::Model> = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen = std::collections::HashSet::new();
@@ -461,7 +472,7 @@ pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<Vec<super::
                 Some(_) => {}
             }
         }
-        Ok(models)
+        Ok(super::Report { models, auth })
     })();
     rpc.stop();
     result

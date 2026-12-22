@@ -1064,7 +1064,9 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
         let env = &rig.chats.environment;
         let launch =
             providers::prepare(&instance(driver.id(), driver), &env.secrets, &env.shell).unwrap();
-        let models = providers::probe(driver, launch, rig.profile.path()).unwrap();
+        let models = providers::probe(driver, launch, rig.profile.path())
+            .unwrap()
+            .models;
         assert_eq!(
             models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             want,
@@ -1082,7 +1084,8 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
         .unwrap(),
         rig.profile.path(),
     )
-    .unwrap();
+    .unwrap()
+    .models;
     assert_eq!(claude[0].tiers, ["fast"]);
     assert!(claude[1].efforts.is_none());
     // A probe sends no message, so no turn and no MCP call happen.
@@ -1091,6 +1094,8 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
         records.iter().all(|r| r.get("mode").is_some()
             || r["method"] == "initialize"
             || r["method"] == "initialized"
+            || r["method"] == "account/read"
+            || r["method"] == "config/read"
             || r["method"] == "model/list"),
         "{records:?}"
     );

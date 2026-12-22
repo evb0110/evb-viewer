@@ -6,6 +6,7 @@
 //! Every provider is a separately installed CLI over its documented stdio
 //! interface: Codex `app-server`, Claude `--print` stream-json and Pi RPC.
 //! Nothing is bundled and no Node runtime ships.
+pub mod account;
 pub mod claude;
 pub mod codex;
 mod home;
@@ -657,10 +658,17 @@ pub fn start(driver: Driver, start: Start, events: Events) -> Result<Box<dyn Ses
     }
 }
 
-/// Reads the instance's model catalog from its CLI without starting a
+/// What a CLI reports about itself without a conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Report {
+    pub models: Vec<Model>,
+    pub auth: account::Auth,
+}
+
+/// Reads the instance's model catalog and login from its CLI without starting a
 /// conversation: no MCP server, token or document is involved. Runs only
 /// when the user opens the model choice.
-pub fn probe(driver: Driver, launch: Launch, cwd: &Path) -> Result<Vec<Model>, String> {
+pub fn probe(driver: Driver, launch: Launch, cwd: &Path) -> Result<Report, String> {
     match driver {
         Driver::Codex => codex::probe(launch, cwd),
         Driver::Claude => claude::probe(launch, cwd),
