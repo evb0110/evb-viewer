@@ -98,6 +98,11 @@ impl Session {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn replies_for_test(&self) -> crate::engine::Replies {
+        self.sender.clone()
+    }
+
     fn start(&mut self) -> Result<(), Error> {
         self.epoch += 1;
         let process = ViewProcess::spawn(self.sender.clone(), self.epoch)?;

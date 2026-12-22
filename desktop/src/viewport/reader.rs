@@ -22,10 +22,11 @@ use std::{
 const TIMEOUT: Duration = Duration::from_secs(60);
 /// Poll interval while waiting for an active engine reply.
 const POLL_STEP: Duration = Duration::from_millis(20);
-/// Brief drain grace after sending `Cancel` for an abandoned active tile before
-/// restarting the view process, so fast cached tiles finish cleanly without
-/// losing the engine's prepared page.
-const CANCEL_DRAIN: Duration = Duration::from_millis(20);
+/// Drain grace after sending `Cancel` for an abandoned active tile before
+/// restarting the view process. A restart loses every page the engine has
+/// prepared, so an ordinary decode, such as a thumbnail of a large scan, must
+/// finish within it.
+const CANCEL_DRAIN: Duration = Duration::from_millis(150);
 
 /// Pinned DjVu identity carried across a cancel-triggered process restart so
 /// indirect DjVu siblings are verified and the view's epoch stays unbroken.
@@ -1262,6 +1263,34 @@ mod tests {
         reader.restart();
         thread::sleep(Duration::from_millis(500));
         assert_eq!(reader.pid(), second);
+    }
+
+    #[test]
+    fn an_abandoned_scan_decode_finishes_instead_of_restarting_the_engine() {
+        let mut queue = Queue::default();
+        let (view, _replies) = interest(1);
+        let sender = view.sender.clone();
+        queue.submit(demand(), view);
+        let mut in_flight = VecDeque::from([InFlight {
+            serial: 1,
+            demand: queue.next().unwrap(),
+            started: Instant::now(),
+            cancel_sent: None,
+        }]);
+        queue.withdraw(&sender, Some(&[]));
+        let mut session = Session::from_replies(Vec::new());
+        let engine = session.replies_for_test();
+        let decode = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            let Ok(Reply::Tile(mut tile)) = raster() else {
+                unreachable!()
+            };
+            tile.generation = 1;
+            engine.send((1, Ok(Reply::Tile(tile)))).unwrap();
+        });
+        // An error here makes the reader kill the process and its prepared pages.
+        assert!(wait_pipelined(&mut session, &mut in_flight, &Mutex::new(queue)).is_ok());
+        decode.join().unwrap();
     }
 
     #[test]
