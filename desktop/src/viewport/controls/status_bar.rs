@@ -151,16 +151,6 @@ pub(crate) fn status_file_label(
     }
 }
 
-/// Vertical insets keeping the Settings page strictly between the reader
-/// toolbar and status bar so the status bar (`No file open`) remains visible
-/// on the Settings tab, matching Stable.
-pub(crate) fn settings_page_vertical_insets(scale: f32) -> (f32, f32) {
-    (
-        (tokens::TOOLBAR_ROW_HEIGHT * scale).round(),
-        (tokens::STATUSBAR_HEIGHT * scale).round(),
-    )
-}
-
 fn divider(theme: Theme, scale: f32) -> gpui::Div {
     div()
         .flex_none()
@@ -190,7 +180,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let focus = self.focus_state(window, cx);
+        let focus = self.visual_focus_state(window, cx);
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
@@ -457,6 +447,7 @@ impl Viewer {
 
         div()
             .id("status-bar")
+            .debug_selector(|| "status-bar".to_owned())
             .role(Role::Status)
             .flex_none()
             .flex()
@@ -586,13 +577,6 @@ mod tests {
         assert_eq!(
             status_file_label(None, false, "", &strings),
             strings.text("status.noFileOpen")
-        );
-        let (top, bottom) = settings_page_vertical_insets(1.0);
-        assert_eq!(top, tokens::TOOLBAR_ROW_HEIGHT.round());
-        assert_eq!(bottom, tokens::STATUSBAR_HEIGHT.round());
-        assert!(
-            bottom >= 30.0,
-            "Settings tab must keep the status bar visible"
         );
         assert_eq!(
             status_folder_label(true, &strings),

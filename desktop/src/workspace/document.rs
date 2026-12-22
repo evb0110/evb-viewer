@@ -28,6 +28,10 @@ pub use protected::{find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
 
+/// Up to this size a PDF is read whole when it opens, to know a touched file from a rewritten one. A larger
+/// one is read after its first edit.
+const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
+
 /// Which save command failed, so retrying Save never substitutes the original for a failed Save As.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailedSave {
@@ -194,6 +198,11 @@ impl SharedDocument {
         let stop = Stop::default();
         self.importing = Some(stop.clone());
         self.inventory = None;
+        if let Some(edits) = self.edits.clone() {
+            cx.background_executor()
+                .spawn(async move { edits.remember_content(CONTENT_AT_OPEN_BYTES) })
+                .detach();
+        }
         let path = self.view_path();
         let lease = self.lease();
         let generation = self.generation;
@@ -415,18 +424,28 @@ impl SharedDocument {
         }
     }
 
+    fn note_is_unsaved(&self, note: &NoteDraft) -> bool {
+        let saved = self.edits.as_ref().and_then(|edits| edits.get(note.id()));
+        note.has_unsaved_changes(saved)
+    }
+
     /// A view can only change its own composition. An idle linked view,
     /// including a view in another window, cannot erase a different draft.
     pub fn set_note(&mut self, tab: &str, note: Option<NoteDraft>, cx: &mut Context<Self>) {
+        let note = note.filter(|note| self.note_is_unsaved(note));
         if self.notes.get(tab) == note.as_ref() {
             return;
         }
+        let added = !self.notes.contains_key(tab) && note.is_some();
         if let Some(note) = note {
             self.notes.insert(tab.to_owned(), note);
         } else {
             self.notes.remove(tab);
         }
         self.persist_drafts(cx);
+        if added {
+            cx.notify();
+        }
     }
 
     pub fn note(&self, tab: &str) -> Option<&NoteDraft> {
@@ -532,10 +551,9 @@ impl SharedDocument {
         let notes = self.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
         let writer = permit.clone();
-        let task = cx.background_executor().spawn(async move {
-            edits.store_drafts(&revision, &notes, &writer)?;
-            Ok::<_, Error>(edits.directory_id())
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { edits.store_drafts(&revision, &notes, &writer) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             if permit.strong_count() == 0 {
@@ -548,6 +566,11 @@ impl SharedDocument {
                         document.directory = directory;
                         document.drafts.stored = Some(wanted);
                         document.drafts.failure = None;
+                        if let Some(edits) = document.edits.clone() {
+                            cx.background_executor()
+                                .spawn(async move { edits.keep_copy() })
+                                .detach();
+                        }
                     }
                     Err(error) => {
                         document.drafts.failure = Some(error.message);

@@ -108,6 +108,7 @@ impl Session {
         let request = Request::Open {
             path: self.path.clone(),
             revision: self.revision.clone(),
+            memory_mb: crate::engine::job_budget(1).memory_mb,
             components: self.components.clone(),
         };
         self.send(self.generation, &request)

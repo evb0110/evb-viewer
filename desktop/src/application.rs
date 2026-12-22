@@ -30,8 +30,9 @@ use std::{
     time::Duration,
 };
 
-// Each pending path can pin a file or occupy a probe thread until the OS returns.
-const MAX_FILES: usize = 64;
+// Queue up to Stable's 256-file open batch cap while bounding concurrent OS probes.
+const MAX_FILES: usize = 256;
+const MAX_PROBES: usize = 16;
 const PARALLEL: usize = 4;
 const FIRST_BATCH_BUDGET: Duration = Duration::from_millis(1500);
 
@@ -183,7 +184,7 @@ impl<G, T> Queue<G, T> {
         self.items
             .iter_mut()
             .filter(|r| !r.started)
-            .take(MAX_FILES - self.probing)
+            .take(MAX_PROBES.saturating_sub(self.probing))
             .map(|request| {
                 request.started = true;
                 self.probing += 1;
@@ -271,7 +272,7 @@ pub(crate) fn install_test_workspace(cx: &mut App) {
         // These tests inspect submitted paths. Occupy the probe slots so a
         // filesystem thread cannot wake GPUI's single-threaded test scheduler.
         queue: Queue {
-            probing: MAX_FILES,
+            probing: MAX_PROBES,
             ..Queue::default()
         },
         initial_frame: None,
@@ -565,6 +566,9 @@ pub fn run(
         profile = Some(dir);
         owner = Some(instance);
     }
+    let stable_import = profile
+        .as_deref()
+        .map(crate::stable_import::run_sync_default);
     let settings = Settings::load(profile.as_deref());
     let failure = |error| startup::Failure(error, settings.active.strings.clone());
     let recent = crate::workspace::recent::Recent::load(
@@ -603,6 +607,9 @@ pub fn run(
         }
         // M14: windows, tabs, checkpoints and restore. Diagnostic runs keep no session.
         session::install(profile, store, recent, options.clone(), window_size, cx);
+        if let Some(import_outcome) = stable_import {
+            session::set_stable_import(import_outcome, cx);
+        }
         shutdown::install(cx);
         update::observe_session(cx);
         crate::shell::install(cx);
@@ -837,7 +844,7 @@ mod tests {
             .enqueue((0..MAX_FILES).map(|i| format!("{i}.pdf").into()).collect())
             .unwrap();
         let old = queue.start_probes();
-        assert_eq!(old.len(), MAX_FILES);
+        assert_eq!(old.len(), MAX_PROBES);
         queue.items.clear();
         let latest = queue.enqueue(vec!["new.pdf".into()]).unwrap();
         assert!(queue.start_probes().is_empty());
@@ -846,6 +853,14 @@ mod tests {
         assert_eq!(queue.start_probes(), [(latest, PathBuf::from("new.pdf"))]);
         queue.probed(latest, "new");
         assert_eq!(queue.start(), [(latest, "new")]);
+    }
+
+    #[test]
+    fn queue_accepts_256_files_while_bounding_concurrent_probes() {
+        let mut queue = Queue::<(), ()>::default();
+        let files: Vec<PathBuf> = (0..100).map(|i| format!("doc-{i}.pdf").into()).collect();
+        assert!(queue.enqueue(files).is_ok());
+        assert_eq!(queue.start_probes().len(), MAX_PROBES);
     }
 
     #[test]

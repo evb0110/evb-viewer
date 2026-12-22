@@ -1,0 +1,351 @@
+//! Portioned multi-page Copy for large PDF selections.
+//!
+//! Reads off-screen pages in bounded portions (`COPY_PORTION_PAGES`) through a
+//! short-lived engine session, extracts plain text page by page, and appends
+//! directly into one output `String` so a 2,000-page "Select All -> Copy"
+//! never holds all pages' inventories or text twice in memory.
+use super::{Inventory, text_query};
+use crate::{engine::Reply, session::Session};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// Maximum number of pages requested per portion during multi-page Copy.
+pub(crate) const COPY_PORTION_PAGES: usize = 64;
+/// Upper bound on clipboard text size (256 MiB) so extreme copies fail cleanly
+/// with a user-visible notice instead of exhausting memory.
+pub(crate) const MAX_COPY_BYTES: usize = 256 << 20;
+const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CopyRequest {
+    pub first_page: usize,
+    pub first_offset: usize,
+    pub last_page: usize,
+    /// `None` selects through the end of `last_page`.
+    pub last_offset: Option<usize>,
+    /// Pre-sliced text for `first_page` when already resident in memory.
+    pub first_text: Option<String>,
+    /// Pre-sliced text for `last_page` when already resident and `last_page != first_page`.
+    pub last_text: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CopyOutcome {
+    pub text: String,
+    pub copied_pages: usize,
+    pub failed_pages: usize,
+    pub truncated: bool,
+}
+
+impl CopyOutcome {
+    pub(crate) fn total_pages(&self) -> usize {
+        self.copied_pages + self.failed_pages
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum PlainTextData {
+    Text { content: Option<PlainContent> },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlainContent {
+    items: Vec<PlainEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PlainEntry {
+    Item {
+        str: String,
+        #[serde(rename = "hasEOL", default)]
+        has_eol: bool,
+    },
+    Marker {
+        #[serde(rename = "type")]
+        _kind: String,
+    },
+}
+
+/// Extracts logical plain text directly from a `readViewerData {"kind":"text"}`
+/// reply without allocating geometry runs, grapheme stops, or search indices.
+pub(crate) fn extract_plain_text(data: Value) -> Result<String, String> {
+    let PlainTextData::Text { content } =
+        serde_json::from_value(data).map_err(|error| error.to_string())?;
+    let content = content.ok_or_else(|| "The engine declined text extraction".to_owned())?;
+    let mut out = String::new();
+    for entry in content.items {
+        if let PlainEntry::Item { str, has_eol } = entry {
+            out.push_str(&str);
+            if has_eol {
+                out.push('\n');
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Normalizes line breaks inside paragraphs while preserving blank-line breaks.
+pub(crate) fn collapse_paragraphs(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    normalized
+        .split("\n\n")
+        .map(|para| {
+            para.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|para| !para.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn append_page_text(output: &mut String, raw: &str, collapse: bool, max_bytes: usize) -> bool {
+    let sep = if collapse { "\n\n" } else { "\n" };
+    let owned;
+    let piece = if collapse {
+        owned = collapse_paragraphs(raw);
+        owned.as_str()
+    } else {
+        raw
+    };
+    if piece.is_empty() {
+        return true;
+    }
+    let extra = if output.is_empty() {
+        piece.len()
+    } else {
+        sep.len() + piece.len()
+    };
+    if output.len().saturating_add(extra) > max_bytes {
+        return false;
+    }
+    if !output.is_empty() {
+        output.push_str(sep);
+    }
+    output.push_str(piece);
+    true
+}
+
+/// Runs a multi-page copy in portions of at most `COPY_PORTION_PAGES` pages,
+/// appending each page straight into one `String` without buffering all pages.
+pub(crate) fn copy_in_portions<F>(
+    request: &CopyRequest,
+    collapse_paragraphs: bool,
+    max_bytes: usize,
+    mut read_portion: F,
+) -> CopyOutcome
+where
+    F: FnMut(&[usize], &mut dyn FnMut(usize, Result<String, String>)),
+{
+    let mut output = String::new();
+    let mut copied_pages = 0usize;
+    let mut failed_pages = 0usize;
+    let mut truncated = false;
+
+    if request.first_page == 0 || request.first_page > request.last_page {
+        return CopyOutcome {
+            text: output,
+            copied_pages,
+            failed_pages,
+            truncated,
+        };
+    }
+
+    let mut page = request.first_page;
+    while page <= request.last_page && !truncated {
+        let end = request
+            .last_page
+            .min(page.saturating_add(COPY_PORTION_PAGES - 1));
+        let mut to_read = Vec::with_capacity(end - page + 1);
+        for p in page..=end {
+            let preloaded = if p == request.first_page {
+                request.first_text.as_deref()
+            } else if p == request.last_page {
+                request.last_text.as_deref()
+            } else {
+                None
+            };
+            if preloaded.is_none() {
+                to_read.push(p);
+            }
+        }
+
+        // Handle any leading preloaded first_page before reading the rest of the portion.
+        if page == request.first_page
+            && let Some(first) = request.first_text.as_deref()
+        {
+            if append_page_text(&mut output, first, collapse_paragraphs, max_bytes) {
+                copied_pages += 1;
+            } else {
+                truncated = true;
+            }
+        }
+
+        if !truncated && !to_read.is_empty() {
+            read_portion(&to_read, &mut |_p, result| {
+                if truncated {
+                    return;
+                }
+                match result {
+                    Ok(text) => {
+                        if append_page_text(&mut output, &text, collapse_paragraphs, max_bytes) {
+                            copied_pages += 1;
+                        } else {
+                            truncated = true;
+                        }
+                    }
+                    Err(_) => {
+                        failed_pages += 1;
+                    }
+                }
+            });
+        }
+
+        // Handle a trailing preloaded last_page after reading preceding pages in the portion.
+        if !truncated
+            && request.last_page != request.first_page
+            && end == request.last_page
+            && let Some(last) = request.last_text.as_deref()
+        {
+            if append_page_text(&mut output, last, collapse_paragraphs, max_bytes) {
+                copied_pages += 1;
+            } else {
+                truncated = true;
+            }
+        }
+
+        page = end.saturating_add(1);
+    }
+
+    CopyOutcome {
+        text: output,
+        copied_pages,
+        failed_pages,
+        truncated,
+    }
+}
+
+fn open_copy_session(path: &Path, revision: &str) -> Result<Session, String> {
+    let mut session =
+        Session::open(path.to_path_buf(), revision.to_owned()).map_err(|e| e.to_string())?;
+    loop {
+        match session.next(OPEN_TIMEOUT) {
+            Some(Ok(Reply::Opened)) => return Ok(session),
+            Some(Ok(_)) => continue,
+            Some(Err(error)) => {
+                let _ = session.close();
+                return Err(error.to_string());
+            }
+            None => {
+                let _ = session.close();
+                return Err("Timed out opening document for Copy".to_owned());
+            }
+        }
+    }
+}
+
+enum PageReadError {
+    Page(String),
+    Transport(String),
+}
+
+fn read_one_page_text(
+    session: &mut Session,
+    generation: u64,
+    page: usize,
+    start_offset: usize,
+    end_offset: Option<usize>,
+) -> Result<String, PageReadError> {
+    session
+        .read_viewer_data(generation, text_query(page as u32))
+        .map_err(|e| PageReadError::Transport(e.to_string()))?;
+    let data = loop {
+        match session.next(PAGE_TIMEOUT) {
+            Some(Ok(Reply::Data {
+                generation: got,
+                data,
+                ..
+            })) if got == generation => break data,
+            Some(Ok(_)) => continue,
+            Some(Err(error)) => return Err(PageReadError::Transport(error.to_string())),
+            None => {
+                return Err(PageReadError::Transport(format!(
+                    "Timed out reading page {page}"
+                )));
+            }
+        }
+    };
+    let Some(data) = data else {
+        return Err(PageReadError::Page(format!(
+            "Page {page} text is unavailable"
+        )));
+    };
+    if start_offset == 0 && end_offset.is_none() {
+        extract_plain_text(data).map_err(PageReadError::Page)
+    } else {
+        let inv = Inventory::from_data(data).map_err(PageReadError::Page)?;
+        let start = start_offset.min(inv.end_offset());
+        let end = end_offset.map_or(inv.end_offset(), |o| o.min(inv.end_offset()));
+        inv.select(start, end)
+            .map(|sel| sel.text.to_owned())
+            .map_err(PageReadError::Page)
+    }
+}
+
+/// Streams a PDF selection in bounded portions through one persistent engine
+/// session, reopening if a page breaks the stream.
+pub(crate) fn copy_pdf_file(
+    path: PathBuf,
+    revision: String,
+    request: &CopyRequest,
+    collapse: bool,
+) -> Result<CopyOutcome, String> {
+    let mut session = Some(open_copy_session(&path, &revision)?);
+    let mut generation = 1u64;
+    let outcome = copy_in_portions(request, collapse, MAX_COPY_BYTES, |chunk, emit| {
+        for &page in chunk {
+            let start_offset = if page == request.first_page {
+                request.first_offset
+            } else {
+                0
+            };
+            let end_offset = if page == request.last_page {
+                request.last_offset
+            } else {
+                None
+            };
+            let req_gen = generation;
+            generation = generation.saturating_add(1);
+            let Some(active) = session.as_mut() else {
+                emit(page, Err("Copy session closed".to_owned()));
+                continue;
+            };
+            match read_one_page_text(active, req_gen, page, start_offset, end_offset) {
+                Ok(text) => emit(page, Ok(text)),
+                Err(PageReadError::Page(error)) => emit(page, Err(error)),
+                Err(PageReadError::Transport(error)) => {
+                    if let Ok(reopened) = open_copy_session(&path, &revision)
+                        && let Some(old) = session.replace(reopened)
+                    {
+                        let _ = old.close();
+                    }
+                    emit(page, Err(error));
+                }
+            }
+        }
+    });
+    if let Some(active) = session.take() {
+        let _ = active.close();
+    }
+    Ok(outcome)
+}

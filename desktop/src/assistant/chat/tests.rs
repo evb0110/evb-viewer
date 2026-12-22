@@ -300,6 +300,65 @@ fn codex_resumes_its_thread_and_claude_its_session_after_the_process_ends() {
 }
 
 #[test]
+fn codex_reports_fresh_context_only_when_it_replaces_an_earlier_conversation() {
+    for (behavior, previous) in [
+        ("refuse-resume", true),
+        ("refuse-resume", false),
+        ("", true),
+    ] {
+        let mut rig = rig(behavior);
+        let key = rig.key("codex", "tab-a");
+        let chat = rig.chats.open(&key, Driver::Codex);
+        chat.resumable = Some("other-home".into());
+        if previous {
+            chat.messages
+                .push(Message::says(Role::Assistant, "earlier".into()));
+        }
+        rig.chats
+            .send(
+                &key,
+                &instance("codex", Driver::Codex),
+                1,
+                rig.guard("tab-a"),
+                say("continue", None),
+            )
+            .unwrap();
+        rig.settle(&key);
+        let chat = rig.chats.get(&key).unwrap();
+        let fresh = behavior == "refuse-resume";
+        assert_eq!(
+            chat.resumable.as_deref(),
+            Some(if fresh { "thread-1" } else { "other-home" })
+        );
+        let records = rig.records();
+        assert!(records.iter().any(|r| r["method"] == "thread/resume"));
+        assert_eq!(records.iter().any(|r| r["method"] == "thread/start"), fresh);
+        assert!(rig.last(&key).ends_with("you said: continue"));
+        let notices: Vec<_> = chat
+            .messages
+            .iter()
+            .filter_map(|m| m.notice.as_ref())
+            .collect();
+        if fresh && previous {
+            let expected = Notice::new(
+                "dialogs.agentAssistant.freshContext",
+                &[("provider", "Codex")],
+            );
+            assert_eq!(notices, [&expected]);
+            assert_eq!(chat.messages[2].notice.as_ref(), Some(&expected));
+            assert!(
+                chat.messages[2]
+                    .text
+                    .starts_with("Codex could not continue")
+            );
+        } else {
+            assert!(notices.is_empty());
+        }
+        rig.chats.shutdown();
+    }
+}
+
+#[test]
 fn a_late_reply_after_the_document_is_replaced_reaches_no_conversation() {
     let mut rig = rig("slow");
     let key = rig.key("claude", "tab-a");

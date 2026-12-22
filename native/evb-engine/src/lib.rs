@@ -34,7 +34,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(Default)]
 pub struct Control {
-    cancelled: AtomicBool,
+    cancelled: std::sync::Arc<AtomicBool>,
     limit: AtomicUsize,
 }
 
@@ -259,12 +259,9 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
             }
             Outcome::ScanConvert(evb_scan_job::convert(&host, options)?)
         }
-        Job::PdfOperation(options) => Outcome::PdfOperation(page::execute(
-            &host.files,
-            request.inputs.len(),
-            options,
-            &|completed, total| host.progress(completed, total),
-        )?),
+        Job::PdfOperation(options) => {
+            Outcome::PdfOperation(page::execute(&host, request, options)?)
+        }
         Job::PdfStructure(op) => {
             Outcome::PdfStructure(pdf::structure(&host, op, request.inputs.len())?)
         }

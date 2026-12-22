@@ -20,6 +20,8 @@ pub(crate) mod tests;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
 const MAX_TEXT: usize = 1_000_000;
+/// On a changed saved label's identity: the colour and size its open editor proposes.
+const DRAFT_STYLE: &str = "draftStyle";
 const UNSUPPORTED: &str = "Unsupported or incomplete annotation recovery data";
 
 /// A single engine read per document on a worker, only for a valid plan
@@ -408,6 +410,7 @@ fn known(kind: Kind, key: &str) -> bool {
 /// The record a draft holds of an entity: its canonical fields, without what only this app derives.
 fn portable(mut entity: Entity) -> Entity {
     entity.fields.remove("source");
+    entity.materialize_image_data();
     entity
 }
 
@@ -425,7 +428,7 @@ pub(super) fn encode(
             continue;
         }
         changes.insert(entity.identity.id.clone(), json!(fields));
-        entities.push(portable(entity.clone()));
+        entities.push(json!(portable(entity.clone())));
     }
     for (tab, note) in notes {
         if note.text.encode_utf16().count() > MAX_TEXT {
@@ -458,12 +461,17 @@ pub(super) fn encode(
             if held.is_none() {
                 changes.insert(id, json!(entity.changed_since(None)));
             }
-            entities.push(entity);
-        } else if entity.identity.pdf_ref.is_none() && !style.is_empty() {
+            entities.push(json!(entity));
+        } else if !style.is_empty() {
             // Keep the first edit intact for Cancel and Undo. N5 already
             // rejected this pair for a newly created label, but requires
-            // exactly the old editor keys for a PDF-backed one.
-            draft["style"] = json!(style);
+            // exactly the old editor keys for a PDF-backed one. Every
+            // reader skips an identity key it does not know.
+            if entity.identity.pdf_ref.is_none() {
+                draft["style"] = json!(style);
+            } else if let Some(entity) = entities.iter_mut().find(|e| e["identity"]["id"] == id) {
+                entity["identity"][DRAFT_STYLE] = json!(style);
+            }
         }
         drafts.push(draft);
     }
@@ -586,7 +594,7 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
                     .and_then(Value::as_array)
                     .is_some_and(|lines| {
                         !lines.is_empty()
-                            && lines.len() <= 512
+                            && lines.len() <= super::kinds::limits::MARKUP_GEOMETRY_ITEMS
                             && lines.iter().all(|line| rect(Some(line)).is_some())
                     })
         }
@@ -603,7 +611,7 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
                 && image["height"]
                     .as_u64()
                     .is_some_and(|n| (1..=32_768).contains(&n))
-                && media_resolves(image);
+                && media_resolves(image, entity.image_data_base64());
             let stored = image["objectNumber"].as_u64().is_some_and(|n| n > 0)
                 && image["generationNumber"].as_u64().is_some();
             rect(fields.get("rect")).is_some()
@@ -644,12 +652,11 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
 }
 
 /// A draft's image bytes are there and are the image its record names: its length and SHA-256.
-fn media_resolves(image: &Value) -> bool {
+fn media_resolves(image: &Value, data_base64: Option<&str>) -> bool {
     use base64::Engine as _;
     use sha2::{Digest, Sha256};
-    let Some(bytes) = image["dataBase64"]
-        .as_str()
-        .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+    let Some(bytes) =
+        data_base64.and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
     else {
         return false;
     };
@@ -855,6 +862,7 @@ pub(crate) fn decode(
             }
         }
         validate(&entity, page)?;
+        entity.detach_image_data();
         let Some(fields) = editor else {
             recovered.entities.push(entity);
             continue;
@@ -889,9 +897,14 @@ pub(crate) fn decode(
             }
         }
         if entity.kind == Kind::TextBox
-            && fresh
             && pending
-            && let Some(patch) = editor.style
+            && let Some(patch) = editor.style.as_ref().or_else(|| {
+                value["annotationRecovery"]["payload"]["entities"]
+                    .as_array()?
+                    .iter()
+                    .find(|saved| saved["identity"]["id"] == entity.identity.id)?["identity"]
+                    .get(DRAFT_STYLE)
+            })
         {
             if rgb(patch.get("color")).is_some() {
                 style.insert("color".into(), patch["color"].clone());

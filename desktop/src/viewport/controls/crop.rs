@@ -1,20 +1,23 @@
-//! Draw a crop on the visible page, then review four physical margins in points, the
-//! pages they apply to, Apply Crop and Remove Crop. Every row takes the keyboard: Tab, Up and Down walk
-//! them, digits type a margin, Left and Right step it by one point (ten with Shift), Enter or Space
-//! activates a row. D28: margins are points only; Electron also offers millimetres and inches.
+//! Draw a crop on the visible page, then review margins (`pt`, `mm`, `in`) with a live
+//! page preview, page scope selection, and Apply / Remove Crop actions matching Stable's
+//! `PdfCropDialog.vue` and `PdfPageScopeRadioGroup.vue`.
 mod selection;
 
-use self::selection::Stage;
+use self::selection::{Geometry, NormalizedRect, Stage, Unit};
 use super::{Dialog, Panel, Targets, Viewer, numbering::parse_range};
 use crate::{
+    field::{self, Field},
     layout::PageBox,
     pilot_edit::Margins,
-    shell::{settings::Settings, theme::Theme},
-    ui::{self, DialogButton},
+    shell::{catalog::Strings, settings::Settings, theme::Theme},
+    ui::{
+        self, DialogButton, NumberChanged, NumberCommitted, NumberField, NumberFieldConfig, tokens,
+    },
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    SharedString, Window, div, prelude::*,
+    AnyElement, App, Bounds, Context, Entity, Focusable, FontWeight, Hsla, KeyDownEvent,
+    MouseButton, Pixels, Role, SharedString, Subscription, Window, canvas, div, fill, point,
+    prelude::*, px, relative, rgba, size,
 };
 
 const MARGIN_KEYS: [&str; 4] = [
@@ -23,47 +26,90 @@ const MARGIN_KEYS: [&str; 4] = [
     "crop.marginLeft",
     "crop.marginRight",
 ];
-const SCOPE: usize = 4;
-const APPLY: usize = 5;
-const REMOVE: usize = 6;
-const ROWS: usize = 7;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+const MARGIN_IDS: [&str; 4] = [
+    "crop-margin-top",
+    "crop-margin-bottom",
+    "crop-margin-left",
+    "crop-margin-right",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
-    Selected,
-    Current,
     All,
+    Current,
     Even,
     Odd,
+    Selected,
     Range,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FocusStop {
+    Margin(usize),
+    Unit,
+    Scope(Scope),
+    Range,
+    Remove,
+    Cancel,
+    Apply,
+}
+
+struct CropEditFields {
+    margins: [Entity<NumberField>; 4],
+    range: Entity<Field>,
+    _subs: Vec<Subscription>,
 }
 
 pub(in crate::viewport) struct CropDialog {
     stage: Stage,
-    /// Top, bottom, left, right as typed, in points.
-    margins: [String; 4],
+    /// Top, bottom, left, right margins stored in physical PDF points.
+    margins_pt: [f64; 4],
+    /// Active display unit (`pt`, `mm`, `in`); margins remain stored in physical points.
+    unit: Unit,
+    /// Full page geometry for the drawn page (`mediaBox`, `cropBox`, `rotation`, `userUnit`).
+    geometry: Option<Box<Geometry>>,
     /// The command's revision and original selection stay fixed while the dialog is open.
     targets: Targets,
     scope: Scope,
     range: String,
+    range_touched: bool,
     current: usize,
     /// Unrotated physical sizes. The page we draw on gets its full MediaBox from the engine.
     sizes: Vec<(f64, f64)>,
     error: bool,
+    fields: Option<Box<CropEditFields>>,
+}
+
+fn margin_field_config(unit: Unit) -> NumberFieldConfig {
+    NumberFieldConfig {
+        min: Some(0.0),
+        max: None,
+        step: unit.step(),
+        precision: Some(unit.max_fraction_digits() as u8),
+        allow_empty: false,
+    }
 }
 
 impl CropDialog {
     pub(in crate::viewport) fn new(targets: Targets, current: usize, pages: &[PageBox]) -> Self {
         let (current, scope) = match targets.pages.as_slice() {
+            [] => (current.max(1), Scope::Current),
             [page] => (*page as usize + 1, Scope::Current),
-            _ => (current, Scope::Selected),
+            _ => (current.max(1), Scope::Selected),
         };
+        let geometry = pages
+            .get(current.saturating_sub(1))
+            .map(|page| Box::new(Geometry::from_page_box(page)));
         Self {
             stage: Stage::start(),
-            margins: Default::default(),
+            margins_pt: [0.0; 4],
+            unit: Unit::Pt,
+            geometry,
             targets,
             scope,
             range: String::new(),
+            range_touched: false,
             current,
             sizes: pages
                 .iter()
@@ -76,14 +122,54 @@ impl CropDialog {
                 })
                 .collect(),
             error: false,
+            fields: None,
         }
+    }
+
+    fn has_selected_scope(&self) -> bool {
+        !self.targets.pages.is_empty()
+            && self.targets.pages != [self.current.saturating_sub(1) as u32]
+    }
+
+    /// Scope options in Stable's exact `PdfCropDialog.vue` order:
+    /// `All`, `Current`, `Even`, `Odd`, optional `Selected`, and `Range` last.
+    fn scope_choices(&self) -> Vec<Scope> {
+        let mut choices = vec![Scope::All, Scope::Current, Scope::Even, Scope::Odd];
+        if self.has_selected_scope() {
+            choices.push(Scope::Selected);
+        }
+        choices.push(Scope::Range);
+        choices
+    }
+
+    fn focus_stops(&self) -> Vec<FocusStop> {
+        let mut stops = vec![
+            FocusStop::Margin(0),
+            FocusStop::Margin(1),
+            FocusStop::Margin(2),
+            FocusStop::Margin(3),
+            FocusStop::Unit,
+        ];
+        for scope in self.scope_choices() {
+            stops.push(FocusStop::Scope(scope));
+        }
+        stops.extend([
+            FocusStop::Range,
+            FocusStop::Remove,
+            FocusStop::Cancel,
+            FocusStop::Apply,
+        ]);
+        stops
     }
 
     fn pages(&self) -> Vec<u32> {
         let total = self.sizes.len() as u32;
+        if total == 0 {
+            return Vec::new();
+        }
         match self.scope {
             Scope::Selected => self.targets.pages.clone(),
-            Scope::Current => vec![self.current as u32 - 1],
+            Scope::Current => vec![self.current.clamp(1, total as usize) as u32 - 1],
             Scope::All => (0..total).collect(),
             Scope::Even => (1..total).step_by(2).collect(),
             Scope::Odd => (0..total).step_by(2).collect(),
@@ -93,24 +179,14 @@ impl CropDialog {
         }
     }
 
-    fn change_scope(&mut self, delta: isize) {
-        use Scope::*;
-        let choices = [Selected, Current, All, Even, Odd, Range];
-        let skip = usize::from(self.targets.pages == [self.current as u32 - 1]);
-        let choices = &choices[skip..];
-        let index = choices
-            .iter()
-            .position(|scope| *scope == self.scope)
-            .unwrap();
-        self.scope = choices[(index as isize + delta).rem_euclid(choices.len() as isize) as usize];
-        self.error = false;
-    }
-
     fn value(&self, side: usize) -> f64 {
-        self.margins[side].parse().unwrap_or(0.)
+        self.margins_pt[side]
     }
 
-    /// The margins, when every page they apply to keeps part of itself visible.
+    /// The margins, when the drawn page keeps part of its full MediaBox visible
+    /// (matching Stable `PdfCropDialog.vue:363-368`; the engine preflights every
+    /// other selected page's true MediaBox on Apply so an already-cropped sibling
+    /// page never blocks valid margins).
     fn margins(&self) -> Option<Margins> {
         let margins = Margins {
             top: self.value(0),
@@ -118,52 +194,53 @@ impl CropDialog {
             left: self.value(2),
             right: self.value(3),
         };
-        let fits = self.pages().iter().all(|&page| {
-            self.sizes.get(page as usize).is_some_and(|(w, h)| {
-                margins.left + margins.right < *w && margins.top + margins.bottom < *h
+        let (w, h) = self
+            .geometry
+            .as_deref()
+            .map(|geometry| {
+                let unit = if geometry.user_unit > 0.0 {
+                    geometry.user_unit
+                } else {
+                    1.0
+                };
+                (
+                    geometry.media_box.width * unit,
+                    geometry.media_box.height * unit,
+                )
             })
-        });
+            .or_else(|| self.sizes.get(self.current.saturating_sub(1)).copied())?;
+        let fits = margins.left + margins.right < w && margins.top + margins.bottom < h;
         (margins.valid() && fits).then_some(margins)
     }
 
-    fn step(&mut self, side: usize, by: f64) {
-        let value = (self.value(side) + by).max(0.);
-        self.margins[side] = format_points(value);
-        self.error = false;
+    fn range_invalid(&self) -> bool {
+        self.scope == Scope::Range
+            && (self.range_touched || !self.range.trim().is_empty())
+            && self.pages().is_empty()
     }
 
-    fn scope_label(&self, cx: &App) -> String {
-        let strings = &cx.global::<Settings>().active.strings;
-        match self.scope {
+    fn scope_option_label(&self, scope: Scope, strings: &Strings) -> String {
+        match scope {
             Scope::All => strings
                 .text("crop.scopeAll")
-                .replace("{count}", &self.sizes.len().to_string()),
-            Scope::Selected => strings
-                .text("crop.scopeSelected")
-                .replace("{count}", &self.targets.pages.len().to_string()),
+                .replace("{count}", &strings.format_uint(self.sizes.len() as u64)),
             Scope::Current => strings
                 .text("crop.scopeCurrent")
-                .replace("{page}", &self.current.to_string()),
-            Scope::Even => text(cx, "crop.scopeEven"),
-            Scope::Odd => text(cx, "crop.scopeOdd"),
-            Scope::Range => format!(
-                "{}  {}",
-                strings.text("crop.scopeRange"),
-                if self.range.is_empty() {
-                    strings.text("crop.rangePlaceholder")
-                } else {
-                    &self.range
-                }
+                .replace("{page}", &strings.format_uint(self.current as u64)),
+            Scope::Even => strings.text("crop.scopeEven").to_owned(),
+            Scope::Odd => strings.text("crop.scopeOdd").to_owned(),
+            Scope::Selected => strings.text("crop.scopeSelected").replace(
+                "{count}",
+                &strings.format_uint(self.targets.pages.len() as u64),
             ),
+            Scope::Range => strings.text("crop.scopeRange").to_owned(),
         }
     }
-}
 
-fn format_points(value: f64) -> String {
-    if value.fract() == 0. {
-        format!("{value:.0}")
-    } else {
-        format!("{value}")
+    #[cfg(test)]
+    fn step_points(&mut self, side: usize, by: f64) {
+        self.margins_pt[side] = (self.margins_pt[side] + by).max(0.0);
+        self.error = false;
     }
 }
 
@@ -171,8 +248,62 @@ fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
+/// Paints a crisp 1 px dashed border around `bounds` for the existing `cropBox` preview.
+fn paint_dashed_rect(window: &mut Window, bounds: Bounds<Pixels>, stroke: Pixels, color: Hsla) {
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let t = f32::from(stroke).max(1.0);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let dash = 4.0_f32;
+    let gap = 3.0_f32;
+    let mut x = 0.0_f32;
+    while x < w {
+        let len = (w - x).min(dash);
+        window.paint_quad(fill(
+            Bounds::new(
+                point(bounds.left() + px(x), bounds.top()),
+                size(px(len), px(t)),
+            ),
+            color,
+        ));
+        if h > t {
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(bounds.left() + px(x), bounds.bottom() - px(t)),
+                    size(px(len), px(t)),
+                ),
+                color,
+            ));
+        }
+        x += dash + gap;
+    }
+    let mut y = 0.0_f32;
+    while y < h {
+        let len = (h - y).min(dash);
+        window.paint_quad(fill(
+            Bounds::new(
+                point(bounds.left(), bounds.top() + px(y)),
+                size(px(t), px(len)),
+            ),
+            color,
+        ));
+        if w > t {
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(bounds.right() - px(t), bounds.top() + px(y)),
+                    size(px(t), px(len)),
+                ),
+                color,
+            ));
+        }
+        y += dash + gap;
+    }
+}
+
 impl Viewer {
-    /// The open crop dialog and its selected row.
+    /// The open crop dialog and its selected stop index.
     fn crop_dialog(&mut self) -> Option<(&mut usize, &mut CropDialog)> {
         let Dialog {
             panel: Panel::Crop(crop),
@@ -185,7 +316,287 @@ impl Viewer {
         Some((selected, crop))
     }
 
-    /// Enter, Space or a click on row `index`.
+    fn build_margin_fields(
+        unit: Unit,
+        margins_pt: [f64; 4],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ([Entity<NumberField>; 4], Vec<Subscription>) {
+        let config = margin_field_config(unit);
+        let labels: [String; 4] = MARGIN_KEYS.map(|key| text(cx, key));
+        let mut subs = Vec::with_capacity(12);
+        let fields = std::array::from_fn(|side| {
+            let initial = unit.points_to_unit(margins_pt[side]);
+            let nf = NumberField::new(config, Some(initial), labels[side].clone(), cx);
+            let focus_handle = nf.focus_handle(cx);
+            subs.push(cx.on_focus(&focus_handle, window, move |viewer, _, cx| {
+                if let Some((selected, crop)) = viewer.crop_dialog() {
+                    let stops = crop.focus_stops();
+                    if let Some(idx) = stops.iter().position(|s| *s == FocusStop::Margin(side)) {
+                        *selected = idx;
+                    }
+                    cx.notify();
+                }
+            }));
+            subs.push(
+                cx.subscribe(&nf, move |viewer, _, event: &NumberChanged, cx| {
+                    if let Some(val) = event.0
+                        && val.is_finite()
+                        && val >= 0.0
+                        && let Some((_, crop)) = viewer.crop_dialog()
+                    {
+                        crop.margins_pt[side] = crop.unit.unit_to_points(val);
+                        crop.error = false;
+                        cx.notify();
+                    }
+                }),
+            );
+            subs.push(
+                cx.subscribe(&nf, move |viewer, _, _: &NumberCommitted, cx| {
+                    if let Some((_, crop)) = viewer.crop_dialog() {
+                        crop.error = false;
+                        cx.notify();
+                    }
+                }),
+            );
+            nf
+        });
+        (fields, subs)
+    }
+
+    fn init_crop_edit_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, crop)) = self.crop_dialog() else {
+            return;
+        };
+        let unit = crop.unit;
+        let margins_pt = crop.margins_pt;
+        let initial_range = crop.range.clone();
+        let (margins, margin_subs) = Self::build_margin_fields(unit, margins_pt, window, cx);
+        let range_label = text(cx, "crop.scopeRange");
+        let range = cx.new(|cx| Field::inline_search(&initial_range, range_label, cx));
+        let range_focus_handle = range.focus_handle(cx);
+        let range_focus = cx.on_focus(&range_focus_handle, window, |viewer, _, cx| {
+            if let Some((selected, crop)) = viewer.crop_dialog() {
+                crop.scope = Scope::Range;
+                crop.error = false;
+                let stops = crop.focus_stops();
+                if let Some(idx) = stops.iter().position(|s| *s == FocusStop::Range) {
+                    *selected = idx;
+                }
+                cx.notify();
+            }
+        });
+        let range_blur = cx.on_blur(&range_focus_handle, window, |viewer, _, cx| {
+            if let Some((_, crop)) = viewer.crop_dialog()
+                && crop.scope == Scope::Range
+            {
+                crop.range_touched = true;
+                cx.notify();
+            }
+        });
+        let range_observe = cx.observe(&range, |viewer, field, cx| {
+            let next = field.read(cx).text().to_owned();
+            if let Some((_, crop)) = viewer.crop_dialog()
+                && crop.range != next
+            {
+                crop.range = next;
+                crop.error = false;
+                cx.notify();
+            }
+        });
+        let mut subs = margin_subs;
+        subs.extend([range_focus, range_blur, range_observe]);
+        if let Some((_, crop)) = self.crop_dialog() {
+            crop.fields = Some(Box::new(CropEditFields {
+                margins,
+                range,
+                _subs: subs,
+            }));
+        }
+    }
+
+    /// Transitions the open Crop dialog from drag selection into the review dialog.
+    fn enter_crop_edit(
+        &mut self,
+        page: usize,
+        geometry: Geometry,
+        margins_pt: [f64; 4],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((selected, crop)) = self.crop_dialog() else {
+            return;
+        };
+        if let Some(slot) = crop.sizes.get_mut(page.saturating_sub(1)) {
+            *slot = (
+                geometry.media_box.width * geometry.user_unit,
+                geometry.media_box.height * geometry.user_unit,
+            );
+        }
+        crop.current = page;
+        crop.geometry = Some(Box::new(geometry));
+        crop.margins_pt = margins_pt;
+        crop.scope = Scope::Current;
+        crop.range_touched = false;
+        crop.error = false;
+        crop.stage = Stage::Edit;
+        *selected = 0;
+        self.init_crop_edit_fields(window, cx);
+    }
+
+    fn set_crop_unit(&mut self, next_unit: Unit, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((selected, crop)) = self.crop_dialog() else {
+            return;
+        };
+        if crop.unit == next_unit {
+            return;
+        }
+        crop.unit = next_unit;
+        let margins_pt = crop.margins_pt;
+        let margin_entities = crop.fields.as_ref().map(|f| f.margins.clone());
+        let stops = crop.focus_stops();
+        if let Some(idx) = stops.iter().position(|s| *s == FocusStop::Unit) {
+            *selected = idx;
+        }
+        if let Some(margin_entities) = margin_entities {
+            let config = margin_field_config(next_unit);
+            for (side, nf) in margin_entities.into_iter().enumerate() {
+                let converted = next_unit.points_to_unit(margins_pt[side]);
+                nf.update(cx, |field, cx| {
+                    field.set_config(config, Some(window), cx);
+                    field.set_value(Some(converted), Some(window), cx);
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn step_crop_margin(
+        &mut self,
+        side: usize,
+        display_delta: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, crop)) = self.crop_dialog() else {
+            return;
+        };
+        let next_display =
+            (crop.unit.points_to_unit(crop.margins_pt[side]) + display_delta).max(0.0);
+        crop.margins_pt[side] = crop.unit.unit_to_points(next_display);
+        crop.error = false;
+        let nf = crop.fields.as_ref().map(|f| f.margins[side].clone());
+        if let Some(nf) = nf {
+            nf.update(cx, |field, cx| {
+                field.set_value(Some(next_display), Some(window), cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn select_crop_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog {
+            panel: Panel::Crop(crop),
+            focus,
+            selected,
+            ..
+        }) = &mut self.controls.dialog
+        else {
+            return;
+        };
+        crop.scope = scope;
+        crop.error = false;
+        let stops = crop.focus_stops();
+        if let Some(idx) = stops.iter().position(|s| *s == FocusStop::Scope(scope)) {
+            *selected = idx;
+        }
+        let focus_target = if scope == Scope::Range {
+            crop.fields
+                .as_ref()
+                .map(|f| f.range.focus_handle(cx))
+                .unwrap_or_else(|| focus.clone())
+        } else {
+            focus.clone()
+        };
+        window.focus(&focus_target, cx);
+        cx.notify();
+    }
+
+    fn focus_crop_stop(&mut self, stop: FocusStop, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog {
+            panel: Panel::Crop(crop),
+            focus,
+            ..
+        }) = &mut self.controls.dialog
+        else {
+            return;
+        };
+        if stop == FocusStop::Range {
+            crop.scope = Scope::Range;
+            crop.error = false;
+        }
+        let handle = match stop {
+            FocusStop::Margin(side) => crop
+                .fields
+                .as_ref()
+                .map(|f| f.margins[side].focus_handle(cx))
+                .unwrap_or_else(|| focus.clone()),
+            FocusStop::Range => crop
+                .fields
+                .as_ref()
+                .map(|f| f.range.focus_handle(cx))
+                .unwrap_or_else(|| focus.clone()),
+            FocusStop::Unit
+            | FocusStop::Scope(_)
+            | FocusStop::Remove
+            | FocusStop::Cancel
+            | FocusStop::Apply => focus.clone(),
+        };
+        window.focus(&handle, cx);
+    }
+
+    fn crop_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, crop)) = self.crop_dialog() else {
+            return;
+        };
+        let pages = crop.pages();
+        let generation = crop.targets.generation;
+        if pages.is_empty() {
+            if crop.scope == Scope::Range {
+                crop.range_touched = true;
+            }
+            crop.error = true;
+            cx.notify();
+            return;
+        }
+        let Some(margins) = crop.margins() else {
+            crop.error = true;
+            cx.notify();
+            return;
+        };
+        self.dismiss(window, cx);
+        self.crop_pages(pages, Some(margins), generation, cx);
+    }
+
+    fn crop_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, crop)) = self.crop_dialog() else {
+            return;
+        };
+        let pages = crop.pages();
+        let generation = crop.targets.generation;
+        if pages.is_empty() {
+            if crop.scope == Scope::Range {
+                crop.range_touched = true;
+            }
+            crop.error = true;
+            cx.notify();
+            return;
+        }
+        self.dismiss(window, cx);
+        self.crop_pages(pages, None, generation, cx);
+    }
+
+    /// Enter, Space or a programmatic activation on stop `index`.
     pub(super) fn crop_row(
         &mut self,
         index: usize,
@@ -193,38 +604,40 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((selected, crop)) = self.crop_dialog() else {
-            return;
+        let stop = {
+            let Some((selected, crop)) = self.crop_dialog() else {
+                return;
+            };
+            let stops = crop.focus_stops();
+            let Some(stop) = stops.get(index).copied() else {
+                return;
+            };
+            *selected = index;
+            stop
         };
-        *selected = index;
-        match index {
-            0..SCOPE => crop.step(index, delta as f64),
-            SCOPE => crop.change_scope(delta),
-            APPLY | REMOVE => {
-                let (pages, generation) = (crop.pages(), crop.targets.generation);
-                if pages.is_empty() {
-                    crop.error = true;
-                    cx.notify();
-                    return;
-                }
-                let margins = if index == APPLY {
-                    match crop.margins() {
-                        Some(margins) => Some(margins),
-                        None => {
-                            crop.error = true;
-                            cx.notify();
-                            return;
-                        }
-                    }
-                } else {
-                    None
-                };
-                self.dismiss(window, cx);
-                self.crop_pages(pages, margins, generation, cx);
+        match stop {
+            FocusStop::Margin(side) => {
+                let step = self
+                    .crop_dialog()
+                    .map(|(_, crop)| crop.unit.step())
+                    .unwrap_or(1.0);
+                self.step_crop_margin(side, delta as f64 * step, window, cx);
             }
-            _ => {}
+            FocusStop::Unit => {
+                let next_unit = self.crop_dialog().map(|(_, crop)| {
+                    let idx = Unit::ALL.iter().position(|u| *u == crop.unit).unwrap_or(0);
+                    Unit::ALL[(idx as isize + delta).rem_euclid(Unit::ALL.len() as isize) as usize]
+                });
+                if let Some(unit) = next_unit {
+                    self.set_crop_unit(unit, window, cx);
+                }
+            }
+            FocusStop::Scope(scope) => self.select_crop_scope(scope, window, cx),
+            FocusStop::Range => self.select_crop_scope(Scope::Range, window, cx),
+            FocusStop::Remove => self.crop_remove(window, cx),
+            FocusStop::Cancel => self.dismiss(window, cx),
+            FocusStop::Apply => self.crop_apply(window, cx),
         }
-        cx.notify();
     }
 
     pub(super) fn crop_key(
@@ -242,52 +655,159 @@ impl Viewer {
             self.crop_selection_key(event, window, cx);
             return true;
         }
-        let selected = *row;
+        let focused_margin = crop.fields.as_ref().and_then(|fields| {
+            fields
+                .margins
+                .iter()
+                .position(|nf| nf.focus_handle(cx).is_focused(window))
+        });
+        let in_range = crop
+            .fields
+            .as_ref()
+            .is_some_and(|fields| fields.range.focus_handle(cx).is_focused(window));
+        let in_field = focused_margin.is_some() || in_range;
+        let composing = if let Some(side) = focused_margin {
+            crop.fields
+                .as_ref()
+                .is_some_and(|f| f.margins[side].read(cx).field().read(cx).is_composing())
+        } else if in_range {
+            crop.fields
+                .as_ref()
+                .is_some_and(|f| f.range.read(cx).is_composing())
+        } else {
+            false
+        };
+        if composing {
+            return false;
+        }
+        let stops = crop.focus_stops();
+        let len = stops.len();
+        let current_idx = if let Some(side) = focused_margin {
+            stops
+                .iter()
+                .position(|s| *s == FocusStop::Margin(side))
+                .unwrap_or(0)
+        } else if in_range {
+            stops
+                .iter()
+                .position(|s| *s == FocusStop::Range)
+                .unwrap_or(0)
+        } else {
+            (*row).min(len.saturating_sub(1))
+        };
+        let current_stop = stops[current_idx];
+
         match key {
-            "escape" => self.dismiss(window, cx),
-            "tab" | "down" | "up" => {
-                let back = key == "up" || (key == "tab" && m.shift);
-                *row = if back {
-                    (selected + ROWS - 1) % ROWS
+            "escape" if !m.modified() => {
+                self.dismiss(window, cx);
+                return true;
+            }
+            "tab" if !m.control && !m.platform && !m.alt && !m.function => {
+                let next_idx = if m.shift {
+                    (current_idx + len - 1) % len
                 } else {
-                    (selected + 1) % ROWS
+                    (current_idx + 1) % len
                 };
-            }
-            "left" | "right" if selected < SCOPE => {
-                let by = if m.shift { 10. } else { 1. };
-                crop.step(selected, if key == "left" { -by } else { by });
-            }
-            "left" | "right" if selected == SCOPE => {
-                crop.change_scope(if key == "left" { -1 } else { 1 })
-            }
-            "backspace" if selected == SCOPE && crop.scope == Scope::Range => {
-                crop.range.pop();
-                crop.error = false;
-            }
-            "backspace" if selected < SCOPE => {
-                crop.margins[selected].pop();
-                crop.error = false;
-            }
-            "enter" | "space" if !event.is_held && selected < SCOPE => *row = selected + 1,
-            "enter" | "space" if !event.is_held => self.crop_row(selected, 1, window, cx),
-            _ if selected == SCOPE && crop.scope == Scope::Range && !m.modified() => {
-                let typed = event.keystroke.key_char.as_deref().unwrap_or_default();
-                if typed.chars().all(|c| c.is_ascii_digit() || c == '-') && crop.range.len() < 21 {
-                    crop.range.push_str(typed);
-                    crop.error = false;
+                if let Some((selected, _)) = self.crop_dialog() {
+                    *selected = next_idx;
                 }
+                self.focus_crop_stop(stops[next_idx], window, cx);
+                cx.notify();
+                return true;
             }
-            _ if selected < SCOPE && !m.modified() => {
-                let typed = event.keystroke.key_char.as_deref().unwrap_or_default();
-                let margin = &mut crop.margins[selected];
-                if typed.chars().all(|c| c.is_ascii_digit() || c == '.')
-                    && !typed.is_empty()
-                    && margin.len() < 7
-                    && !(typed == "." && margin.contains('.'))
-                {
-                    margin.push_str(typed);
-                    crop.error = false;
+            _ if in_field => return false,
+            "up" | "down" if !m.modified() => {
+                let next_idx = if key == "up" {
+                    (current_idx + len - 1) % len
+                } else {
+                    (current_idx + 1) % len
+                };
+                if let Some((selected, crop)) = self.crop_dialog() {
+                    *selected = next_idx;
+                    if let (FocusStop::Scope(_), FocusStop::Scope(next_scope)) =
+                        (current_stop, stops[next_idx])
+                    {
+                        crop.scope = next_scope;
+                        crop.error = false;
+                    }
                 }
+                if let Some(dialog) = &self.controls.dialog {
+                    let focus = dialog.focus.clone();
+                    window.focus(&focus, cx);
+                }
+                cx.notify();
+                return true;
+            }
+            "left" | "right" if !m.control && !m.platform && !m.alt => {
+                let delta: isize = if key == "left" { -1 } else { 1 };
+                match current_stop {
+                    FocusStop::Margin(side) => {
+                        let step = self
+                            .crop_dialog()
+                            .map(|(_, c)| c.unit.step())
+                            .unwrap_or(1.0);
+                        let by = if m.shift { 10.0 * step } else { step } * delta as f64;
+                        self.step_crop_margin(side, by, window, cx);
+                    }
+                    FocusStop::Unit => {
+                        let next_unit = self.crop_dialog().map(|(_, c)| {
+                            let idx = Unit::ALL.iter().position(|u| *u == c.unit).unwrap_or(0);
+                            Unit::ALL[(idx as isize + delta).rem_euclid(Unit::ALL.len() as isize)
+                                as usize]
+                        });
+                        if let Some(u) = next_unit {
+                            self.set_crop_unit(u, window, cx);
+                        }
+                    }
+                    FocusStop::Scope(_) => {
+                        let next_scope = self.crop_dialog().map(|(_, c)| {
+                            let choices = c.scope_choices();
+                            let idx = choices.iter().position(|s| *s == c.scope).unwrap_or(0);
+                            choices
+                                [(idx as isize + delta).rem_euclid(choices.len() as isize) as usize]
+                        });
+                        if let Some(s) = next_scope {
+                            self.select_crop_scope(s, window, cx);
+                        }
+                    }
+                    FocusStop::Remove | FocusStop::Cancel | FocusStop::Apply => {
+                        let buttons = [FocusStop::Remove, FocusStop::Cancel, FocusStop::Apply];
+                        let pos = buttons.iter().position(|b| *b == current_stop).unwrap_or(0);
+                        let next_btn = buttons
+                            [(pos as isize + delta).rem_euclid(buttons.len() as isize) as usize];
+                        if let Some((selected, _)) = self.crop_dialog()
+                            && let Some(idx) = stops.iter().position(|s| *s == next_btn)
+                        {
+                            *selected = idx;
+                        }
+                    }
+                    FocusStop::Range => {}
+                }
+                cx.notify();
+                return true;
+            }
+            "enter" | "space" if !event.is_held && !m.modified() => {
+                match current_stop {
+                    FocusStop::Margin(side) => {
+                        self.focus_crop_stop(FocusStop::Margin(side), window, cx);
+                    }
+                    FocusStop::Unit => {
+                        let next_unit = self.crop_dialog().map(|(_, c)| {
+                            let idx = Unit::ALL.iter().position(|u| *u == c.unit).unwrap_or(0);
+                            Unit::ALL[(idx + 1) % Unit::ALL.len()]
+                        });
+                        if let Some(u) = next_unit {
+                            self.set_crop_unit(u, window, cx);
+                        }
+                    }
+                    FocusStop::Scope(scope) => self.select_crop_scope(scope, window, cx),
+                    FocusStop::Range => self.select_crop_scope(Scope::Range, window, cx),
+                    FocusStop::Remove => self.crop_remove(window, cx),
+                    FocusStop::Cancel => self.dismiss(window, cx),
+                    FocusStop::Apply => self.crop_apply(window, cx),
+                }
+                cx.notify();
+                return true;
             }
             _ => {}
         }
@@ -298,143 +818,388 @@ impl Viewer {
     pub(super) fn crop_overlay(
         &self,
         dialog: &Dialog,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Panel::Crop(crop) = &dialog.panel else {
             return div().into_any_element();
         };
-        let settings = cx.global::<Settings>();
-        let theme = Theme::new(settings.active.dark);
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
         if !matches!(crop.stage, Stage::Edit) {
             return self.crop_selection(dialog, crop, theme, cx);
         }
-        let title = text(cx, "crop.dialogTitle");
-        let points = text(cx, "crop.unitPoints");
-        let mut rows: Vec<(String, String, bool)> = MARGIN_KEYS
-            .iter()
-            .enumerate()
-            .map(|(side, key)| {
-                let value = if crop.margins[side].is_empty() {
-                    "0".to_owned()
-                } else {
-                    crop.margins[side].clone()
-                };
-                (text(cx, key), format!("{value} {points}"), true)
-            })
-            .collect();
-        rows.push((text(cx, "crop.applyTo"), crop.scope_label(cx), false));
-        let mut list = div()
-            .id("crop-rows")
-            .role(Role::Group)
-            .flex()
-            .flex_col()
-            .gap_1();
-        for (index, (label, value, stepped)) in rows.into_iter().enumerate() {
-            let selected = index == dialog.selected;
-            let step = |id: &'static str, glyph: &'static str, by: isize| {
-                div()
-                    .id((id, index))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!("{glyph} {label}")))
-                    .px_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(theme.border))
-                    .child(glyph)
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        viewer.crop_row(index, by, window, cx)
-                    }))
-            };
-            let row = div()
-                .id(("crop-row", index))
-                .role(Role::Button)
-                .aria_label(SharedString::from(format!("{label} {value}")))
-                .aria_selected(selected)
-                .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
-                .flex()
-                .justify_between()
-                .items_center()
-                .rounded_md()
-                .px_2()
-                .py_2()
-                .gap_3()
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.selected))
-                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                    window.prevent_default()
-                })
-                .child(div().min_w_0().whitespace_normal().child(label.clone()))
-                .child(
+        let scale = active.scale();
+        let palette = if active.dark {
+            tokens::DARK
+        } else {
+            tokens::LIGHT
+        };
+        let strings = active.strings.clone();
+        let pad = |value: f32| px(value * scale);
+        let view = cx.entity();
+
+        let has_usable_margins = crop.margins().is_some();
+        let selected_pages = crop.pages();
+        let has_pages = !selected_pages.is_empty();
+        let is_valid = has_usable_margins && has_pages;
+        let range_invalid = crop.range_invalid();
+
+        let stops = crop.focus_stops();
+        let active_stop = dialog
+            .focus
+            .is_focused(window)
+            .then(|| stops.get(dialog.selected).copied())
+            .flatten();
+
+        // Live preview geometry matching Stable `PdfCropDialog.vue`.
+        let preview_w = tokens::CROP_DIALOG_INPUT_WIDTH * scale;
+        let aspect = crop
+            .geometry
+            .as_deref()
+            .map(Geometry::display_aspect_ratio)
+            .unwrap_or(210.0 / 297.0);
+        let raw_h = if aspect.is_finite() && aspect > 0.0 {
+            preview_w / aspect as f32
+        } else {
+            preview_w * (297.0 / 210.0)
+        };
+        let preview_h = raw_h.clamp(48.0 * scale, 220.0 * scale);
+        let inner_w = (preview_w - 2.0).max(1.0);
+        let inner_h = (preview_h - 2.0).max(1.0);
+
+        let current_rect = crop
+            .geometry
+            .as_deref()
+            .and_then(Geometry::current_crop_preview);
+        let area_rect = crop
+            .geometry
+            .as_deref()
+            .map(|g| g.margins_preview(crop.margins_pt))
+            .unwrap_or(NormalizedRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            });
+        let dash_color: Hsla = Hsla::from(rgba(palette.text_muted)).opacity(0.6);
+        let current_fill: Hsla = Hsla::from(rgba(palette.bg_muted)).opacity(0.65);
+
+        let preview_page = div()
+            .id("crop-preview-page")
+            .debug_selector(|| "crop-preview-page".into())
+            .relative()
+            .flex_none()
+            .w(px(preview_w))
+            .h(px(preview_h))
+            .border_1()
+            .border_color(theme.border)
+            .rounded(pad(tokens::RADIUS_SM))
+            .bg(rgba(palette.bg))
+            .overflow_hidden()
+            .when_some(current_rect, |el, rect| {
+                el.child(
                     div()
+                        .id("crop-preview-current")
+                        .debug_selector(|| "crop-preview-current".into())
+                        .absolute()
+                        .left(px(rect.x as f32 * inner_w))
+                        .top(px(rect.y as f32 * inner_h))
+                        .w(px(rect.width as f32 * inner_w))
+                        .h(px(rect.height as f32 * inner_h))
+                        .bg(current_fill)
+                        .child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    paint_dashed_rect(window, bounds, px(1.0), dash_color);
+                                },
+                            )
+                            .size_full(),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .id("crop-preview-area")
+                    .debug_selector(|| "crop-preview-area".into())
+                    .absolute()
+                    .left(px(area_rect.x as f32 * inner_w))
+                    .top(px(area_rect.y as f32 * inner_h))
+                    .w(px(area_rect.width as f32 * inner_w))
+                    .h(px(area_rect.height as f32 * inner_h))
+                    .bg(theme.accent_soft)
+                    .border(pad(tokens::DROP_INDICATOR_HEIGHT))
+                    .border_color(theme.primary),
+            );
+
+        let preview_container = div()
+            .id("crop-preview-container")
+            .flex_none()
+            .w(px(preview_w))
+            .child(preview_page);
+
+        // Right column: Margins title + 4 horizontal rows (label + ui::NumberField).
+        let mut margins_col = div()
+            .id("crop-margins")
+            .role(Role::Group)
+            .aria_label(SharedString::from(strings.text("crop.margins").to_owned()))
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_w_0()
+            .gap(pad(tokens::SPACE_3XL))
+            .child(
+                div()
+                    .mb(pad(tokens::SPACE_3XS))
+                    .text_size(pad(tokens::TEXT_SIZE_BODY))
+                    .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.strong)
+                    .child(strings.text("crop.margins").to_owned()),
+            );
+
+        if let Some(fields) = &crop.fields {
+            for (side, key) in MARGIN_KEYS.iter().enumerate() {
+                let label = strings.text(key).to_owned();
+                let focus_handle = fields.margins[side].focus_handle(cx);
+                margins_col = margins_col.child(
+                    div()
+                        .id(("crop-margin-row", side))
                         .flex()
                         .items_center()
-                        .gap_1()
-                        .text_color(theme.primary)
-                        .when(stepped, |s| s.child(step("crop-less", "−", -1)))
-                        .child(value)
-                        .when(stepped, |s| s.child(step("crop-more", "+", 1))),
-                )
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    if stepped {
-                        if let Some((selected, _)) = viewer.crop_dialog() {
-                            *selected = index;
-                        }
-                        cx.notify();
-                    } else {
-                        viewer.crop_row(index, 1, window, cx)
-                    }
-                }));
-            list = list.child(row);
-        }
-        let view = cx.entity();
-        let action = |index| {
-            let view = view.clone();
-            move |window: &mut Window, cx: &mut App| {
-                view.update(cx, |viewer, cx| viewer.crop_row(index, 1, window, cx))
+                        .justify_start()
+                        .gap(pad(tokens::SPACE_3XL))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(pad(tokens::CROP_MARGIN_LABEL_WIDTH))
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_size(pad(tokens::FONT_SIZE_SM))
+                                .line_height(relative(tokens::LINE_HEIGHT_SM))
+                                .text_color(theme.text)
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    window.prevent_default();
+                                    window.focus(&focus_handle, cx);
+                                })
+                                .child(label.clone()),
+                        )
+                        .child(
+                            ui::number_field(
+                                &fields.margins[side],
+                                MARGIN_IDS[side],
+                                label,
+                                "",
+                                "",
+                                cx,
+                            )
+                            .steppers(false)
+                            .invalid(!has_usable_margins)
+                            .width(pad(tokens::CROP_MARGIN_INPUT_WIDTH)),
+                        ),
+                );
             }
-        };
-        let mut panel = ui::Dialog::new(&dialog.focus, title)
-            .description(text(cx, "crop.dialogDescription"))
-            .width(440.)
-            .keyboard(false)
-            .selected(dialog.selected.checked_sub(APPLY))
-            .child(list)
-            .button(DialogButton::primary(text(cx, "crop.apply"), action(APPLY)))
-            .button(DialogButton::secondary(
-                text(cx, "crop.removeCrop"),
-                action(REMOVE),
-            ))
-            .on_dismiss(text(cx, "common.close"), {
-                let view = view.clone();
-                move |window, cx| view.update(cx, |viewer, cx| viewer.dismiss(window, cx))
-            })
-            .on_bounds(move |bounds, cx| {
-                view.update(cx, |viewer, _| {
-                    viewer.sidebar_bounds.insert("reader-dialog", bounds);
-                })
-            });
-        if crop.error {
-            let message = if crop.pages().is_empty() {
-                text(cx, "crop.invalidRange").replace("{total}", &crop.sizes.len().to_string())
-            } else {
-                text(cx, "crop.invalidMargins")
-            };
-            panel = panel.child(
+        }
+
+        // Responsive top main section: side-by-side at >= 20rem inner width, stacked when narrow.
+        let wide =
+            f32::from(window.viewport_size().width) >= (tokens::MODAL_MAX_WIDTH - 96.0) * scale;
+        let main_section = div()
+            .id("crop-main")
+            .flex()
+            .when_else(wide, |el| el.flex_row(), |el| el.flex_col())
+            .items_start()
+            .gap(pad(tokens::SPACE_12XL))
+            .child(preview_container)
+            .child(margins_col);
+
+        // Units selector (`pt`, `mm`, `in`) via horizontal `ui::RadioGroup`,
+        // matching Stable's `<AppRadioGroup orientation="horizontal">`.
+        let active_unit_index = active_stop.and_then(|stop| {
+            (stop == FocusStop::Unit)
+                .then(|| Unit::ALL.iter().position(|u| *u == crop.unit))
+                .flatten()
+        });
+        let mut units_section = ui::RadioGroup::new(
+            "crop-unit-group",
+            strings.text("crop.units").to_owned(),
+            active_unit_index,
+        )
+        .horizontal();
+        for (index, unit_option) in Unit::ALL.into_iter().enumerate() {
+            let entity = view.clone();
+            units_section = units_section.option(ui::ChoiceRow::new(
+                ("crop-unit-option", index),
+                strings.text(unit_option.label_key()).to_owned(),
+                crop.unit == unit_option,
+                move |window, cx| {
+                    entity.update(cx, |viewer, cx| {
+                        viewer.set_crop_unit(unit_option, window, cx);
+                    });
+                },
+            ));
+        }
+
+        // Page scope section matching `PdfPageScopeRadioGroup.vue`.
+        let scope_choices = crop.scope_choices();
+        let active_scope_index = active_stop.and_then(|stop| match stop {
+            FocusStop::Scope(s) => scope_choices.iter().position(|c| *c == s),
+            _ => None,
+        });
+        let mut scope_group = ui::RadioGroup::new(
+            "crop-scope-group",
+            strings.text("crop.applyTo").to_owned(),
+            active_scope_index,
+        );
+        for (index, scope_choice) in scope_choices.iter().copied().enumerate() {
+            let entity = view.clone();
+            scope_group = scope_group.option(ui::ChoiceRow::new(
+                ("crop-scope-option", index),
+                crop.scope_option_label(scope_choice, &strings),
+                crop.scope == scope_choice,
+                move |window, cx| {
+                    entity.update(cx, |viewer, cx| {
+                        viewer.select_crop_scope(scope_choice, window, cx);
+                    });
+                },
+            ));
+        }
+
+        let mut scope_section = div()
+            .id("crop-scope-section")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(pad(tokens::SPACE_3XL))
+            .pt(pad(tokens::SPACE_12XL))
+            .border_t_1()
+            .border_color(theme.border)
+            .child(scope_group);
+
+        if let Some(fields) = &crop.fields {
+            scope_section = scope_section.child(
                 div()
-                    .id("crop-error")
-                    .role(Role::Alert)
-                    .aria_label(SharedString::from(message.clone()))
-                    .text_color(theme.warning)
-                    .whitespace_normal()
-                    .child(message),
+                    .id("crop-range-container")
+                    .debug_selector(|| "crop-range-input".into())
+                    .flex_none()
+                    .ml(pad(tokens::SPACE_16XL))
+                    .max_w(pad(tokens::CONTENT_WIDTH_XS))
+                    .child(
+                        ui::text_field(
+                            &fields.range,
+                            "crop-range-field",
+                            strings.text("crop.rangePlaceholder").to_owned(),
+                            cx,
+                        )
+                        .invalid(range_invalid),
+                    ),
             );
         }
-        panel.into_any_element()
+
+        if range_invalid {
+            let msg = strings
+                .text("crop.invalidRange")
+                .replace("{total}", &strings.format_uint(crop.sizes.len() as u64));
+            scope_section = scope_section.child(
+                div()
+                    .id("crop-range-error")
+                    .debug_selector(|| "crop-range-error".into())
+                    .role(Role::Alert)
+                    .aria_label(SharedString::from(msg.clone()))
+                    .flex_none()
+                    .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                    .line_height(relative(tokens::LINE_HEIGHT_XS))
+                    .text_color(theme.error)
+                    .whitespace_normal()
+                    .child(msg),
+            );
+        }
+
+        let mut layout = div()
+            .id("crop-layout")
+            .flex()
+            .flex_col()
+            .gap(pad(tokens::SPACE_12XL))
+            .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
+                viewer.crop_apply(window, cx);
+            }))
+            .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
+                viewer.dismiss(window, cx);
+            }))
+            .child(main_section);
+
+        if !has_usable_margins {
+            let msg = strings.text("crop.invalidMargins").to_owned();
+            layout = layout.child(
+                div()
+                    .id("crop-margins-error")
+                    .debug_selector(|| "crop-margins-error".into())
+                    .role(Role::Alert)
+                    .aria_label(SharedString::from(msg.clone()))
+                    .flex_none()
+                    .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                    .line_height(relative(tokens::LINE_HEIGHT_XS))
+                    .text_color(theme.error)
+                    .whitespace_normal()
+                    .child(msg),
+            );
+        }
+
+        layout = layout.child(units_section).child(scope_section);
+
+        let selected_button = active_stop.and_then(|stop| match stop {
+            FocusStop::Remove => Some(0),
+            FocusStop::Cancel => Some(1),
+            FocusStop::Apply => Some(2),
+            _ => None,
+        });
+
+        let remove_view = view.clone();
+        let cancel_view = view.clone();
+        let apply_view = view.clone();
+        let dismiss_view = view.clone();
+        let bounds_view = view;
+
+        ui::Dialog::new(&dialog.focus, strings.text("crop.dialogTitle").to_owned())
+            .width(tokens::MODAL_MAX_WIDTH)
+            .scrollbar_gutter(false)
+            .keyboard(false)
+            .close_ring(false)
+            .selected(selected_button)
+            .child(layout)
+            .button(
+                DialogButton::secondary(
+                    strings.text("crop.removeCrop").to_owned(),
+                    move |w, cx| {
+                        remove_view.update(cx, |viewer, cx| viewer.crop_remove(w, cx));
+                    },
+                )
+                .leading()
+                .disabled(!has_pages),
+            )
+            .button(DialogButton::ghost(
+                strings.text("common.cancel").to_owned(),
+                move |w, cx| {
+                    cancel_view.update(cx, |viewer, cx| viewer.dismiss(w, cx));
+                },
+            ))
+            .button(
+                DialogButton::primary(strings.text("crop.apply").to_owned(), move |w, cx| {
+                    apply_view.update(cx, |viewer, cx| viewer.crop_apply(w, cx));
+                })
+                .disabled(!is_valid),
+            )
+            .on_dismiss(strings.text("common.close").to_owned(), move |w, cx| {
+                dismiss_view.update(cx, |viewer, cx| viewer.dismiss(w, cx));
+            })
+            .on_bounds(move |bounds, cx| {
+                bounds_view.update(cx, |viewer, _| {
+                    viewer.sidebar_bounds.insert("reader-dialog", bounds);
+                });
+            })
+            .into_any_element()
     }
 }
 
@@ -451,29 +1216,52 @@ mod tests {
         }
     }
 
+    fn open_edit(
+        viewer: &mut Viewer,
+        targets: Targets,
+        current: usize,
+        geometry: Option<Geometry>,
+        margins_pt: [f64; 4],
+        window: &mut Window,
+        cx: &mut Context<Viewer>,
+    ) {
+        let mut crop = CropDialog::new(targets, current, viewer.pages());
+        if let Some(geom) = geometry {
+            crop.geometry = Some(Box::new(geom));
+        }
+        crop.margins_pt = margins_pt;
+        crop.stage = Stage::Edit;
+        viewer.show_panel(Panel::Crop(crop), window, cx);
+        viewer.init_crop_edit_fields(window, cx);
+    }
+
     #[test]
-    fn margins_must_leave_every_page_visible_and_follow_the_scope() {
+    fn margins_check_drawn_page_media_box_even_when_sibling_page_is_already_cropped() {
         let targets = Targets {
             pages: vec![1],
             generation: 0,
         };
+        // Page 1 has a small visible view_box (e.g. already cropped), while drawn page 2
+        // has a 400 x 200 physical MediaBox (200 x 100 with user_unit = 2).
         let mut second = page(90);
         second.user_unit = 2.;
         let mut crop = CropDialog::new(targets, 2, &[page(0), second]);
-        crop.margins = ["40".into(), "40".into(), "130".into(), "10".into()];
-        // Margins cut the unrotated MediaBox. Page 2 is 400 × 200 physical points.
+        crop.margins_pt = [40., 40., 130., 10.];
         assert!(crop.margins().is_some());
-        crop.margins[0] = "100".into();
+        crop.margins_pt[0] = 100.;
         assert!(crop.margins().is_some());
+        // Applying to All pages must still accept margins valid for the drawn page's MediaBox
+        // rather than refusing based on page 1's already-cropped visible view_box.
         crop.scope = Scope::All;
-        assert!(crop.margins().is_none(), "page 1 is only 100 high");
-        crop.step(0, -100.);
-        assert_eq!(crop.margins[0], "0");
-        crop.step(0, -5.);
-        assert_eq!(crop.margins[0], "0", "a margin never goes below zero");
+        assert!(crop.margins().is_some());
         assert_eq!(crop.pages(), [0, 1]);
-        crop.margins[0] = "60".into();
-        assert!(crop.margins().is_none(), "no height left on page 1");
+        // Margins that collapse the drawn page itself are still refused.
+        crop.margins_pt[0] = 160.;
+        assert!(crop.margins().is_none(), "no height left on drawn page 2");
+        crop.step_points(0, -200.);
+        assert_eq!(crop.margins_pt[0], 0.);
+        crop.step_points(0, -5.);
+        assert_eq!(crop.margins_pt[0], 0., "a margin never goes below zero");
     }
 
     #[gpui::test]
@@ -528,27 +1316,31 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-review", cx);
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                let mut crop = CropDialog::new(
+                open_edit(
+                    viewer,
                     Targets {
                         pages: vec![0],
                         generation: 0,
                     },
                     1,
-                    viewer.pages(),
+                    None,
+                    [0.0; 4],
+                    window,
+                    cx,
                 );
-                crop.stage = Stage::Edit;
-                viewer.show_panel(Panel::Crop(crop), window, cx);
             });
         });
         cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_keystrokes("right shift-right left tab shift-tab");
+        cx.run_until_parked();
         cx.update(|window, cx| {
-            view.update(cx, |viewer, _| {
+            view.update(cx, |viewer, cx| {
                 let (selected, crop) = viewer.crop_dialog().unwrap();
                 assert_eq!(*selected, 0);
                 assert_eq!(crop.value(0), 10.);
-                let dialog = viewer.controls.dialog.as_ref().unwrap();
-                assert!(dialog.focus.is_focused(window));
+                let top_focus = crop.fields.as_ref().unwrap().margins[0].focus_handle(cx);
+                assert!(top_focus.is_focused(window));
                 assert!(viewer.sidebar_bounds.contains_key("reader-dialog"));
             })
         });
@@ -566,19 +1358,29 @@ mod tests {
     #[gpui::test]
     fn crop_cycles_even_odd_and_a_bounded_page_range(cx: &mut gpui::TestAppContext) {
         crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
-            let crop = CropDialog::new(
+            open_edit(
+                viewer,
                 Targets {
                     pages: vec![1, 3],
                     generation: 0,
                 },
                 2,
-                viewer.pages(),
+                None,
+                [0.0; 4],
+                window,
+                cx,
             );
-            viewer.show_panel(Panel::Crop(crop), window, cx);
             let pages = |viewer: &mut Viewer| viewer.crop_dialog().unwrap().1.pages();
             assert_eq!(pages(viewer), [1, 3]);
-            for expected in [vec![1], vec![0, 1, 2, 3], vec![1, 3], vec![0, 2], vec![]] {
-                viewer.crop_row(SCOPE, 1, window, cx);
+            for (scope, expected) in [
+                (Scope::All, vec![0, 1, 2, 3]),
+                (Scope::Current, vec![1]),
+                (Scope::Even, vec![1, 3]),
+                (Scope::Odd, vec![0, 2]),
+                (Scope::Selected, vec![1, 3]),
+                (Scope::Range, vec![]),
+            ] {
+                viewer.select_crop_scope(scope, window, cx);
                 assert_eq!(pages(viewer), expected);
             }
             let (_, crop) = viewer.crop_dialog().unwrap();
@@ -586,9 +1388,436 @@ mod tests {
             assert_eq!(crop.pages(), [1, 2, 3]);
             crop.range = "4-5".into();
             assert!(crop.pages().is_empty());
-            viewer.crop_row(REMOVE, 1, window, cx);
+            viewer.crop_remove(window, cx);
             assert!(viewer.crop_dialog().unwrap().1.error);
         });
+    }
+
+    #[gpui::test]
+    fn live_preview_renders_and_updates_bounds_when_margins_change(cx: &mut gpui::TestAppContext) {
+        use self::selection::PdfBox;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-preview", cx);
+        let geom = Geometry {
+            media_box: PdfBox {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 400.0,
+            },
+            crop_box: Some(PdfBox {
+                x: 10.0,
+                y: 20.0,
+                width: 180.0,
+                height: 360.0,
+            }),
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                open_edit(
+                    viewer,
+                    Targets {
+                        pages: vec![0],
+                        generation: 0,
+                    },
+                    1,
+                    Some(geom),
+                    [0.0, 0.0, 0.0, 0.0],
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let page_bounds = cx
+            .debug_bounds("crop-preview-page")
+            .expect("preview page frame");
+        assert!(
+            cx.debug_bounds("crop-preview-current").is_some(),
+            "dashed current cropBox rect renders when cropBox is present"
+        );
+        let initial_area = cx
+            .debug_bounds("crop-preview-area")
+            .expect("live crop area rect");
+        assert!(page_bounds.size.width > px(0.));
+        assert!(initial_area.size.width > px(0.));
+        assert!(initial_area.size.height > px(0.));
+
+        // Increase top and left margins through the real NumberFields; preview area shrinks and shifts.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, crop) = viewer.crop_dialog().unwrap();
+                let top = crop.fields.as_ref().unwrap().margins[0].clone();
+                let left = crop.fields.as_ref().unwrap().margins[2].clone();
+                top.update(cx, |nf, cx| nf.step_by(80.0, window, cx));
+                left.update(cx, |nf, cx| nf.step_by(40.0, window, cx));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let updated_area = cx
+            .debug_bounds("crop-preview-area")
+            .expect("updated live crop area rect");
+        assert!(
+            updated_area.top() > initial_area.top(),
+            "top margin shifts preview down"
+        );
+        assert!(
+            updated_area.left() > initial_area.left(),
+            "left margin shifts preview right"
+        );
+        assert!(
+            updated_area.size.height < initial_area.size.height,
+            "top margin shrinks preview height"
+        );
+        assert!(
+            updated_area.size.width < initial_area.size.width,
+            "left margin shrinks preview width"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn switching_units_converts_display_values_without_mutating_physical_points(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Modifiers;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-units", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                open_edit(
+                    viewer,
+                    Targets {
+                        pages: vec![0],
+                        generation: 0,
+                    },
+                    1,
+                    None,
+                    [72.0, 36.0, 18.0, 9.0],
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Initial unit is pt: Top shows 72, and all 3 unit radios sit horizontally on one row.
+        let pt_btn = cx
+            .debug_bounds("crop-unit-option-0")
+            .expect("pt unit radio");
+        let mm_btn = cx
+            .debug_bounds("crop-unit-option-1")
+            .expect("mm unit radio");
+        let in_btn = cx
+            .debug_bounds("crop-unit-option-2")
+            .expect("in unit radio");
+        assert_eq!(pt_btn.top(), mm_btn.top(), "unit radios sit horizontally");
+        assert_eq!(mm_btn.top(), in_btn.top(), "unit radios sit horizontally");
+        assert!(pt_btn.right() < mm_btn.left() && mm_btn.right() < in_btn.left());
+
+        let (initial_unit, initial_pts, initial_top, initial_entity_id) = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let Panel::Crop(crop) = &viewer.controls.dialog.as_ref().unwrap().panel else {
+                panic!("crop dialog expected");
+            };
+            let nf = &crop.fields.as_ref().unwrap().margins[0];
+            (
+                crop.unit,
+                crop.margins_pt,
+                nf.read(cx).value().unwrap(),
+                nf.entity_id(),
+            )
+        });
+        assert_eq!(initial_unit, Unit::Pt);
+        assert_eq!(initial_pts, [72.0, 36.0, 18.0, 9.0]);
+        assert!((initial_top - 72.0).abs() < 1e-6);
+
+        // Click mm radio (index 1): updates in-place via set_config without recreating entity.
+        cx.simulate_click(mm_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (unit, pts, top_mm, step_mm, mm_entity_id) = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let Panel::Crop(crop) = &viewer.controls.dialog.as_ref().unwrap().panel else {
+                panic!("crop dialog expected");
+            };
+            let nf = &crop.fields.as_ref().unwrap().margins[0];
+            (
+                crop.unit,
+                crop.margins_pt,
+                nf.read(cx).value().unwrap(),
+                nf.read(cx).config().step,
+                nf.entity_id(),
+            )
+        });
+        assert_eq!(unit, Unit::Mm);
+        assert_eq!(pts, [72.0, 36.0, 18.0, 9.0], "physical points stay exact");
+        assert!((top_mm - 25.4).abs() < 0.05);
+        assert_eq!(step_mm, 1.0);
+        assert_eq!(
+            mm_entity_id, initial_entity_id,
+            "NumberField updated in place"
+        );
+
+        // Click in radio (index 2).
+        let in_btn = cx
+            .debug_bounds("crop-unit-option-2")
+            .expect("in unit radio");
+        cx.simulate_click(in_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (unit, pts, top_in, step_in, in_entity_id) = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let Panel::Crop(crop) = &viewer.controls.dialog.as_ref().unwrap().panel else {
+                panic!("crop dialog expected");
+            };
+            let nf = &crop.fields.as_ref().unwrap().margins[0];
+            (
+                crop.unit,
+                crop.margins_pt,
+                nf.read(cx).value().unwrap(),
+                nf.read(cx).config().step,
+                nf.entity_id(),
+            )
+        });
+        assert_eq!(unit, Unit::In);
+        assert_eq!(pts, [72.0, 36.0, 18.0, 9.0], "physical points stay exact");
+        assert!((top_in - 1.0).abs() < 1e-6);
+        assert_eq!(step_in, 0.01);
+        assert_eq!(
+            in_entity_id, initial_entity_id,
+            "NumberField updated in place"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn permanent_range_field_focuses_to_range_scope_with_zero_layout_shift(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Modifiers;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-scope-shift", cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                open_edit(
+                    viewer,
+                    Targets {
+                        pages: vec![0],
+                        generation: 0,
+                    },
+                    1,
+                    None,
+                    [0.0; 4],
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Scope order without extra selection: All (0), Current (1), Even (2), Odd (3), Range (4).
+        let last_radio = cx
+            .debug_bounds("crop-scope-option-4")
+            .expect("Range radio last");
+        let range_bounds = cx
+            .debug_bounds("crop-range-input")
+            .expect("permanent range input");
+        let footer_leading = cx
+            .debug_bounds("dialog-footer-leading")
+            .expect("leading footer");
+        let footer_trailing = cx
+            .debug_bounds("dialog-footer-trailing")
+            .expect("trailing footer");
+        assert!(
+            range_bounds.top() >= last_radio.bottom(),
+            "range field sits below Range radio"
+        );
+        assert!(
+            range_bounds.left() > last_radio.left(),
+            "range field is indented under Range label"
+        );
+
+        // Clicking All, Even, Odd keeps range input and footer bounds identical (zero shift).
+        for option_id in [
+            "crop-scope-option-0",
+            "crop-scope-option-2",
+            "crop-scope-option-3",
+        ] {
+            let option_bounds = cx.debug_bounds(option_id).unwrap();
+            cx.simulate_click(option_bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(cx.debug_bounds("crop-range-input").unwrap(), range_bounds);
+            assert_eq!(
+                cx.debug_bounds("dialog-footer-leading").unwrap(),
+                footer_leading
+            );
+            assert_eq!(
+                cx.debug_bounds("dialog-footer-trailing").unwrap(),
+                footer_trailing
+            );
+        }
+
+        // Clicking the range field automatically switches scope to Scope::Range with zero shift.
+        cx.simulate_click(range_bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let read_scope = |cx: &gpui::App| {
+            let viewer = view.read(cx);
+            let Panel::Crop(crop) = &viewer.controls.dialog.as_ref().unwrap().panel else {
+                panic!("crop dialog expected");
+            };
+            crop.scope
+        };
+        assert_eq!(cx.read(read_scope), Scope::Range);
+        assert_eq!(cx.debug_bounds("crop-range-input").unwrap(), range_bounds);
+        assert_eq!(
+            cx.debug_bounds("dialog-footer-leading").unwrap(),
+            footer_leading
+        );
+        assert_eq!(
+            cx.debug_bounds("dialog-footer-trailing").unwrap(),
+            footer_trailing
+        );
+
+        // Switching back to Current and focusing via AccessKit/window.focus also selects Scope::Range.
+        let current_radio = cx.debug_bounds("crop-scope-option-1").unwrap();
+        cx.simulate_click(current_radio.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(cx.read(read_scope), Scope::Current);
+
+        cx.update(|window, cx| {
+            let focus = {
+                let viewer = view.read(cx);
+                let Panel::Crop(crop) = &viewer.controls.dialog.as_ref().unwrap().panel else {
+                    panic!("crop dialog expected");
+                };
+                crop.fields.as_ref().unwrap().range.focus_handle(cx)
+            };
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.read(read_scope), Scope::Range);
+        assert_eq!(cx.debug_bounds("crop-range-input").unwrap(), range_bounds);
+        assert_eq!(
+            cx.debug_bounds("dialog-footer-leading").unwrap(),
+            footer_leading
+        );
+        assert_eq!(
+            cx.debug_bounds("dialog-footer-trailing").unwrap(),
+            footer_trailing
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn footer_has_leading_remove_trailing_cancel_and_guarded_apply(cx: &mut gpui::TestAppContext) {
+        use gpui::Modifiers;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-footer", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                open_edit(
+                    viewer,
+                    Targets {
+                        pages: vec![0],
+                        generation: 0,
+                    },
+                    1,
+                    None,
+                    [0.0; 4],
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Button 0 = leading Remove Crop, Button 1 = trailing Cancel, Button 2 = trailing Apply.
+        let remove = cx.debug_bounds("dialog-button-0").expect("Remove Crop");
+        let cancel = cx.debug_bounds("dialog-button-1").expect("Cancel");
+        let apply = cx.debug_bounds("dialog-button-2").expect("Apply");
+        assert!(
+            remove.right() < cancel.left(),
+            "Remove Crop sits on the leading edge"
+        );
+        assert!(
+            cancel.right() < apply.left(),
+            "Cancel sits before Apply on the trailing edge"
+        );
+
+        // Collapse margins -> invalid alert appears and clicking Apply does not close the dialog.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, crop) = viewer.crop_dialog().unwrap();
+                crop.margins_pt = [10000.0, 10000.0, 0.0, 0.0];
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("crop-margins-error").is_some(),
+            "invalid margins alert renders"
+        );
+        let apply_disabled = cx.debug_bounds("dialog-button-2").unwrap();
+        cx.simulate_click(apply_disabled.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).controls.dialog_kind()),
+            Some("crop"),
+            "disabled Apply refuses click on invalid margins"
+        );
+
+        // Restore valid margins, switch to Range with out-of-bounds value -> range error renders and Apply is disabled.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, crop) = viewer.crop_dialog().unwrap();
+                crop.margins_pt = [10.0, 10.0, 10.0, 10.0];
+                crop.scope = Scope::Range;
+                crop.range = "999-1000".into();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("crop-range-error").is_some(),
+            "invalid range alert renders"
+        );
+        let apply_range_disabled = cx.debug_bounds("dialog-button-2").unwrap();
+        cx.simulate_click(apply_range_disabled.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).controls.dialog_kind()),
+            Some("crop"),
+            "disabled Apply refuses click on invalid range"
+        );
+
+        // Clicking Cancel closes without applying or dirtying the document.
+        let cancel_btn = cx.debug_bounds("dialog-button-1").unwrap();
+        cx.simulate_click(cancel_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.controls.dialog_kind(), None);
+            assert!(!viewer.edit_snapshot().unwrap().1.dirty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The crop dialog took page 2 when it opened. View B moves page 1 to the end while it is open in
@@ -618,7 +1847,7 @@ mod tests {
                 );
                 let (_, crop) = viewer.crop_dialog().expect("the crop dialog is open");
                 assert_eq!(crop.pages(), [1]);
-                crop.margins = ["10".into(), "10".into(), "10".into(), "10".into()];
+                crop.margins_pt = [10., 10., 10., 10.];
             })
         });
         let moved = crate::history::pages::PageMap::move_pages(4, &[0], 4).unwrap();
@@ -628,7 +1857,7 @@ mod tests {
         cx.update(|window, cx| {
             a.update(cx, |viewer, cx| {
                 assert!(viewer.crop_dialog().is_some(), "the dialog stayed open");
-                viewer.crop_row(APPLY, 1, window, cx);
+                viewer.crop_apply(window, cx);
                 assert!(viewer.controls.dialog.is_none(), "Apply closes it");
             })
         });

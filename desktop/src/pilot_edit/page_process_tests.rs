@@ -1236,6 +1236,7 @@ fn label_write_recovers_a_second_edit_before_the_first_save() {
     draft.restyle_label("color", serde_json::json!("#123456"));
     let permit = Arc::new(());
     doc.edits
+        .clone()
         .store_drafts(
             &doc.revision,
             &[("right".into(), draft)].into(),
@@ -1288,4 +1289,862 @@ fn label_write_recovers_a_second_edit_before_the_first_save() {
     assert_eq!(undone["text"], "First");
     assert_eq!(undone["fontSize"].as_f64(), Some(14.));
     assert_eq!(undone["color"], "#111827");
+}
+
+/// D49: Make Pages the Same Size commits one undoable edit whose Undo restores
+/// original page sizes and Redo reapplies them, saving cleanly to disk.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn equalize_sizes_is_one_undoable_page_operation_with_save() {
+    use super::EqualizePage;
+
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("equalize-undo.pdf");
+    // Build a 2-page PDF: page 1 is 300x200, page 2 is 2400x1600 (8x same shape).
+    let objects: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>".into(),
+        "<< /Length 47 >>\nstream\nBT /F1 18 Tf 30 100 Td (Page number 1) Tj ET\nendstream".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2400 1600] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>".into(),
+        "<< /Length 50 >>\nstream\nBT /F1 144 Tf 240 800 Td (Page number 2) Tj ET\nendstream".into(),
+    ];
+    write_pdf(&source, objects);
+
+    let store = Store::open(&PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap())).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits
+        .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+        .unwrap();
+    let mut check = Check {
+        original: fs::read(&source).unwrap(),
+        source,
+        revision,
+        edits,
+    };
+
+    let page2_width = |pdf: &Path| engine::read_page_sizes(pdf).unwrap().pages[1].width_points;
+    assert!((page2_width(&current(&check)) - 2400.0).abs() < 1e-2);
+
+    let outcome = run(
+        &mut check,
+        PageOp::EqualizeSizes {
+            pages: vec![1],
+            instructions: vec![EqualizePage {
+                page_index: 1,
+                target_width: 300.0,
+                target_height: 200.0,
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        outcome,
+        super::Paged::Equalized {
+            changed: true,
+            outcome: super::EqualizeOutcome {
+                resized: 1,
+                skipped: 1,
+                skipped_pattern: 0,
+            },
+        }
+    );
+    assert!((page2_width(&current(&check)) - 300.0).abs() < 1e-2);
+
+    // Undo restores the original 2400x1600 page 2.
+    assert!(check.edits.undo());
+    assert!((page2_width(&current(&check)) - 2400.0).abs() < 1e-2);
+
+    // Redo reapplies 300x200 and Save writes it to the source file.
+    assert!(check.edits.redo());
+    assert!((page2_width(&current(&check)) - 300.0).abs() < 1e-2);
+    check
+        .edits
+        .save(None, &check.revision, &boxes(&check))
+        .unwrap();
+    assert!((page2_width(&check.source) - 300.0).abs() < 1e-2);
+}
+
+fn qpdf_check_strict(pdf: &Path) {
+    let out = Command::new("qpdf")
+        .arg("--check")
+        .arg(pdf)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && !stdout.contains("WARNING") && !stderr.contains("WARNING"),
+        "qpdf --check {} failed (status {:?}):\nstdout: {stdout}\nstderr: {stderr}",
+        pdf.display(),
+        out.status.code()
+    );
+}
+
+fn qpdf_page0_annot_count(pdf: &Path) -> usize {
+    let out = Command::new("qpdf")
+        .args(["--json=1", "--json-key=pages", "--json-key=objects"])
+        .arg(pdf)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "qpdf --json failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let page_key = parsed["pages"][0]["object"].as_str().unwrap();
+    let page_dict = &parsed["objects"][page_key];
+    match page_dict.get("/Annots") {
+        Some(serde_json::Value::Array(items)) => items.len(),
+        Some(serde_json::Value::String(indirect)) => {
+            parsed["objects"][indirect].as_array().map_or(0, Vec::len)
+        }
+        _ => 0,
+    }
+}
+
+/// A `page_count`-page PDF (600x800) seeded with `note_count` `/Text` annotations on page 0,
+/// optional `/RT /R` replies on chosen note indices, and optional `/Popup` objects on chosen
+/// note indices.
+fn write_seeded_notes_pdf(
+    path: &Path,
+    page_count: usize,
+    note_count: usize,
+    replies_on: &[usize],
+    popups_on: &[usize],
+) {
+    let first_annot_obj = 4 + 2 * page_count;
+    let first_reply_obj = first_annot_obj + note_count;
+    let first_popup_obj = first_reply_obj + replies_on.len();
+    let mut annot_refs: Vec<String> = (0..note_count)
+        .map(|i| format!("{} 0 R", first_annot_obj + i))
+        .collect();
+    for i in 0..replies_on.len() {
+        annot_refs.push(format!("{} 0 R", first_reply_obj + i));
+    }
+    for i in 0..popups_on.len() {
+        annot_refs.push(format!("{} 0 R", first_popup_obj + i));
+    }
+
+    let mut objects: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {page_count} >>",
+            (0..page_count)
+                .map(|i| format!("{} 0 R", 4 + 2 * i))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ];
+    for i in 0..page_count {
+        let content = format!("BT /F1 24 Tf 30 700 Td (Page number {}) Tj ET", i + 1);
+        let annots = if i == 0 && !annot_refs.is_empty() {
+            format!(" /Annots [{}]", annot_refs.join(" "))
+        } else {
+            String::new()
+        };
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] \
+             /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R{annots} >>",
+            5 + 2 * i
+        ));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ));
+    }
+    for i in 0..note_count {
+        let col = i % 20;
+        let row = i / 20;
+        let x = 20 + col * 26;
+        let y = 20 + (row % 28) * 26;
+        let popup_link = popups_on
+            .iter()
+            .position(|&idx| idx == i)
+            .map_or_else(String::new, |pos| {
+                format!(" /Popup {} 0 R", first_popup_obj + pos)
+            });
+        objects.push(format!(
+            "<< /Type /Annot /Subtype /Text /Rect [{x} {y} {} {}] /P 4 0 R /NM (seed-note-{i}) \
+             /Contents (Seed {i}) /C [1 0.8 0] /CreationDate (D:20260615213400Z) \
+             /M (D:20260616213400Z){popup_link} >>",
+            x + 20,
+            y + 20
+        ));
+    }
+    for &parent_idx in replies_on {
+        let parent_obj = first_annot_obj + parent_idx;
+        objects.push(format!(
+            "<< /Type /Annot /Subtype /Text /Rect [40 130 60 150] /P 4 0 R \
+             /NM (seed-reply-{parent_idx}) /Contents (Reply to {parent_idx}) \
+             /IRT {parent_obj} 0 R /RT /R /CreationDate (D:20260615213400Z) \
+             /M (D:20260616213400Z) >>"
+        ));
+    }
+    for &owner_idx in popups_on {
+        let owner_obj = first_annot_obj + owner_idx;
+        objects.push(format!(
+            "<< /Type /Annot /Subtype /Popup /Rect [200 200 320 260] /P 4 0 R \
+             /Parent {owner_obj} 0 R /Open false >>"
+        ));
+    }
+    write_pdf(path, objects);
+}
+
+fn tiny_png_bytes(seed: u8) -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbaImage::from_fn(8, 8, |x, y| {
+        image::Rgba([seed, (x * 30) as u8, (y * 30) as u8, 255])
+    })
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    png
+}
+
+fn non_overlapping_highlight_quads(slot: usize, lines: usize) -> Vec<[f64; 8]> {
+    let col = (slot % 16) as f64;
+    let row = (slot / 16) as f64;
+    let x0 = 10. + col * 36.;
+    let x1 = x0 + 30.;
+    let base_y = 780. - row * 24.;
+    (0..lines)
+        .map(|line| {
+            let top = base_y - line as f64 * 5.;
+            let bottom = top - 3.;
+            [x0, top, x1, top, x0, bottom, x1, bottom]
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn save_batches_placed_images_across_limit() {
+    use crate::history::annotations::Kind;
+    for count in [16usize, 17] {
+        let mut doc = check_pdf(&format!("batch-images-{count}"), |path| {
+            write_seeded_notes_pdf(path, 1, 0, &[], &[])
+        });
+        let pages = boxes(&doc);
+        let mut ids = Vec::with_capacity(count);
+        for i in 0..count {
+            let png = tiny_png_bytes(i as u8);
+            let draft = PilotEdit::image_draft(0, pages[0], &png).unwrap();
+            ids.push(doc.edits.accept_image(draft).unwrap());
+        }
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+        assert!(!doc.edits.dirty());
+        qpdf_check_strict(&doc.source);
+        let reopened = PilotEdit::read_annotations(&doc.source).unwrap();
+        assert_eq!(reopened.len(), count);
+        assert!(reopened.iter().all(|e| e.kind == Kind::PlacedImage));
+
+        // Verify identities returned from every batch are bound and usable in a follow-up save
+        // without reopening: move the first image (batch 1) and delete the last (batch 2 for 17).
+        if count == 17 {
+            let first_ref = doc.edits.get(&ids[0]).unwrap().identity.pdf_ref.clone();
+            let last_ref = doc.edits.get(&ids[16]).unwrap().identity.pdf_ref.clone();
+            assert!(first_ref.is_some() && last_ref.is_some());
+            assert!(doc.edits.move_by(&ids[0], 0.1, 0.05).unwrap());
+            doc.edits.remove(&ids[16]).unwrap();
+            doc.edits.save(None, &doc.revision, &pages).unwrap();
+            qpdf_check_strict(&doc.source);
+            let after = PilotEdit::read_annotations(&doc.source).unwrap();
+            assert_eq!(after.len(), 16);
+            assert!(after.iter().all(|e| e.identity.id != ids[16]));
+            let moved = after.iter().find(|e| e.identity.id == ids[0]).unwrap();
+            assert_eq!(moved.identity.pdf_ref, first_ref);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn save_batches_highlight_lines_across_limit() {
+    use crate::history::annotations::Kind;
+    // 512 lines (128 x 4), 513 lines (128 x 4 + 1 x 1), and 516 lines (129 x 4).
+    for (label, four_line_count, extra_one_line) in [
+        ("512-lines", 128usize, 0usize),
+        ("513-lines", 128, 1),
+        ("516-lines", 129, 0),
+    ] {
+        let mut doc = check_pdf(&format!("batch-highlights-{label}"), |path| {
+            write_seeded_notes_pdf(path, 1, 0, &[], &[])
+        });
+        let pages = boxes(&doc);
+        for i in 0..four_line_count {
+            let quads = non_overlapping_highlight_quads(i, 4);
+            doc.edits
+                .markup("Highlight", 0, pages[0], &quads, "#ffdf40", 0.5)
+                .unwrap();
+        }
+        for i in 0..extra_one_line {
+            let quads = non_overlapping_highlight_quads(four_line_count + i, 1);
+            doc.edits
+                .markup("Highlight", 0, pages[0], &quads, "#ffdf40", 0.5)
+                .unwrap();
+        }
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+        assert!(!doc.edits.dirty());
+        qpdf_check_strict(&doc.source);
+        let reopened = PilotEdit::read_annotations(&doc.source).unwrap();
+        assert_eq!(reopened.len(), four_line_count + extra_one_line);
+        assert!(reopened.iter().all(|e| e.kind == Kind::TextMarkup));
+        let total_lines: usize = reopened
+            .iter()
+            .map(|e| e.fields["quadPoints"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(total_lines, four_line_count * 4 + extra_one_line);
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn save_batches_deletions_across_limit() {
+    for delete_count in [256usize, 257] {
+        let total_seeded = 260usize;
+        // Put a reply and popup on note 256 (deleted in batch 2 for 257, surviving for 256)
+        // and a popup on note 0 (deleted in batch 1).
+        let mut doc = check_pdf(&format!("batch-deletes-{delete_count}"), |path| {
+            write_seeded_notes_pdf(path, 1, total_seeded, &[256], &[0, 256])
+        });
+        let pages = boxes(&doc);
+        // Restyle note 1 then delete it in the same save: must end deleted, not updated.
+        doc.edits.recolor("seed-note-1", "#ef4444").unwrap();
+        for i in 0..delete_count {
+            doc.edits.remove(&format!("seed-note-{i}")).unwrap();
+        }
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+        assert!(!doc.edits.dirty());
+        qpdf_check_strict(&doc.source);
+        let reopened = PilotEdit::read_annotations(&doc.source).unwrap();
+        assert_eq!(reopened.len(), total_seeded - delete_count);
+        if delete_count == 256 {
+            // Note 256 survives with its reply and popup; note 0's popup was removed with note 0.
+            let surviving = reopened
+                .iter()
+                .find(|e| e.identity.id == "seed-note-256")
+                .unwrap();
+            assert_eq!(surviving.fields["replies"].as_array().unwrap().len(), 1);
+            // 4 surviving notes + 1 reply + 1 popup on note 256 = 6 page annots.
+            assert_eq!(qpdf_page0_annot_count(&doc.source), 6);
+        } else {
+            // Note 256 was deleted in batch 2, taking both its reply and popup cleanly.
+            assert_eq!(qpdf_page0_annot_count(&doc.source), 3);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn save_batches_edited_notes_across_limit() {
+    for edit_count in [128usize, 129] {
+        let total_seeded = 130usize;
+        // Put a reply and popup on note 128 (lands in batch 2 when editing 129 notes).
+        let mut doc = check_pdf(&format!("batch-edited-notes-{edit_count}"), |path| {
+            write_seeded_notes_pdf(path, 1, total_seeded, &[128], &[128])
+        });
+        let pages = boxes(&doc);
+        let original_ref_128 = doc
+            .edits
+            .get("seed-note-128")
+            .unwrap()
+            .identity
+            .pdf_ref
+            .clone();
+        for i in 0..edit_count {
+            let id = format!("seed-note-{i}");
+            doc.edits
+                .update(
+                    &id,
+                    [("contents".into(), format!("Updated {i}").into())]
+                        .into_iter()
+                        .collect(),
+                )
+                .unwrap();
+            assert!(doc.edits.move_by(&id, 0.01, 0.01).unwrap());
+        }
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+        assert!(!doc.edits.dirty());
+        qpdf_check_strict(&doc.source);
+        let reopened = PilotEdit::read_annotations(&doc.source).unwrap();
+        assert_eq!(reopened.len(), total_seeded);
+        for i in 0..edit_count {
+            let note = reopened
+                .iter()
+                .find(|e| e.identity.id == format!("seed-note-{i}"))
+                .unwrap();
+            assert_eq!(note.fields["contents"], format!("Updated {i}"));
+        }
+        let note_128 = reopened
+            .iter()
+            .find(|e| e.identity.id == "seed-note-128")
+            .unwrap();
+        assert_eq!(note_128.identity.pdf_ref, original_ref_128);
+        assert_eq!(
+            note_128.fields["replies"][0]["contents"],
+            serde_json::json!("Reply to 128")
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn save_batches_new_notes_and_text_boxes_across_limit() {
+    use crate::history::annotations::Kind;
+    for count in [256usize, 257] {
+        let mut doc = check_pdf(&format!("batch-new-notes-{count}"), |path| {
+            write_seeded_notes_pdf(path, 1, 0, &[], &[])
+        });
+        let pages = boxes(&doc);
+        for i in 0..count {
+            let col = (i % 20) as f64;
+            let row = (i / 20) as f64;
+            doc.edits
+                .create(
+                    Kind::Note,
+                    0,
+                    serde_json::json!({
+                        "contents": format!("New note {i}"),
+                        "color": "#f59e0b",
+                        "open": false,
+                        "position": {
+                            "left": 0.05 + col * 0.04,
+                            "top": 0.05 + row * 0.05,
+                            "width": 0.03,
+                            "height": 0.03,
+                        },
+                    }),
+                )
+                .unwrap();
+        }
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+        assert!(!doc.edits.dirty());
+        qpdf_check_strict(&doc.source);
+        let reopened = PilotEdit::read_annotations(&doc.source).unwrap();
+        assert_eq!(reopened.len(), count);
+        assert!(reopened.iter().all(|e| e.kind == Kind::Note));
+    }
+
+    for count in [256usize, 257] {
+        let mut doc = check_pdf(&format!("batch-text-boxes-{count}"), |path| {
+            write_seeded_notes_pdf(path, 1, 0, &[], &[])
+        });
+        let pages = boxes(&doc);
+        for i in 0..count {
+            let col = (i % 10) as f64;
+            let row = (i / 10) as f64;
+            doc.edits
+                .create(
+                    Kind::TextBox,
+                    0,
+                    serde_json::json!({
+                        "text": format!("Box {i}"),
+                        "fontSize": 12,
+                        "color": "#111827",
+                        "rotation": 0,
+                        "rect": {
+                            "left": 0.02 + col * 0.09,
+                            "top": 0.02 + (row % 28.) * 0.032,
+                            "width": 0.08,
+                            "height": 0.025,
+                        },
+                    }),
+                )
+                .unwrap();
+        }
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+        assert!(!doc.edits.dirty());
+        qpdf_check_strict(&doc.source);
+        let reopened = PilotEdit::read_annotations(&doc.source).unwrap();
+        assert_eq!(reopened.len(), count);
+        assert!(reopened.iter().all(|e| e.kind == Kind::TextBox));
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
+    use crate::history::{annotations::Kind, metadata::LabelRange};
+    // 390 seeded notes: 0..257 will be deleted, 257..386 (129) will be edited, 386..390 (4) untouched.
+    // Replies and popups on 256 (deleted in batch 2) and 385 (edited in batch 2); popup on 0 (deleted in batch 1).
+    let mut doc = check_pdf("batch-mixed", |path| {
+        write_seeded_notes_pdf(path, 3, 390, &[256, 385], &[0, 256, 385])
+    });
+    let initial_meta = super::metadata::read(&doc.source, 3).unwrap();
+    doc.edits.import_metadata(initial_meta.clone());
+
+    // Page edit first: rotate page 0 by 90 degrees (must end at 90, never applied twice).
+    assert_eq!(
+        run(
+            &mut doc,
+            PageOp::Rotate {
+                pages: vec![0],
+                angle: 90,
+            },
+        )
+        .unwrap(),
+        Paged::Done
+    );
+    let pages = boxes(&doc);
+
+    // Bookmarks, page labels, and opening page in the same save.
+    let mut next_meta = doc.edits.metadata().clone();
+    next_meta.labels = Some(vec![
+        LabelRange {
+            start_page: 1,
+            style: Some("r".into()),
+            prefix: String::new(),
+            start_number: 1,
+        },
+        LabelRange {
+            start_page: 2,
+            style: Some("D".into()),
+            prefix: "P-".into(),
+            start_number: 10,
+        },
+    ]);
+    next_meta.bookmarks = Some(vec![serde_json::json!({
+        "title": "Section One",
+        "pageIndex": 1,
+        "pageYRatio": null,
+        "namedDest": null,
+        "bold": false,
+        "italic": false,
+        "color": null,
+        "items": [],
+    })]);
+    next_meta.opening = Some(crate::history::metadata::Opening(Some(2)));
+    assert!(doc.edits.set_metadata(next_meta).unwrap());
+
+    // 257 deletions (including style-changed-then-deleted note 2 and reply owner 256).
+    doc.edits.recolor("seed-note-2", "#22c55e").unwrap();
+    for i in 0..257 {
+        doc.edits.remove(&format!("seed-note-{i}")).unwrap();
+    }
+    // 129 edited saved notes (including reply + shared-popup co-owner 385).
+    for i in 257..386 {
+        let id = format!("seed-note-{i}");
+        doc.edits
+            .update(
+                &id,
+                [("contents".into(), format!("Mix edited {i}").into())]
+                    .into_iter()
+                    .collect(),
+            )
+            .unwrap();
+    }
+    // 17 placed images.
+    let mut image_ids = Vec::with_capacity(17);
+    for i in 0..17 {
+        let draft = PilotEdit::image_draft(1, pages[1], &tiny_png_bytes(i as u8)).unwrap();
+        image_ids.push(doc.edits.accept_image(draft).unwrap());
+    }
+    // 129 four-line highlights (516 lines) on page 1 (unrotated).
+    for i in 0..129 {
+        let quads = non_overlapping_highlight_quads(i, 4);
+        doc.edits
+            .markup("Highlight", 1, pages[1], &quads, "#ffdf40", 0.5)
+            .unwrap();
+    }
+    // 257 new notes on page 2.
+    for i in 0..257 {
+        doc.edits
+            .create(
+                Kind::Note,
+                2,
+                serde_json::json!({
+                    "contents": format!("Mix new note {i}"),
+                    "color": "#f59e0b",
+                    "open": false,
+                    "position": {
+                        "left": 0.05 + (i % 20) as f64 * 0.04,
+                        "top": 0.05 + (i / 20) as f64 * 0.05,
+                        "width": 0.03,
+                        "height": 0.03,
+                    },
+                }),
+            )
+            .unwrap();
+    }
+    // 257 new text boxes on page 2.
+    let mut box_ids = Vec::with_capacity(257);
+    for i in 0..257 {
+        box_ids.push(
+            doc.edits
+                .create(
+                    Kind::TextBox,
+                    2,
+                    serde_json::json!({
+                        "text": format!("Mix box {i}"),
+                        "fontSize": 12,
+                        "color": "#111827",
+                        "rotation": 0,
+                        "rect": {
+                            "left": 0.02 + (i % 10) as f64 * 0.09,
+                            "top": 0.02 + ((i / 10) % 28) as f64 * 0.032,
+                            "width": 0.08,
+                            "height": 0.025,
+                        },
+                    }),
+                )
+                .unwrap(),
+        );
+    }
+
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    assert!(!doc.edits.dirty());
+    qpdf_check_strict(&doc.source);
+
+    // Page rotation applied once (90, not 180).
+    assert_eq!(rotations(&doc.source), [90, 0, 0]);
+    // Bookmarks, page labels, opening page applied once.
+    let saved_catalog = super::metadata::read(&doc.source, 3).unwrap();
+    assert_eq!(saved_catalog.bookmarks.as_ref().unwrap().len(), 1);
+    assert_eq!(
+        saved_catalog.bookmarks.as_ref().unwrap()[0]["title"],
+        "Section One"
+    );
+    assert_eq!(saved_catalog.labels.as_ref().unwrap().len(), 2);
+    assert_eq!(saved_catalog.labels.as_ref().unwrap()[1].prefix, "P-");
+    assert_eq!(
+        saved_catalog.opening,
+        Some(crate::history::metadata::Opening(Some(2)))
+    );
+
+    // Reopen and count every annotation kind.
+    let reopened = PilotEdit::read_annotations(&doc.source).unwrap();
+    let count_kind = |k: Kind| reopened.iter().filter(|e| e.kind == k).count();
+    assert_eq!(count_kind(Kind::PlacedImage), 17);
+    assert_eq!(count_kind(Kind::TextMarkup), 129);
+    assert_eq!(count_kind(Kind::TextBox), 257);
+    // 133 surviving seeded notes (129 edited + 4 untouched) + 257 new notes = 390.
+    assert_eq!(count_kind(Kind::Note), 390);
+    let note_385 = reopened
+        .iter()
+        .find(|e| e.identity.id == "seed-note-385")
+        .unwrap();
+    assert_eq!(note_385.fields["contents"], "Mix edited 385");
+    assert_eq!(
+        note_385.fields["replies"][0]["contents"],
+        serde_json::json!("Reply to 385")
+    );
+    // 133 surviving seeded notes + 1 surviving reply (385) + 1 surviving popup (385) = 135.
+    assert_eq!(qpdf_page0_annot_count(&doc.source), 135);
+
+    // Follow-up save using bound identities from later batches without reopening.
+    let last_img = &image_ids[16];
+    let last_box = &box_ids[256];
+    assert!(doc.edits.get(last_img).unwrap().identity.pdf_ref.is_some());
+    assert!(doc.edits.get(last_box).unwrap().identity.pdf_ref.is_some());
+    assert!(doc.edits.move_by(last_img, 0.05, 0.05).unwrap());
+    doc.edits
+        .update(
+            last_box,
+            [("text".into(), "Mix box 256 updated".into())]
+                .into_iter()
+                .collect(),
+        )
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    qpdf_check_strict(&doc.source);
+    let reopened_after = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(reopened_after.len(), reopened.len());
+    let updated_box = reopened_after
+        .iter()
+        .find(|e| e.identity.id == *last_box)
+        .unwrap();
+    assert_eq!(updated_box.fields["text"], "Mix box 256 updated");
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn save_batches_forced_failure_in_second_batch_leaves_original_untouched_and_edits_pending() {
+    use crate::history::annotations::Kind;
+    let mut doc = check_pdf("batch-second-fail", |path| {
+        write_seeded_notes_pdf(path, 1, 1, &[], &[])
+    });
+    let initial_meta = super::metadata::read(&doc.source, 1).unwrap();
+    doc.edits.import_metadata(initial_meta);
+    let pages = boxes(&doc);
+
+    // Put a deletion + bookmark + 16 valid images in batch 1, and a corrupted 17th image in batch 2
+    // so batch 1 succeeds privately and batch 2 is rejected by the real engine.
+    doc.edits.remove("seed-note-0").unwrap();
+    let mut next_meta = doc.edits.metadata().clone();
+    next_meta.bookmarks = Some(vec![serde_json::json!({
+        "title": "Batch1 Bookmark",
+        "pageIndex": 0,
+        "pageYRatio": null,
+        "namedDest": null,
+        "bold": false,
+        "italic": false,
+        "color": null,
+        "items": [],
+    })]);
+    assert!(doc.edits.set_metadata(next_meta).unwrap());
+
+    let mut image_ids = Vec::with_capacity(17);
+    for i in 0..16 {
+        let draft = PilotEdit::image_draft(0, pages[0], &tiny_png_bytes(i as u8)).unwrap();
+        image_ids.push(doc.edits.accept_image(draft).unwrap());
+    }
+    let mut bad_draft = PilotEdit::image_draft(0, pages[0], &tiny_png_bytes(99)).unwrap();
+    bad_draft.fields["image"]["sha256"] = serde_json::json!("f".repeat(64));
+    let bad_id = doc.edits.accept_image(bad_draft).unwrap();
+
+    let err = doc.edits.save(None, &doc.revision, &pages).unwrap_err();
+    assert!(
+        !err.message.is_empty(),
+        "second batch failure must report an error"
+    );
+
+    // Original file on disk is untouched and valid, and all edits remain pending and unbound.
+    assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
+    qpdf_check_strict(&doc.source);
+    let on_disk = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(on_disk.len(), 1);
+    assert_eq!(on_disk[0].identity.id, "seed-note-0");
+    assert_eq!(
+        super::metadata::read(&doc.source, 1)
+            .unwrap()
+            .bookmarks
+            .unwrap()
+            .len(),
+        0
+    );
+    assert!(doc.edits.dirty());
+    assert!(doc.edits.bookmarks_dirty());
+    assert_eq!(doc.edits.live().count(), 17);
+    assert!(
+        image_ids
+            .iter()
+            .all(|id| doc.edits.get(id).unwrap().identity.pdf_ref.is_none()),
+        "batch 1 bindings must not be committed when batch 2 fails"
+    );
+
+    // Fix the bad 17th image and retry Save: everything now commits cleanly.
+    doc.edits.remove(&bad_id).unwrap();
+    let good_draft = PilotEdit::image_draft(0, pages[0], &tiny_png_bytes(99)).unwrap();
+    doc.edits.accept_image(good_draft).unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    assert!(!doc.edits.dirty());
+    qpdf_check_strict(&doc.source);
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(saved.len(), 17);
+    assert!(saved.iter().all(|e| e.kind == Kind::PlacedImage));
+    assert_eq!(
+        super::metadata::read(&doc.source, 1)
+            .unwrap()
+            .bookmarks
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn save_batches_bookmarks_and_page_labels_across_limit() {
+    use crate::history::metadata::LabelRange;
+    const PAGES: usize = 2_050;
+    let mut doc = check_pdf("batch-metadata-split", |path| {
+        write_seeded_notes_pdf(path, PAGES, 0, &[], &[])
+    });
+    let initial_meta = super::metadata::read(&doc.source, PAGES as u32).unwrap();
+    doc.edits.import_metadata(initial_meta);
+    let pages = boxes(&doc);
+
+    let mut next_meta = doc.edits.metadata().clone();
+    // 2,050 distinct ranges (> 2,048 cap) force a pageLabels continuation chunk.
+    next_meta.labels = Some(
+        (1..=PAGES as u32)
+            .map(|p| LabelRange {
+                start_page: p,
+                style: Some("D".into()),
+                prefix: format!("L{p}-"),
+                start_number: 1,
+            })
+            .collect(),
+    );
+    // 5,005 bookmarks (> 5,000 cap) with a 5,002-child subtree between two root siblings
+    // force both shell-parent bookmarkPath continuation chunks and a trailing root chunk.
+    let children: Vec<serde_json::Value> = (0..5_002usize)
+        .map(|i| {
+            serde_json::json!({
+                "title": format!("Child {i}"),
+                "pageIndex": i % PAGES,
+                "pageYRatio": null,
+                "namedDest": null,
+                "bold": false,
+                "italic": false,
+                "color": null,
+                "items": [],
+            })
+        })
+        .collect();
+    next_meta.bookmarks = Some(vec![
+        serde_json::json!({
+            "title": "Before",
+            "pageIndex": 0,
+            "pageYRatio": null,
+            "namedDest": null,
+            "bold": false,
+            "italic": false,
+            "color": null,
+            "items": [],
+        }),
+        serde_json::json!({
+            "title": "Parent",
+            "pageIndex": 1,
+            "pageYRatio": null,
+            "namedDest": null,
+            "bold": false,
+            "italic": false,
+            "color": null,
+            "items": children,
+        }),
+        serde_json::json!({
+            "title": "After",
+            "pageIndex": 2,
+            "pageYRatio": null,
+            "namedDest": null,
+            "bold": false,
+            "italic": false,
+            "color": null,
+            "items": [],
+        }),
+    ]);
+    assert!(doc.edits.set_metadata(next_meta).unwrap());
+
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    assert!(!doc.edits.dirty());
+    qpdf_check_strict(&doc.source);
+
+    let reopened = super::metadata::read(&doc.source, PAGES as u32).unwrap();
+    let labels = reopened.labels.unwrap();
+    assert_eq!(labels.len(), PAGES);
+    assert_eq!(labels[0].prefix, "L1-");
+    assert_eq!(labels[2_047].prefix, "L2048-");
+    assert_eq!(labels[2_048].prefix, "L2049-");
+    assert_eq!(labels[2_049].prefix, "L2050-");
+
+    let bookmarks = reopened.bookmarks.unwrap();
+    assert_eq!(bookmarks.len(), 3);
+    assert_eq!(bookmarks[0]["title"], "Before");
+    assert_eq!(bookmarks[0]["pageIndex"], 0);
+    assert_eq!(bookmarks[1]["title"], "Parent");
+    assert_eq!(bookmarks[1]["pageIndex"], 1);
+    assert_eq!(bookmarks[2]["title"], "After");
+    assert_eq!(bookmarks[2]["pageIndex"], 2);
+    let saved_children = bookmarks[1]["items"].as_array().unwrap();
+    assert_eq!(saved_children.len(), 5_002);
+    assert_eq!(saved_children[0]["title"], "Child 0");
+    assert_eq!(saved_children[4_999]["title"], "Child 4999");
+    assert_eq!(saved_children[5_000]["title"], "Child 5000");
+    assert_eq!(saved_children[5_001]["title"], "Child 5001");
+    assert_eq!(saved_children[5_001]["pageIndex"], 5_001 % PAGES);
 }

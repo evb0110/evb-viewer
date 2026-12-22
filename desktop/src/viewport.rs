@@ -16,6 +16,7 @@ mod annotations;
 mod annotations_panel;
 mod bookmarks;
 mod capture;
+pub(crate) mod chrome;
 mod comments;
 mod context_menu;
 mod controls;
@@ -27,10 +28,12 @@ mod health;
 mod input;
 mod pages;
 mod reader;
+mod results;
 mod review;
 mod scan;
 mod scrollbar;
 mod styles;
+pub(crate) use chrome::SharedChrome;
 pub(crate) use controls::{ChoiceRow, RestartState};
 pub(crate) use reader::Readers;
 mod tab;
@@ -194,8 +197,8 @@ struct Document {
     preview_cached_jpeg_bytes: usize,
     /// 1-based pages currently being read/decoded from `preview_cache`.
     preview_loading_pages: std::collections::HashSet<u32>,
-    /// Active idle background preview render `(generation, page, width, height)`.
-    idle_preview_in_flight: Option<(u64, u32, u32, u32)>,
+    /// Active idle background preview render, outside the visible tile ledger.
+    idle_preview_in_flight: Option<(u64, TileKey)>,
     /// Background initialization (SHA-256 hash + directory scan + pruning).
     _preview_init_task: Option<Task<()>>,
     /// Low-priority idle preview warmer; cancelled immediately on user input.
@@ -213,6 +216,21 @@ impl Document {
         self.changed_pages
             .get(&page)
             .map_or(self.appearance, |(_, digest)| *digest)
+    }
+
+    fn idle_preview_key(&self, page: u32) -> Option<TileKey> {
+        let (width, height, scale, rotation) =
+            idle_preview_raster(*self.pages.get(page as usize - 1)?)?;
+        Some(TileKey {
+            document: self.id,
+            revision: self.revision.clone(),
+            appearance: self.appearance,
+            page,
+            rotation,
+            scale: scale.to_bits(),
+            raster: (width, height),
+            rect: [0, 0, width, height],
+        })
     }
 
     fn set_edits(&mut self, edits: PilotEdit) {
@@ -396,7 +414,7 @@ impl Opened {
         let reader = if let Some(reader) = readers.find(&grant, &revision) {
             reader
         } else {
-            let (djvu, pages, catalog, session) = if djvu::is_djvu(&path) {
+            let (djvu, pages, viewport_pages, catalog, session) = if djvu::is_djvu(&path) {
                 let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
                 let (mut view, pages) = Djvu::new(opened.document)?;
                 view.components = opened
@@ -408,8 +426,8 @@ impl Opened {
                         Ok((component, fact))
                     })
                     .collect::<Result<_, Error>>()?;
-                view.outline = Arc::new(opened.outline);
-                (Some(view), pages, None, opened.session)
+                view.outline = opened.outline.map(Arc::new);
+                (Some(view), pages, Arc::from([]), None, opened.session)
             } else {
                 // Single owner for opening geometry: read exact page sizes,
                 // catalog (/OpenAction, /PageLabels), and start the view
@@ -423,18 +441,25 @@ impl Opened {
                     (sizes, catalog.join().ok().flatten(), session.join().ok())
                 });
                 let sizes = sizes?;
+                let viewport_pages: Arc<[u32]> = sizes
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, page)| page.has_viewport.then_some(idx as u32))
+                    .collect();
                 let pages = page_boxes_from_sizes(&sizes);
                 let session = match session {
                     Some(result) => result?,
                     None => Session::open(path.clone(), revision.clone())?,
                 };
-                (None, pages, catalog, session)
+                (None, pages, viewport_pages, catalog, session)
             };
             grant.recheck()?;
             readers.register(
                 grant.clone(),
                 revision.clone(),
                 pages,
+                viewport_pages,
                 catalog,
                 djvu,
                 session,
@@ -474,6 +499,7 @@ struct Frame {
     /// Faint page labels for unloaded page shells (`PageReveal::Shell`, D44)
     /// so a page waiting on tiles is never mistaken for a blank book page.
     shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
+    refused: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
     /// The zoom-to-area rectangle being dragged.
     area: Option<Bounds<Pixels>>,
@@ -653,6 +679,8 @@ pub struct Viewer {
     /// medium reading speeds at 0 blurred pages and prevents mode flip-flopping.
     fast_motion_tracker: FastMotionTracker,
     hand: bool,
+    #[cfg(test)]
+    render_count: Rc<Cell<usize>>,
     drag: Option<Drag>,
     /// A middle or Cmd/Ctrl press on a link, waiting to open it in a new tab on release.
     link_tab_press: Option<(
@@ -684,11 +712,11 @@ pub struct Viewer {
     /// First layout in prepaint populated a previously-zero `viewport`, so one
     /// follow-up render is needed for the toolbar zoom label to leave `"–"`.
     needs_chrome_sync: bool,
-    /// Shared 300 ms reveal-delay trackers so fast loads never flash indicators.
+    /// Shared 300 ms reveal-delay trackers so fast loads and saves never flash indicators.
     opening_delay: DelayedLoading,
+    busy_loading: DelayedLoading,
     notes_loading: DelayedLoading,
     bookmarks_loading: DelayedLoading,
-    search_loading: DelayedLoading,
     review_loading: DelayedLoading,
     scan_loading: DelayedLoading,
 }
@@ -874,6 +902,8 @@ impl Viewer {
             fast_motion_previews: Vec::new(),
             fast_motion_tracker: FastMotionTracker::default(),
             hand: false,
+            #[cfg(test)]
+            render_count: Rc::new(Cell::new(0)),
             drag: None,
             link_tab_press: None,
             thumb_drag_tail: None,
@@ -885,20 +915,21 @@ impl Viewer {
             export: Default::default(),
             needs_chrome_sync: false,
             opening_delay: DelayedLoading::default(),
+            busy_loading: DelayedLoading::default(),
             notes_loading: DelayedLoading::default(),
             bookmarks_loading: DelayedLoading::default(),
-            search_loading: DelayedLoading::default(),
             review_loading: DelayedLoading::default(),
             scan_loading: DelayedLoading::default(),
         };
         viewer.tab.id = tab_id;
+        cx.on_focus(&viewer.focus, window, |_, _, cx| cx.notify())
+            .detach();
         cx.on_blur(&viewer.focus, window, |viewer, _, cx| {
             viewer.cancel_capture(cx);
-            if let Some(doc) = &mut viewer.document
-                && doc.text.leave_link().is_some()
-            {
-                cx.notify();
+            if let Some(doc) = &mut viewer.document {
+                let _ = doc.text.leave_link();
             }
+            cx.notify();
         })
         .detach();
         cx.observe_window_activation(window, |viewer, window, cx| {
@@ -919,8 +950,10 @@ impl Viewer {
             let equalize = cx.global::<Settings>().active.equalize_page_widths;
             if equalize != viewer.equalize_widths {
                 viewer.set_equalize_widths(equalize);
-                cx.notify();
             }
+            // Any Settings change (theme, language, scale, annotation colours,
+            // equal widths) must invalidate `.cached()` inactive panes too.
+            cx.notify();
         })
         .detach();
         cx.refresh_windows();
@@ -1196,6 +1229,7 @@ impl Viewer {
         } else {
             None
         };
+        self.reset_djvu_banner();
         self.document = Some(Document {
             grant,
             id,
@@ -1327,9 +1361,11 @@ impl Viewer {
             Ok(Reply::Tile(tile))
                 if document
                     .idle_preview_in_flight
-                    .is_some_and(|(gen_id, _, _, _)| gen_id == tile.generation) =>
+                    .as_ref()
+                    .is_some_and(|(gen_id, _)| *gen_id == tile.generation) =>
             {
-                let (_, page, _, _) = document.idle_preview_in_flight.take().expect("matched");
+                let (_, key) = document.idle_preview_in_flight.take().expect("matched");
+                let page = key.page;
                 if let Some(cache) = document.preview_cache.clone() {
                     let width = tile.width;
                     let height = tile.height;
@@ -1369,12 +1405,17 @@ impl Viewer {
             }
             Ok(Reply::Failed {
                 generation: Some(gen_id),
-                ..
+                error,
             }) if document
                 .idle_preview_in_flight
-                .is_some_and(|(idle_gen, _, _, _)| idle_gen == *gen_id) =>
+                .as_ref()
+                .is_some_and(|(idle_gen, _)| idle_gen == gen_id) =>
             {
-                document.idle_preview_in_flight = None;
+                let (_, key) = document.idle_preview_in_flight.take().expect("matched");
+                if health::permanent_refusal(&error.code) {
+                    document.tiles.refuse(key);
+                    cx.notify();
+                }
                 if self.can_schedule_preview_warm() {
                     self.schedule_preview_warm(Duration::from_millis(250), cx);
                 }
@@ -1448,6 +1489,7 @@ impl Viewer {
             }
             Ok(Reply::Failed { generation, error }) => {
                 let mut replan = false;
+                let mut delay = false;
                 // P0: a tile the reader cancelled after a jump can fail while a
                 // page-text read is owed (read-ahead tiles run beside it).
                 // Handing the tile's failure to the text layer kept its
@@ -1466,16 +1508,21 @@ impl Viewer {
                 {
                     view.receive_zones(generation, None);
                 } else if let Some(generation) = generation {
-                    if error.code != "cancelled"
-                        && let Source::Djvu(view) = &mut document.source
-                        && let Some(key) = document.tiles.pending(generation)
-                    {
-                        // Replan without a refused component instead of
-                        // retrying its tiles on every frame.
-                        view.refuse(key.page);
-                        replan = true;
+                    if let Some(key) = document.tiles.pending(generation) {
+                        match &mut document.source {
+                            Source::Djvu(view) if error.code != "cancelled" => {
+                                view.refuse(key.page);
+                                replan = true;
+                            }
+                            Source::Pdf(_) if health::permanent_refusal(&error.code) => {
+                                document.tiles.refuse(key.clone());
+                                replan = true;
+                            }
+                            Source::Pdf(_) => delay = document.tiles.still_wanted(key),
+                            _ => {}
+                        }
                     }
-                    if error.code == "cancelled" {
+                    if replan || matches!(error.code.as_str(), "cancelled" | "out-of-budget") {
                         document.tiles.cancelled(generation, &mut self.ledger);
                     } else {
                         document
@@ -1485,7 +1532,12 @@ impl Viewer {
                 }
                 if error.code != "cancelled" {
                     self.record(json!({"event": "engine-error", "error": error.to_string()}));
-                    self.note_tile_error(error.to_string());
+                    if delay {
+                        self.note_tile_error(error.to_string());
+                    }
+                }
+                if delay {
+                    self.delay_retry(cx);
                 }
                 if replan {
                     cx.notify();
@@ -1544,6 +1596,7 @@ impl Viewer {
             self.record(json!({"event": "session-failed", "error": why}));
         } else {
             self.restart(why);
+            self.delay_retry(cx);
         }
     }
 
@@ -1555,6 +1608,7 @@ impl Viewer {
         };
         document.text.lost_in_flight();
         document.tiles.lost_in_flight(&mut self.ledger);
+        document.idle_preview_in_flight = None;
         // The document reader replaces a failed process before reporting
         // its lost request. Other views keep their queued work.
         let restarted = document.session.process_id() != 0;
@@ -1657,6 +1711,7 @@ impl Viewer {
         drop(document.session);
         document.rotated_stand_ins.clear();
         document.dropped_stand_ins.clear();
+        document.tiles.lost_in_flight(&mut self.ledger);
         let images = document.tiles.release_hidden(&mut self.ledger);
         drop(images);
         self.ledger.set_hidden(true);
@@ -1683,6 +1738,12 @@ impl Viewer {
             .map_or(&[], |document| &document.pages)
     }
 
+    fn viewport_pages(&self) -> &[u32] {
+        self.document
+            .as_ref()
+            .map_or(&[], |document| document.reader.viewport_pages())
+    }
+
     fn layout_identity(&self) -> (u64, u64) {
         self.document
             .as_ref()
@@ -1691,6 +1752,10 @@ impl Viewer {
 
     /// The scale a layout of the given viewport uses now (O(1) cached, V-R12 / L06).
     fn scale(&self, viewport: (f64, f64)) -> f64 {
+        self.scale_for_target(self.page, viewport)
+    }
+
+    fn scale_for_target(&self, page: usize, viewport: (f64, f64)) -> f64 {
         let pages = self.pages();
         let (doc_id, pages_gen) = self.layout_identity();
         match self.zoom {
@@ -1701,7 +1766,7 @@ impl Viewer {
                 pages,
                 self.rotation,
                 self.equalize_widths,
-                self.page,
+                page,
                 viewport.0,
                 self.continuous,
                 self.view_mode,
@@ -1712,7 +1777,7 @@ impl Viewer {
                 pages,
                 self.rotation,
                 self.equalize_widths,
-                self.page,
+                page,
                 viewport.1,
                 self.view_mode,
             ),
@@ -1894,7 +1959,9 @@ impl Viewer {
         }
         if let Some(key) = self.history_key(cx) {
             let live = self.live_anchor();
-            self.tab.history.explicit_jump(key, live, count);
+            self.tab
+                .history
+                .explicit_jump(key, live, self.navigation_rows());
         }
         self.page = page.clamp(1, count);
         let anchor = Anchor {
@@ -1947,6 +2014,7 @@ impl Viewer {
     }
 
     fn step_row(&mut self, forward: bool) {
+        self.scroll_dir.1 = if forward { 1 } else { -1 };
         let (previous, next) = self.view_mode.turn_targets(self.page, self.pages().len());
         if let Some(page) = if forward { next } else { previous } {
             self.entry.clear();
@@ -2192,7 +2260,12 @@ impl Viewer {
         self.release_text(event.position, cx);
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Keys in the scan cleanup workspace are its own (A22), its undo included; a dialog's come first.
         if self.accepts_input() && self.scan_key(event, window, cx) {
             cx.stop_propagation();
@@ -2220,6 +2293,38 @@ impl Viewer {
         // Only the reading surface turns a page with Space. GPUI turns
         // Enter/Space on a focused button into one click on key release.
         if !self.focus.is_focused(window) {
+            // Match Stable (`usePageShortcuts.ts`): when a toolbar button has
+            // keyboard focus from Tab (or Escape returning to the trigger),
+            // PageDown/PageUp/Home/End still turn pages while Space and Enter
+            // press the focused button.
+            let modifiers = event.keystroke.modifiers;
+            if self.document.is_some()
+                && !self.editor.composing()
+                && !self.controls.entering_page()
+                && self.controls.zoom_popover_field().is_none()
+                && !self.controls.menu_open(cx)
+                && self.controls.dialog_kind().is_none()
+                && !self.is_settings_page()
+                && !self.is_combine_page()
+                && !modifiers.modified()
+                && !event.prefer_character_input
+                && self.controls.toolbar_focus.contains_focused(window, cx)
+            {
+                let key = event.keystroke.key.as_str();
+                match key {
+                    "pagedown" => self.turn(true),
+                    "pageup" => self.turn(false),
+                    "home" => self.jump(1),
+                    "end" => self.jump(self.pages().len()),
+                    _ => return,
+                }
+                self.input(
+                    "key",
+                    json!({"key": key, "secondary": false, "shift": false}),
+                );
+                cx.stop_propagation();
+                cx.notify();
+            }
             return;
         }
         // C3: Shift+F10 or the Menu key opens the canvas context menu at focus.
@@ -2778,7 +2883,7 @@ impl Viewer {
         let retry = self.document.as_ref().is_some_and(|document| {
             // Retired tiles gave their bytes back, or another window joined
             // and this one must shed down to its share.
-            document.tiles.missing() > 0 || self.ledger.over_share()
+            document.tiles.needs_plan() || document.tiles.missing() > 0 || self.ledger.over_share()
         });
         if changed || retry || ahead != self.ahead || rail_overscan != self.rail_overscan {
             self.ahead = ahead.clone();
@@ -2787,7 +2892,7 @@ impl Viewer {
                 // Always preempt stale read-ahead when any visible tile is still
                 // needed; once visible tiles are ready, keep still-wanted ahead
                 // and rail overscan tiles.
-                let keep = if document.tiles.all_ready(&viewport_wanted) {
+                let mut keep = if document.tiles.all_ready(&viewport_wanted) {
                     let mut all =
                         Vec::with_capacity(wanted.len() + rail_overscan.len() + ahead.len());
                     all.extend(wanted.iter().cloned());
@@ -2797,7 +2902,9 @@ impl Viewer {
                 } else {
                     wanted.clone()
                 };
+                keep.retain(|key| !document.tiles.refused(key));
                 document.session.plan(&keep);
+                document.tiles.set_two_neighbour_ahead(!self.continuous);
                 document.tiles.plan_with_rail(
                     viewport_wanted,
                     rail_wanted,
@@ -2820,7 +2927,7 @@ impl Viewer {
             return Vec::new();
         };
         let budget_pages = self.ledger.policy().read_ahead_pages;
-        if !self.continuous || budget_pages == 0 {
+        if budget_pages == 0 {
             return Vec::new();
         }
         let sf = f64::from(scale_factor);
@@ -2830,6 +2937,88 @@ impl Viewer {
         );
         let mut seen: std::collections::HashSet<TileKey> = wanted.iter().cloned().collect();
         let mut ahead = Vec::new();
+        let dir_y = if self.scroll_dir.1 < 0 { -1 } else { 1 };
+        let motion = self.motion();
+        let active_motion = motion.moving || motion.coasting;
+
+        if !self.continuous {
+            // Paged mode: at rest, prepare both adjacent turn rows (direction of
+            // travel first, then the opposite neighbour) at the exact geometry
+            // `position_page()` will lay out so Next/Prev paints complete on Frame 1.
+            let pages = self.pages();
+            let (doc_id, pages_gen) = self.layout_identity();
+            let (previous, next) = self.view_mode.turn_targets(self.page, pages.len());
+            let targets = if dir_y < 0 {
+                [previous, next]
+            } else {
+                [next, previous]
+            };
+            for target_page in targets.into_iter().flatten() {
+                let (first, last) = self.view_mode.row_bounds(target_page, pages.len());
+                let target_scale = self.scale_for_target(target_page, viewport);
+                let target_geom = self.layout_cache.borrow_mut().paged_row_geometry(
+                    doc_id,
+                    pages_gen,
+                    pages,
+                    self.rotation,
+                    self.equalize_widths,
+                    self.view_mode,
+                    target_page,
+                    target_scale,
+                    viewport,
+                    scale_factor,
+                );
+                let mut target_scroll = target_geom.scroll_for_anchor(&Anchor::page_start(1), None);
+                let max_top = (target_geom.content_height - target_geom.viewport_height).max(0.0);
+                target_scroll.top = target_scroll.top.clamp(0.0, max_top);
+                let (min_left, max_left) =
+                    target_geom.visible_horizontal_bounds(target_scroll.top, None);
+                target_scroll.left = target_scroll.left.max(min_left).min(max_left);
+                let cache = self.layout_cache.borrow();
+                for (index, rect) in target_geom.page_rects.iter().enumerate() {
+                    let page = first + index;
+                    if page > last {
+                        break;
+                    }
+                    let Some(page_box) = pages.get(page - 1) else {
+                        continue;
+                    };
+                    let grid = pixel_grid(rect.width, rect.height, sf);
+                    let origin = (
+                        ((rect.left - target_scroll.left) * sf).round() as i64,
+                        ((rect.top - target_scroll.top) * sf).round() as i64,
+                    );
+                    let row_scale = target_geom.scale_for_page(index + 1, target_scale);
+                    let placed_page = Placed {
+                        page,
+                        origin,
+                        raster: (grid.pixel_width, grid.pixel_height),
+                        scale: row_scale * cache.page_scale(page) * sf,
+                        rotation: (page_box.rotation + self.rotation) % 360,
+                    };
+                    let visible = [
+                        -origin.0,
+                        -origin.1,
+                        device.0 - origin.0,
+                        device.1 - origin.1,
+                    ];
+                    for tile_rect in tiles::grid(
+                        grid.pixel_width,
+                        grid.pixel_height,
+                        visible,
+                        self.options.tile,
+                    ) {
+                        if let Some(key) = self.key(&placed_page, tile_rect)
+                            && seen.insert(key.clone())
+                        {
+                            ahead.push(key);
+                        }
+                    }
+                }
+            }
+            return ahead;
+        }
+
         let mut push_placed = |candidates: &[Placed], dir_y: i8| {
             for page in candidates {
                 let visible = [
@@ -2854,10 +3043,7 @@ impl Viewer {
             }
         };
 
-        let dir_y = if self.scroll_dir.1 < 0 { -1 } else { 1 };
         // 1. Horizontal adjacent tiles when zoomed wider than the viewport.
-        let motion = self.motion();
-        let active_motion = motion.moving || motion.coasting;
         let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
         if max_left > min_left + 1.0 {
             let right = (self.scroll.left + viewport.0).min(max_left);
@@ -2969,6 +3155,9 @@ impl Viewer {
     }
 
     fn send_requests(&mut self, cx: &mut Context<Self>) {
+        if self.retry_delayed() {
+            return;
+        }
         let generation = self.generation;
         let fast_motion = self.fast_motion();
         let Some(document) = self.document.as_mut() else {
@@ -2976,7 +3165,8 @@ impl Viewer {
         };
         // Do not advance the session generation past a read still owed.
         // Its page is held by the document, and its reply retires the slot.
-        if document.text.reading()
+        if document.tiles.needs_plan()
+            || document.text.reading()
             || matches!(&document.source, Source::Djvu(view) if view.reading())
         {
             return;
@@ -3253,29 +3443,27 @@ impl Viewer {
             anchor,
             document.pages.len(),
             &document.preview_cached_pages,
+            |page| {
+                document
+                    .idle_preview_key(page)
+                    .is_none_or(|key| document.tiles.refused(&key))
+            },
         ) else {
             return;
         };
-        let Some(page_box) = document.pages.get(page as usize - 1) else {
-            return;
-        };
-        let Some((width, height, scale, rotation)) = idle_preview_raster(*page_box) else {
-            document.preview_cached_pages.insert(page);
-            return;
-        };
-        let (matrix, _, _) = page_transform(page_box.view_box, page_box.user_unit, scale, rotation);
+        let key = document
+            .idle_preview_key(page)
+            .expect("selected a drawable preview");
+        let page_box = document.pages[page as usize - 1];
+        let (width, height) = key.raster;
+        let (matrix, _, _) = page_transform(
+            page_box.view_box,
+            page_box.user_unit,
+            f64::from_bits(key.scale),
+            key.rotation,
+        );
         let next_id = self.tile_request_id.wrapping_add(1);
         self.tile_request_id = next_id;
-        let key = TileKey {
-            document: document.id,
-            revision: document.revision.clone(),
-            appearance: 0,
-            page,
-            rotation: page_box.rotation % 360,
-            scale: scale.to_bits(),
-            raster: (width, height),
-            rect: [0, 0, width, height],
-        };
         let request = TileRequest {
             generation: next_id,
             page,
@@ -3284,8 +3472,12 @@ impl Viewer {
             height,
             slice: slice.clone(),
         };
-        if document.session.render(key, request, Vec::new()).is_ok() {
-            document.idle_preview_in_flight = Some((next_id, page, width, height));
+        if document
+            .session
+            .render(key.clone(), request, Vec::new())
+            .is_ok()
+        {
+            document.idle_preview_in_flight = Some((next_id, key));
         }
     }
 
@@ -3403,6 +3595,10 @@ impl Viewer {
             let Some(probe) = probe else {
                 continue;
             };
+            if document.tiles.refused(&probe) {
+                frame.refused.push((probe.page, page_bounds));
+                continue;
+            }
             // D33 complete reveal: paint a visible page's sharp raster only as
             // a complete set; otherwise keep its stretched/rotated stand-ins
             // (including a cached rail thumbnail during fast motion, D44) or
@@ -3414,19 +3610,22 @@ impl Viewer {
             }
             let allow_thumbnail =
                 fast_motion || document.thumbnail_stand_in_pages.contains(&page.page);
+            let already_sharp = document.tiles.has_painted_same_raster(&probe);
             let resolved = match document.tiles.reveal_page_with_thumbnails(
                 &probe,
                 &page_keys,
                 allow_thumbnail,
             ) {
                 PageReveal::Complete(sharp) => {
+                    let sharp: Vec<_> = sharp
+                        .into_iter()
+                        .map(|(k, img)| (k.clone(), img.clone()))
+                        .collect();
+                    if !already_sharp && !sharp.is_empty() && sharp.len() < page_keys.len() {
+                        document.tiles.counts.partial_visible_tile_frames += 1;
+                    }
                     document.thumbnail_stand_in_pages.remove(&page.page);
-                    Resolved::Complete(
-                        sharp
-                            .into_iter()
-                            .map(|(k, img)| (k.clone(), img.clone()))
-                            .collect(),
-                    )
+                    Resolved::Complete(sharp)
                 }
                 PageReveal::StandIns(stand_ins) => {
                     if stand_ins
@@ -3502,6 +3701,7 @@ impl Viewer {
     fn painted(
         &mut self,
         mut keys: Vec<TileKey>,
+        refused: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<Arc<RenderImage>> {
@@ -3529,7 +3729,7 @@ impl Viewer {
             self.advance_script(cx);
         }
         self.released = !dropped.is_empty();
-        self.check_rest(window, cx);
+        self.check_rest(refused, window, cx);
         if self.rested {
             self.healthy();
         }
@@ -3558,7 +3758,7 @@ impl Viewer {
             "pool": [pool.totals().0, pool.totals().1], "poolPeak": [pool.peak().0, pool.peak().1]})
     }
 
-    fn check_rest(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn check_rest(&mut self, refused: bool, window: &Window, cx: &mut Context<Self>) {
         if self.rested || self.zoom_settles.is_some() {
             return;
         }
@@ -3568,7 +3768,7 @@ impl Viewer {
         if !document.tiles.at_rest() {
             return;
         }
-        if document.source.unavailable(self.page) {
+        if refused || document.source.unavailable(self.page) {
             self.rested = true;
             self.record(json!({"event": "unavailable", "page": self.page}));
             self.advance_script(cx);
@@ -3671,7 +3871,8 @@ impl Viewer {
                 "railRequests": document.tiles.counts.rail_requests,
                 "delivered": document.tiles.counts.delivered,
                 "stale": document.tiles.counts.stale, "refused": document.tiles.counts.refused,
-                "evicted": document.tiles.counts.evicted},
+                "evicted": document.tiles.counts.evicted,
+                "partialVisibleTileFrames": document.tiles.counts.partial_visible_tile_frames},
             "ledger": self.ledger_json(),
             "buttons": self.buttons.iter()
                 .chain(self.edit_buttons.iter())
@@ -3701,7 +3902,7 @@ impl Viewer {
                     "bookmarks": metadata.bookmarks.as_deref().map(titles),
                     "labelsDirty": edits.labels_dirty(), "dirty": edits.dirty()})
             }),
-            "outlineSelected": self.tab.sidebar.as_ref().and_then(|s| s.outline.selected.clone()),
+            "outlineSelected": self.tab.sidebar.as_ref().and_then(|s| s.outline.cursor().cloned()),
             "dialog": self.dialog_json(cx),
             "selected": self.selected_json(),
             "choices": self.controls.choices(cx),
@@ -3848,8 +4049,8 @@ impl Viewer {
     }
 
     /// Keeps the shared 300 ms loading-indicator reveal timers synchronized
-    /// across opening, search, and scan preview so fast loads never flash.
-    fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
+    /// across opening, busy work and scan preview so fast loads never flash.
+    pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
         let opening_active = application::pending(cx) > 0
             || matches!(self.status, Status::Opening)
             || (matches!(self.status, Status::Presenting)
@@ -3860,8 +4061,8 @@ impl Viewer {
                     .as_ref()
                     .is_some_and(|doc| !doc.source.unavailable(self.page)));
         self.opening_delay.active(opening_active, cx);
-        let searching = self.found().is_some_and(|f| f.searching);
-        self.search_loading.active(searching, cx);
+        let busy_active = self.raw_busy_or_saving(cx);
+        self.busy_loading.active(busy_active, cx);
         let scan_pending = self.scan_preview_pending();
         self.scan_loading.active(scan_pending, cx);
     }
@@ -3923,6 +4124,8 @@ fn rotate_render_image(image: &RenderImage, delta_degrees: u16) -> Option<Arc<Re
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        self.render_count.set(self.render_count.get() + 1);
         self.needs_chrome_sync = false;
         // Dismiss Presenting BEFORE building toolbar, status bar, and opening
         // overlay on the exact frame the visible tiles are ready to paint, so
@@ -3933,8 +4136,8 @@ impl Render for Viewer {
         self.sync_loading_delays(cx);
         if self.controls.take_menu_stale() {
             self.close_menu(window, cx);
-            self.close_page_editor(false, window, cx);
-            self.close_zoom_popover(false, window, cx);
+            self.close_page_editor(controls::FocusReturn::None, window, cx);
+            self.close_zoom_popover(controls::FocusReturn::None, window, cx);
         }
         self.sync_inline_editors(window, cx);
         // Only shown tabs render (`health.rs`); a view shown again takes
@@ -3952,20 +4155,18 @@ impl Render for Viewer {
             self.area_armed
                 .then(|| settings.strings.text("zoom.zoomToAreaHint").to_owned())
         });
-        // Fullscreen is Stable's Zen mode: no toolbar and no status bar.
-        let zen = crate::shell::fullscreen(window);
-        let toolbar = (!zen).then(|| self.header(window, cx));
-        let status_bar = (!zen).then(|| self.status_bar(window, cx));
         let opening = self.opening_indicator(cx);
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();
         self.style_buttons.clear();
         let (sidebar_docked, sidebar_overlay) = self.sidebar_elements(window, cx);
+        let review_stacked = self.review_stacked(cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);
-        let djvu_banner = self.djvu_banner(cx);
+        let djvu_banner = self.djvu_banner(window, cx);
         if djvu_banner.is_none() {
             self.sidebar_bounds.remove("djvu-banner-convert");
+            self.sidebar_bounds.remove("djvu-banner-dismiss");
         }
         let modal = self.overlay(window, cx);
         let hint = hint_text.map(|hint_text| {
@@ -3974,7 +4175,7 @@ impl Render for Viewer {
                 .role(Role::Status)
                 .aria_label(hint_text.clone())
                 .absolute()
-                .top(px(TOOLBAR + 8.0))
+                .top(px(8.0))
                 .left_0()
                 .right_0()
                 .flex()
@@ -4006,6 +4207,11 @@ impl Render for Viewer {
             .when(reading && conversion.is_none(), |area| {
                 area.track_focus(&self.focus)
             })
+            .capture_any_mouse_down(cx.listener(|viewer, _, window, cx| {
+                if viewer.review_open() {
+                    viewer.clear_review_selection(false, window, cx);
+                }
+            }))
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
@@ -4019,7 +4225,9 @@ impl Render for Viewer {
             .relative()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .min_h_0()
+            .when(!review_stacked, |el| el.h_full())
+            .when(review_stacked, |el| el.w_full())
             .overflow_hidden()
             .when(matches!(self.drag, Some(Drag::Pan(..))), |area| {
                 area.cursor(gpui::CursorStyle::ClosedHand)
@@ -4067,6 +4275,7 @@ impl Render for Viewer {
                             entity.update(cx, |viewer, cx| {
                                 viewer.page_hitbox = Some(page);
                                 viewer.scroll_selection(bounds, window);
+                                viewer.sync_djvu_banner_width(f32::from(bounds.size.width), cx);
                                 let frame = viewer.prepare(
                                     bounds,
                                     scale_factor,
@@ -4087,11 +4296,12 @@ impl Render for Viewer {
                                             .unwrap_or_default(),
                                     )));
                                 }
-                                frame
+                                let notices = viewer.page_notices(&frame, bounds, window, cx);
+                                (frame, notices)
                             })
                         }
                     },
-                    move |_area, frame: Frame, window, cx| {
+                    move |_area, (frame, notices), window, cx| {
                         // The paper shadow of the Electron reader, offset and
                         // blur scaled with the page (#2516).
                         let shadow = [BoxShadow {
@@ -4135,6 +4345,7 @@ impl Render for Viewer {
                         let viewer = entity.read(cx);
                         if let Some(document) = &viewer.document {
                             viewer.paint_annotations(window, cx);
+                            viewer.paint_review_highlight(window, theme, cx);
                             document.text.paint(window, &viewer.search_marks());
                             viewer.text_pointer(window, &entity);
                             if let Source::Djvu(view) = &document.source {
@@ -4144,6 +4355,10 @@ impl Render for Viewer {
                                 }
                             }
                         }
+                        for mut notice in notices {
+                            notice.paint(window, cx);
+                        }
+                        let viewer = entity.read(cx);
                         if viewer.document.is_some() && !viewer.capture.active() {
                             viewer.paint_scrollbar(_area, theme, window);
                         }
@@ -4175,7 +4390,11 @@ impl Render for Viewer {
                             entity.read(cx).observe_paint(&keys, _area, window, cx);
                         }
                         let dropped = entity.update(cx, |viewer, cx| {
-                            let dropped = viewer.painted(keys, window, cx);
+                            let refused = frame
+                                .refused
+                                .iter()
+                                .any(|(page, _)| *page as usize == viewer.page);
+                            let dropped = viewer.painted(keys, refused, window, cx);
                             viewer.note_paint(failures, cx);
                             dropped
                         });
@@ -4195,6 +4414,7 @@ impl Render for Viewer {
                 .size_full(),
             )
             .children(opening)
+            .children(djvu_banner)
             .children(self.scrollbar_page_bubble(theme, cx))
             .children(self.image_controls(cx))
             .children(self.note_window(cx))
@@ -4259,18 +4479,6 @@ impl Render for Viewer {
                     }
                 }
             }))
-            .on_action(cx.listener(|viewer, _: &field::CommitPage, window, cx| {
-                viewer.commit_page_editor(true, window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &field::CancelPage, window, cx| {
-                viewer.cancel_page_editor(true, window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &field::CommitZoom, window, cx| {
-                viewer.commit_zoom_custom(window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &field::CancelZoom, window, cx| {
-                viewer.close_zoom_popover(true, window, cx)
-            }))
             .on_action(cx.listener(|viewer, _: &field::CommitNote, window, cx| {
                 viewer.commit_note(window, cx)
             }))
@@ -4283,11 +4491,12 @@ impl Render for Viewer {
             .relative()
             .bg(theme.chrome)
             .text_color(theme.text)
-            .children(toolbar)
-            .children(djvu_banner)
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 if viewer.sidebar_dragging() {
                     viewer.move_sidebar_drag(event, cx);
+                }
+                if viewer.review_dragging() {
+                    viewer.move_review_drag(event, cx);
                 }
             }))
             .on_mouse_up(
@@ -4296,12 +4505,16 @@ impl Render for Viewer {
                     if viewer.sidebar_dragging() {
                         viewer.finish_sidebar_drag(cx);
                     }
+                    if viewer.review_dragging() {
+                        viewer.finish_review_drag(cx);
+                    }
                 }),
             )
             .child(match scan {
                 Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
                 None => {
                     let body_entity = cx.entity();
+                    let reading_entity = cx.entity();
                     div()
                         .relative()
                         .flex()
@@ -4312,10 +4525,8 @@ impl Render for Viewer {
                             canvas(
                                 move |bounds: Bounds<Pixels>, _, cx| {
                                     body_entity.update(cx, |viewer, cx| {
-                                        viewer.record_sidebar_pane_width(
-                                            f32::from(bounds.size.width),
-                                            cx,
-                                        );
+                                        let width = f32::from(bounds.size.width);
+                                        viewer.record_sidebar_pane_width(width, cx);
                                     });
                                 },
                                 |_, _, _, _| {},
@@ -4324,25 +4535,232 @@ impl Render for Viewer {
                             .size_full(),
                         )
                         .children(sidebar_docked)
-                        .child(area)
-                        .children(review)
+                        .child(
+                            div()
+                                .id("reading-area")
+                                .relative()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .h_full()
+                                .when(review_stacked, |el| el.flex_col())
+                                .when(!review_stacked, |el| el.flex_row())
+                                .child(
+                                    canvas(
+                                        move |bounds: Bounds<Pixels>, _, cx| {
+                                            reading_entity.update(cx, |viewer, cx| {
+                                                viewer.sync_review_pane_width(
+                                                    f32::from(bounds.size.width),
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                )
+                                .child(area)
+                                .children(review),
+                        )
                         .children(sidebar_overlay)
                 }
             })
-            .children(status_bar)
             .children(hint)
             .children(modal)
             .children(conversion)
-            .children(
-                (!zen)
-                    .then(|| self.zoom_popover_layer(window, cx))
-                    .flatten(),
-            )
-            .children(self.controls.menu_layer(cx))
+            .children(self.review_menu_layer(cx))
     }
 }
 
 impl Viewer {
+    /// Renders the window's shared toolbar bar, zoom popover, and anchored menu
+    /// layer directly against this `Viewer`'s own `Context<Viewer>` (R17.1).
+    pub(super) fn render_shared_toolbar(
+        &mut self,
+        toolbar_width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (
+        gpui::AnyElement,
+        Option<gpui::AnyElement>,
+        Option<gpui::AnyElement>,
+    ) {
+        if self.controls.take_menu_stale() {
+            self.close_menu(window, cx);
+            self.close_page_editor(controls::FocusReturn::None, window, cx);
+            self.close_zoom_popover(controls::FocusReturn::None, window, cx);
+        }
+        self.sync_inline_editors(window, cx);
+        if self.scan_open() && self.shared().is_some() {
+            let bar = self.scan_toolbar_element(window, cx);
+            let menu = self.controls.menu_layer(cx);
+            return (bar, None, menu);
+        }
+        let bar = self.header(toolbar_width, window, cx);
+        let zoom_popover = self.zoom_popover_layer(window, cx);
+        let menu = self.controls.menu_layer(cx);
+        (bar, zoom_popover, menu)
+    }
+
+    /// Whether the shared toolbar has fixed height and no open deferred overlay,
+    /// so `WorkspaceWindow` can cache it across inactive-pane notifications.
+    pub(crate) fn toolbar_cacheable(&self, cx: &gpui::App) -> bool {
+        !self.scan_open()
+            && !self.controls.menu_open(cx)
+            && self.controls.zoom_popover_field().is_none()
+    }
+
+    /// Cancels transient toolbar state (half-typed page/zoom inputs and open
+    /// menus) without committing when switching active pane or tab (R17.1).
+    pub(super) fn cancel_toolbar_transients(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_page_editor(controls::FocusReturn::None, window, cx);
+        self.close_zoom_popover(controls::FocusReturn::None, window, cx);
+        self.close_menu(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn render_count(&self) -> usize {
+        self.render_count.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_for_test(&self) -> usize {
+        self.page
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scroll_for_test(&mut self, dy: f64, cx: &mut Context<Self>) {
+        self.scroll.top = (self.scroll.top + dy).max(0.0);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zoom_scale_for_test(&self) -> f64 {
+        self.scale(self.viewport)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn button_bounds_for_test(&self, id: &str) -> Option<Bounds<Pixels>> {
+        self.buttons
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, rect)| *rect)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_page_editor_and_type_for_test(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler as _;
+        self.open_page_editor(window, cx);
+        if let Some(field) = self.controls.page_editor_field().cloned() {
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, text, window, cx);
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_editor_open_for_test(&self) -> bool {
+        self.controls.page_editor_field().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_zoom_popover_and_type_for_test(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler as _;
+        self.open_zoom_popover(window, cx);
+        if let Some(field) = self.controls.zoom_popover_field().cloned() {
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, text, window, cx);
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zoom_popover_open_for_test(&self) -> bool {
+        self.controls.zoom_popover_field().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scan_open_for_test(&self) -> bool {
+        self.scan_open()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mount_selectable_text_for_test(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = &mut self.document {
+            let place = doc.text.placement(1);
+            doc.text = crate::selection::tests::linked_page(serde_json::json!([]));
+            if let Some(place) = place {
+                doc.text.place(std::iter::once(place));
+            }
+            doc.text.select_all();
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_text_for_test(&self) -> String {
+        self.document
+            .as_ref()
+            .map(|doc| doc.text.copy_text())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn equalize_widths_for_test(&self) -> bool {
+        self.equalize_widths
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_edits_count_for_test(&self) -> usize {
+        self.document
+            .as_ref()
+            .and_then(|doc| doc.edits.as_ref())
+            .map_or(0, |edits| edits.live().count())
+    }
+
+    /// Queues and completes pending visible page tiles through the real
+    /// `Tiles::next_request` -> `Viewer::reply` pipeline so tests can prove an
+    /// inactive `.cached()` pane repaints on finished page renders.
+    #[cfg(test)]
+    pub(crate) fn deliver_pending_tiles_for_test(&mut self, cx: &mut Context<Self>) -> usize {
+        let mut delivered = 0;
+        loop {
+            let next_id = self.tile_request_id.wrapping_add(1);
+            let Some(doc_id) = self.document.as_mut().and_then(|doc| {
+                doc.tiles.next_request(next_id, &self.ledger)?;
+                Some(doc.id)
+            }) else {
+                break;
+            };
+            self.tile_request_id = next_id;
+            let tile = crate::engine::Tile {
+                generation: next_id,
+                width: 4,
+                height: 4,
+                pixels: vec![0xff; 4 * 4 * 4],
+                reused: false,
+            };
+            self.reply(doc_id, None, Ok(Reply::Tile(tile)), None, cx);
+            delivered += 1;
+        }
+        delivered
+    }
     /// Collect all notices this viewer wants in the window's toast stack (W15).
     pub(crate) fn collect_toasts(
         &self,
@@ -4363,8 +4781,14 @@ impl Viewer {
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
         }
+        if let Some(equalize) = self.equalize_toast(tab_id, viewer, cx) {
+            items.push(equalize);
+        }
         if let Some(print_warning) = self.print_warning_toast(tab_id, viewer) {
             items.push(print_warning);
+        }
+        if let Some(review) = self.review_toast(tab_id, viewer, cx) {
+            items.push(review);
         }
         items
     }
@@ -5197,7 +5621,7 @@ mod tests {
                 .filter_map(|(_, _, k)| k.clone())
                 .collect();
             assert!(!keys.is_empty());
-            source.painted(keys, window, cx);
+            source.painted(keys, false, window, cx);
 
             // Split Down (same width -> exact tile hit on Frame 1) AND Split Right (half width -> stand-ins on Frame 1).
             let split_seed = source.linked_seed(cx).expect("linked seed");
@@ -5401,6 +5825,105 @@ mod tests {
                     .thumbnail_stand_in_pages
                     .contains(&5)
             );
+        });
+    }
+
+    #[gpui::test]
+    fn cancelled_visible_tile_retries_after_a_pause(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("cancelled-tile", cx);
+        let key = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let key = viewer
+                    .document
+                    .as_mut()
+                    .unwrap()
+                    .tiles
+                    .next_visible_request(101, &viewer.ledger)
+                    .unwrap();
+                viewer.reply(
+                    key.document,
+                    None,
+                    Ok(Reply::Failed {
+                        generation: Some(101),
+                        error: Error::new("cancelled", "interrupted"),
+                    }),
+                    None,
+                    cx,
+                );
+                key
+            })
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).retry_delayed()));
+        cx.executor().advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                assert!(!viewer.retry_delayed());
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                assert_eq!(tiles.next_visible_request(102, &viewer.ledger), Some(key));
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn refused_pdf_stops_requesting_sibling_tiles_and_the_next_page_still_renders(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            viewer.continuous = false;
+            viewer.zoom = Zoom::Manual(2.4);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(viewer.planned.iter().filter(|k| k.page == 1).count() > 1);
+            let next = |v: &mut Viewer, generation| {
+                v.document
+                    .as_mut()
+                    .unwrap()
+                    .tiles
+                    .next_visible_request(generation, &v.ledger)
+            };
+            let key = next(viewer, 101).unwrap();
+            assert_eq!(key.page, 1);
+            viewer.reply(
+                key.document,
+                None,
+                Ok(Reply::Failed {
+                    generation: Some(101),
+                    error: Error::new("too-large", "scan"),
+                }),
+                None,
+                cx,
+            );
+            for _ in 0..3 {
+                let frame = viewer.prepare(bounds, 1.0, false, cx);
+                assert_eq!(next(viewer, 102), None, "one refusal covers the raster");
+                assert_eq!(frame.refused.len(), 1);
+                assert_eq!(frame.refused[0].0, 1);
+                assert!(viewer.document.as_ref().unwrap().tiles.at_rest());
+            }
+            viewer.jump(2);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(next(viewer, 103).unwrap().page, 2);
+            viewer.jump(1);
+            viewer.prepare(bounds, 1.0, false, cx);
+            viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .tiles
+                .cancelled(103, &mut viewer.ledger);
+            assert_eq!(
+                next(viewer, 104),
+                None,
+                "returning must not restart the loop"
+            );
+            viewer.zoom = Zoom::Manual(1.5);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(next(viewer, 105).unwrap().page, 1, "a new zoom can draw");
         });
     }
 
@@ -5710,6 +6233,7 @@ mod tests {
             ("failed", None, TextStatus::Unavailable, "unavailable"),
         ];
 
+        cx.simulate_accessibility_activation();
         for (label, payload, expected_status, expected_tag) in cases {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
@@ -5753,7 +6277,8 @@ mod tests {
                 cx.debug_bounds("document-status").is_none(),
                 "{label}: text-status badge must not be painted"
             );
-            if let Some(tree) = cx.update(|window, _| window.debug_a11y_tree_json()) {
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            {
                 for forbidden in [
                     "No selectable text",
                     "Partial text",
@@ -5916,5 +6441,255 @@ mod tests {
             left,
             "slowing below leave threshold must exit fast motion cleanly"
         );
+    }
+
+    #[gpui::test]
+    fn paged_mode_at_rest_prefetches_complete_neighbours_with_zero_partial_turn_frames(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            // Owner's scenario: 316-page book scan, Single-page mode (!continuous),
+            // Fit Height at ~153% on a 2x Retina display.
+            let page_box = PageBox {
+                view_box: [0.0, 0.0, 462.0, 650.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page_box; 316];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.continuous = false;
+            viewer.zoom = Zoom::FitHeight;
+
+            // 1035 px height - 40 px gutter = 995 px -> 995 / 650 = 1.5308x (153%) at 2x DPI.
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1400.), px(1035.)));
+            viewer.jump(10);
+            viewer.prepare(bounds, 2.0, false, cx);
+
+            let p10_wanted = viewer.planned.clone();
+            assert!(
+                p10_wanted.len() >= 12,
+                "expected multi-tile 2x Fit Height page, got {} tiles",
+                p10_wanted.len()
+            );
+
+            // Settle visible page 10 AND all read-ahead tiles at rest.
+            let mut gen_id = 1u64;
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                while let Some(key) = doc.tiles.next_request(gen_id, &viewer.ledger) {
+                    assert_eq!(
+                        doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
+                        tiles::Delivery::Ready(key.clone())
+                    );
+                    let img = Arc::new(RenderImage::new([image::Frame::new(
+                        image::RgbaImage::from_pixel(
+                            key.rect[2].clamp(1, 4),
+                            key.rect[3].clamp(1, 4),
+                            image::Rgba([240, 240, 240, 255]),
+                        ),
+                    )]));
+                    doc.tiles.uploaded(&key, img);
+                    gen_id += 1;
+                }
+                for key in &p10_wanted {
+                    doc.tiles.painted(key, &mut viewer.ledger);
+                }
+                doc.tiles.frame_painted(&mut viewer.ledger);
+            }
+
+            // Both N+1 (page 11) and N-1 (page 9) must be in viewer.ahead and completely ready!
+            let ahead_p11: Vec<TileKey> = viewer
+                .ahead
+                .iter()
+                .filter(|k| k.page == 11)
+                .cloned()
+                .collect();
+            let ahead_p9: Vec<TileKey> = viewer
+                .ahead
+                .iter()
+                .filter(|k| k.page == 9)
+                .cloned()
+                .collect();
+            assert_eq!(
+                ahead_p11.len(),
+                p10_wanted.len(),
+                "paged mode at rest must prefetch all tiles of N+1"
+            );
+            assert_eq!(
+                ahead_p9.len(),
+                p10_wanted.len(),
+                "paged mode at rest must prefetch all tiles of N-1"
+            );
+
+            // Turn forward to page 11: Frame 1 must paint ALL visible tiles with 0 partial frames
+            // and 0 new visible tile requests!
+            viewer.turn(true);
+            assert_eq!(viewer.page, 11);
+            let frame11 = viewer.prepare(bounds, 2.0, false, cx);
+            let p11_wanted = viewer.planned.clone();
+            assert_eq!(
+                frame11.images.len(),
+                p11_wanted.len(),
+                "turning to prefetched page 11 must paint every tile on Frame 1 (0 patchwork)"
+            );
+            assert_eq!(
+                viewer.document.as_ref().unwrap().tiles.missing(),
+                0,
+                "prefetched page 11 must need 0 missing tiles"
+            );
+            assert!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .all_ready(&p11_wanted),
+                "all tiles of page 11 must be ready immediately after rest"
+            );
+
+            // Turn back to page 10 and then to page 9: direction updates to backward (-1)
+            // so page 8 comes ahead of page 10 in ahead order.
+            viewer.turn(false);
+            viewer.prepare(bounds, 2.0, false, cx);
+            viewer.turn(false);
+            assert_eq!(viewer.page, 9);
+            let frame9 = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(
+                frame9.images.len(),
+                viewer.planned.len(),
+                "turning back to prefetched page 9 must paint every tile on Frame 1"
+            );
+            assert_eq!(
+                viewer.ahead.first().map(|k| k.page),
+                Some(8),
+                "backward turn must prioritize N-1 (page 8) first in read-ahead"
+            );
+
+            // Facing mode at rest must prefetch complete next and previous spreads.
+            viewer.view_mode = layout::ViewMode::Facing;
+            viewer.jump(5);
+            viewer.prepare(bounds, 2.0, false, cx);
+            let ahead_pages: std::collections::BTreeSet<u32> =
+                viewer.ahead.iter().map(|k| k.page).collect();
+            assert!(
+                ahead_pages.contains(&7) && ahead_pages.contains(&8),
+                "facing paged mode must prefetch full next spread (7, 8), got {ahead_pages:?}"
+            );
+            assert!(
+                ahead_pages.contains(&3) && ahead_pages.contains(&4),
+                "facing paged mode must prefetch full previous spread (3, 4), got {ahead_pages:?}"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn continuous_mode_keeps_leading_edge_read_ahead_and_constrained_reads_nothing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page_box = PageBox {
+                view_box: [0.0, 0.0, 462.0, 650.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page_box; 40];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.continuous = true;
+            viewer.zoom = Zoom::FitHeight;
+
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1400.), px(1035.)));
+            viewer.jump(10);
+            viewer.prepare(bounds, 2.0, false, cx);
+
+            let ahead_pages: std::collections::BTreeSet<u32> =
+                viewer.ahead.iter().map(|k| k.page).collect();
+            assert!(
+                ahead_pages.contains(&11),
+                "continuous mode at rest must prefetch leading-edge next page (11), got {ahead_pages:?}"
+            );
+            assert!(
+                !ahead_pages.contains(&9),
+                "continuous mode must stay on leading-edge read-ahead rather than holding opposite neighbour (9), got {ahead_pages:?}"
+            );
+
+            // Constrained (<=2 GiB) tier must read nothing ahead in either mode.
+            // Release tiles from the previous ledger before swapping pools.
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.tiles.close(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+            }
+            viewer.planned.clear();
+            viewer.ahead.clear();
+            let constrained_pool = crate::ledger::Pool::new(crate::ledger::Policy::CONSTRAINED);
+            viewer.ledger = constrained_pool.join();
+            viewer.continuous = false;
+            viewer.prepare(bounds, 2.0, false, cx);
+            assert!(
+                viewer.ahead.is_empty(),
+                "constrained tier must not prefetch in paged mode"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn close_session_cold_releases_in_flight_viewport_and_rail_leases(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            let viewport_key = TileKey {
+                document: doc.id,
+                revision: Arc::clone(&doc.revision),
+                appearance: 0,
+                page: 1,
+                rotation: 0,
+                scale: 512,
+                raster: (512, 512),
+                rect: [0, 0, 512, 512],
+            };
+            let rail_key = TileKey {
+                document: doc.id,
+                revision: Arc::clone(&doc.revision),
+                appearance: 0,
+                page: 1,
+                rotation: 0,
+                scale: 128,
+                raster: (128, 128),
+                rect: [0, 0, 128, 128],
+            };
+            doc.tiles.plan_with_rail(
+                vec![viewport_key.clone()],
+                vec![rail_key.clone()],
+                Vec::new(),
+                Vec::new(),
+                &mut viewer.ledger,
+            );
+            assert_eq!(
+                doc.tiles.next_visible_request(1, &viewer.ledger),
+                Some(viewport_key)
+            );
+            assert_eq!(
+                doc.tiles.next_rail_request(2, &viewer.ledger),
+                Some(rail_key)
+            );
+            assert!(
+                viewer.ledger.used() > 0,
+                "in-flight viewport and rail requests must hold ledger budget before cold close"
+            );
+
+            viewer.close_session_cold(cx);
+            assert!(
+                viewer.ledger.is_empty(),
+                "close_session_cold must release in-flight viewport and rail leases (used={}, leases={})",
+                viewer.ledger.used(),
+                viewer.ledger.leases()
+            );
+        });
     }
 }

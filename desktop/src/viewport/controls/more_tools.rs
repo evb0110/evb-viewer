@@ -1,30 +1,74 @@
 //! Searchable "More tools" directory sheet (`CompactTaskMenu.vue`,
 //! `ToolbarOverflowMenu.vue`), opened from the toolbar's `…` button.
 //!
-//! Reuses `ui::Dialog`, `ui::SearchField`, and `Viewer::app_menu_entries` so
-//! every item has the exact same availability, checked state, shortcut, icon,
-//! and execution path (`Viewer::chosen`) as the application menu — no second
-//! command list.
+//! The sheet has Stable's own grouping, which is not the application menu's. Each row is a
+//! command of `shell/commands.rs`: availability, checked state and execution path
+//! (`Viewer::chosen`) come from there.
 use super::{Choice, Dialog, Panel, Viewer, status_bar::format_bytes};
 use crate::{
     field::{CancelSearch, CommitSearch, Down, End},
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        catalog::Command,
+        commands::{Action, Focus},
+        settings::Settings,
+        theme::Theme,
+    },
     ui::{self, tokens},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, Role, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
-    svg,
+    MouseDownEvent, Role, ScrollHandle, SharedString, Subscription, Toggled, Window, div,
+    prelude::*, px, svg,
 };
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
-/// Stable's floating `CompactTaskMenu` width (`29rem`).
+/// Stable's floating `CompactTaskMenu`: `29rem` by `45rem`.
 const SHEET_WIDTH: f32 = 464.0;
-/// Bounded scrolling body height matching Stable's floating sheet.
-const LIST_MAX_HEIGHT: f32 = 440.0;
+const SHEET_HEIGHT: f32 = 720.0;
+/// Stable's compact shell (`COMPACT_SHELL_MEDIA_QUERY`).
+const COMPACT_WIDTH: f32 = 640.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Plain,
+    Check,
+    Radio,
+}
+
+#[derive(Clone)]
+struct Tool {
+    item: ui::MenuItem<Choice>,
+    kind: Kind,
+    /// Plain words the search also finds this command by.
+    terms: String,
+    /// Stable tints Save while there are changes to save.
+    primary: bool,
+}
+
+#[derive(Clone)]
+enum Node {
+    Tool(Tool),
+    Separator,
+    Heading(String),
+    Section {
+        label: String,
+        icon: &'static str,
+        rows: Vec<Node>,
+    },
+    /// The narrow sheet's Annotate row: it opens the tools themselves.
+    Annotate {
+        label: String,
+        disabled: bool,
+    },
+}
+
+struct SearchGroup {
+    heading: Option<String>,
+    tools: Vec<Tool>,
+}
 
 struct SectionFrame {
-    submenu_index: usize,
+    index: usize,
     label: String,
     saved_selected: usize,
 }
@@ -33,6 +77,7 @@ struct SectionFrame {
 enum RowTarget {
     Choice(Choice),
     Submenu(usize),
+    Annotate,
 }
 
 enum DisplayRow {
@@ -42,16 +87,17 @@ enum DisplayRow {
         id: String,
         label: String,
         icon: Option<&'static str>,
-        shortcut: String,
         checked: bool,
-        danger: bool,
+        kind: Kind,
+        primary: bool,
         disabled: bool,
         target: RowTarget,
     },
 }
 
 pub(in crate::viewport) struct MoreToolsDialog {
-    entries: Vec<ui::MenuEntry<Choice>>,
+    entries: Vec<Node>,
+    groups: Vec<SearchGroup>,
     search: Entity<ui::SearchField>,
     _search_sub: Subscription,
     query: String,
@@ -59,10 +105,24 @@ pub(in crate::viewport) struct MoreToolsDialog {
     document_title: Option<String>,
     document_details: Option<String>,
     list_scroll: ScrollHandle,
+    /// Opened in a narrow window: the sheet fills it.
+    compact: bool,
 }
 
 fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
+}
+
+/// The rows of `tools`, a separator wherever one set of radio rows gives way to another set.
+fn nodes(sets: Vec<Vec<Tool>>) -> Vec<Node> {
+    let mut out = Vec::new();
+    for set in sets.into_iter().filter(|set| !set.is_empty()) {
+        if !out.is_empty() {
+            out.push(Node::Separator);
+        }
+        out.extend(set.into_iter().map(Node::Tool));
+    }
+    out
 }
 
 /// Case- and diacritic-insensitive fold matching Stable's `matchUiLabels`.
@@ -94,43 +154,28 @@ fn tokens_match(tokens: &[String], haystack: &str) -> bool {
     tokens.iter().all(|tok| folded.contains(tok.as_str()))
 }
 
-fn collect_leaf_items<'a>(
-    entries: &'a [ui::MenuEntry<Choice>],
-    out: &mut Vec<&'a ui::MenuItem<Choice>>,
-) {
-    for entry in entries {
-        match entry {
-            ui::MenuEntry::Item(item) => out.push(item),
-            ui::MenuEntry::Submenu { entries, .. } => collect_leaf_items(entries, out),
-            ui::MenuEntry::Separator | ui::MenuEntry::Label(_) | ui::MenuEntry::IconBar { .. } => {}
-        }
-    }
-}
-
-fn action_row(item: &ui::MenuItem<Choice>) -> DisplayRow {
+fn action_row(tool: &Tool) -> DisplayRow {
     DisplayRow::Action {
-        id: format!("cmd:{}", item.value.name()),
-        label: item.label.to_string(),
-        icon: item.icon,
-        shortcut: item.shortcut.to_string(),
-        checked: item.checked == Some(true),
-        danger: item.danger,
-        disabled: item.disabled,
-        target: RowTarget::Choice(item.value.clone()),
+        id: format!("cmd:{}", tool.item.value.name()),
+        label: tool.item.label.to_string(),
+        icon: tool.item.icon,
+        checked: tool.item.checked == Some(true),
+        kind: tool.kind,
+        primary: tool.primary,
+        disabled: tool.item.disabled,
+        target: RowTarget::Choice(tool.item.value.clone()),
     }
 }
 
 impl MoreToolsDialog {
-    fn current_entries(&self) -> &[ui::MenuEntry<Choice>] {
-        let mut slice = self.entries.as_slice();
-        for frame in &self.path {
-            if let Some(ui::MenuEntry::Submenu { entries, .. }) = slice.get(frame.submenu_index) {
-                slice = entries.as_slice();
-            } else {
-                return &[];
-            }
+    fn current_entries(&self) -> &[Node] {
+        match self.path.last() {
+            None => &self.entries,
+            Some(frame) => match self.entries.get(frame.index) {
+                Some(Node::Section { rows, .. }) => rows,
+                _ => &[],
+            },
         }
-        slice
     }
 
     fn filtering(&self) -> bool {
@@ -151,98 +196,63 @@ impl MoreToolsDialog {
                 .map(str::to_owned)
                 .collect();
             let mut out = Vec::new();
-            let mut root_direct = Vec::new();
-            for entry in &self.entries {
-                match entry {
-                    ui::MenuEntry::Item(item) => {
-                        let text = format!("{} {}", item.label, item.shortcut);
-                        if tokens_match(&tokens, &text) {
-                            root_direct.push(item);
-                        }
+            for group in &self.groups {
+                // A command that matches by itself comes before one that only its group does.
+                let mut direct = Vec::new();
+                let mut related = Vec::new();
+                for tool in &group.tools {
+                    let own = format!("{} {}", tool.item.label, tool.terms);
+                    if tokens_match(&tokens, &own) {
+                        direct.push(tool);
+                    } else if let Some(heading) = &group.heading
+                        && tokens_match(&tokens, &format!("{heading} {own}"))
+                    {
+                        related.push(tool);
                     }
-                    ui::MenuEntry::Submenu { label, entries, .. } => {
-                        let mut leaves = Vec::new();
-                        collect_leaf_items(entries, &mut leaves);
-                        let mut direct = Vec::new();
-                        let mut related = Vec::new();
-                        for item in leaves {
-                            let item_text = format!("{} {}", item.label, item.shortcut);
-                            if tokens_match(&tokens, &item_text) {
-                                direct.push(item);
-                            } else {
-                                let combined = format!("{label} {item_text}");
-                                if tokens_match(&tokens, &combined) {
-                                    related.push(item);
-                                }
-                            }
-                        }
-                        if !direct.is_empty() || !related.is_empty() {
-                            if !out.is_empty() {
-                                out.push(DisplayRow::Separator);
-                            }
-                            out.push(DisplayRow::Heading(label.to_string()));
-                            for item in direct.into_iter().chain(related) {
-                                out.push(action_row(item));
-                            }
-                        }
-                    }
-                    ui::MenuEntry::Separator
-                    | ui::MenuEntry::Label(_)
-                    | ui::MenuEntry::IconBar { .. } => {}
                 }
-            }
-            if !root_direct.is_empty() {
+                if direct.is_empty() && related.is_empty() {
+                    continue;
+                }
                 if !out.is_empty() {
                     out.push(DisplayRow::Separator);
                 }
-                for item in root_direct {
-                    out.push(action_row(item));
+                if let Some(heading) = &group.heading {
+                    out.push(DisplayRow::Heading(heading.clone()));
                 }
+                out.extend(direct.into_iter().chain(related).map(action_row));
             }
             return out;
         }
 
-        let mut out = Vec::new();
-        for (index, entry) in self.current_entries().iter().enumerate() {
-            match entry {
-                ui::MenuEntry::Separator => {
-                    if !out.is_empty() && !matches!(out.last(), Some(DisplayRow::Separator)) {
-                        out.push(DisplayRow::Separator);
-                    }
-                }
-                ui::MenuEntry::Label(label) => {
-                    out.push(DisplayRow::Heading(label.to_string()));
-                }
-                ui::MenuEntry::Item(item) => {
-                    out.push(action_row(item));
-                }
-                ui::MenuEntry::Submenu {
-                    label,
-                    icon,
-                    disabled,
-                    entries,
-                } => {
-                    if entries.is_empty() && !disabled {
-                        continue;
-                    }
-                    out.push(DisplayRow::Action {
-                        id: format!("section:{index}"),
-                        label: label.to_string(),
-                        icon: *icon,
-                        shortcut: String::new(),
-                        checked: false,
-                        danger: false,
-                        disabled: *disabled || entries.is_empty(),
-                        target: RowTarget::Submenu(index),
-                    });
-                }
-                ui::MenuEntry::IconBar { .. } => {}
-            }
-        }
-        if matches!(out.last(), Some(DisplayRow::Separator)) {
-            out.pop();
-        }
-        out
+        self.current_entries()
+            .iter()
+            .enumerate()
+            .map(|(index, node)| match node {
+                Node::Separator => DisplayRow::Separator,
+                Node::Heading(label) => DisplayRow::Heading(label.clone()),
+                Node::Tool(tool) => action_row(tool),
+                Node::Annotate { label, disabled } => DisplayRow::Action {
+                    id: "annotate".into(),
+                    label: label.clone(),
+                    icon: Some("ph:pen-nib"),
+                    checked: false,
+                    kind: Kind::Plain,
+                    primary: false,
+                    disabled: *disabled,
+                    target: RowTarget::Annotate,
+                },
+                Node::Section { label, icon, .. } => DisplayRow::Action {
+                    id: format!("section:{index}"),
+                    label: label.clone(),
+                    icon: Some(icon),
+                    checked: false,
+                    kind: Kind::Plain,
+                    primary: false,
+                    disabled: false,
+                    target: RowTarget::Submenu(index),
+                },
+            })
+            .collect()
     }
 
     fn enabled_indices(rows: &[DisplayRow]) -> Vec<usize> {
@@ -270,13 +280,11 @@ impl MoreToolsDialog {
 
 impl Viewer {
     pub(super) fn open_more_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_page_editor(false, window, cx);
-        self.close_zoom_popover(false, window, cx);
+        self.close_page_editor(super::FocusReturn::None, window, cx);
+        self.close_zoom_popover(super::FocusReturn::None, window, cx);
         self.close_menu(window, cx);
-        let entries = self.app_menu_entries(window, cx);
-        if entries.is_empty() {
-            return;
-        }
+        let compact = f32::from(window.viewport_size().width) <= COMPACT_WIDTH;
+        let (entries, groups) = self.more_tools_contents(compact, window, cx);
         let search_label = text(cx, "mobile.searchTools");
         let search = ui::SearchField::new("", search_label, cx);
         let search_focus = search.read(cx).field().focus_handle(cx);
@@ -295,6 +303,7 @@ impl Viewer {
         let (document_title, document_details) = self.more_tools_document_summary(cx);
         let sheet = MoreToolsDialog {
             entries,
+            groups,
             search,
             _search_sub: search_sub,
             query: String::new(),
@@ -302,6 +311,7 @@ impl Viewer {
             document_title,
             document_details,
             list_scroll: ScrollHandle::new(),
+            compact,
         };
         let initial_selected = MoreToolsDialog::enabled_indices(&sheet.rows())
             .first()
@@ -313,6 +323,293 @@ impl Viewer {
         }
         window.focus(&search_focus, cx);
         cx.notify();
+    }
+
+    /// The sheet's sections and what its search looks through, as Stable's
+    /// `ToolbarOverflowMenu` builds them for the reader in front.
+    fn more_tools_contents(
+        &self,
+        compact: bool,
+        window: &Window,
+        cx: &App,
+    ) -> (Vec<Node>, Vec<SearchGroup>) {
+        let focus: Focus = self.focus_state(window, cx);
+        let pages = self.page_targets();
+        let tool = |action: Action, key: &'static str, kind: Kind| {
+            let state = action.state(focus);
+            state.visible.then(|| {
+                let mut item = self.command_item(action, key, state, pages.clone(), cx);
+                if kind != Kind::Plain {
+                    item = item.checked(state.selected);
+                }
+                Tool {
+                    item,
+                    kind,
+                    terms: String::new(),
+                    primary: false,
+                }
+            })
+        };
+        let plain = |action, key| tool(action, key, Kind::Plain);
+        let check = |action, key| tool(action, key, Kind::Check);
+        let radio = |action, key| tool(action, key, Kind::Radio);
+        let icon = |tool: Option<Tool>, name| {
+            tool.map(|mut tool| {
+                tool.item = tool.item.icon(name);
+                tool
+            })
+        };
+        let found_by = |tool: Option<Tool>, words: String| {
+            tool.map(|mut tool| {
+                tool.terms = words;
+                tool
+            })
+        };
+        let set = |tools: Vec<Option<Tool>>| tools.into_iter().flatten().collect::<Vec<_>>();
+        let reader = Action::Reader;
+
+        let mut workspace = set(vec![
+            plain(reader(Command::OpenFile), "menu.openFile"),
+            icon(
+                plain(Action::CombineFiles, "menu.combineFiles"),
+                "ph:stack-plus",
+            ),
+            plain(reader(Command::Settings), "toolbar.settings"),
+        ]);
+        if focus.assistant_enabled {
+            workspace.extend(check(Action::ToggleAssistant, "toolbar.assistant"));
+        }
+        let workspace_label = text(cx, "mobile.workspace");
+        if focus.document.is_none() {
+            return (
+                workspace.iter().cloned().map(Node::Tool).collect(),
+                vec![SearchGroup {
+                    heading: None,
+                    tools: workspace,
+                }],
+            );
+        }
+
+        let mut save = set(vec![
+            plain(reader(Command::Save), "toolbar.save").map(|mut tool| {
+                tool.primary = !tool.item.disabled;
+                tool
+            }),
+            plain(reader(Command::SaveAs), "toolbar.saveAs"),
+        ]);
+        if !focus.pdf {
+            save.extend(icon(
+                plain(Action::ConvertDjvu, "menu.convertToPdf"),
+                "ph:arrows-clockwise",
+            ));
+        }
+        let sidebar = set(vec![check(
+            reader(Command::ToggleSidebar),
+            if compact {
+                "mobile.pagesAndBookmarks"
+            } else {
+                "toolbar.toggleSidebar"
+            },
+        )]);
+        let scan = set(vec![
+            found_by(
+                check(reader(Command::ScanCleanup), "toolbar.cleanUpScan"),
+                text(cx, "scanCleanup.button"),
+            ),
+            found_by(
+                plain(reader(Command::Ocr), "toolbar.recognizeText"),
+                text(cx, "toolbar.recognitionSearchTerms"),
+            ),
+            found_by(
+                check(reader(Command::ToggleTextReview), "toolbar.reviewText"),
+                text(cx, "textReview.title"),
+            ),
+        ]);
+        let images = set(vec![
+            plain(Action::Image, "menu.insertImageFromFile"),
+            plain(Action::PasteImage, "menu.pasteImageFromClipboard"),
+        ]);
+
+        let docx = if focus.exporting_docx {
+            icon(
+                plain(reader(Command::ExportDocx), "toolbar.cancelDocxExport"),
+                "ph:stop",
+            )
+        } else {
+            plain(reader(Command::ExportDocx), "menu.exportDocx")
+        };
+        let mut file = set(vec![
+            plain(reader(Command::Print), "toolbar.print"),
+            plain(reader(Command::PrintCurrentPage), "menu.printCurrentPage"),
+            found_by(docx, "Word DOCX".to_owned()),
+            icon(plain(Action::ExportImages, "menu.exportImages"), "ph:image"),
+            plain(Action::ExportTiff, "menu.exportMultiPageTiff"),
+        ]);
+        if focus.pdf {
+            file.extend(set(vec![
+                plain(Action::RepairAndSave, "menu.repairAndSave"),
+                plain(
+                    reader(Command::OptimizePdfForInteraction),
+                    "menu.optimizePdfForInteraction",
+                ),
+            ]));
+        }
+        let mut edit = set(vec![
+            plain(reader(Command::Undo), "toolbar.undo"),
+            plain(reader(Command::Redo), "toolbar.redo"),
+            plain(Action::Find, "menu.find"),
+        ]);
+        if compact {
+            edit.extend(images.iter().cloned());
+        }
+        let page = if focus.pdf {
+            set(vec![
+                plain(Action::InsertPagesBefore, "pageOps.insertBefore"),
+                plain(Action::InsertPagesAfter, "pageOps.insertAfter"),
+                plain(Action::RotatePagesClockwise, "menu.rotateClockwise"),
+                plain(
+                    Action::RotatePagesCounterclockwise,
+                    "menu.rotateCounterclockwise",
+                ),
+                check(reader(Command::Crop), "toolbar.crop"),
+                plain(Action::NumberPages, "pageNumbering.numberPages"),
+                plain(Action::ExtractPages, "menu.extractSelectedPages"),
+                plain(Action::DeletePages, "menu.deleteSelectedPages"),
+            ])
+        } else {
+            Vec::new()
+        };
+        let view = vec![
+            set(vec![
+                icon(plain(reader(Command::Zoom), "menu.zoomIn"), "ph:plus"),
+                icon(plain(Action::ZoomOut, "menu.zoomOut"), "ph:minus"),
+                icon(
+                    plain(reader(Command::ActualSize), "menu.actualSize"),
+                    "ph:corners-in",
+                ),
+            ]),
+            set(vec![
+                radio(reader(Command::FitWidth), "zoom.fitWidth"),
+                radio(reader(Command::FitHeight), "zoom.fitHeight"),
+            ]),
+            set(vec![
+                radio(Action::ViewModeSingle, "zoom.singlePage"),
+                radio(Action::ViewModeFacing, "zoom.facingPages"),
+                radio(
+                    Action::ViewModeFacingFirstSingle,
+                    "zoom.facingWithFirstSingle",
+                ),
+            ]),
+            set(vec![
+                check(Action::EqualizePageWidths, "zoom.equalizePageWidths"),
+                check(reader(Command::ContinuousScroll), "zoom.continuousScroll"),
+                plain(Action::RotateRight, "menu.rotateViewClockwise"),
+                plain(Action::RotateLeft, "menu.rotateViewCounterclockwise"),
+                plain(reader(Command::NavigateBack), "toolbar.navigateBack"),
+                plain(reader(Command::NavigateForward), "toolbar.navigateForward"),
+            ]),
+            set(vec![
+                radio(reader(Command::DragMode), "zoom.handTool"),
+                radio(reader(Command::TextSelect), "zoom.textSelect"),
+            ]),
+            set(vec![
+                check(reader(Command::CaptureRegion), "toolbar.captureRegion"),
+                plain(reader(Command::Fullscreen), "toolbar.fullscreen"),
+            ]),
+        ];
+        let annotate = if focus.pdf {
+            set(super::ANNOTATE_MENU
+                .iter()
+                .filter(|action| !(compact && matches!(action, Action::Image | Action::PasteImage)))
+                .map(|&action| match action {
+                    Action::Image => plain(action, "menu.insertImageFromFile"),
+                    Action::PasteImage => plain(action, action.descriptor().1),
+                    _ => check(action, action.descriptor().1),
+                })
+                .collect())
+        } else {
+            Vec::new()
+        };
+
+        let section = |label: &'static str, icon, rows: Vec<Node>| {
+            (!rows.is_empty()).then(|| Node::Section {
+                label: text(cx, label),
+                icon,
+                rows,
+            })
+        };
+        let annotate_section = section(
+            "mobile.annotate",
+            "ph:pen-nib",
+            nodes(vec![annotate.clone()]),
+        );
+        let sections = [
+            section("menu.file", "ph:file", nodes(vec![file.clone()])),
+            section(
+                "menu.edit",
+                "ph:pencil-simple-line",
+                nodes(vec![edit.clone()]),
+            ),
+            section("menu.pages", "ph:files", nodes(vec![page.clone()])),
+            section("menu.view", "ph:eye", nodes(view.clone())),
+        ];
+
+        let mut primary: Vec<Node> = sidebar.iter().cloned().map(Node::Tool).collect();
+        primary.extend(annotate_section.map(|section| {
+            if !compact {
+                return section;
+            }
+            Node::Annotate {
+                label: text(cx, "mobile.annotate"),
+                disabled: annotate.iter().all(|tool| tool.item.disabled),
+            }
+        }));
+        let mut scan_rows: Vec<Node> = scan.iter().cloned().map(Node::Tool).collect();
+        if !scan_rows.is_empty() {
+            scan_rows.insert(0, Node::Heading(text(cx, "toolbar.scanAndOcr")));
+        }
+        let mut root = Vec::new();
+        let mut groups_of_rows = vec![
+            save.iter().cloned().map(Node::Tool).collect(),
+            primary,
+            scan_rows,
+            sections.into_iter().flatten().collect(),
+        ];
+        if !compact {
+            let mut rows: Vec<Node> = workspace.iter().cloned().map(Node::Tool).collect();
+            rows.insert(0, Node::Heading(workspace_label.clone()));
+            groups_of_rows.push(rows);
+        }
+        for rows in groups_of_rows {
+            let rows: Vec<Node> = rows;
+            if rows.is_empty() {
+                continue;
+            }
+            if !root.is_empty() {
+                root.push(Node::Separator);
+            }
+            root.extend(rows);
+        }
+
+        let group = |label: &'static str, tools: Vec<Tool>| SearchGroup {
+            heading: Some(text(cx, label)),
+            tools,
+        };
+        file.splice(0..0, save);
+        let groups = vec![
+            SearchGroup {
+                heading: None,
+                tools: sidebar,
+            },
+            group("toolbar.scanAndOcr", scan),
+            group("menu.file", file),
+            group("menu.edit", edit),
+            group("menu.pages", page),
+            group("menu.view", view.into_iter().flatten().collect()),
+            group("mobile.annotate", annotate),
+            group("mobile.workspace", workspace),
+        ];
+        (root, groups)
     }
 
     fn more_tools_document_summary(&self, cx: &App) -> (Option<String>, Option<String>) {
@@ -332,7 +629,11 @@ impl Viewer {
             );
         }
         if let Some(bytes) = self.document_file_bytes(cx) {
-            parts.push(format_bytes(bytes, strings));
+            parts.push(
+                strings
+                    .text("status.fileSizeValue")
+                    .replace("{size}", &format_bytes(bytes, strings)),
+            );
         }
         let zoom_pct = (self.scale(self.viewport) * 100.0).round() as i32;
         if zoom_pct > 0 {
@@ -434,6 +735,19 @@ impl Viewer {
             return;
         };
         match target {
+            RowTarget::Annotate => {
+                self.controls.dialog = None;
+                window.focus(&self.focus, cx);
+                self.open_command_menu(
+                    super::ANNOTATE_MENU,
+                    "toolbar-annotate",
+                    "mobile.annotate",
+                    window,
+                    cx,
+                );
+                self.select_first_menu_row(window, cx);
+                cx.notify();
+            }
             RowTarget::Submenu(submenu_index) => {
                 let focus = {
                     let Some(dialog) = &mut self.controls.dialog else {
@@ -443,7 +757,7 @@ impl Viewer {
                         return;
                     };
                     sheet.path.push(SectionFrame {
-                        submenu_index,
+                        index: submenu_index,
                         label,
                         saved_selected: row_index,
                     });
@@ -627,8 +941,11 @@ impl Viewer {
         };
 
         let dismiss_viewer = cx.entity().downgrade();
-        let mut modal = ui::Dialog::new(&dialog.focus, title)
+        let modal = ui::Dialog::new(&dialog.focus, title)
             .width(SHEET_WIDTH)
+            .fullscreen(sheet.compact)
+            .height(SHEET_HEIGHT)
+            .flush_body()
             .keyboard(false)
             .close_ring(false)
             .close_icon(if in_section { "ph:arrow-left" } else { "ph:x" })
@@ -642,15 +959,47 @@ impl Viewer {
                 });
             });
 
+        let compact = sheet.compact;
+        // Stable's inset of rows from their list, and of the list from the dialog's edges
+        // (its scrollbar gutter, which the narrow sheet has none of).
+        let inset = px(if compact {
+            tokens::COMPACT_PAGE_INSET
+        } else {
+            tokens::SPACE_16XL
+        } * scale);
+        let edge = px(if compact {
+            0.0
+        } else {
+            (tokens::SCROLLBAR_SIZE + tokens::SPACE_XS) * scale
+        });
+        let mut body = div().flex().flex_col().flex_1().min_h_0().px(edge);
+        let (row_height, text_size, icon_size, gap) = if compact {
+            (
+                tokens::COMPACT_LIST_ROW_HEIGHT,
+                tokens::FONT_SIZE_BASE,
+                tokens::COMPACT_TOPBAR_ICON_SIZE,
+                tokens::COMPACT_PAGE_INSET,
+            )
+        } else {
+            (
+                tokens::CONTROL_HEIGHT_SM,
+                tokens::TEXT_SIZE_BODY,
+                tokens::TOOLBAR_ICON_SIZE,
+                tokens::SPACE_9XL,
+            )
+        };
+
         if !in_section {
             let placeholder = strings.text("mobile.searchTools").to_owned();
             let clear_label = strings.text("search.clearSearchLabel").to_owned();
             let down_field = sheet.search.read(cx).field().clone();
             let end_field = down_field.clone();
-            modal = modal.child(
+            body = body.child(
                 div()
                     .flex_none()
                     .w_full()
+                    .px(inset)
+                    .pt(px(tokens::SPACE_3XL * scale))
                     .capture_action(cx.listener(move |viewer, _: &Down, window, cx| {
                         if !down_field.read(cx).is_composing() {
                             cx.stop_propagation();
@@ -671,63 +1020,84 @@ impl Viewer {
                         cx.stop_propagation();
                         viewer.more_tools_cancel_search(window, cx);
                     }))
-                    .child(ui::search_field(
-                        &sheet.search,
-                        "more-tools-search",
-                        placeholder,
-                        clear_label,
-                        cx,
-                    )),
+                    .child(
+                        ui::search_field(
+                            &sheet.search,
+                            "more-tools-search",
+                            placeholder,
+                            clear_label,
+                            cx,
+                        )
+                        .touch(compact),
+                    ),
             );
         }
 
         if filtering && result_count == 0 {
             let empty_text = strings.text("searchResults.noResults").to_owned();
-            modal = modal.child(
+            body = body.child(
                 div()
                     .id("more-tools-empty")
                     .role(Role::Status)
+                    .aria_label(empty_text.clone())
+                    .px(inset)
                     .py(px(tokens::SPACE_9XL * scale))
                     .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                     .text_color(theme.muted)
                     .child(empty_text),
             );
-            return modal.into_any_element();
+            return modal.child(body).into_any_element();
         }
 
+        // Read out, not drawn: a drawn count would push the list down as the reader types.
         if filtering {
             let status_text = strings
                 .text("mobile.toolResults")
                 .replace("{count}", &result_count.to_string());
-            modal = modal.child(
+            body = body.child(
                 div()
                     .id("more-tools-status")
                     .role(Role::Status)
-                    .text_size(px(tokens::TEXT_SIZE_META * scale))
-                    .text_color(theme.muted)
-                    .child(status_text),
+                    .aria_label(status_text)
+                    .h(px(0.0)),
             );
         }
 
-        if !in_section
-            && !filtering
-            && let Some(doc_title) = &sheet.document_title
-        {
-            modal = modal.child(
+        // Name and details share a line when wide and stack when narrow.
+        let summary = (!in_section && !filtering)
+            .then_some(sheet.document_title.as_ref())
+            .flatten()
+            .map(|doc_title| {
+                let (title_size, details_size) = if compact {
+                    (tokens::FONT_SIZE_BASE, tokens::FONT_SIZE_BASE)
+                } else {
+                    (tokens::TEXT_SIZE_BODY_SM, tokens::TEXT_SIZE_META)
+                };
                 div()
                     .flex_none()
                     .flex()
-                    .flex_wrap()
-                    .items_baseline()
-                    .justify_between()
-                    .gap(px(tokens::SPACE_3XL * scale))
-                    .pb(px(tokens::SPACE_3XL * scale))
-                    .border_b_1()
-                    .border_color(theme.border)
+                    .map(|summary| {
+                        if compact {
+                            summary
+                                .flex_col()
+                                .gap(px(tokens::SPACE_XS * scale))
+                                .pt(px(tokens::SPACE_12XL * scale))
+                                .pb(px(tokens::SPACE_12XL * scale))
+                        } else {
+                            summary
+                                .flex_wrap()
+                                .items_baseline()
+                                .justify_between()
+                                .gap(px(tokens::SPACE_3XL * scale))
+                                .pt(px(tokens::SPACE_12XL * scale))
+                                .pb(px(tokens::SPACE_3XL * scale))
+                        }
+                    })
+                    .px(inset)
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .text_size(px(title_size * scale))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .truncate()
@@ -737,26 +1107,25 @@ impl Viewer {
                         row.child(
                             div()
                                 .flex_none()
-                                .text_size(px(tokens::TEXT_SIZE_META * scale))
+                                .text_size(px(details_size * scale))
                                 .text_color(theme.muted)
                                 .child(details),
                         )
-                    }),
-            );
-        }
+                    })
+            });
 
-        let max_list_height = (f32::from(window.viewport_size().height) - 220.0 * scale)
-            .clamp(140.0, LIST_MAX_HEIGHT * scale);
         let has_icons = rows
             .iter()
             .any(|row| matches!(row, DisplayRow::Action { icon: Some(_), .. }));
         let list_focused = dialog.focus.is_focused(window);
         let mut list = div()
             .id("more-tools-list")
+            .debug_selector(|| "more-tools-list".into())
             .role(Role::Menu)
             .flex()
             .flex_col()
-            .max_h(px(max_list_height))
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&sheet.list_scroll);
 
@@ -765,7 +1134,12 @@ impl Viewer {
                 DisplayRow::Separator => {
                     list = list.child(
                         div()
-                            .my(px(tokens::SPACE_SM * scale))
+                            .my(px(if compact {
+                                tokens::SPACE_3XL
+                            } else {
+                                tokens::SPACE_SM
+                            } * scale))
+                            .flex_none()
                             .h(px(1.0))
                             .w_full()
                             .bg(theme.border),
@@ -774,7 +1148,7 @@ impl Viewer {
                 DisplayRow::Heading(heading) => {
                     list = list.child(
                         div()
-                            .px(px(tokens::SPACE_3XL * scale))
+                            .px(inset)
                             .pt(px(tokens::SPACE_3XL * scale))
                             .pb(px(tokens::SPACE_SM * scale))
                             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
@@ -787,42 +1161,45 @@ impl Viewer {
                     id,
                     label,
                     icon,
-                    shortcut,
                     checked,
-                    danger,
+                    kind,
+                    primary,
                     disabled,
                     target,
                 } => {
                     let is_submenu = matches!(target, RowTarget::Submenu(_));
                     let selected = list_focused && !disabled && dialog.selected == index;
-                    let text_color = if selected {
+                    let text_color = if selected || primary {
                         theme.primary
-                    } else if danger {
-                        theme.error
                     } else {
                         theme.text
                     };
-                    let icon_color = if selected {
-                        theme.primary
-                    } else if danger {
-                        theme.error
-                    } else {
-                        theme.muted
-                    };
+                    let icon_color = if selected { theme.primary } else { theme.muted };
                     let mut el = div()
                         .id(SharedString::from(format!("more-tools-{index}-{id}")))
-                        .role(Role::MenuItem)
+                        .role(match kind {
+                            Kind::Plain => Role::MenuItem,
+                            Kind::Check => Role::MenuItemCheckBox,
+                            Kind::Radio => Role::MenuItemRadio,
+                        })
                         .aria_label(label.clone())
+                        .when(kind != Kind::Plain, |s| {
+                            s.aria_toggled(if checked {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            })
+                        })
                         .aria_selected(selected)
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(px(tokens::SPACE_6XL * scale))
-                        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                        .px(px(tokens::SPACE_3XL * scale))
+                        .gap(px(gap * scale))
+                        .min_h(px(row_height * scale))
+                        .px(inset)
                         .py(px(tokens::SPACE_SM * scale))
                         .rounded(px(tokens::CONTROL_RADIUS))
-                        .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                        .text_size(px(text_size * scale))
                         .text_color(text_color)
                         .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
                         .when(disabled, |s| {
@@ -847,27 +1224,14 @@ impl Viewer {
                         el = el.child(
                             svg()
                                 .path(icon_name)
-                                .size(px(tokens::TOOLBAR_ICON_SIZE * scale))
+                                .size(px(icon_size * scale))
                                 .flex_none()
                                 .text_color(icon_color),
                         );
                     } else if has_icons {
-                        el = el.child(
-                            div()
-                                .size(px(tokens::TOOLBAR_ICON_SIZE * scale))
-                                .flex_none(),
-                        );
+                        el = el.child(div().size(px(icon_size * scale)).flex_none());
                     }
                     el = el.child(div().flex_1().min_w_0().whitespace_normal().child(label));
-                    if !shortcut.is_empty() {
-                        el = el.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(tokens::TEXT_SIZE_META * scale))
-                                .text_color(theme.muted)
-                                .child(shortcut),
-                        );
-                    }
                     if checked {
                         el = el.child(
                             svg()
@@ -890,7 +1254,10 @@ impl Viewer {
             }
         }
 
-        modal.child(list).into_any_element()
+        // The summary sits above the scrolling rows, which keep their own indices.
+        modal
+            .child(body.children(summary).child(list))
+            .into_any_element()
     }
 }
 
@@ -913,37 +1280,96 @@ mod tests {
         ));
     }
 
+    fn open(name: &str, cx: &mut gpui::TestAppContext) -> (std::path::PathBuf, Vec<String>) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
+        let rows = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
+                sheet(viewer).row_ids()
+            })
+        });
+        (dir, rows)
+    }
+
+    fn sheet(viewer: &Viewer) -> &MoreToolsDialog {
+        match &viewer.controls.dialog.as_ref().unwrap().panel {
+            Panel::MoreTools(sheet) => sheet,
+            _ => panic!("expected MoreTools"),
+        }
+    }
+
     #[gpui::test]
-    fn toolbar_more_tools_opens_searchable_dialog_reusing_app_menu_commands(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-open", cx);
+    fn the_sheet_has_stables_groups_and_keeps_what_cannot_run(cx: &mut gpui::TestAppContext) {
+        let (dir, rows) = open("more-tools-open", cx);
+        assert_eq!(
+            rows,
+            [
+                // A clean document: Save is there, disabled.
+                "cmd:save",
+                "cmd:save-as",
+                "cmd:toggle-sidebar",
+                "section:4",
+                "cmd:scan-cleanup",
+                "cmd:ocr",
+                "cmd:toggle-text-review",
+                "section:11",
+                "section:12",
+                "section:13",
+                "section:14",
+                "cmd:open-file",
+                "cmd:combine-files",
+                "cmd:settings",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_list_ends_inside_a_short_window(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-short", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(400.)));
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let target = viewer.document.as_ref().map(|doc| doc.id);
-                // Clicking toolbar `…` (`Origin::Toolbar`) opens More tools dialog.
                 viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
-                assert_eq!(viewer.controls.dialog_kind(), Some("more-tools"));
-                assert!(!viewer.controls.menu_open(cx));
-
-                // Top-level rows come directly from app_menu_entries (submenus) with matching count.
-                let menu_submenus = viewer
-                    .app_menu_entries(window, cx)
-                    .into_iter()
-                    .filter(|e| matches!(e, ui::MenuEntry::Submenu { .. }))
-                    .count();
-                let rows = match &viewer.controls.dialog.as_ref().unwrap().panel {
-                    Panel::MoreTools(sheet) => sheet.row_ids(),
-                    _ => panic!("expected MoreTools"),
-                };
-                assert_eq!(
-                    rows.iter().filter(|id| id.starts_with("section:")).count(),
-                    menu_submenus,
-                    "root sections must mirror app_menu_entries directly: {rows:?}"
-                );
             });
         });
         cx.refresh().unwrap();
+        cx.run_until_parked();
+        let list = cx
+            .debug_bounds("more-tools-list")
+            .expect("the list is drawn");
+        assert!(list.bottom() <= px(400.), "{list:?}");
+        assert!(list.size.height > px(100.), "{list:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn plain_words_find_commands(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-words", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
+            });
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        for (words, first) in [("recognize", "cmd:ocr"), ("scan", "cmd:scan-cleanup")] {
+            cx.update(|window, cx| {
+                let search = sheet(view.read(cx)).search.clone();
+                search.update(cx, |search, cx| search.clear(window, cx));
+            });
+            cx.simulate_input(words);
+            cx.run_until_parked();
+            let rows = cx.update(|_, cx| sheet(view.read(cx)).row_ids());
+            assert_eq!(
+                rows.first().map(String::as_str),
+                Some(first),
+                "{words}: {rows:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1090,7 +1516,8 @@ mod tests {
                 );
             });
         });
-        cx.simulate_keystrokes("down");
+        // Save As, Toggle Sidebar, then the Annotate section (a clean document's Save is off).
+        cx.simulate_keystrokes("down down down");
         cx.run_until_parked();
         cx.simulate_keystrokes("right");
         cx.run_until_parked();
@@ -1146,39 +1573,18 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
 
-        // Searching "File" matches items with "File" in their label (Open File, Combine Files)
-        // ahead of section-only matches in the File section (e.g. Save, Print).
+        // "File" names Open File and Combine Files themselves, and the File group: its other
+        // commands follow as related matches.
         cx.simulate_input("File");
         cx.run_until_parked();
         cx.update(|_, cx| {
-            view.read_with(cx, |viewer, _| {
-                let sheet = match &viewer.controls.dialog.as_ref().unwrap().panel {
-                    Panel::MoreTools(sheet) => sheet,
-                    _ => panic!("expected MoreTools"),
-                };
-                assert!(sheet.filtering(), "search query must be active");
-                let labels: Vec<String> = sheet
-                    .rows()
-                    .into_iter()
-                    .filter_map(|row| match row {
-                        DisplayRow::Action { label, .. } => Some(label),
-                        _ => None,
-                    })
-                    .collect();
-                assert!(
-                    !labels.is_empty(),
-                    "searching File must return matching File section commands"
-                );
-                assert!(
-                    fold_label(&labels[0]).contains("file"),
-                    "first match must be a direct label match before section-only matches: {labels:?}"
-                );
-                // Section-only matches in File (like Save or Print) still follow direct matches.
-                assert!(
-                    labels.iter().any(|label| !fold_label(label).contains("file")),
-                    "section-only matches should follow direct matches: {labels:?}"
-                );
-            });
+            let rows = sheet(view.read(cx)).row_ids();
+            let at = |id: &str| rows.iter().position(|row| row == id);
+            assert!(
+                at("cmd:save").is_some() && at("cmd:print").is_some(),
+                "{rows:?}"
+            );
+            assert!(at("cmd:save") < at("cmd:open-file"), "{rows:?}");
         });
 
         let _ = std::fs::remove_dir_all(dir);

@@ -12,8 +12,9 @@
 //!   focus ring while keeping direct `Field` ownership.
 use super::{
     tokens::{
-        CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
-        FONT_SIZE_SM, OPACITY_DISABLED, SPACE_3XL, SPACE_3XS, SPACE_6XL, SPACE_SM,
+        COMPACT_TOUCH_TARGET, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM,
+        CONTROL_RADIUS, FOCUS_RING_WIDTH, FONT_SIZE_BASE, FONT_SIZE_SM, FONT_SIZE_XS,
+        OPACITY_DISABLED, SPACE_3XL, SPACE_3XS, SPACE_6XL, SPACE_SM,
     },
     tooltip::TooltipExt as _,
 };
@@ -141,6 +142,7 @@ pub fn search_field(
         disabled: false,
         invalid: false,
         height: CONTROL_HEIGHT_SM,
+        touch: false,
     }
 }
 
@@ -165,6 +167,7 @@ pub fn text_field(
         disabled: false,
         invalid: false,
         height: CONTROL_HEIGHT_SM,
+        touch: false,
     }
 }
 
@@ -184,9 +187,19 @@ pub struct FieldFrame {
     disabled: bool,
     invalid: bool,
     height: f32,
+    touch: bool,
 }
 
 impl FieldFrame {
+    /// Stable's compact search box: touch height and body text.
+    pub fn touch(mut self, touch: bool) -> Self {
+        self.touch = touch;
+        if touch {
+            self.height = COMPACT_TOUCH_TARGET;
+        }
+        self
+    }
+
     /// Stable's `size="xs"` input, for dense sidebar forms.
     pub fn compact(mut self) -> Self {
         self.height = CONTROL_HEIGHT_XS;
@@ -245,16 +258,30 @@ impl RenderOnce for FieldFrame {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let read = self.field.read(cx);
-        let is_empty = read.text().is_empty() && !read.is_composing();
+        let compact = self.height <= CONTROL_HEIGHT_XS;
+        let text_size = if compact { FONT_SIZE_XS } else { FONT_SIZE_SM };
+        let (is_empty, needs_layout) = {
+            let read = self.field.read(cx);
+            (
+                read.text().is_empty() && !read.is_composing(),
+                read.is_bare() && read.needs_inline_text_layout(compact, scale),
+            )
+        };
+        if needs_layout {
+            self.field.update(cx, |field, cx| {
+                field.set_inline_text_layout(compact, scale, cx);
+            });
+        }
         let focus_handle = self.field.focus_handle(cx);
         let focused = focus_handle.is_focused(window);
         let disabled = self.disabled;
         let show_clear = !is_empty && !disabled && self.clear_label.is_some();
 
         let focus_on_click = focus_handle.clone();
+        let frame_id = self.id.to_string();
         let mut frame = div()
             .id(self.id.clone())
+            .debug_selector(move || frame_id.clone())
             .flex()
             .items_center()
             .gap(px(SPACE_3XL * scale))
@@ -303,27 +330,49 @@ impl RenderOnce for FieldFrame {
             );
         }
 
+        let area_id = format!("{}-input-area", self.id);
+        let placeholder_id = format!("{}-placeholder", self.id);
         let input_area = div()
+            .debug_selector(move || area_id.clone())
             .relative()
             .flex_1()
             .min_w_0()
+            .h_full()
             .flex()
             .items_center()
             .when(is_empty && !self.placeholder.is_empty(), |el| {
                 el.child(
                     div()
+                        .debug_selector(move || placeholder_id.clone())
                         .absolute()
                         .inset_0()
                         .flex()
                         .items_center()
                         .overflow_hidden()
-                        .text_size(px(FONT_SIZE_SM * scale))
+                        .text_size(px(if self.touch {
+                            FONT_SIZE_BASE
+                        } else {
+                            text_size
+                        } * scale))
                         .text_color(theme.dimmed)
                         .whitespace_nowrap()
                         .child(self.placeholder.clone()),
                 )
             })
             .child(self.field.clone());
+        #[cfg(target_os = "linux")]
+        let input_area = {
+            let paste_field = self.field.clone();
+            input_area.on_mouse_down(MouseButton::Middle, move |event, window, cx| {
+                if !disabled {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    paste_field.update(cx, |field, cx| {
+                        field.paste_primary_at(event.position, window, cx);
+                    });
+                }
+            })
+        };
 
         frame = frame.child(input_area);
 
@@ -483,5 +532,242 @@ mod tests {
         cx.simulate_input("1-3");
         cx.run_until_parked();
         assert_eq!(plain.read_with(&cx, |f, _| f.text().to_owned()), "1-3");
+    }
+
+    #[gpui::test]
+    fn single_line_fields_never_clip_descenders_or_umlauts_across_scales(cx: &mut TestAppContext) {
+        use crate::ui::{NumberField, NumberFieldConfig, number_field};
+
+        struct ClipHarness {
+            search: Entity<SearchField>,
+            normal: Entity<Field>,
+            compact: Entity<Field>,
+            num_normal: Entity<NumberField>,
+            num_compact: Entity<NumberField>,
+        }
+
+        impl Render for ClipHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .p(px(12.))
+                    .w(px(360.))
+                    .child(search_field(
+                        &self.search,
+                        "clip-search",
+                        "e.g. 1-3, 7, 10-12 ÄÖÜgjpqy",
+                        "Clear",
+                        cx,
+                    ))
+                    .child(text_field(
+                        &self.normal,
+                        "clip-normal",
+                        "e.g. 1-3, 7, 10-12 ÄÖÜgjpqy",
+                        cx,
+                    ))
+                    .child(
+                        text_field(
+                            &self.compact,
+                            "clip-compact",
+                            "e.g. 1-3, 7, 10-12 ÄÖÜgjpqy",
+                            cx,
+                        )
+                        .compact(),
+                    )
+                    .child(number_field(
+                        &self.num_normal,
+                        "clip-num-normal",
+                        "DPI",
+                        "Decrease",
+                        "Increase",
+                        cx,
+                    ))
+                    .child(
+                        number_field(
+                            &self.num_compact,
+                            "clip-num-compact",
+                            "Margin",
+                            "Decrease",
+                            "Increase",
+                            cx,
+                        )
+                        .compact(),
+                    )
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+        });
+        let (search, normal, compact, num_normal, num_compact) = cx.update(|cx| {
+            let search = SearchField::new("", "Search", cx);
+            let normal = cx.new(|cx| Field::range("Range".into(), cx).with_inline_style());
+            let compact = cx.new(|cx| Field::range("Compact".into(), cx).with_inline_style());
+            let num_normal = NumberField::new(
+                NumberFieldConfig {
+                    min: Some(0.0),
+                    max: Some(9999.0),
+                    step: 1.0,
+                    precision: Some(0),
+                    allow_empty: false,
+                },
+                Some(300.0),
+                "DPI",
+                cx,
+            );
+            let num_compact = NumberField::new(
+                NumberFieldConfig {
+                    min: Some(0.0),
+                    max: Some(9999.0),
+                    step: 1.0,
+                    precision: Some(0),
+                    allow_empty: false,
+                },
+                Some(12.0),
+                "Margin",
+                cx,
+            );
+            (search, normal, compact, num_normal, num_compact)
+        });
+        let harness = ClipHarness {
+            search: search.clone(),
+            normal: normal.clone(),
+            compact: compact.clone(),
+            num_normal: num_normal.clone(),
+            num_compact: num_compact.clone(),
+        };
+        let handle = cx.open_window(size(px(420.), px(360.)), move |_, _| harness);
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+
+        let sample = "ÄÖÜgjpqy e.g. 1-3, 7, 10-12";
+        for &scale in &[1.0_f32, 1.25_f32, 1.5_f32] {
+            // 1. Check empty placeholder clip bounds cover the full inner height inside borders.
+            cx.update(|window, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+                search.update(cx, |s, cx| s.clear(window, cx));
+                normal.update(cx, |f, cx| f.sync_text("", false, Some(window), cx));
+                compact.update(cx, |f, cx| f.sync_text("", false, Some(window), cx));
+                window.refresh();
+                window.draw(cx).clear(cx);
+                // Second draw after layout sync settles field metrics at the new scale.
+                window.draw(cx).clear(cx);
+            });
+            for (id, area_id, placeholder_id) in [
+                (
+                    "clip-search",
+                    "clip-search-input-area",
+                    "clip-search-placeholder",
+                ),
+                (
+                    "clip-normal",
+                    "clip-normal-input-area",
+                    "clip-normal-placeholder",
+                ),
+                (
+                    "clip-compact",
+                    "clip-compact-input-area",
+                    "clip-compact-placeholder",
+                ),
+            ] {
+                let frame = cx.debug_bounds(id).unwrap();
+                let area = cx.debug_bounds(area_id).unwrap();
+                let placeholder = cx.debug_bounds(placeholder_id).unwrap();
+                let inner_h = frame.size.height - px(2.0);
+                assert!(
+                    (f32::from(area.size.height) - f32::from(inner_h)).abs() <= 0.5,
+                    "{id} at {scale}x: input_area height ({:?}) must match full inner height ({inner_h:?})",
+                    area.size.height
+                );
+                assert!(
+                    (f32::from(placeholder.size.height) - f32::from(inner_h)).abs() <= 0.5,
+                    "{id} at {scale}x: placeholder height ({:?}) must match full inner height ({inner_h:?})",
+                    placeholder.size.height
+                );
+            }
+
+            // 2. Populate descenders ("gjpqy") and German uppercase umlauts ("ÄÖÜ")
+            //    and verify real host-shaper ascent + descent sit strictly inside the
+            //    full-height clip box while keeping horizontal clipping and centered y.
+            cx.update(|window, cx| {
+                search.update(cx, |s, cx| {
+                    s.field()
+                        .update(cx, |f, cx| f.sync_text(sample, false, Some(window), cx));
+                });
+                normal.update(cx, |f, cx| f.sync_text(sample, false, Some(window), cx));
+                compact.update(cx, |f, cx| f.sync_text(sample, false, Some(window), cx));
+                num_normal.update(cx, |n, cx| {
+                    n.field()
+                        .update(cx, |f, cx| f.sync_text(sample, false, Some(window), cx));
+                });
+                num_compact.update(cx, |n, cx| {
+                    n.field()
+                        .update(cx, |f, cx| f.sync_text(sample, false, Some(window), cx));
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+
+            let fields: [(&'static str, &'static str, Entity<Field>); 5] = [
+                (
+                    "clip-search",
+                    "clip-search-input-area",
+                    search.read_with(&cx, |s, _| s.field().clone()),
+                ),
+                ("clip-normal", "clip-normal-input-area", normal.clone()),
+                ("clip-compact", "clip-compact-input-area", compact.clone()),
+                (
+                    "clip-num-normal",
+                    "clip-num-normal-input-area",
+                    num_normal.read_with(&cx, |n, _| n.field().clone()),
+                ),
+                (
+                    "clip-num-compact",
+                    "clip-num-compact-input-area",
+                    num_compact.read_with(&cx, |n, _| n.field().clone()),
+                ),
+            ];
+            for (id, area_id, field_entity) in fields {
+                let frame = cx.debug_bounds(id).unwrap();
+                let area = cx.debug_bounds(area_id).unwrap();
+                let inner_h = frame.size.height - px(2.0);
+                assert!(
+                    (f32::from(area.size.height) - f32::from(inner_h)).abs() <= 0.5,
+                    "{id} at {scale}x: clip height {:?} != full inner height {inner_h:?}",
+                    area.size.height
+                );
+                assert!(
+                    area.size.width < frame.size.width,
+                    "{id} at {scale}x: horizontal clip must stay inside frame padding ({area:?} vs {frame:?})"
+                );
+                let (line_top, line_bottom, glyph_top, glyph_bottom) = field_entity
+                    .read_with(&cx, |f, _| f.painted_glyph_vertical_span())
+                    .expect("painted glyph metrics");
+                assert!(
+                    area.top() <= glyph_top + px(0.25) && area.bottom() >= glyph_bottom - px(0.25),
+                    "{id} at {scale}x: glyphs [{glyph_top:?}, {glyph_bottom:?}] clipped by [{:?}, {:?}]",
+                    area.top(),
+                    area.bottom()
+                );
+                let line_mid = (f32::from(line_top) + f32::from(line_bottom)) * 0.5;
+                let frame_mid = (f32::from(frame.top()) + f32::from(frame.bottom())) * 0.5;
+                assert!(
+                    (line_mid - frame_mid).abs() <= 0.75,
+                    "{id} at {scale}x: text center {line_mid:.2} drifted from frame center {frame_mid:.2}"
+                );
+            }
+        }
+
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(None);
+        });
     }
 }

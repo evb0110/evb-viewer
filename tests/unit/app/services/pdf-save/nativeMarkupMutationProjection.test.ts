@@ -140,13 +140,16 @@ describe('native markup builders', () => {
     );
 
     it('saves every rectangle up to the native bound and refuses a longer list', () => {
+        const limit = PDF_NATIVE_MUTATION_LIMITS.markupGeometryItems;
+        const scale = limit * 2;
+        const lineHeight = 1 / (limit * 4);
         // One distinct line per rectangle, so a dropped one cannot hide.
         const lines = (count: number) =>
             Array.from({ length: count }, (_, index) => ({
                 left: 0.1,
-                top: index / 1_024,
+                top: index / scale,
                 width: 0.3,
-                height: 0.0008,
+                height: lineHeight,
             }));
         const comment = (count: number) =>
             createComment({
@@ -156,11 +159,10 @@ describe('native markup builders', () => {
                     left: 0.1,
                     top: 0,
                     width: 0.3,
-                    height: count / 1_024,
+                    height: Math.min(1, count / scale + lineHeight),
                 },
                 markupGeometry: lines(count),
             });
-        const limit = PDF_NATIVE_MUTATION_LIMITS.markupGeometryItems;
         const atLimit = comment(limit);
 
         expect(
