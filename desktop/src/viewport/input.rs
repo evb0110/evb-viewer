@@ -380,7 +380,6 @@ impl Viewer {
                         viewer.drag = Some(Drag::Pan(event.position, MouseButton::Middle));
                     } else {
                         viewer.drag = None;
-                        viewer.thumb_drag_tail = Some(Instant::now());
                     }
                     cx.notify();
                     return;
@@ -414,7 +413,6 @@ impl Viewer {
                             viewer.drag = Some(Drag::Pan(event.position, button));
                         } else {
                             viewer.drag = None;
-                            viewer.thumb_drag_tail = Some(Instant::now());
                         }
                         cx.notify();
                     }

@@ -149,7 +149,11 @@ impl Viewer {
     /// scrollbar thumb (D44 item 1). Resolves the live page directly from
     /// `self.scroll` so the readout stays zero-frame-lag during fast drags.
     pub(super) fn scrollbar_bubble(&self, cx: &App) -> Option<(String, f32)> {
-        if !matches!(self.drag, Some(Drag::Thumb(Axis::Vertical, _))) || self.capture.active() {
+        // A fast drag shows the number once, in the middle of the pages.
+        if !matches!(self.drag, Some(Drag::Thumb(Axis::Vertical, _)))
+            || self.capture.active()
+            || self.quiet.on
+        {
             return None;
         }
         let bar = self.scrollbar(Axis::Vertical)?;

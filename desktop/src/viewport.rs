@@ -27,6 +27,7 @@ mod find;
 mod health;
 mod input;
 mod pages;
+mod quiet;
 mod reader;
 mod results;
 mod review;
@@ -219,10 +220,6 @@ struct Document {
     rotated_stand_ins: std::collections::HashMap<(TileKey, u16), Arc<RenderImage>>,
     /// Retired rotated stand-ins awaiting `window.drop_image` in `painted()`.
     dropped_stand_ins: Vec<Arc<RenderImage>>,
-    /// Visible pages currently showing a cached rail thumbnail as a fast-motion
-    /// stand-in (D44); held across motion settle until sharp tiles arrive so
-    /// releasing the scrollbar or ending a fling never flashes blank.
-    thumbnail_stand_in_pages: std::collections::HashSet<usize>,
     source: Source,
     appearance: u64,
     edits: Option<PilotEdit>,
@@ -567,6 +564,10 @@ struct Frame {
     fading: Vec<(f32, StretchedImages)>,
     /// The zoom-to-area rectangle being dragged.
     area: Option<Bounds<Pixels>>,
+    /// A visible page still waits for its sharp picture.
+    waiting: bool,
+    /// The strip over the page column while pages pass too fast to draw.
+    strip: Option<quiet::Strip>,
 }
 
 /// Visible intersection of a page shell and the canvas area, returning `None`
@@ -764,12 +765,7 @@ pub struct Viewer {
     ahead: Vec<TileKey>,
     /// Render-overscan rail thumbnails of the last plan (SB-T5).
     rail_overscan: Vec<TileKey>,
-    /// Display-scaled previews requested for cold multi-tile visible pages
-    /// during fast motion, scheduled ahead of full-res tiles (D44).
-    fast_motion_previews: Vec<TileKey>,
-    /// Hysteresis scroll-speed tracker for D44 fast-motion mode: keeps slow and
-    /// medium reading speeds at 0 blurred pages and prevents mode flip-flopping.
-    fast_motion_tracker: FastMotionTracker,
+    quiet: quiet::Quiet,
     hand: bool,
     #[cfg(test)]
     render_count: Rc<Cell<usize>>,
@@ -780,9 +776,6 @@ pub struct Viewer {
         MouseButton,
         Point<Pixels>,
     )>,
-    /// Recent scrollbar thumb / hand-pan release timestamp so a sub-vsync drag
-    /// still gets a thumbnail stand-in on its landing frame (matches `wheel::QUIET`).
-    thumb_drag_tail: Option<Instant>,
     /// Zoom to Area is armed for the next drag.
     area_armed: bool,
     capture: capture::Capture,
@@ -861,103 +854,16 @@ struct HeldFrame {
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
 }
 
-/// D44 hysteresis thresholds for entering and leaving fast-motion preview mode
-/// during wheel/trackpad scrolling. Slow (<= 1 vp/s) and medium (1–2.5 vp/s)
-/// reading speeds stay below `ENTER` and show 0 blurred pages; once entered,
-/// fast motion holds until speed drops below `LEAVE` for at least `MIN_DWELL`
-/// so speeds near the threshold or gaps between wheel notches never flip-flop.
-const FAST_MOTION_ENTER_VP_PER_SEC: f64 = 3.0;
-const FAST_MOTION_LEAVE_VP_PER_SEC: f64 = 1.2;
-const FAST_MOTION_MIN_DWELL: Duration = Duration::from_millis(160);
-const FAST_MOTION_PREVIEW_MIN_PX: u32 = 256;
-const FAST_MOTION_PREVIEW_MAX_PX: u32 = 1024;
-const FAST_MOTION_PREVIEW_BUCKET_PX: u32 = 128;
-
-#[derive(Default)]
-struct FastMotionTracker {
-    active: bool,
-    entered_at: Option<Instant>,
-    last_sample_at: Option<Instant>,
-    last_scroll_top: f64,
-    speed_px_per_sec: f64,
-}
-
-impl FastMotionTracker {
-    fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    fn update(
-        &mut self,
-        now: Instant,
-        scroll_top: f64,
-        viewport_height: f64,
-        thumb_drag: bool,
-        wheel_moving: bool,
-        thumb_tail: bool,
-    ) -> bool {
-        let vp_h = viewport_height.max(400.0);
-        if let Some(prev_at) = self.last_sample_at {
-            let dt = now.duration_since(prev_at).as_secs_f64();
-            let dy = (scroll_top - self.last_scroll_top).abs();
-            if dt >= 0.004 {
-                let inst = if dy > 0.5 { dy / dt.min(0.25) } else { 0.0 };
-                let alpha = if inst > self.speed_px_per_sec {
-                    0.55
-                } else {
-                    0.35
-                };
-                self.speed_px_per_sec = alpha * inst + (1.0 - alpha) * self.speed_px_per_sec;
-                if !wheel_moving && !thumb_drag && dy <= 0.5 {
-                    self.speed_px_per_sec *= 0.25;
-                }
-                self.last_sample_at = Some(now);
-                self.last_scroll_top = scroll_top;
-            }
-        } else {
-            self.last_sample_at = Some(now);
-            self.last_scroll_top = scroll_top;
-        }
-        if thumb_drag {
-            return true;
-        }
-        if !self.active {
-            if wheel_moving && self.speed_px_per_sec >= vp_h * FAST_MOTION_ENTER_VP_PER_SEC {
-                self.active = true;
-                self.entered_at = Some(now);
-            }
-        } else if !thumb_tail {
-            let dwell_met = self
-                .entered_at
-                .is_none_or(|t| now.duration_since(t) >= FAST_MOTION_MIN_DWELL);
-            if !wheel_moving
-                || (dwell_met && self.speed_px_per_sec <= vp_h * FAST_MOTION_LEAVE_VP_PER_SEC)
-            {
-                self.active = false;
-                self.entered_at = None;
-            }
-        }
-        self.active
-    }
-}
-
-/// Display-scaled fast-motion preview raster width for a page whose displayed
-/// physical width is `page_raster_w`: aims for ~1/3 of the displayed physical
-/// width (quantized to 128 px buckets, clamped to `[256, 1024]`) and returns
-/// `None` if even the capped preview would exceed `MAX_PREVIEW_ENLARGEMENT`
-/// (4×), preferring a calm numbered page shell over an unreadable grey smear.
-fn fast_motion_preview_width_px(page_raster_w: u32) -> Option<u32> {
-    if page_raster_w == 0 {
-        return None;
-    }
-    let third = page_raster_w.div_ceil(3);
-    let bucketed = third.div_ceil(FAST_MOTION_PREVIEW_BUCKET_PX) * FAST_MOTION_PREVIEW_BUCKET_PX;
-    let width = bucketed.clamp(FAST_MOTION_PREVIEW_MIN_PX, FAST_MOTION_PREVIEW_MAX_PX);
-    if f64::from(page_raster_w) / f64::from(width) <= tiles::MAX_PREVIEW_ENLARGEMENT + 1e-6 {
-        Some(width)
-    } else {
-        None
-    }
+/// What the engine may be asked for now.
+struct EngineAsks {
+    /// Page tiles, what lies ahead of them and page text.
+    pages: bool,
+    /// Page list pictures at a time.
+    thumbnails: usize,
+    /// Only the page list rows in view, but ahead of the page.
+    rows_first: bool,
+    /// How long the view has been left alone. Idle previews wait for this.
+    idle: Option<Duration>,
 }
 
 /// Computes the aspect-preserving idle preview dimensions, scale, and intrinsic
@@ -1039,14 +945,12 @@ impl Viewer {
             pane_visible: true,
             ahead: Vec::new(),
             rail_overscan: Vec::new(),
-            fast_motion_previews: Vec::new(),
-            fast_motion_tracker: FastMotionTracker::default(),
+            quiet: quiet::Quiet::default(),
             hand: false,
             #[cfg(test)]
             render_count: Rc::new(Cell::new(0)),
             drag: None,
             link_tab_press: None,
-            thumb_drag_tail: None,
             area_armed: false,
             capture: Default::default(),
             rail: thumbnails::Rail::default(),
@@ -1208,7 +1112,6 @@ impl Viewer {
             document
                 .dropped_stand_ins
                 .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
-            document.thumbnail_stand_in_pages.clear();
             freed = freed.saturating_add(document.preview_cached_jpeg_bytes as u64);
             document.preview_cached_jpegs.clear();
             document.preview_cached_jpeg_bytes = 0;
@@ -1468,7 +1371,6 @@ impl Viewer {
             tiles: Tiles::default(),
             rotated_stand_ins: std::collections::HashMap::new(),
             dropped_stand_ins: Vec::new(),
-            thumbnail_stand_in_pages: std::collections::HashSet::new(),
             source,
             text: Layer::default(),
             appearance,
@@ -1808,7 +1710,6 @@ impl Viewer {
             return false;
         };
         self.rail.wanted().contains(key)
-            || self.fast_motion_previews.contains(key)
             || self.scan_rail_wants(key)
             || document.tiles.raster_complete(key)
     }
@@ -1892,10 +1793,9 @@ impl Viewer {
         self.planned.clear();
         self.ahead.clear();
         self.rail_overscan.clear();
-        self.fast_motion_previews.clear();
+        self.clear_quiet();
         self.rail.clear();
         self.drag = None;
-        self.thumb_drag_tail = None;
         cx.notify();
     }
 
@@ -1925,10 +1825,9 @@ impl Viewer {
         self.planned.clear();
         self.ahead.clear();
         self.rail_overscan.clear();
-        self.fast_motion_previews.clear();
+        self.clear_quiet();
         self.rail.clear();
         self.drag = None;
-        self.thumb_drag_tail = None;
         Some(tiles)
     }
 
@@ -1956,10 +1855,9 @@ impl Viewer {
         self.planned.clear();
         self.ahead.clear();
         self.rail_overscan.clear();
-        self.fast_motion_previews.clear();
+        self.clear_quiet();
         self.rail.clear();
         self.drag = None;
-        self.thumb_drag_tail = None;
         self.rested = false;
         cx.notify();
     }
@@ -2189,12 +2087,15 @@ impl Viewer {
     fn retire_stretched(&mut self) {
         let mut left = std::mem::take(&mut self.stretched.left);
         left.append(&mut self.rail.stretched.left);
+        left.append(&mut self.quiet.shown.left);
         self.retire_unowned(left);
     }
 
     /// Whether a picture that left the tiles is still painted: it stays in the atlas then.
     fn holds_picture(&self, image: &Arc<RenderImage>) -> bool {
-        self.stretched.holds(image) || self.rail.stretched.holds(image)
+        self.stretched.holds(image)
+            || self.rail.stretched.holds(image)
+            || self.quiet.shown.holds(image)
     }
 
     fn end_page_turn_hold(&mut self) {
@@ -2615,7 +2516,6 @@ impl Viewer {
             && event.button == button
         {
             self.drag = None;
-            self.thumb_drag_tail = Some(Instant::now());
             cx.notify();
             return;
         }
@@ -2633,10 +2533,7 @@ impl Viewer {
         }
         if let Some(drag) = self.drag.take() {
             if let Drag::Thumb(axis, grab) = drag {
-                self.thumb_drag_tail = Some(Instant::now());
                 self.drag_thumb(event.position, axis, grab);
-            } else if let Drag::Pan(..) = drag {
-                self.thumb_drag_tail = Some(Instant::now());
             } else if let Drag::Area(start, _) = drag {
                 // A click without a drag only disarms.
                 self.area_armed = false;
@@ -2928,7 +2825,6 @@ impl Viewer {
         self.scroll.left = self.scroll.left.max(min_left).min(max_left);
         if first_layout {
             self.last_scroll = self.scroll;
-            self.fast_motion_tracker.reset();
         } else {
             let dx = self.scroll.left - self.last_scroll.left;
             let dy = self.scroll.top - self.last_scroll.top;
@@ -2995,18 +2891,14 @@ impl Viewer {
             return Frame::default();
         }
         let geometry = self.fit(viewport, scale_factor);
-        let motion = self.motion();
-        let thumb_drag = matches!(self.drag, Some(Drag::Thumb(..) | Drag::Pan(..)));
-        let thumb_tail = self
-            .thumb_drag_tail
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(200));
-        self.fast_motion_tracker.update(
-            Instant::now(),
+        let now = cx.background_executor().now();
+        let driven = self.continuous && (self.dragging_pages() || self.motion().moving);
+        self.quiet.observe(
+            now,
             self.scroll.top,
+            geometry.content_height,
             viewport.1,
-            thumb_drag,
-            motion.moving,
-            thumb_tail,
+            driven,
         );
         let placed = self.place(&geometry, scale_factor);
         self.geometry = Some(geometry);
@@ -3018,7 +2910,10 @@ impl Viewer {
             .filter(|hold| hold.zoom)
             .map(|hold| hold.frame.places.clone());
         let holding = held_places.is_some();
-        self.place_text(held_places.as_ref().unwrap_or(&places), bounds, read_notes);
+        // Nothing on a page under the strip can be seen, pressed or read out.
+        let quiet = self.quiet.on;
+        let seen = if quiet { &Vec::new() } else { &places };
+        self.place_text(held_places.as_ref().unwrap_or(seen), bounds, read_notes);
         // A search match on a page whose text just arrived comes into view:
         // lay out and plan this frame again from there (once, as the reveal
         // is then done).
@@ -3028,25 +2923,30 @@ impl Viewer {
         let settling = self
             .zoom_settles
             .is_some_and(|until| Instant::now() < until);
-        if !settling {
+        if !settling && self.engine_asks().pages {
             self.zoom_settles = None;
             self.zoom_timer = None;
-            self.plan(&placed, viewport, scale_factor, cx);
+            self.plan(&placed, viewport, scale_factor);
             self.send_requests(cx);
         }
         let mut frame = self.frame(&placed, bounds, scale_factor);
         self.start_page_turn_deadline(cx);
         self.fade_stretched(&placed, &mut frame, cx);
-        if self.page_turn_hold.is_none() {
-            if holding {
-                self.place_text(&places, bounds, read_notes);
-                if self.reveal_match() {
-                    return self.prepare(bounds, scale_factor, read_notes, cx);
-                }
+        if holding && self.page_turn_hold.is_none() {
+            self.place_text(&places, bounds, read_notes);
+            if self.reveal_match() {
+                return self.prepare(bounds, scale_factor, read_notes, cx);
             }
-            if let Some(shown) = &mut self.last_complete_frame {
-                shown.places = places;
-            }
+        }
+        self.quieten(&mut frame, now, cx);
+        if quiet != self.quiet.on {
+            let seen = if quiet { places.as_slice() } else { &[] };
+            self.place_text(seen, bounds, read_notes);
+        }
+        if self.page_turn_hold.is_none()
+            && let Some(shown) = &mut self.last_complete_frame
+        {
+            shown.places = places;
         }
         self.last_prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
         frame
@@ -3180,13 +3080,7 @@ impl Viewer {
         })
     }
 
-    fn plan(
-        &mut self,
-        placed: &[Placed],
-        viewport: (f64, f64),
-        scale_factor: f32,
-        cx: &mut Context<Self>,
-    ) {
+    fn plan(&mut self, placed: &[Placed], viewport: (f64, f64), scale_factor: f32) {
         let sf = f64::from(scale_factor);
         let device = (
             (viewport.0 * sf).ceil() as i64,
@@ -3209,127 +3103,9 @@ impl Viewer {
             keys
         };
         let viewport_wanted = tiles_of(self, placed);
-        // D44: during fast motion (thumb drag or sustained fast fling above
-        // hysteresis threshold), reuse any readable cached thumbnail/preview
-        // within MAX_PREVIEW_ENLARGEMENT (4x) — including cached 128 px disk
-        // previews at small zoom so thumb dragging never shows blank numbered
-        // pages — or request one display-scaled preview (~1/3 physical width,
-        // up to 1024 px) for cold multi-tile pages. Above 4x enlargement, skip
-        // smears and show a calm numbered page shell until sharp tiles arrive.
-        const FAST_MOTION_PREVIEW_MIN_TILES: usize = 2;
-        let fast_motion = self.fast_motion();
-        let mut fast_motion_previews = Vec::new();
-        let mut fast_motion_keep = Vec::new();
-        let mut ram_preview_decodes: Vec<(TileKey, Arc<[u8]>)> = Vec::new();
-        let mut disk_preview_loads: Vec<(u64, u32, TileKey, Arc<crate::preview_cache::DocCache>)> =
-            Vec::new();
-        if fast_motion && let Some(document) = self.document.as_ref() {
-            for page in placed {
-                let Some(probe) = self.key(page, [0, 0, 0, 0]) else {
-                    continue;
-                };
-                let visible = [
-                    -page.origin.0,
-                    -page.origin.1,
-                    device.0 - page.origin.0,
-                    device.1 - page.origin.1,
-                ];
-                let page_keys: Vec<TileKey> =
-                    tiles::grid(page.raster.0, page.raster.1, visible, self.options.tile)
-                        .into_iter()
-                        .filter_map(|rect| self.key(page, rect))
-                        .collect();
-                if document.tiles.all_ready(&page_keys)
-                    || document.tiles.has_painted_visible_sharp(&probe, &page_keys)
-                    || document.tiles.has_visible_stand_in(&probe, &page_keys)
-                {
-                    continue;
-                }
-                if let Some((cached_key, _)) = document.tiles.stand_in_thumbnail_image(&probe) {
-                    if !fast_motion_keep.contains(cached_key) {
-                        fast_motion_keep.push(cached_key.clone());
-                    }
-                    continue;
-                }
-                let page_num = page.page as u32;
-                let disk_preview_readable = f64::from(page.raster.0)
-                    / f64::from(crate::preview_cache::PREVIEW_WIDTH_PX)
-                    <= tiles::MAX_PREVIEW_ENLARGEMENT + 1e-6;
-                if disk_preview_readable
-                    && self.rotation == 0
-                    && !document.changed_pages.contains_key(&page_num)
-                    && let Some(disk_key) = self
-                        .thumbnail_key_for(page.page - 1, crate::preview_cache::PREVIEW_WIDTH_PX)
-                {
-                    if let Some(jpeg) = document.preview_cached_jpegs.get(&page_num) {
-                        ram_preview_decodes.push((disk_key, jpeg.clone()));
-                        continue;
-                    }
-                    if let Some(cache) = document.preview_cache.as_ref()
-                        && document.preview_cached_pages.contains(&page_num)
-                    {
-                        if !document.preview_loading_pages.contains(&page_num) {
-                            disk_preview_loads.push((
-                                document.id,
-                                page_num,
-                                disk_key,
-                                cache.clone(),
-                            ));
-                        }
-                        continue;
-                    }
-                }
-                if page_keys.len() < FAST_MOTION_PREVIEW_MIN_TILES {
-                    continue;
-                }
-                if let Some(preview_w) = fast_motion_preview_width_px(page.raster.0)
-                    && let Some(preview_key) = self.thumbnail_key_for(page.page - 1, preview_w)
-                    && !fast_motion_previews.contains(&preview_key)
-                {
-                    fast_motion_previews.push(preview_key);
-                }
-            }
-        }
-        if !ram_preview_decodes.is_empty()
-            && let Some(document) = self.document.as_mut()
-        {
-            for (disk_key, jpeg) in ram_preview_decodes {
-                if let Some((w, h, bgra)) = crate::preview_cache::decode_jpeg_to_bgra(&jpeg)
-                    && let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra)
-                {
-                    let key = TileKey {
-                        raster: (w, h),
-                        rect: [0, 0, w, h],
-                        ..disk_key
-                    };
-                    let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
-                    if document
-                        .tiles
-                        .insert_cached_thumbnail(key.clone(), image, &mut self.ledger)
-                        && !fast_motion_keep.contains(&key)
-                    {
-                        fast_motion_keep.push(key);
-                    }
-                }
-            }
-        }
-        for (doc_id, page_num, disk_key, cache) in disk_preview_loads {
-            self.load_cached_disk_preview(doc_id, page_num, disk_key, cache, cx);
-        }
-        // Demand-first thumbnails: fast-motion previews first, then active
-        // fast-motion thumbnail stand-ins (pinned against shedding until sharp
-        // arrives), then visible rail (rank 0) and render overscan (rank 1, SB-T4/T5).
-        let mut rail_wanted = fast_motion_previews.clone();
-        for key in fast_motion_keep
-            .into_iter()
-            .chain(self.rail.wanted().iter().cloned())
-        {
-            if !rail_wanted.contains(&key) {
-                rail_wanted.push(key);
-            }
-        }
+        // The visible rail (rank 0), then its render overscan (rank 1, SB-T4/T5).
+        let rail_wanted = self.rail.wanted().to_vec();
         let rail_overscan = self.rail.wanted_overscan().to_vec();
-        self.fast_motion_previews = fast_motion_previews;
         let mut wanted = viewport_wanted.clone();
         wanted.extend(rail_wanted.iter().cloned());
         // Direction-aware leading-edge read-ahead (V-R04, V-R17): 1/2/4 pages
@@ -3614,12 +3390,33 @@ impl Viewer {
         ahead
     }
 
+    /// The one answer for every request, while something moves or after it.
+    fn engine_asks(&self) -> EngineAsks {
+        // The page asks anew at every width of a moving sidebar edge, so one thumbnail at a
+        // time goes past it.
+        let resizing = self.sidebar_dragging();
+        EngineAsks {
+            // A page that is gone before it is drawn would only hold up the one that stays.
+            pages: !self.quiet.passing,
+            thumbnails: match (self.quiet.passing, resizing) {
+                (true, _) => 0,
+                (false, true) => 1,
+                (false, false) => self.ledger.policy().thumbnail_in_flight.max(1),
+            },
+            rows_first: resizing,
+            idle: self.rested.then(|| match self.fast_motion() {
+                true => Duration::ZERO,
+                false => self.last_input.elapsed(),
+            }),
+        }
+    }
+
     fn send_requests(&mut self, cx: &mut Context<Self>) {
-        if self.retry_delayed() {
+        let asks = self.engine_asks();
+        if self.retry_delayed() || !asks.pages {
             return;
         }
         let generation = self.generation;
-        let fast_motion = self.fast_motion();
         let Some(document) = self.document.as_mut() else {
             return;
         };
@@ -3648,7 +3445,6 @@ impl Viewer {
             .expire_timed_out_thumbnails(Instant::now(), &mut self.ledger);
         let mut failed = None;
         let max_in_flight = self.ledger.policy().in_flight.max(1);
-        let max_rail_in_flight = self.ledger.policy().thumbnail_in_flight.max(1);
         let send_tile =
             |document: &mut Document, key: TileKey, next_id: u64| -> Result<(), String> {
                 let Source::Pdf(slice) = &document.source else {
@@ -3674,9 +3470,7 @@ impl Viewer {
                     matrix,
                     width: key.rect[2],
                     height: key.rect[3],
-                    // A fast-motion preview is of a page about to be drawn.
-                    preview: document.tiles.is_thumbnail(&key)
-                        && !self.fast_motion_previews.contains(&key),
+                    preview: document.tiles.is_thumbnail(&key),
                     slice: document
                         .changed_pages
                         .get(&key.page)
@@ -3688,37 +3482,8 @@ impl Viewer {
                     .render(key, request, document.previews.clone())
                     .map_err(|error| error.to_string())
             };
-        let priority_previews = if fast_motion {
-            self.fast_motion_previews.as_slice()
-        } else {
-            &[]
-        };
-        // D44: during fast motion, send 256 px previews for cold multi-tile
-        // visible pages ahead of full-res tiles so `evb-engine` renders them
-        // first without queuing full-res work for passing-through pages.
-        while failed.is_none()
-            && !priority_previews.is_empty()
-            && document.tiles.rail_in_flight_len() < max_rail_in_flight
-        {
-            let next_id = self.tile_request_id.wrapping_add(1);
-            let Some(key) =
-                document
-                    .tiles
-                    .next_priority_rail_request(next_id, priority_previews, &self.ledger)
-            else {
-                break;
-            };
-            self.tile_request_id = next_id;
-            if let Err(error) = send_tile(document, key, next_id) {
-                failed = Some(error);
-                break;
-            }
-        }
-        let defer_full_res = !priority_previews.is_empty()
-            && document.tiles.has_pending_priority_rail(priority_previews);
         // Priority 1 (full-res): visible viewport tiles only.
-        while failed.is_none() && !defer_full_res && document.tiles.in_flight_len() < max_in_flight
-        {
+        while failed.is_none() && document.tiles.in_flight_len() < max_in_flight {
             let next_id = self.tile_request_id.wrapping_add(1);
             let Some(key) = document.tiles.next_visible_request(next_id, &self.ledger) else {
                 break;
@@ -3767,7 +3532,6 @@ impl Viewer {
         // current page's text/zone read are not waiting on the engine pipe).
         if failed.is_none()
             && !started_text_or_zones
-            && !defer_full_res
             && let Some(document) = self.document.as_mut()
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.missing() == 0
@@ -3784,7 +3548,6 @@ impl Viewer {
                 }
             }
         }
-        let resizing = self.sidebar_dragging();
         // Priority 4 (SB-T4): separate thumbnail lane with tier concurrency (1/2/4),
         // visible before overscan. Yield to an immediately-started text/zone read so
         // the visible page's text layer never queues behind thumbnails.
@@ -3792,12 +3555,9 @@ impl Viewer {
             && !started_text_or_zones
             && let Some(document) = self.document.as_mut()
         {
-            // The page asks anew at every width of a moving sidebar edge, so one thumbnail at a
-            // time goes past it.
-            let max_rail_in_flight = if resizing { 1 } else { max_rail_in_flight };
-            while document.tiles.rail_in_flight_len() < max_rail_in_flight {
+            while document.tiles.rail_in_flight_len() < asks.thumbnails {
                 let next_id = self.tile_request_id.wrapping_add(1);
-                let next = if resizing {
+                let next = if asks.rows_first {
                     let visible = self.rail.wanted();
                     document
                         .tiles
@@ -3825,7 +3585,7 @@ impl Viewer {
     }
 
     fn can_schedule_preview_warm_for_tier(&self, host_tier: crate::jobs::HostTier) -> bool {
-        if !self.rested
+        if self.engine_asks().idle.is_none()
             || !self.ledger.policy().read_ahead
             || host_tier == crate::jobs::HostTier::Low
             || !self.options.script.is_empty()
@@ -3856,7 +3616,8 @@ impl Viewer {
     }
 
     fn can_warm_preview_cache_for_tier(&self, host_tier: crate::jobs::HostTier) -> bool {
-        !self.fast_motion() && self.can_schedule_preview_warm_for_tier(host_tier)
+        self.engine_asks().idle.is_some_and(|idle| !idle.is_zero())
+            && self.can_schedule_preview_warm_for_tier(host_tier)
     }
 
     fn schedule_preview_warm(&mut self, delay: Duration, cx: &mut Context<Self>) {
@@ -3882,10 +3643,9 @@ impl Viewer {
         if !self.can_schedule_preview_warm() {
             return;
         }
-        if self.fast_motion() {
-            self.schedule_preview_warm(Duration::from_millis(250), cx);
+        let Some(idle) = self.engine_asks().idle else {
             return;
-        }
+        };
         let anchor = self.page;
         let (sidebar_page, full_book_eligible) =
             match self.document.as_ref().filter(|d| d.id == doc_id) {
@@ -3907,7 +3667,7 @@ impl Viewer {
         } else {
             return;
         };
-        if let Some(remaining) = required_delay.checked_sub(self.last_input.elapsed())
+        if let Some(remaining) = required_delay.checked_sub(idle)
             && !remaining.is_zero()
         {
             self.schedule_preview_warm(remaining, cx);
@@ -4025,12 +3785,12 @@ impl Viewer {
         .detach();
     }
 
-    fn fast_motion(&self) -> bool {
+    fn dragging_pages(&self) -> bool {
         matches!(self.drag, Some(Drag::Thumb(..) | Drag::Pan(..)))
-            || self
-                .thumb_drag_tail
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(200))
-            || self.fast_motion_tracker.active
+    }
+
+    fn fast_motion(&self) -> bool {
+        self.dragging_pages() || self.quiet.fast
     }
 
     fn frame(&mut self, placed: &[Placed], bounds: Bounds<Pixels>, scale_factor: f32) -> Frame {
@@ -4077,15 +3837,11 @@ impl Viewer {
                 (page, probe, page_keys)
             })
             .collect();
-        let fast_motion = self.fast_motion();
         let generation = self.shown_generation();
         let Some(document) = self.document.as_mut() else {
             return frame;
         };
         let doc_id = document.id;
-        document
-            .thumbnail_stand_in_pages
-            .retain(|page| page_plans.iter().any(|(placed, _, _)| placed.page == *page));
         let mut all_complete = !page_plans.is_empty();
         let mut cannot_draw = false;
         for (page, probe, page_keys) in page_plans {
@@ -4105,21 +3861,14 @@ impl Viewer {
             }
             // D33 complete reveal: paint a visible page's sharp raster only as
             // a complete set; otherwise keep its stretched/rotated stand-ins
-            // (including a cached rail thumbnail during fast motion, D44) or
-            // paper shell.
+            // or paper shell.
             enum Resolved {
                 Complete(Vec<(TileKey, Arc<RenderImage>)>),
                 StandIns(Vec<(TileKey, Arc<RenderImage>)>),
                 Shell,
             }
-            let allow_thumbnail =
-                fast_motion || document.thumbnail_stand_in_pages.contains(&page.page);
             let already_sharp = document.tiles.has_painted_same_raster(&probe);
-            let resolved = match document.tiles.reveal_page_with_thumbnails(
-                &probe,
-                &page_keys,
-                allow_thumbnail,
-            ) {
+            let resolved = match document.tiles.reveal_page(&probe, &page_keys) {
                 PageReveal::Complete(sharp) => {
                     let sharp: Vec<_> = sharp
                         .into_iter()
@@ -4127,23 +3876,16 @@ impl Viewer {
                         .collect();
                     if sharp.len() < page_keys.len() {
                         all_complete = false;
+                        frame.waiting = true;
                         if !already_sharp && !sharp.is_empty() {
                             document.tiles.counts.partial_visible_tile_frames += 1;
                         }
                     }
-                    document.thumbnail_stand_in_pages.remove(&page.page);
                     Resolved::Complete(sharp)
                 }
                 PageReveal::StandIns(stand_ins) => {
                     all_complete = false;
-                    if stand_ins
-                        .iter()
-                        .any(|(k, _)| document.tiles.is_thumbnail(k))
-                    {
-                        document.thumbnail_stand_in_pages.insert(page.page);
-                    } else {
-                        document.thumbnail_stand_in_pages.remove(&page.page);
-                    }
+                    frame.waiting = true;
                     Resolved::StandIns(
                         stand_ins
                             .into_iter()
@@ -4153,7 +3895,7 @@ impl Viewer {
                 }
                 PageReveal::Shell => {
                     all_complete = false;
-                    document.thumbnail_stand_in_pages.remove(&page.page);
+                    frame.waiting = true;
                     Resolved::Shell
                 }
             };
@@ -4177,9 +3919,7 @@ impl Viewer {
                     }
                 }
                 Resolved::StandIns(stand_ins) => {
-                    enlarged = stand_ins.iter().all(|(key, _)| {
-                        key.scale != probe.scale && !document.tiles.is_thumbnail(key)
-                    });
+                    enlarged = stand_ins.iter().all(|(key, _)| key.scale != probe.scale);
                     for (key, image) in stand_ins {
                         let delta_rot = (360 + page.rotation - key.rotation) % 360;
                         let (rect, (rw, rh)) = tiles::rotate_rect(key.rect, key.raster, delta_rot);
@@ -4330,7 +4070,7 @@ impl Viewer {
     }
 
     fn check_rest(&mut self, refused: bool, window: &Window, cx: &mut Context<Self>) {
-        if self.rested || self.zoom_settles.is_some() {
+        if self.rested || self.zoom_settles.is_some() || self.quiet.on {
             return;
         }
         let Some(document) = &self.document else {
@@ -4876,17 +4616,21 @@ impl Render for Viewer {
                                 } else {
                                     viewer.page_notices(&frame, bounds, window, cx)
                                 };
+                                let strip = frame
+                                    .strip
+                                    .take()
+                                    .map(|strip| strip.element(bounds, window, cx));
                                 let fading = std::mem::take(&mut frame.fading)
                                     .into_iter()
                                     .map(|(opacity, images)| {
                                         fading_picture(opacity, images, bounds, window, cx)
                                     })
                                     .collect::<Vec<_>>();
-                                (frame, fading, notices)
+                                (frame, fading, notices, strip)
                             })
                         }
                     },
-                    move |_area, (frame, mut fading, notices), window, cx| {
+                    move |_area, (frame, mut fading, notices, strip), window, cx| {
                         // The paper shadow of the Electron reader, offset and
                         // blur scaled with the page (#2516).
                         let shadow = [BoxShadow {
@@ -4961,6 +4705,10 @@ impl Render for Viewer {
                         for mut notice in notices {
                             notice.paint(window, cx);
                         }
+                        let quiet = strip.is_some();
+                        if let Some(mut strip) = strip {
+                            strip.paint(window, cx);
+                        }
                         let viewer = entity.read(cx);
                         if viewer.document.is_some() {
                             viewer.paint_scrollbar(_area, theme, window);
@@ -5012,7 +4760,7 @@ impl Render for Viewer {
                         if had_dropped && !busy {
                             tiles::trim_allocator();
                         }
-                        if busy || !fading.is_empty() {
+                        if busy || quiet || !fading.is_empty() {
                             window.request_animation_frame();
                         }
                     },
@@ -6317,156 +6065,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fast_motion_paints_cached_thumbnail_stand_in_and_holds_until_sharp(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        tab::tests::with_reader(cx, |viewer, _, cx| {
-            let page_box = PageBox {
-                view_box: [0.0, 0.0, 612.0, 792.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![page_box; 10];
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
-            let doc_id = doc.id;
-            let rev = doc.revision.clone();
-            let app = doc.appearance;
-
-            // Cache a display-scaled 512 px preview for page 5 (2.87x on 1468 px, within 4x cap).
-            let thumb = TileKey {
-                document: doc_id,
-                revision: rev,
-                appearance: app,
-                page: 5,
-                rotation: 0,
-                scale: 512,
-                raster: (512, 662),
-                rect: [0, 0, 512, 662],
-            };
-            let thumb_img = Arc::new(RenderImage::new([image::Frame::new(
-                image::RgbaImage::from_pixel(512, 662, image::Rgba([200, 180, 160, 255])),
-            )]));
-            doc.tiles.plan_with_rail(
-                Vec::new(),
-                vec![thumb.clone()],
-                Vec::new(),
-                Vec::new(),
-                &mut viewer.ledger,
-            );
-            assert_eq!(
-                doc.tiles.next_rail_request(1, &viewer.ledger),
-                Some(thumb.clone())
-            );
-            assert_eq!(
-                doc.tiles.delivered(1, true, &mut viewer.ledger),
-                tiles::Delivery::Ready(thumb.clone())
-            );
-            doc.tiles.uploaded(&thumb, thumb_img);
-            doc.tiles.painted(&thumb, &mut viewer.ledger);
-
-            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
-            viewer.zoom = Zoom::Manual(2.4);
-            viewer.prepare(bounds, 1.0, false, cx);
-            viewer.jump(5);
-            viewer.prepare(bounds, 1.0, false, cx);
-            let geometry = viewer.geometry.clone().expect("geometry");
-            let placed = viewer.place(&geometry, 1.0);
-            let page5_idx = placed
-                .iter()
-                .position(|p| p.page == 5)
-                .expect("page 5 visible");
-
-            // At rest (no fast motion): D31/R09 keeps page 5 on its paper shell.
-            let rest_frame = viewer.frame(&placed, bounds, 1.0);
-            assert!(
-                rest_frame
-                    .images
-                    .iter()
-                    .all(|(_, _, k)| k.as_ref().is_none_or(|k| k.page != 5)),
-                "thumbnail must not stand in at rest"
-            );
-
-            // During scrollbar thumb drag (fast motion): page 5 paints the cached
-            // thumbnail scaled to the exact full page rect via B2's stand-in path.
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
-            let drag_frame = viewer.frame(&placed, bounds, 1.0);
-            let page5_images: Vec<_> = drag_frame
-                .images
-                .iter()
-                .filter(|(_, _, k)| k.as_ref().is_some_and(|k| k.page == 5))
-                .collect();
-            assert_eq!(page5_images.len(), 1);
-            assert_eq!(page5_images[0].0, drag_frame.pages[page5_idx]);
-            assert_eq!(page5_images[0].2.as_ref(), Some(&thumb));
-            assert!(
-                viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .thumbnail_stand_in_pages
-                    .contains(&5)
-            );
-
-            // Releasing the thumb before full-res tiles finish must NOT flash blank:
-            // the active thumbnail stand-in holds until sharp tiles arrive.
-            viewer.drag = None;
-            viewer.thumb_drag_tail = None;
-            let settled_waiting = viewer.frame(&placed, bounds, 1.0);
-            let held_images: Vec<_> = settled_waiting
-                .images
-                .iter()
-                .filter(|(_, _, k)| k.as_ref().is_some_and(|k| k.page == 5))
-                .collect();
-            assert_eq!(held_images.len(), 1);
-            assert_eq!(held_images[0].2.as_ref(), Some(&thumb));
-
-            // Deliver and upload all sharp viewport tiles for page 5: sharp replaces
-            // the thumbnail stand-in atomically and clears thumbnail_stand_in_pages.
-            let sharp_keys: Vec<TileKey> = viewer
-                .planned
-                .iter()
-                .filter(|k| k.page == 5)
-                .cloned()
-                .collect();
-            assert!(!sharp_keys.is_empty());
-            let doc = viewer.document.as_mut().unwrap();
-            let mut req_id = 10u64;
-            while let Some(key) = doc.tiles.next_request(req_id, &viewer.ledger) {
-                assert_eq!(
-                    doc.tiles.delivered(req_id, true, &mut viewer.ledger),
-                    tiles::Delivery::Ready(key.clone())
-                );
-                let img = Arc::new(RenderImage::new([image::Frame::new(
-                    image::RgbaImage::from_pixel(
-                        key.rect[2].max(1),
-                        key.rect[3].max(1),
-                        image::Rgba([40, 40, 40, 255]),
-                    ),
-                )]));
-                doc.tiles.uploaded(&key, img);
-                req_id += 1;
-            }
-            let sharp_frame = viewer.frame(&placed, bounds, 1.0);
-            let sharp_p5: Vec<_> = sharp_frame
-                .images
-                .iter()
-                .filter(|(_, _, k)| k.as_ref().is_some_and(|k| k.page == 5))
-                .collect();
-            assert_eq!(sharp_p5.len(), sharp_keys.len());
-            assert!(sharp_p5.iter().all(|(_, _, k)| k.as_ref() != Some(&thumb)));
-            assert!(
-                !viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .thumbnail_stand_in_pages
-                    .contains(&5)
-            );
-        });
-    }
-
-    #[gpui::test]
     fn cancelled_visible_tile_retries_after_a_pause(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("cancelled-tile", cx);
         let key = cx.update(|_, cx| {
@@ -6641,91 +6239,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fast_motion_plans_display_scaled_preview_for_cold_multi_tile_page_and_skips_at_rest(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        tab::tests::with_reader(cx, |viewer, _, cx| {
-            let page_box = PageBox {
-                view_box: [0.0, 0.0, 612.0, 792.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![page_box; 20];
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
-
-            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
-            viewer.zoom = Zoom::Manual(2.4);
-            viewer.prepare(bounds, 1.0, false, cx);
-            viewer.jump(12);
-            viewer.prepare(bounds, 1.0, false, cx);
-
-            // At rest: no fast-motion preview is planned (normal reading untouched).
-            assert!(viewer.fast_motion_previews.is_empty());
-
-            // During fast motion (scrollbar drag) on cold page 12 at 240% zoom (1469 px):
-            // a single display-scaled 512 px preview (~1/3 physical width, <= 4x cap)
-            // is planned in the thumbnail lane ahead of full-res tiles.
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
-            viewer.prepare(bounds, 1.0, false, cx);
-            assert_eq!(viewer.fast_motion_previews.len(), 1);
-            let preview = viewer.fast_motion_previews[0].clone();
-            assert_eq!(preview.page, 12);
-            assert_eq!(preview.raster.0, 512);
-            let doc = viewer.document.as_mut().unwrap();
-            assert!(
-                doc.tiles
-                    .has_pending_priority_rail(&viewer.fast_motion_previews)
-            );
-            assert_eq!(
-                doc.tiles.next_priority_rail_request(
-                    1,
-                    &viewer.fast_motion_previews,
-                    &viewer.ledger
-                ),
-                Some(preview.clone())
-            );
-            assert_eq!(
-                doc.tiles.delivered(1, true, &mut viewer.ledger),
-                tiles::Delivery::Ready(preview.clone())
-            );
-            let img = Arc::new(RenderImage::new([image::Frame::new(
-                image::RgbaImage::from_pixel(
-                    preview.raster.0,
-                    preview.raster.1,
-                    image::Rgba([180, 120, 180, 255]),
-                ),
-            )]));
-            doc.tiles.uploaded(&preview, img);
-            assert!(
-                !doc.tiles
-                    .has_pending_priority_rail(&viewer.fast_motion_previews)
-            );
-            // Even after full-res viewport tiles start decoding (in_flight > 0),
-            // a delivered fast-motion preview MUST trigger a repaint immediately
-            // so the user sees it before full-res completes.
-            assert!(doc.tiles.next_request(2, &viewer.ledger).is_some());
-            assert!(viewer.should_notify_after_tile(Some(&preview)));
-
-            // Frame immediately paints the 256 px preview scaled to page 12's rect.
-            let geometry = viewer.geometry.clone().expect("geometry");
-            let placed = viewer.place(&geometry, 1.0);
-            let frame = viewer.frame(&placed, bounds, 1.0);
-            assert!(
-                frame
-                    .images
-                    .iter()
-                    .any(|(_, _, k)| k.as_ref() == Some(&preview)),
-                "fast-motion preview must paint via stand-in path once delivered"
-            );
-
-            // Re-planning with the preview cached requests no duplicate preview.
-            viewer.prepare(bounds, 1.0, false, cx);
-            assert!(viewer.fast_motion_previews.is_empty());
-        });
-    }
-
-    #[gpui::test]
     fn an_idle_preview_waits_a_second_after_input_and_is_marked_for_the_engine(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -6760,10 +6273,35 @@ mod tests {
     }
 
     #[gpui::test]
-    fn disk_preview_cache_serves_fast_motion_without_engine_and_skips_low_tier(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        tab::tests::with_reader(cx, |viewer, _, cx| {
+    fn one_place_says_what_the_engine_may_be_asked_for(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.toggle_sidebar(window, cx);
+            let rows = viewer.ledger.policy().thumbnail_in_flight.max(1);
+            viewer.rested = true;
+            viewer.backdate_last_input_for_test(Duration::from_secs(3));
+            let asks = viewer.engine_asks();
+            assert!(asks.pages && !asks.rows_first && asks.thumbnails == rows);
+            assert!(asks.idle.unwrap() >= Duration::from_secs(3));
+
+            let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+            sidebar.dragging = Some((px(272.0), 272.0));
+            let asks = viewer.engine_asks();
+            assert!(asks.pages && asks.rows_first && asks.thumbnails == 1);
+            viewer.tab.sidebar.as_mut().unwrap().dragging = None;
+
+            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
+            assert_eq!(viewer.engine_asks().idle, Some(Duration::ZERO));
+            viewer.quiet.passing = true;
+            let asks = viewer.engine_asks();
+            assert!(!asks.pages && asks.thumbnails == 0);
+            viewer.rested = false;
+            assert_eq!(viewer.engine_asks().idle, None);
+        });
+    }
+
+    #[gpui::test]
+    fn preview_warming_waits_for_a_rest_and_skips_low_tier(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, _| {
             let page_box = PageBox {
                 view_box: [0.0, 0.0, 612.0, 792.0],
                 rotation: 0,
@@ -6780,18 +6318,7 @@ mod tests {
             let opened =
                 crate::preview_cache::open_document_with_hash(&root, &hash, 150, 1_000_000)
                     .unwrap();
-            let bgra = vec![200u8; (128 * 166 * 4) as usize];
-            let jpeg80 = opened.cache.write_page_bgra(80, 128, 166, &bgra).unwrap();
-            let _ = opened.cache.write_page_bgra(81, 128, 166, &bgra).unwrap();
-            let cache = Arc::new(opened.cache);
-
-            doc.preview_cache = Some(cache.clone());
-            doc.preview_cached_pages.insert(80);
-            doc.preview_cached_pages.insert(81);
-            // Page 80 is preloaded in the bounded RAM JPEG map -> Frame-1 decode;
-            // page 81 is disk-only (simulating >16 MiB cap) -> async disk fallback.
-            doc.preview_cached_jpeg_bytes = jpeg80.len();
-            doc.preview_cached_jpegs.insert(80, jpeg80);
+            doc.preview_cache = Some(Arc::new(opened.cache));
 
             // Guardrails: warming dispatch is off while not rested or during fast motion,
             // while scheduling the idle timer still arms right after a thumb-drag rest.
@@ -6803,68 +6330,10 @@ mod tests {
             assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
             assert!(viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium));
             viewer.drag = None;
-            viewer.thumb_drag_tail = None;
             assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
-
-            // During fast motion at small zoom (0.6x -> 367 px, 2.87x enlargement <= 4x cap)
-            // on page 80 (preloaded from disk cache, 0 in-memory tiles), plan() decodes
-            // synchronously from RAM into B4's thumbnail cache on Frame 1 without waking
-            // evb-engine so small-zoom thumb drags never show blank numbered pages.
-            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
-            viewer.zoom = Zoom::Manual(0.6);
-            viewer.prepare(bounds, 1.0, false, cx);
-            viewer.jump(80);
-            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
-            viewer.prepare(bounds, 1.0, false, cx);
-            assert!(
-                viewer.fast_motion_previews.is_empty(),
-                "cached small-zoom page 80 should not wake evb-engine"
-            );
-            let geometry = viewer.geometry.clone().expect("geometry");
-            let placed = viewer.place(&geometry, 1.0);
-            let frame = viewer.frame(&placed, bounds, 1.0);
-            assert!(
-                frame
-                    .images
-                    .iter()
-                    .any(|(_, _, k)| k.as_ref().is_some_and(|k| k.page == 80)),
-                "preloaded small-zoom preview must paint on Frame 1 without blank numbered pages"
-            );
-
-            // Page 81 (on disk only, not in RAM map) falls back to async disk load
-            // without waking evb-engine.
-            viewer.jump(81);
-            viewer.prepare(bounds, 1.0, false, cx);
-            assert!(
-                viewer.fast_motion_previews.is_empty(),
-                "disk-only cached small-zoom page 81 should not wake evb-engine"
-            );
-            assert!(
-                viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .preview_loading_pages
-                    .contains(&81),
-                "plan() must start async background disk preview load for disk-only page 81"
-            );
-
-            // At high zoom (2.4x -> 1469 px, 11.5x enlargement for 128 px disk cache > 4x cap),
-            // the 128 px smear is skipped in favor of a readable display-scaled 512 px preview.
-            viewer.zoom = Zoom::Manual(2.4);
-            viewer.jump(80);
-            viewer.prepare(bounds, 1.0, false, cx);
-            assert!(
-                viewer
-                    .fast_motion_previews
-                    .iter()
-                    .any(|k| k.page == 80 && k.raster.0 == 512),
-                "high-zoom page 80 must request display-scaled 512px preview instead of 11.5x 128px smear"
-            );
 
             // Low-tier hosts and constrained ledgers never run background preview warming.
             viewer.drag = None;
-            viewer.thumb_drag_tail = None;
             viewer.rested = true;
             assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
             assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Low));
@@ -7005,114 +6474,6 @@ mod tests {
             "tall page preview must shrink width proportionally to fit 512px height"
         );
         assert!((scale - 512.0 / 1280.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn fast_motion_hysteresis_and_display_scaled_preview_sizing_avoid_blur_flash() {
-        // 1. Display-scaled preview sizing across 100%, 256% Retina, and 400% Retina.
-        assert_eq!(fast_motion_preview_width_px(500), Some(256)); // 1.95x
-        assert_eq!(fast_motion_preview_width_px(1200), Some(512)); // 2.34x
-        assert_eq!(fast_motion_preview_width_px(3000), Some(1024)); // 2.93x (black ink preserved)
-        assert_eq!(fast_motion_preview_width_px(4096), Some(1024)); // exactly 4.0x cap
-        assert_eq!(
-            fast_motion_preview_width_px(4800),
-            None,
-            "400% Retina (4.69x > 4x cap) prefers calm numbered page over grey smear"
-        );
-
-        // 2. Hysteresis enter/leave: slow and medium reading speeds NEVER enter fast motion,
-        // fast fling enters cleanly, and hovering near threshold never flip-flops.
-        let mut tracker = FastMotionTracker::default();
-        let t0 = Instant::now();
-        let vp_h = 800.0; // enter >= 2400 px/s, leave <= 960 px/s
-        assert!(!tracker.update(t0, 0.0, vp_h, false, true, false));
-
-        // Slow reading scroll (~625 px/s = 0.78 vp/s) and medium scroll (~1600 px/s = 2.0 vp/s):
-        // must stay false (0 blurred pages).
-        let mut y = 0.0;
-        for step in 1..=6 {
-            y += 25.0; // 25 px / 40 ms = 625 px/s
-            assert!(
-                !tracker.update(
-                    t0 + Duration::from_millis(step * 40),
-                    y,
-                    vp_h,
-                    false,
-                    true,
-                    false
-                ),
-                "slow scroll must not enter fast motion"
-            );
-        }
-        for step in 7..=12 {
-            y += 64.0; // 64 px / 40 ms = 1600 px/s (2.0 vp/s)
-            assert!(
-                !tracker.update(
-                    t0 + Duration::from_millis(step * 40),
-                    y,
-                    vp_h,
-                    false,
-                    true,
-                    false
-                ),
-                "medium scroll must not enter fast motion"
-            );
-        }
-
-        // Fast fling (~4500 px/s = 5.6 vp/s): enters fast motion.
-        let mut entered = false;
-        for step in 13..=16 {
-            y += 180.0; // 180 px / 40 ms = 4500 px/s
-            if tracker.update(
-                t0 + Duration::from_millis(step * 40),
-                y,
-                vp_h,
-                false,
-                true,
-                false,
-            ) {
-                entered = true;
-            }
-        }
-        assert!(entered, "sustained fast fling must enter fast motion");
-
-        // Decelerating to hover near the enter/leave band (~1600 px/s = 2.0 vp/s):
-        // stays in fast motion without flip-flopping.
-        for step in 17..=22 {
-            y += 64.0;
-            assert!(
-                tracker.update(
-                    t0 + Duration::from_millis(step * 40),
-                    y,
-                    vp_h,
-                    false,
-                    true,
-                    false
-                ),
-                "speed inside hysteresis band must not flip-flop out of fast motion"
-            );
-        }
-
-        // Dropping below leave threshold (~300 px/s = 0.375 vp/s) after dwell leaves cleanly.
-        let mut left = false;
-        for step in 23..=32 {
-            y += 12.0;
-            if !tracker.update(
-                t0 + Duration::from_millis(step * 40),
-                y,
-                vp_h,
-                false,
-                true,
-                false,
-            ) {
-                left = true;
-                break;
-            }
-        }
-        assert!(
-            left,
-            "slowing below leave threshold must exit fast motion cleanly"
-        );
     }
 
     #[gpui::test]
@@ -7523,7 +6884,7 @@ mod tests {
     }
 
     /// Delivers every visible tile the view still waits for.
-    fn deliver_tiles(viewer: &mut Viewer, generation: &mut u64) {
+    pub(super) fn deliver_tiles(viewer: &mut Viewer, generation: &mut u64) {
         let document = viewer.document.as_mut().unwrap();
         while let Some(key) = document
             .tiles

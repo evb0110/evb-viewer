@@ -352,6 +352,7 @@ impl Viewer {
             return;
         }
         self.clear_page_turn_hold();
+        self.clear_quiet();
         let Some(document) = self.document.as_mut() else {
             return;
         };
@@ -365,7 +366,6 @@ impl Viewer {
         let before = self.ledger.cpu();
         document.rotated_stand_ins.clear();
         document.dropped_stand_ins.clear();
-        document.thumbnail_stand_in_pages.clear();
         let images = document.tiles.release_hidden(&mut self.ledger);
         // Off screen, the view takes no share until it renders again.
         self.ledger.set_hidden(true);
@@ -403,7 +403,7 @@ impl Viewer {
         let tiles = &document.tiles;
         let waiting = tiles.wanted_in_flight() > 0;
         let limit = if waiting { ENGINE_AFTER } else { STUCK_AFTER };
-        if since.elapsed() < limit || self.zoom_settles.is_some() {
+        if since.elapsed() < limit || self.zoom_settles.is_some() || self.quiet.on {
             return false;
         }
         let (reason, detail) = if let Some(error) = &self.health.paint_error {

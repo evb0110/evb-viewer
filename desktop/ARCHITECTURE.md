@@ -34,18 +34,16 @@ A save can change the bytes both panes read while the user continues editing.
 2. `viewport::input` routes page presses, moves and releases. `Viewer::drag` covers page gestures, `editor::Editor` carries annotation gestures, `thumbnails::Rail` owns page-list interaction and `scan::Workspace` owns scan interaction (both under `viewport`).
 3. `viewport::wheel::Stream` interprets wheel input. `Viewer` owns `Zoom`, page, rotation, scroll, anchor and settling. Use `zoom_to` and the existing scroll paths. `layout::LayoutCache`, `Geometry` and `Anchor` map page space to the view.
 4. `ui::content_size` removes window decorations. `WorkspaceWindow` assigns each pane before render. `Viewer::fit_before_toolbar` computes the displayed page and zoom. Canvas prepaint calls `prepare` with measured bounds.
-5. `Viewer::prepare` plans visible tiles, rail and speculative work. `send_requests` prioritizes fast-motion previews when selected, visible detail, text and background work under in-flight limits. Idle PDF previews also use `dispatch_next_idle_preview` and `preview_cache::DocCache`.
+5. `Viewer::prepare` plans visible tiles, rail and speculative work. `Viewer::engine_asks` says what may be asked for while something moves or after it. `send_requests` orders visible detail, text and background work under in-flight limits. Idle PDF previews also use `dispatch_next_idle_preview` and `preview_cache::DocCache`. Both read `engine_asks`.
 6. `viewport::reader::Readers` shares a `Reader` for an open revision. Each view has a `Client`. Submit and withdraw interest through it. The queue coalesces work. One worker drives `session::Session` and its `engine::ViewProcess`, including cancellation and restart.
-7. `tiles::Tiles` owns keyed requests, delivery, retained substitutes and draining. `Viewer::pump` returns replies to the UI thread. Check document, plan and appearance in the reply and delivery paths before display. `Viewer::frame` builds the picture. `PageTurnHold` can keep a whole frame. `Stretched` fades a substitute once sharp content arrives.
-8. `Viewer::painted` combines page and rail use, advances drains and returns images for window removal. `viewport::health::Health` tracks failures and hidden release. Clear held frames when retiring their reader.
+7. `tiles::Tiles` owns keyed requests, delivery, retained substitutes and draining. `Viewer::pump` returns replies to the UI thread. Check document, plan and appearance in the reply and delivery paths before display. `Viewer::frame` builds the picture. `PageTurnHold` can keep a whole frame. `stretched::StretchedPictures` fades a substitute once sharp content arrives. `quiet::Quiet` covers the pages with one strip while they pass too fast to draw.
+8. `Viewer::painted` combines page and rail use, advances drains and returns images for window removal. `Viewer::holds_picture` answers whether one is still shown. `viewport::health::Health` tracks failures and hidden release. Clear held frames when retiring their reader.
 9. `ledger::Pool` sets process policy. Each Viewer has a `ledger::Ledger` account. Tiles reserve CPU bytes before dispatch, charge GPU on paint and return leases after retirement. Hidden views yield their share. This accounts for tile reservations, not total process memory or every preview.
 
 **Gaps**
 - Gesture termination spans input and tool code. Let `viewport::input` route termination once and the active tool settle its payload.
 - Predicted and measured page bounds can differ. Keep pane subdivision in `WorkspaceWindow` and one page-area calculation in `Viewer`.
-- Motion admission is split between dispatch and preview warming. Both should read one decision in `viewport`.
 - Canceled image drafts can leave decoded images in `viewport::figures::Rasters`. That cache should bound and retire its own entries.
-- Holds and fades can outlive tile retirement. One viewport picture owner should answer whether an image is still displayed before window removal.
 
 ## Text, changes and persistence
 
