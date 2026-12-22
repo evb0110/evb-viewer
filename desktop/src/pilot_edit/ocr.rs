@@ -79,7 +79,7 @@ impl PilotEdit {
     ) -> Result<Adopted, Error> {
         let changed = || Error::new("revision", "The document changed while OCR ran.");
         let mut slot = self.document.directory.lock().unwrap();
-        let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
+        let document = ensure_directory(&mut slot, &self.document, &self.source, revision, false)?;
         let state = document.state();
         if state.current.as_ref().map(|current| current.id) != basis.expected {
             return Err(changed());
@@ -88,7 +88,10 @@ impl PilotEdit {
             let destination = state
                 .destination
                 .map_or_else(|| self.source.clone(), PathBuf::from);
-            if engine::file_revision(&destination)? != *read {
+            // Text recognized in a file another program put there must not join these edits.
+            if engine::file_revision(&destination)? != *read
+                || self.document.destination(document)?.is_none()
+            {
                 return Err(changed());
             }
         }
