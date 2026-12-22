@@ -2916,7 +2916,7 @@ pub(super) mod tests {
             doc.cancel_import(cx);
             assert_eq!(pending.try_recv().unwrap(), Some(false));
             assert!(matches!(
-                doc.begin_save(None, &revision, Arc::from([PAGE]), false, cx),
+                doc.begin_save(crate::workspace::document::FailedSave::Save, &revision, Arc::from([PAGE]), cx),
                 Some(Err(error)) if error.code == "busy"
             ));
         });

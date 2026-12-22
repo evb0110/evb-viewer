@@ -1555,7 +1555,12 @@ mod tests {
                     doc.inventory().unwrap().omissions,
                     [InventoryOmission::Cancelled]
                 );
-                let save = doc.begin_save(None, "rev-1", std::sync::Arc::from([]), false, cx);
+                let save = doc.begin_save(
+                    crate::workspace::document::FailedSave::Save,
+                    "rev-1",
+                    std::sync::Arc::from([]),
+                    cx,
+                );
                 assert!(matches!(save, Some(Err(error)) if error.code == "busy"));
             });
         });

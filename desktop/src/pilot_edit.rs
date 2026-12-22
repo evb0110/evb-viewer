@@ -2160,6 +2160,16 @@ impl SaveTicket {
                 kept_originals: Vec::new(),
             };
         }
+        if let Some(path) = &save_as
+            && let Err(error) = DocumentDirectory::check_save_as_target("pdf", path)
+        {
+            return SaveDone {
+                pending,
+                outcome: Outcome::Unwritten,
+                result: Err(store_error(error)),
+                kept_originals: Vec::new(),
+            };
+        }
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
         let (outcome, result, kept_originals) =

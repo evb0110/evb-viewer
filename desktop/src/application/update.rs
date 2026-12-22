@@ -259,6 +259,7 @@ struct Owner {
     next_toast_seq: u64,
     changing: bool,
     launched: bool,
+    empty_start: Option<bool>,
 }
 
 impl Owner {
@@ -383,6 +384,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         next_toast_seq: 0,
         changing: false,
         launched: false,
+        empty_start: None,
     };
     if let Some(kind) = initial {
         owner.set_toast(kind);
@@ -462,8 +464,23 @@ pub(super) fn observe_session(cx: &mut App) {
     );
 }
 
-/// Called after a nonempty current tile plan painted successfully. Merely
-/// creating a window or receiving the Mac launch acknowledgement is insufficient.
+pub(crate) fn set_empty_start(eligible: bool, cx: &mut App) {
+    if cx.has_global::<Owner>() {
+        let owner = cx.global_mut::<Owner>();
+        owner.empty_start = Some(eligible && owner.empty_start != Some(false));
+    }
+}
+
+pub(crate) fn empty_start_painted(cx: &mut App) {
+    if cx
+        .try_global::<Owner>()
+        .is_some_and(|owner| owner.empty_start == Some(true))
+    {
+        page_ready(cx);
+    }
+}
+
+/// Records readiness after a document tile plan or an eligible Start page paints.
 pub(crate) fn page_ready(cx: &mut App) {
     if cx.try_global::<Owner>().is_none_or(|owner| owner.launched) {
         return;
@@ -1725,7 +1742,12 @@ pub(crate) mod test_support {
             next_toast_seq: 0,
             changing: false,
             launched: false,
+            empty_start: None,
         });
+    }
+
+    pub(crate) fn launched(cx: &App) -> bool {
+        cx.global::<Owner>().launched
     }
 
     pub(crate) fn set_state(state: StateSummary, cx: &mut App) {

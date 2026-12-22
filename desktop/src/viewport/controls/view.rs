@@ -12,8 +12,8 @@ use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as 
 use crate::workspace::{recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Edges, Focusable, IntoElement, MouseButton,
-    MouseDownEvent, Role, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
-    svg,
+    MouseDownEvent, Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*,
+    px, svg,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -2877,6 +2877,19 @@ impl Viewer {
                         .child(subtitle),
                 );
             let start_main = div()
+                .relative()
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        |bounds, (), _, cx| {
+                            if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+                                update::empty_start_painted(cx);
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
                 .flex()
                 .flex_col()
                 .flex_1()

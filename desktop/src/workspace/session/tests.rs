@@ -32,6 +32,75 @@ fn test_session(cx: &mut App) -> Options {
 }
 
 #[gpui::test]
+fn update_health_waits_for_a_painted_start_without_a_document_request(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::update::{self, StateSummary, test_support};
+
+    cx.update(|cx| {
+        let options = test_session(cx);
+        test_support::install_mock(StateSummary::Idle, cx);
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| {
+        update::set_empty_start(false, cx);
+        update::set_empty_start(true, cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(!test_support::launched(cx));
+        test_support::install_mock(StateSummary::Idle, cx);
+        update::set_empty_start(true, cx);
+        assert!(!test_support::launched(cx));
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(test_support::launched(cx));
+    });
+}
+
+#[gpui::test]
+fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (sender, writes) = mpsc::channel();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            checkpoints: checkpoints.clone(),
+        });
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(write_checkpoints);
+    write_queued(&writes, &checkpoints);
+    assert_eq!(checkpoints.plan_claim().unwrap().windows.len(), 1);
+
+    let restarted = cx.new_app();
+    let (sender, _writes) = mpsc::channel();
+    let options = restarted.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            checkpoints,
+        });
+        options
+    });
+    let eligible = std::rc::Rc::new(std::cell::Cell::new(None));
+    let result = eligible.clone();
+    restarted
+        .spawn(async move |mut cx| result.set(Some(start(options, None, &mut cx).await)))
+        .detach();
+    restarted.run_until_parked();
+    assert_eq!(eligible.get(), Some(true));
+}
+
+#[gpui::test]
 fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::TestAppContext) {
     let profile = tempfile::tempdir().unwrap();
     std::fs::create_dir(profile.path().join("settings.json")).unwrap();
@@ -4809,13 +4878,13 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
     let pages: std::sync::Arc<[crate::layout::PageBox]> = std::sync::Arc::from([page]);
     cx.update(|cx| {
         shared.update(cx, |doc, cx| {
-            let first = doc.begin_save(None, &revision, pages.clone(), false, cx);
+            let first = doc.begin_save(document::FailedSave::Save, &revision, pages.clone(), cx);
             assert!(
                 matches!(first, Some(Ok(_))),
                 "first Save on shared document starts"
             );
             assert!(
-                doc.begin_save(None, &revision, pages.clone(), false, cx)
+                doc.begin_save(document::FailedSave::Save, &revision, pages.clone(), cx)
                     .is_none(),
                 "second view cannot start a concurrent Save on the same SharedDocument"
             );
@@ -5059,7 +5128,15 @@ fn saved_as(
     cx.update(|cx| {
         let ticket = shared
             .update(cx, |doc, cx| {
-                doc.begin_save(Some(&b), &revision, [page].into(), false, cx)
+                doc.begin_save(
+                    document::FailedSave::SaveAs {
+                        path: b.clone(),
+                        fact: None,
+                    },
+                    &revision,
+                    [page].into(),
+                    cx,
+                )
             })
             .unwrap()
             .unwrap();

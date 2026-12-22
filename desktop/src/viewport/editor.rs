@@ -15,6 +15,8 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::Theme,
     },
+    store::witness::path_fact,
+    workspace::document::FailedSave,
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
 use label::Label;
@@ -1216,14 +1218,18 @@ impl Viewer {
             .shared()
             .and_then(|shared| shared.read(cx).failed_save.clone());
         match failed {
-            Some(crate::workspace::document::FailedSave::SaveAs(Some(path))) => {
-                self.publish(Some(path), false, cx);
+            Some(intent @ FailedSave::SaveAs { .. }) => {
+                if let FailedSave::SaveAs { path, fact } = &intent
+                    && path_fact(path).is_ok_and(|current| current == *fact)
+                {
+                    self.publish(intent, cx);
+                } else {
+                    self.save_as(cx);
+                }
             }
-            Some(crate::workspace::document::FailedSave::SaveAs(None)) => self.save_as(cx),
-            Some(crate::workspace::document::FailedSave::Repair) => self.publish(None, true, cx),
-            Some(crate::workspace::document::FailedSave::Save) | None => {
-                self.publish(None, false, cx);
-            }
+            Some(FailedSave::PickSaveAs) => self.save_as(cx),
+            Some(FailedSave::Repair) => self.publish(FailedSave::Repair, cx),
+            Some(FailedSave::Save) | None => self.publish(FailedSave::Save, cx),
         }
     }
 
@@ -1231,20 +1237,15 @@ impl Viewer {
     /// validated, then published to its destination like a Save. A copy that fails validation writes
     /// nothing and says so.
     pub(super) fn repair_and_save(&mut self, cx: &mut Context<Self>) {
-        self.publish(None, true, cx);
+        self.publish(FailedSave::Repair, cx);
     }
 
     #[cfg(test)]
     fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
-        self.save_refused_intent(error, crate::workspace::document::FailedSave::Save, cx);
+        self.save_refused_intent(error, FailedSave::Save, cx);
     }
 
-    fn save_refused_intent(
-        &mut self,
-        error: Error,
-        intent: crate::workspace::document::FailedSave,
-        cx: &mut Context<Self>,
-    ) {
+    fn save_refused_intent(&mut self, error: Error, intent: FailedSave, cx: &mut Context<Self>) {
         self.settle_close(false, cx);
         self.record(json!({"event":"save-refused","code":error.code}));
         if !matches!(error.code.as_str(), "unprotected" | "busy" | "unchanged")
@@ -1313,17 +1314,18 @@ impl Viewer {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
                 match choice {
-                    Ok(Some(path)) => viewer.publish(Some(path), false, cx),
+                    Ok(Some(path)) => match path_fact(&path) {
+                        Ok(fact) => viewer.publish(FailedSave::SaveAs { path, fact }, cx),
+                        Err(error) => {
+                            viewer.save_refused_intent(error.into(), FailedSave::PickSaveAs, cx)
+                        }
+                    },
                     Ok(None) => {
                         viewer.settle_close(false, cx);
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
-                    Err(error) => viewer.save_refused_intent(
-                        error,
-                        crate::workspace::document::FailedSave::SaveAs(None),
-                        cx,
-                    ),
+                    Err(error) => viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx),
                 }
                 cx.notify();
             });
@@ -1335,12 +1337,7 @@ impl Viewer {
     /// Saves on a worker through the shared document: the edits are frozen here, and the Save settles
     /// against the history as it is when it ends. Every view of the document then reopens the bytes that
     /// hold the edits, at the place it shows.
-    fn publish(
-        &mut self,
-        target: Option<std::path::PathBuf>,
-        repair: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn publish(&mut self, intent: FailedSave, cx: &mut Context<Self>) {
         if self.editor.blocked() {
             self.settle_close(false, cx);
             return;
@@ -1349,19 +1346,10 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
-        let save_as = target.is_some();
-        let intent = if repair {
-            crate::workspace::document::FailedSave::Repair
-        } else if let Some(path) = &target {
-            crate::workspace::document::FailedSave::SaveAs(Some(path.clone()))
-        } else {
-            crate::workspace::document::FailedSave::Save
-        };
+        let repair = matches!(intent, FailedSave::Repair);
+        let save_as = matches!(intent, FailedSave::SaveAs { .. });
         if !repair && !save_as && !shared.read(cx).dirty() {
-            if matches!(
-                shared.read(cx).failed_save,
-                Some(crate::workspace::document::FailedSave::Save)
-            ) {
+            if matches!(shared.read(cx).failed_save, Some(FailedSave::Save)) {
                 shared.update(cx, |shared, cx| {
                     shared.failed_save = None;
                     cx.notify();
@@ -1384,10 +1372,13 @@ impl Viewer {
         };
         #[cfg(test)]
         {
-            self.editor.last_publish_target = Some(target.clone());
+            self.editor.last_publish_target = Some(match &intent {
+                FailedSave::SaveAs { path, .. } => Some(path.clone()),
+                _ => None,
+            });
         }
         let ticket = shared.update(cx, |shared, cx| {
-            shared.begin_save(target.as_deref(), revision, pages, repair, cx)
+            shared.begin_save(intent.clone(), revision, pages, cx)
         });
         let ticket = match ticket {
             None => {
