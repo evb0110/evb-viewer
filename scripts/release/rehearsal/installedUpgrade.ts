@@ -144,9 +144,11 @@ try {
         } else {
             $patternObj = $null
             if ($saveTarget.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$patternObj)) {
+                # Read the name first: the dialog can close, and the element with it, as soon as Invoke acts.
+                $targetName = [string]$saveTarget.Current.Name
                 $patternObj.Invoke()
                 $invoked = $true
-                $invokedBtn = [string]$saveTarget.Current.Name
+                $invokedBtn = $targetName
             } else {
                 $err = 'Save changes button does not expose UIA InvokePattern'
             }
@@ -466,6 +468,7 @@ export async function installStagedUpdateWithDirtySave(
 
         phase = 'press-save-changes';
         let pressed = false;
+        let pressError: string | null = null;
         for (let attempt = 0; attempt < 3 && !pressed; attempt += 1) {
             const snap = await probe(options.pid, 'press-save');
             lastSnapshot = snap;
@@ -475,8 +478,9 @@ export async function installStagedUpdateWithDirtySave(
                 break;
             }
             if (!snap.alive) {
-                throw new Error('Reader exited before Save changes could be invoked');
+                throw new Error(`Reader exited before Save changes could be invoked (earlier attempt: ${pressError ?? 'none'})`);
             }
+            pressError = snap.error ?? 'not invoked';
             await delay(400);
         }
         assert.ok(pressed, 'Failed to invoke Save changes button by role and label inside ConfirmClose');
