@@ -329,9 +329,11 @@ impl<T: Clone + 'static> IconBarPanel<T> {
 
 impl<T: Clone + 'static> Render for IconBarPanel<T> {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = cx
+        let (dark, scale) = cx
             .try_global::<Settings>()
-            .is_some_and(|settings| settings.active.dark);
+            .map_or((false, 1.0), |settings| {
+                (settings.active.dark, settings.active.scale())
+            });
         let colors = Colors::new(dark);
         let owner_dismiss = self.owner.clone();
 
@@ -364,7 +366,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(28.))
+                    .size(px(28. * scale))
                     .rounded(px(CONTROL_RADIUS - 1.))
                     .when(selected && !disabled, |el| el.bg(colors.selected))
                     .when(disabled, |el| el.opacity(OPACITY_DISABLED))
@@ -380,7 +382,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                     .child(
                         svg()
                             .path(btn.icon)
-                            .size(px(ICON_SIZE))
+                            .size(px(ICON_SIZE * scale))
                             .text_color(icon_color),
                     )
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -409,7 +411,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
             .border_color(colors.border)
             .child(
                 div()
-                    .text_size(px(FONT_SIZE_SM))
+                    .text_size(px(FONT_SIZE_SM * scale))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors.text)
                     .whitespace_nowrap()
@@ -428,7 +430,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         div()
                             .px(px(SPACE_3XL))
                             .py(px(SPACE_SM))
-                            .text_size(px(FONT_SIZE_XS))
+                            .text_size(px(FONT_SIZE_XS * scale))
                             .text_color(colors.muted)
                             .child(text.clone()),
                     );
@@ -449,10 +451,10 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         .flex()
                         .items_center()
                         .gap(px(SPACE_3XL))
-                        .h(px(ROW_HEIGHT))
+                        .h(px((ROW_HEIGHT * scale).round()))
                         .px(px(SPACE_3XL))
                         .rounded(px(CONTROL_RADIUS - 1.))
-                        .text_size(px(FONT_SIZE_SM))
+                        .text_size(px(FONT_SIZE_SM * scale))
                         .text_color(text_color)
                         .when(highlighted && !disabled, |el| el.bg(colors.hover))
                         .when(disabled, |el| el.opacity(OPACITY_DISABLED))
@@ -480,7 +482,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         row = row.child(
                             svg()
                                 .path(icon)
-                                .size(px(ICON_SIZE))
+                                .size(px(ICON_SIZE * scale))
                                 .flex_none()
                                 .text_color(icon_color),
                         );
@@ -504,7 +506,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                             r.child(
                                 svg()
                                     .path("ph:check")
-                                    .size(px(ICON_SIZE))
+                                    .size(px(ICON_SIZE * scale))
                                     .flex_none()
                                     .text_color(icon_color),
                             )
@@ -836,12 +838,14 @@ fn fill<T: Clone + 'static>(
         MenuEntry::Submenu { icon, .. } => icon.is_some(),
         MenuEntry::Separator | MenuEntry::Label(_) | MenuEntry::IconBar { .. } => false,
     });
-    let dark = cx
-        .try_global::<crate::shell::settings::Settings>()
-        .is_some_and(|settings| settings.active.dark);
+    let (dark, scale) = cx
+        .try_global::<Settings>()
+        .map_or((false, 1.0), |settings| {
+            (settings.active.dark, settings.active.scale())
+        });
     let icon = move |name: Option<&'static str>, danger: bool, disabled: bool| {
         let icon = Icon::empty()
-            .with_size(Size::Size(px(ICON_SIZE)))
+            .with_size(Size::Size(px(ICON_SIZE * scale)))
             .text_color(menu_icon_color(dark, danger, disabled))
             .when(disabled, |icon| icon.opacity(OPACITY_DISABLED));
         match name {
@@ -891,7 +895,9 @@ fn fill<T: Clone + 'static>(
                 // scrolls long command menus and submenus under the pointer.
                 let leading = icon(item.icon, item.danger, item.disabled);
                 let row_id = SharedString::from(format!("menu-row-{prefix}-{ix}"));
-                menu.item(row(item, row_id, owner.clone()).when_some(leading, PopupMenuItem::icon))
+                menu.item(
+                    row(item, row_id, owner.clone(), scale).when_some(leading, PopupMenuItem::icon),
+                )
             }
         };
     }
@@ -902,6 +908,7 @@ fn row<T: Clone + 'static>(
     item: MenuItem<T>,
     row_id: SharedString,
     owner: gpui::WeakEntity<Menu<T>>,
+    scale: f32,
 ) -> PopupMenuItem {
     let MenuItem {
         value,
@@ -927,9 +934,10 @@ fn row<T: Clone + 'static>(
             .flex()
             .flex_1()
             .min_w_0()
-            .h(px(ROW_HEIGHT))
+            .h(px((ROW_HEIGHT * scale).round()))
             .items_center()
-            .gap_3()
+            .gap(px(SPACE_9XL * scale))
+            .text_size(px(FONT_SIZE_SM * scale))
             .text_color(if danger && !disabled { error } else { text })
             .when(disabled, |row| row.opacity(OPACITY_DISABLED))
             .when_some(checked, |row, is_checked| {
@@ -952,7 +960,7 @@ fn row<T: Clone + 'static>(
                 row.child(
                     div()
                         .flex_none()
-                        .text_xs()
+                        .text_size(px(FONT_SIZE_XS * scale))
                         .text_color(muted)
                         .child(shortcut.clone()),
                 )
@@ -961,7 +969,7 @@ fn row<T: Clone + 'static>(
                 row.child(
                     svg()
                         .path("ph:check")
-                        .size(px(14.0))
+                        .size(px(14.0 * scale))
                         .flex_none()
                         .text_color(if danger && !disabled { error } else { text }),
                 )
@@ -1130,6 +1138,21 @@ mod tests {
             });
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn command_menu_rows_follow_interface_size(cx: &mut TestAppContext) {
+        use crate::shell::settings::PreferenceEdit;
+
+        let (host, cx, _) = setup(cx);
+        for (preference, scale) in [(1, 0.9), (2, 1.0), (4, 1.25)] {
+            cx.update(|_, cx| Settings::set_preference(PreferenceEdit::UiScale(preference), cx));
+            open(&host, cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let row = cx.debug_bounds("menu-row-Open").expect("Open menu row");
+            assert_eq!(row.size.height, px((ROW_HEIGHT * scale).round()));
+            press(cx, "escape");
+        }
     }
 
     /// The keyboard alone reaches every enabled row, a submenu's included,

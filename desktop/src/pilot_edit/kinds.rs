@@ -1345,7 +1345,7 @@ mod tests {
         assert_eq!(split.len(), 2);
         assert_eq!((split[0].written.len(), split[1].written.len()), (8, 1));
 
-        // Four-line highlights: 128 (512 lines) fit in one batch, 129 (516 lines) split 128 + 1.
+        // Four-line highlights: MARKUP_GEOMETRY_ITEMS / 4 fit in one batch, +1 splits.
         let quad = json!({"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.02});
         let hl4 = |i| {
             new_entity(
@@ -1357,11 +1357,31 @@ mod tests {
                 }),
             )
         };
-        let hls: Vec<Entity> = (0..129).map(hl4).collect();
-        assert_eq!(batches(&hls[..128], &[], &Map::new()).len(), 1);
+        let max_hl4 = limits::MARKUP_GEOMETRY_ITEMS / 4;
+        let hls: Vec<Entity> = (0..=max_hl4).map(hl4).collect();
+        assert_eq!(batches(&hls[..max_hl4], &[], &Map::new()).len(), 1);
         let split = batches(&hls, &[], &Map::new());
         assert_eq!(split.len(), 2);
-        assert_eq!((split[0].written.len(), split[1].written.len()), (128, 1));
+        assert_eq!(
+            (split[0].written.len(), split[1].written.len()),
+            (max_hl4, 1)
+        );
+
+        // A single complex 50,000-point ink shape fits in one batch.
+        let dense_ink = new_entity(
+            Kind::Shape,
+            "ink-50k",
+            json!({
+                "tool": "draw",
+                "strokes": [vec![json!({"x": 0.1, "y": 0.2}); 50_000]],
+                "strokeColor": "#111111",
+                "strokeWidth": 2.0,
+                "fill": null,
+                "opacity": 1.0,
+                "rect": {"left": 0.1, "top": 0.2, "width": 0.1, "height": 0.1},
+            }),
+        );
+        assert_eq!(batches(&[dense_ink], &[], &Map::new()).len(), 1);
 
         // Deletions: 256 fit in one batch, 257 split 256 + 1 even with no written entities.
         let deletes: Vec<Target> = (1..=257).map(dummy_target).collect();

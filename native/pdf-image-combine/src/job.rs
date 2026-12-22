@@ -42,7 +42,7 @@ pub fn write_images(
                             &names[offset],
                             DEFAULT_MAX_IMAGE_PIXELS,
                             None,
-                            250,
+                            tiff_io::DEFAULT_MAX_TIFF_FRAMES,
                             None,
                             |page| {
                                 pdf.add_image_page(&page, None, None, 0)?;
@@ -116,7 +116,7 @@ pub fn write_images(
                                         data,
                                         DEFAULT_MAX_IMAGE_PIXELS,
                                         None,
-                                        250,
+                                        tiff_io::DEFAULT_MAX_TIFF_FRAMES,
                                         None,
                                         |page| {
                                             pages.push((page, 0));
@@ -174,7 +174,7 @@ pub fn write_images(
                     name,
                     DEFAULT_MAX_IMAGE_PIXELS,
                     None,
-                    250,
+                    tiff_io::DEFAULT_MAX_TIFF_FRAMES,
                     None,
                     |page| emit(page, 0),
                 )?;
@@ -195,7 +195,7 @@ pub fn write_images(
                         data,
                         DEFAULT_MAX_IMAGE_PIXELS,
                         None,
-                        250,
+                        tiff_io::DEFAULT_MAX_TIFF_FRAMES,
                         None,
                         |page| emit(page, 0),
                     )?;

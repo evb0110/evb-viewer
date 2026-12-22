@@ -323,6 +323,7 @@ mod tests {
                         results,
                         truncated: first == 0,
                         page_count: 4,
+                        coverage: None,
                     },
                     elapsed: Default::default(),
                     provisional: false,
@@ -388,6 +389,7 @@ mod tests {
             assert_eq!(a.read(cx).found().unwrap().query.text, " Row ");
             // The reader moved on to another page, and the tab went to sleep in the background.
             b.update(cx, |view, cx| {
+                view.fold_page(1, true, cx);
                 view.jump(4);
                 assert!(view.release_cold(cx) && view.resume_if_cold(cx));
             });
@@ -405,6 +407,8 @@ mod tests {
                     assert_eq!((found.searching, found.results.len()), (!answered, 3));
                     assert_eq!(view.current_mark_json()["ordinal"], 501);
                     assert_eq!(view.page, 4, "waking a search must not move the page");
+                    let folded = &view.found().unwrap().folded;
+                    assert!(folded.contains(&1), "a folded page stays folded");
                 }
             });
         });
@@ -438,6 +442,7 @@ mod tests {
                             results,
                             truncated: false,
                             page_count: 1,
+                            coverage: None,
                         },
                         elapsed: Default::default(),
                         provisional: false,
@@ -507,6 +512,7 @@ mod tests {
                             results,
                             truncated: false,
                             page_count: 1,
+                            coverage: None,
                         },
                         elapsed: Default::default(),
                         provisional: false,
@@ -847,6 +853,10 @@ pub(super) struct Found {
     pub(super) results: Vec<Hit>,
     visuals: search::visual::Visuals,
     pub(super) truncated: bool,
+    /// What the index could not take, known once the index answers.
+    pub(super) coverage: Option<search::Coverage>,
+    /// The texts that are painted cut short: hovering one shows it whole.
+    pub(super) cut: std::collections::HashSet<String>,
     /// Known once a non-provisional window reaches the end. Keep the count
     /// when navigating back to earlier windows of the same query.
     pub(super) total: Option<usize>,
@@ -1178,6 +1188,8 @@ impl Viewer {
             results: Vec::new(),
             visuals: Default::default(),
             truncated: false,
+            coverage: None,
+            cut: Default::default(),
             total: None,
             current: None,
             want: ordinal.map_or(Want::First, Want::Ordinal),
@@ -1243,6 +1255,7 @@ impl Viewer {
                 }
                 found.searching = provisional;
                 found.truncated = window.truncated;
+                found.coverage = window.coverage;
                 found.results = window.results;
                 found.visuals = Default::default();
                 if !provisional && !found.truncated {
@@ -1371,6 +1384,8 @@ impl Viewer {
             results: Vec::new(),
             visuals: Default::default(),
             truncated: false,
+            coverage: None,
+            cut: Default::default(),
             total: None,
             current: None,
             want: Want::First,

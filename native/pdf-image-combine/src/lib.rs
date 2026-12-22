@@ -393,12 +393,12 @@ impl Default for PdfBuildOptions {
     fn default() -> Self {
         Self {
             default_dpi: None,
-            max_pages: 500,
+            max_pages: tiff_io::DEFAULT_MAX_TIFF_FRAMES,
             max_pixels: DEFAULT_MAX_IMAGE_PIXELS,
             max_bilevel_pixels: DEFAULT_MAX_BILEVEL_PIXELS,
             max_output_bytes: PDF_COMBINE_MAX_OUTPUT_BYTES,
             allow_large_output: false,
-            max_tiff_frames: 250,
+            max_tiff_frames: tiff_io::DEFAULT_MAX_TIFF_FRAMES,
             provenance_stamp_hex: None,
             image_page_width_points: None,
             worker_threads: 1,

@@ -1563,7 +1563,7 @@ mod bounded_input_tests {
     #[test]
     fn native_mutation_collection_budget_counts_nested_shape_geometry() {
         let shapes = (0..5)
-            .map(|_| ink_shape_with_strokes(vec![unit_shape_points(MAX_SHAPE_MUTATION_POINTS - 1)]))
+            .map(|_| ink_shape_with_strokes(vec![unit_shape_points(MAX_COLLECTION_ITEMS / 5 - 1)]))
             .collect::<Vec<_>>();
         let mutations = NativeMutationsFile {
             shapes: Some(ShapesMutation {
@@ -1687,5 +1687,105 @@ mod bounded_input_tests {
         })
         .expect_err("an ink shape must reject an oversized per-shape point collection");
         assert!(point_error.to_string().contains("points per shape"));
+    }
+
+    #[test]
+    fn accepts_complex_ink_and_dense_highlight_and_refuses_hostile_oversized_mutations() {
+        // 50,000-point ink shape and 2,000-quad highlight both pass individual and aggregate validation.
+        let complex_ink = NativeMutationsFile {
+            shapes: Some(ShapesMutation {
+                total_pages: 1,
+                rewrite_shape_state: true,
+                shapes: vec![ink_shape_with_strokes(vec![unit_shape_points(50_000)])],
+                deleted_annotation_ids: Vec::new(),
+                deleted_stable_keys: Vec::new(),
+            }),
+            ..NativeMutationsFile::default()
+        };
+        validate_native_mutations(complex_ink)
+            .expect("50,000-point ink shape must pass save admission");
+
+        let rect = MarkerRect {
+            left: 0.1,
+            top: 0.2,
+            width: 0.2,
+            height: 0.01,
+        };
+        let dense_highlight = NativeMutationsFile {
+            markup: Some(MarkupMutation {
+                hints: vec![MarkupSubtypeHint {
+                    subtype: "Highlight".to_string(),
+                    page_index: 0,
+                    marker_rect: rect,
+                    markup_geometry: Some(vec![rect; 2_000]),
+                    app_annotation_id: None,
+                    annotation_id: None,
+                    author: None,
+                    color: Some("#ffdf40".to_string()),
+                    contents: Some("x".repeat(4_096)),
+                    created_at: None,
+                    modified_at: None,
+                    id: None,
+                    page_markup_index: None,
+                    source: None,
+                    opacity: Some(0.5),
+                }],
+            }),
+            ..NativeMutationsFile::default()
+        };
+        validate_native_mutations(dense_highlight)
+            .expect("2,000-quad highlight with 4 KiB comment must pass save admission");
+
+        // Hostile oversized ink (MAX_SHAPE_MUTATION_POINTS + 1) and highlight (MAX_MARKUP_GEOMETRY_ITEMS + 1)
+        // must still be refused with TooLarge.
+        let hostile_ink = NativeMutationsFile {
+            shapes: Some(ShapesMutation {
+                total_pages: 1,
+                rewrite_shape_state: true,
+                shapes: vec![ink_shape_with_strokes(vec![unit_shape_points(
+                    MAX_SHAPE_MUTATION_POINTS + 1,
+                )])],
+                deleted_annotation_ids: Vec::new(),
+                deleted_stable_keys: Vec::new(),
+            }),
+            ..NativeMutationsFile::default()
+        };
+        let err = validate_native_mutations(hostile_ink)
+            .err()
+            .expect("hostile ink refused");
+        assert_eq!(
+            err.downcast_ref::<NativeError>().map(|e| e.code),
+            Some(NativeErrorCode::TooLarge)
+        );
+
+        let hostile_highlight = NativeMutationsFile {
+            markup: Some(MarkupMutation {
+                hints: vec![MarkupSubtypeHint {
+                    subtype: "Highlight".to_string(),
+                    page_index: 0,
+                    marker_rect: rect,
+                    markup_geometry: Some(vec![rect; MAX_MARKUP_GEOMETRY_ITEMS + 1]),
+                    app_annotation_id: None,
+                    annotation_id: None,
+                    author: None,
+                    color: Some("#ffdf40".to_string()),
+                    contents: None,
+                    created_at: None,
+                    modified_at: None,
+                    id: None,
+                    page_markup_index: None,
+                    source: None,
+                    opacity: Some(0.5),
+                }],
+            }),
+            ..NativeMutationsFile::default()
+        };
+        let err = validate_native_mutations(hostile_highlight)
+            .err()
+            .expect("hostile highlight refused");
+        assert_eq!(
+            err.downcast_ref::<NativeError>().map(|e| e.code),
+            Some(NativeErrorCode::TooLarge)
+        );
     }
 }
