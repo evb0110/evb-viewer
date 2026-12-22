@@ -30,6 +30,7 @@ fn read_selected_page_slice<S: ByteSource>(
     let hooks = appearances::EvbSliceHooks {
         options,
         source: &session.source,
+        file_scan: None,
     };
     super::read_selected_page_slice(
         &session.source,
