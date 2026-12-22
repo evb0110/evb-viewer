@@ -11,12 +11,10 @@ use super::Error;
 use crate::{
     engine::{self, Scratch},
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
-    store::fsio,
 };
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -653,63 +651,6 @@ pub fn copy_name(source: &Path) -> String {
     format!("{stem}-optimized.pdf")
 }
 
-/// Writes the candidate at `candidate` to `destination`, a new file the reader named: never over the
-/// document's own file `source`. Written beside the destination and renamed into place, so a failure
-/// leaves no partial file.
-pub fn save_copy(candidate: &Path, destination: &Path, source: &Path) -> Result<(), Error> {
-    if fsio::same_file(destination, source) || destination == source {
-        return Err(Error::new(
-            "destination",
-            "Choose a new file name: the copy never replaces the document's file.",
-        ));
-    }
-    let dir = destination
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let permissions = match fs::metadata(destination) {
-        Ok(metadata) => Some(metadata.permissions()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    let (stage, mut file) = tempfile_in(dir)?;
-    let write = (|| {
-        let mut input = fs::File::open(candidate)?;
-        std::io::copy(&mut input, &mut file)?;
-        file.flush()?;
-        if let Some(permissions) = permissions {
-            file.set_permissions(permissions)?;
-        }
-        file.sync_all()
-    })();
-    drop(file);
-    write
-        .and_then(|()| fs::rename(&stage, destination))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&stage);
-        })?;
-    Ok(())
-}
-
-fn tempfile_in(dir: &Path) -> std::io::Result<(PathBuf, fs::File)> {
-    for attempt in 0..16u32 {
-        let path = dir.join(format!(
-            ".evb-optimized-{}-{attempt}.tmp",
-            std::process::id()
-        ));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(std::io::Error::other("no staging name is free"))
-}
-
 /// The reduction as the dialog shows it (`formatPdfOptimizeReduction`).
 #[cfg(test)]
 pub fn reduction(original: u64, optimized: u64) -> String {
@@ -772,36 +713,6 @@ mod tests {
         assert_eq!(
             copy_name(Path::new("/books/Scan.PDF")),
             "Scan-optimized.pdf"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn saving_an_optimized_copy_preserves_an_existing_destination_mode() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let candidate = dir.path().join("candidate.pdf");
-        let destination = dir.path().join("copy.pdf");
-        let source = dir.path().join("source.pdf");
-        fs::write(&candidate, b"optimized").unwrap();
-
-        save_copy(&candidate, &destination, &source).unwrap();
-        let new_mode = fs::metadata(&destination).unwrap().permissions().mode() & 0o777;
-        let old_mode = if new_mode == 0o600 { 0o640 } else { 0o600 };
-        fs::set_permissions(&destination, fs::Permissions::from_mode(old_mode)).unwrap();
-        let fresh = dir.path().join("fresh.pdf");
-        save_copy(&candidate, &fresh, &source).unwrap();
-        assert_eq!(
-            fs::metadata(fresh).unwrap().permissions().mode() & 0o777,
-            new_mode
-        );
-
-        save_copy(&candidate, &destination, &source).unwrap();
-        assert_eq!(fs::read(&destination).unwrap(), b"optimized");
-        assert_eq!(
-            fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
-            old_mode
         );
     }
 
