@@ -91,6 +91,7 @@ impl Plan {
                     matrix,
                     width,
                     height,
+                    preview: false,
                     slice: serde_json::json!({"intent":"display"}),
                 })?;
                 let Reply::Tile(tile) = receive(&mut session, stop, deadline)? else {

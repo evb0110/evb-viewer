@@ -21,6 +21,8 @@ pub struct TileRequest {
     pub matrix: [f64; 6],
     pub width: u32,
     pub height: u32,
+    /// A thumbnail: the engine keeps the pages it has prepared instead.
+    pub preview: bool,
     pub slice: Value,
 }
 
@@ -96,6 +98,11 @@ impl Session {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn replies_for_test(&self) -> crate::engine::Replies {
+        self.sender.clone()
+    }
+
     fn start(&mut self) -> Result<(), Error> {
         self.epoch += 1;
         let process = ViewProcess::spawn(self.sender.clone(), self.epoch)?;
@@ -163,6 +170,7 @@ impl Session {
             width: tile.width,
             height: tile.height,
             opaque: true,
+            preview: tile.preview,
             slice: tile.slice,
         };
         self.send_pipelined(&request)
@@ -196,6 +204,7 @@ impl Session {
             height: tile.height,
             // The viewport paints pages on white.
             opaque: true,
+            preview: tile.preview,
             slice: tile.slice,
         };
         self.send(tile.generation, &request)

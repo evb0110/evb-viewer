@@ -3674,6 +3674,9 @@ impl Viewer {
                     matrix,
                     width: key.rect[2],
                     height: key.rect[3],
+                    // A fast-motion preview is of a page about to be drawn.
+                    preview: document.tiles.is_thumbnail(&key)
+                        && !self.fast_motion_previews.contains(&key),
                     slice: document
                         .changed_pages
                         .get(&key.page)
@@ -3962,6 +3965,7 @@ impl Viewer {
             matrix,
             width,
             height,
+            preview: true,
             slice: slice.clone(),
         };
         if document
@@ -6717,6 +6721,40 @@ mod tests {
             // Re-planning with the preview cached requests no duplicate preview.
             viewer.prepare(bounds, 1.0, false, cx);
             assert!(viewer.fast_motion_previews.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn an_idle_preview_waits_a_second_after_input_and_is_marked_for_the_engine(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _window, cx| {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("book.pdf");
+            fs::write(&path, b"%PDF-1.4\n").unwrap();
+            let opened = Readers::default().inert_pdf_pages(path, viewer.pages().to_vec());
+            let hash = format!("{:064x}", 1);
+            let cache = crate::preview_cache::open_document_with_hash(
+                tmp.path(),
+                &hash,
+                viewer.pages().len(),
+                1_000_000,
+            )
+            .unwrap()
+            .cache;
+            let doc = viewer.document.as_mut().unwrap();
+            doc.session = opened.reader.subscribe().0;
+            doc.preview_cache = Some(Arc::new(cache));
+            let id = doc.id;
+            viewer.rested = true;
+            if !viewer.can_schedule_preview_warm() {
+                return; // A host with little memory draws no idle previews.
+            }
+            for (age, queued) in [(900, vec![]), (1100, vec![(1, true)])] {
+                viewer.backdate_last_input_for_test(Duration::from_millis(age));
+                viewer.dispatch_next_idle_preview(id, cx);
+                assert_eq!(opened.reader.queued_tiles(), queued, "{age} ms after input");
+            }
         });
     }
 
