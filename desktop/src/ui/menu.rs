@@ -2291,7 +2291,9 @@ pub(crate) fn toolbar_menu_max_height(window: &Window, top: Pixels) -> Option<Pi
 }
 
 fn menu_max_height(window: &Window) -> gpui::Pixels {
-    (window.viewport_size().height - px(16.)).max(px(160.))
+    // The viewport includes the window's own shadow, on both sides.
+    let edges = px(MENU_MARGIN) + window.client_inset().unwrap_or_default();
+    (window.viewport_size().height - edges * 2.).max(px(160.))
 }
 
 fn fill<T: Clone + 'static>(
@@ -2303,6 +2305,8 @@ fn fill<T: Clone + 'static>(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    // Without this the library lets a menu of up to 20 rows run off a short window.
+    menu = menu.scrollable(true);
     // Labels line up: when a row has an icon, every row keeps its icon's place.
     let iconic = entries.iter().any(|entry| match entry {
         MenuEntry::Item(item) => item.icon.is_some(),
@@ -2771,6 +2775,41 @@ mod tests {
         cx.run_until_parked();
         press(cx, "down down right enter");
         assert_eq!(*seen.borrow(), ["chosen zoom", "closed"]);
+    }
+
+    /// A submenu too short for the library to scroll it still fits a low window.
+    #[gpui::test]
+    fn a_submenu_taller_than_a_low_window_reaches_its_last_row(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        cx.simulate_resize(gpui::size(px(1100.), px(400.)));
+        let entries = vec![MenuEntry::Submenu {
+            label: "File".into(),
+            icon: None,
+            disabled: false,
+            entries: (0..15)
+                .map(|i| {
+                    let value = if i == 14 { "quit" } else { "other" };
+                    MenuItem::new(value, format!("Row {i}")).into()
+                })
+                .collect(),
+        }];
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                let anchor = MenuAnchor::Point(point(px(10.), px(40.)));
+                menu.open("Menu", entries, anchor, 240., window, cx)
+            });
+        });
+        cx.run_until_parked();
+        press(cx, "down right");
+        for _ in 0..14 {
+            press(cx, "down");
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let last = cx.debug_bounds("menu-row-Row 14").unwrap();
+        assert!(last.bottom() <= px(400.), "{last:?}");
+        press(cx, "enter");
+        assert_eq!(*seen.borrow(), ["chosen quit", "closed"]);
     }
 
     #[test]
