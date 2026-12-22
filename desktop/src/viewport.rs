@@ -171,8 +171,8 @@ pub(crate) struct TaskManagerDocInfo {
 /// A pointer drag on the pages that is not a text selection.
 #[derive(Clone, Copy, Debug)]
 enum Drag {
-    /// Pointer offset from the top of the scrollbar thumb.
-    Thumb(f64),
+    /// Pointer offset from the start of the scrollbar thumb.
+    Thumb(scrollbar::Axis, f64),
     /// The hand tool or middle mouse button moves the pages with the pointer (A04).
     Pan(gpui::Point<Pixels>, MouseButton),
     /// Zoom to the dragged area (#2510), from where it started.
@@ -2446,9 +2446,8 @@ impl Viewer {
             return;
         }
         if self.capture.active() {
-            if let Some(area) = self.capture.drag_to(event.position) {
-                self.capture_area(area, window, cx);
-            }
+            self.capture.release(event.position, self.page_area());
+            cx.notify();
             return;
         }
         if self.release_annotation(event.position, event.modifiers.shift, window, cx) {
@@ -2456,9 +2455,9 @@ impl Viewer {
             return;
         }
         if let Some(drag) = self.drag.take() {
-            if let Drag::Thumb(grab) = drag {
+            if let Drag::Thumb(axis, grab) = drag {
                 self.thumb_drag_tail = Some(Instant::now());
-                self.drag_thumb(event.position.y, grab);
+                self.drag_thumb(event.position, axis, grab);
             } else if let Drag::Pan(..) = drag {
                 self.thumb_drag_tail = Some(Instant::now());
             } else if let Drag::Area(start, _) = drag {
@@ -2786,7 +2785,7 @@ impl Viewer {
             }
         }
         let motion = self.motion();
-        let thumb_drag = matches!(self.drag, Some(Drag::Thumb(_) | Drag::Pan(..)));
+        let thumb_drag = matches!(self.drag, Some(Drag::Thumb(..) | Drag::Pan(..)));
         let thumb_tail = self
             .thumb_drag_tail
             .is_some_and(|t| t.elapsed() < Duration::from_millis(200));
@@ -3779,7 +3778,7 @@ impl Viewer {
     }
 
     fn fast_motion(&self) -> bool {
-        matches!(self.drag, Some(Drag::Thumb(_) | Drag::Pan(..)))
+        matches!(self.drag, Some(Drag::Thumb(..) | Drag::Pan(..)))
             || self
                 .thumb_drag_tail
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(200))
@@ -3804,7 +3803,7 @@ impl Viewer {
                     point(start.x.min(end.x), start.y.min(end.y)),
                     point(start.x.max(end.x), start.y.max(end.y)),
                 )),
-                _ => self.capture.area(),
+                _ => None,
             },
             ..Frame::default()
         };
@@ -4442,7 +4441,8 @@ impl Render for Viewer {
         self.resume_if_cold(cx);
         let entity = cx.entity();
         let settings = &cx.global::<Settings>().active;
-        let theme = Theme::new(settings.dark);
+        let dark = settings.dark;
+        let theme = Theme::new(dark);
         let pages = settings.strings.text("sidebar.pages").to_owned();
         let hint_text = self.capture.hint(&settings.strings).or_else(|| {
             self.area_armed
@@ -4671,8 +4671,11 @@ impl Render for Viewer {
                             notice.paint(window, cx);
                         }
                         let viewer = entity.read(cx);
-                        if viewer.document.is_some() && !viewer.capture.active() {
+                        if viewer.document.is_some() {
                             viewer.paint_scrollbar(_area, theme, window);
+                        }
+                        if viewer.capture.active() {
+                            viewer.paint_capture(_area, theme, dark, window);
                         }
                         // Focus and activation address the same link in this pane.
                         for (node, key) in links.take() {
@@ -4730,7 +4733,8 @@ impl Render for Viewer {
             .children(self.scrollbar_page_bubble(theme, cx))
             .children(self.image_controls(cx))
             .children(self.note_window(cx))
-            .children(self.note_marker_tooltip(window, cx));
+            .children(self.note_marker_tooltip(window, cx))
+            .children(self.capture_controls(theme, cx));
         div()
             .id("viewer")
             .when(!reading && conversion.is_none(), |view| {
@@ -6060,7 +6064,7 @@ mod tests {
 
             // During scrollbar thumb drag (fast motion): page 5 paints the cached
             // thumbnail scaled to the exact full page rect via B2's stand-in path.
-            viewer.drag = Some(Drag::Thumb(10.0));
+            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
             let drag_frame = viewer.frame(&placed, bounds, 1.0);
             let page5_images: Vec<_> = drag_frame
                 .images
@@ -6337,7 +6341,7 @@ mod tests {
             // During fast motion (scrollbar drag) on cold page 12 at 240% zoom (1469 px):
             // a single display-scaled 512 px preview (~1/3 physical width, <= 4x cap)
             // is planned in the thumbnail lane ahead of full-res tiles.
-            viewer.drag = Some(Drag::Thumb(10.0));
+            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
             viewer.prepare(bounds, 1.0, false, cx);
             assert_eq!(viewer.fast_motion_previews.len(), 1);
             let preview = viewer.fast_motion_previews[0].clone();
@@ -6436,7 +6440,7 @@ mod tests {
             assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
             assert!(!viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium));
             viewer.rested = true;
-            viewer.drag = Some(Drag::Thumb(10.0));
+            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
             assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
             assert!(viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium));
             viewer.drag = None;
@@ -6451,7 +6455,7 @@ mod tests {
             viewer.zoom = Zoom::Manual(0.6);
             viewer.prepare(bounds, 1.0, false, cx);
             viewer.jump(80);
-            viewer.drag = Some(Drag::Thumb(10.0));
+            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
             viewer.prepare(bounds, 1.0, false, cx);
             assert!(
                 viewer.fast_motion_previews.is_empty(),

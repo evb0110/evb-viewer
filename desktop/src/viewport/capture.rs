@@ -6,9 +6,14 @@ use crate::{
     layout::page_transform,
     output::capture::{Captured, Page, Plan},
     pilot_edit::PilotEdit,
-    shell::catalog::Strings,
+    shell::{catalog::Strings, settings::Settings, theme::Theme},
+    ui::{Button, ButtonSize, ButtonVariants, Sizable, tokens},
 };
-use gpui::{Bounds, Context, KeyDownEvent, Pixels, Point, Task, Window, point, px, size};
+use gpui::{
+    Bounds, Context, Div, FontWeight, InteractiveElement, KeyDownEvent, MouseButton, ParentElement,
+    Pixels, Point, Role, StatefulInteractiveElement, Styled, Task, Window, div, fill, point,
+    prelude::FluentBuilder, px, rgba, size, transparent_black,
+};
 use std::time::Duration;
 
 type Rect = Bounds<Pixels>;
@@ -21,8 +26,8 @@ pub(super) enum Capture {
         start: Option<Point<Pixels>>,
         area: Option<Rect>,
     },
+    Confirm(Rect),
     Reading {
-        area: Rect,
         stop: Stop,
         _work: Task<()>,
     },
@@ -45,22 +50,21 @@ impl Capture {
     pub(super) fn active(&self) -> bool {
         matches!(
             self,
-            Self::Select { .. } | Self::Reading { .. } | Self::Copying
+            Self::Select { .. } | Self::Confirm(_) | Self::Reading { .. } | Self::Copying
         )
     }
 
     pub(super) fn area(&self) -> Option<Rect> {
         match self {
             Self::Select { area, .. } => *area,
-            Self::Reading { area, .. } => Some(*area),
+            Self::Confirm(area) => Some(*area),
             _ => None,
         }
     }
 
     pub(super) fn hint(&self, strings: &Strings) -> Option<String> {
         Some(match self {
-            Self::Idle => return None,
-            Self::Select { .. } => strings.text("toolbar.captureHint").to_owned(),
+            Self::Idle | Self::Select { .. } | Self::Confirm(_) => return None,
             Self::Reading { .. } => strings.text("toolbar.captureReading").to_owned(),
             Self::Copying => strings.text("toolbar.captureCopying").to_owned(),
             Self::Result { failure: None, .. } => strings.text("toolbar.captureCopied").to_owned(),
@@ -74,9 +78,11 @@ impl Capture {
     }
 
     pub(super) fn down(&mut self, point: Point<Pixels>) {
-        if let Self::Select { start, area } = self {
-            *start = Some(point);
-            *area = None;
+        if matches!(self, Self::Select { .. } | Self::Confirm(_)) {
+            *self = Self::Select {
+                start: Some(point),
+                area: None,
+            };
         }
     }
 
@@ -93,6 +99,16 @@ impl Capture {
             point(start.x.max(end.x), start.y.max(end.y)),
         ));
         *area
+    }
+
+    pub(super) fn release(&mut self, end: Point<Pixels>, pane: Rect) {
+        if let Some(area) = self.drag_to(end.clamp(&pane.origin, &pane.bottom_right())) {
+            *self = if area.size.width >= px(2.) && area.size.height >= px(2.) {
+                Self::Confirm(area)
+            } else {
+                Self::Idle
+            };
+        }
     }
 }
 
@@ -155,7 +171,7 @@ impl Viewer {
     pub(super) fn cancel_capture(&mut self, cx: &mut Context<Self>) {
         if matches!(
             self.capture,
-            Capture::Select { .. } | Capture::Reading { .. }
+            Capture::Select { .. } | Capture::Confirm(_) | Capture::Reading { .. }
         ) {
             self.capture = Capture::Idle;
             self.record(serde_json::json!({"event":"capture-cancelled"}));
@@ -163,7 +179,7 @@ impl Viewer {
         }
     }
 
-    fn page_area(&self) -> Rect {
+    pub(super) fn page_area(&self) -> Rect {
         Bounds::new(
             point(px(self.origin.0), px(self.origin.1)),
             size(px(self.viewport.0 as f32), px(self.viewport.1 as f32)),
@@ -188,26 +204,161 @@ impl Viewer {
         {
             self.cancel_capture(cx);
             return false;
-        } else if matches!(key, "left" | "right" | "up" | "down" | "enter")
-            && matches!(self.capture, Capture::Select { start: None, .. })
-        {
-            let area = keyboard(
-                self.page_area(),
-                self.capture.area(),
-                key,
-                event.keystroke.modifiers.shift,
-            );
-            if key == "enter" {
-                self.capture_area(area, window, cx);
-            } else {
-                self.capture = Capture::Select {
-                    start: None,
-                    area: Some(area),
-                };
-                cx.notify();
+        } else if matches!(key, "enter" | "space") {
+            match self.capture {
+                Capture::Confirm(area) => self.capture_area(area, window, cx),
+                Capture::Select { start: None, area } => {
+                    self.capture = Capture::Confirm(keyboard(self.page_area(), area, key, false));
+                    cx.notify();
+                }
+                _ => {}
             }
+        } else if matches!(key, "left" | "right" | "up" | "down")
+            && let Capture::Select { start: None, area } = self.capture
+        {
+            self.capture = Capture::Select {
+                start: None,
+                area: Some(keyboard(
+                    self.page_area(),
+                    area,
+                    key,
+                    event.keystroke.modifiers.shift,
+                )),
+            };
+            cx.notify();
         }
         true
+    }
+
+    pub(super) fn capture_controls(&self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let confirming = matches!(self.capture, Capture::Confirm(_));
+        let hint = matches!(
+            self.capture,
+            Capture::Select {
+                start: None,
+                area: None
+            }
+        );
+        if !confirming && !hint {
+            return None;
+        }
+        let settings = &cx.global::<Settings>().active;
+        let scale = settings.scale();
+        let primary_fg = if settings.dark {
+            tokens::DARK.primary_fg
+        } else {
+            tokens::LIGHT.primary_fg
+        };
+        let strings = &settings.strings;
+        let cancel = strings.text("common.cancel").to_owned();
+        let confirm = strings.text("toolbar.captureConfirm").to_owned();
+        let label = strings.text("toolbar.captureHint").to_owned();
+        let height = px(if confirming {
+            tokens::CONTROL_HEIGHT_SM
+        } else {
+            tokens::CONTROL_HEIGHT_XS
+        } * scale);
+        let button_padding = px(tokens::SPACE_6XL * scale);
+        let panel = div()
+            .id("capture-controls")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .max_w_full()
+            .gap(px(10.4 * scale))
+            .px(px(8.8 * scale))
+            .py(px(5.28 * scale))
+            .rounded_full()
+            .bg(theme.overlay)
+            .border_1()
+            .border_color(theme.border)
+            .when(hint, |panel| {
+                panel.child(
+                    div()
+                        .id("capture-hint")
+                        .role(Role::Status)
+                        .text_size(px(11.2 * scale))
+                        .child(label),
+                )
+            })
+            .when(confirming, |panel| {
+                panel.child(
+                    Button::new("capture-confirm")
+                        .primary()
+                        .small()
+                        .h(height)
+                        .px(button_padding)
+                        .bg(theme.primary)
+                        .text_color(rgba(primary_fg))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tab_stop(false)
+                        .label(confirm)
+                        .on_click(cx.listener(|viewer, _, window, cx| {
+                            if let Capture::Confirm(area) = viewer.capture {
+                                viewer.capture_area(area, window, cx);
+                            }
+                        })),
+                )
+            })
+            .child(
+                Button::new("capture-cancel")
+                    .outline()
+                    .with_size(if confirming {
+                        ButtonSize::Small
+                    } else {
+                        ButtonSize::XSmall
+                    })
+                    .h(height)
+                    .px(button_padding)
+                    .text_color(if confirming {
+                        theme.primary
+                    } else {
+                        theme.text
+                    })
+                    .tab_stop(false)
+                    .label(cancel)
+                    .on_click(cx.listener(|viewer, _, _, cx| viewer.cancel_capture(cx))),
+            );
+        Some(
+            div()
+                .absolute()
+                .top(px(10.4 * scale))
+                .left_0()
+                .right_0()
+                .px_2()
+                .flex()
+                .justify_center()
+                .child(panel),
+        )
+    }
+
+    pub(super) fn paint_capture(&self, pane: Rect, theme: Theme, dark: bool, window: &mut Window) {
+        let Some(area) = self.capture.area() else {
+            return;
+        };
+        let area = area.intersect(&pane);
+        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let dim = rgba(palette.bg).opacity(if dark { 0.55 } else { 0.62 });
+        for (left, top, right, bottom) in [
+            (pane.left(), pane.top(), pane.right(), area.top()),
+            (pane.left(), area.bottom(), pane.right(), pane.bottom()),
+            (pane.left(), area.top(), area.left(), area.bottom()),
+            (area.right(), area.top(), pane.right(), area.bottom()),
+        ] {
+            window.paint_quad(fill(
+                Bounds::from_corners(point(left, top), point(right, bottom)),
+                dim,
+            ));
+        }
+        window.paint_quad(
+            fill(area, transparent_black())
+                .border_widths(px(1.5))
+                .border_color(theme.primary)
+                .corner_radii(px(2.)),
+        );
     }
 
     fn region_plan(&self, area: Rect) -> Result<Option<Plan>, Error> {
@@ -250,7 +401,7 @@ impl Viewer {
         )
     }
 
-    pub(super) fn capture_area(&mut self, area: Rect, window: &mut Window, cx: &mut Context<Self>) {
+    fn capture_area(&mut self, area: Rect, window: &mut Window, cx: &mut Context<Self>) {
         let plan = match self.region_plan(area) {
             Ok(Some(plan)) => plan,
             Ok(None) => return self.cancel_capture(cx),
@@ -302,11 +453,7 @@ impl Viewer {
                 }
             });
         });
-        self.capture = Capture::Reading {
-            area,
-            stop,
-            _work: work,
-        };
+        self.capture = Capture::Reading { stop, _work: work };
         self.record(serde_json::json!({"event":"capture-reading"}));
         cx.notify();
     }
@@ -380,6 +527,51 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn pointer_release_keeps_selection_and_clipboard_until_confirmation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            let pane = Bounds::new(point(px(100.), px(40.)), size(px(400.), px(350.)));
+            viewer.prepare(pane, 1., false, cx);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+            viewer.arm_capture(window, cx);
+            viewer.capture.down(point(px(180.), px(140.)));
+            viewer.end_selection(
+                &gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(99.), px(39.)),
+                    modifiers: Default::default(),
+                    click_count: 1,
+                },
+                window,
+                cx,
+            );
+            assert_eq!(
+                viewer.capture.area(),
+                Some(Bounds::from_corners(pane.origin, point(px(180.), px(140.)),))
+            );
+            assert!(matches!(viewer.capture, Capture::Confirm(_)));
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("unchanged")
+            );
+
+            viewer.capture.down(point(px(430.), px(320.)));
+            viewer.capture.release(point(px(520.), px(400.)), pane);
+            assert_eq!(
+                viewer.capture.area(),
+                Some(Bounds::from_corners(
+                    point(px(430.), px(320.)),
+                    pane.bottom_right(),
+                ))
+            );
+            viewer.cancel_capture(cx);
+            assert!(!viewer.capture.active());
+            assert!(viewer.capture.area().is_none());
+        });
+    }
 
     #[test]
     fn keyboard_starts_inside_this_pane_moves_and_resizes_by_eight() {
