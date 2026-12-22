@@ -3247,12 +3247,9 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let frame = cx.debug_bounds("recent-table-frame").unwrap();
             let row = cx.debug_bounds("recent-row-0").unwrap();
-            let inset = px((15. + tokens::SPACE_13XL) * scale);
+            let name_left = (frame.left() + px((15. + tokens::SPACE_13XL) * scale)).round();
             assert_eq!((row.left(), row.right()), (frame.left(), frame.right()));
-            assert_eq!(
-                cx.debug_bounds("recent-name-0").unwrap().left(),
-                frame.left() + inset
-            );
+            assert_eq!(cx.debug_bounds("recent-name-0").unwrap().left(), name_left);
             let header = cx.debug_bounds("recent-table-head");
             assert_eq!(header.is_none(), compact);
             if let Some(header) = header {
@@ -3262,7 +3259,7 @@ mod tests {
                 );
                 assert_eq!(
                     cx.debug_bounds("recent-col-head-name").unwrap().left(),
-                    frame.left() + inset
+                    name_left
                 );
             }
         }
