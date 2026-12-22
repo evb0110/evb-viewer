@@ -1140,7 +1140,6 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let dark = active.dark;
         let theme = Theme::new(dark);
-        let placeholder_bg = thumbnail_placeholder_color(dark);
         let strings = &active.strings;
         let is_djvu = self
             .document
