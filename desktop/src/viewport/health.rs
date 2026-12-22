@@ -351,6 +351,7 @@ impl Viewer {
         if !wait.is_zero() {
             return;
         }
+        self.clear_page_turn_hold();
         let Some(document) = self.document.as_mut() else {
             return;
         };
@@ -522,6 +523,47 @@ mod tests {
             starved_probe_delay(true, STARVED_AFTER, Some(PROBE_COOLDOWN)),
             Some(Duration::ZERO)
         );
+    }
+
+    #[gpui::test]
+    fn held_page_frames_are_kept_only_while_the_reader_can_paint_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::{HeldFrame, PageTurnHold, tab};
+
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let frame = HeldFrame {
+                document_id: viewer.document.as_ref().unwrap().id,
+                pages: Vec::new(),
+                images: Vec::new(),
+            };
+            viewer.last_complete_frame = Some(frame.clone());
+            viewer.page_turn_hold = Some(PageTurnHold {
+                frame: frame.clone(),
+                deadline: None,
+            });
+
+            let at = Instant::now() - PROBE_SETTLES;
+            cx.set_global(VisibilityProbe(Some(at)));
+            viewer.health.last_render = Some(at);
+            viewer.release_if_hidden(cx);
+            assert!(viewer.last_complete_frame.is_some());
+            assert!(viewer.page_turn_hold.is_some());
+
+            viewer.health.last_render = None;
+            viewer.release_if_hidden(cx);
+            assert!(viewer.last_complete_frame.is_none());
+            assert!(viewer.page_turn_hold.is_none());
+
+            viewer.last_complete_frame = Some(frame.clone());
+            viewer.page_turn_hold = Some(PageTurnHold {
+                frame,
+                deadline: None,
+            });
+            viewer.close_session_cold(cx);
+            assert!(viewer.last_complete_frame.is_none());
+            assert!(viewer.page_turn_hold.is_none());
+        });
     }
 
     #[test]
