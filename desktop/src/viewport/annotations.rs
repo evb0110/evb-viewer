@@ -911,6 +911,7 @@ impl Viewer {
                 deleted: false,
                 author: None,
                 materialized: false,
+                image_data: None,
                 fields,
             };
             paint_entity(window, doc, &preview, 0.8, dark);
@@ -1365,6 +1366,7 @@ fn paint_raster(
     let Some(image) = rasters.borrow_mut().get(
         &entity.identity.id,
         &entity.fields["image"],
+        entity.image_data_base64(),
         f64::from(view_rotation) + frame.rotation,
         extent,
     ) else {
