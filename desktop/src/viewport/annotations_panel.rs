@@ -167,8 +167,8 @@ fn fill_well_state_canvas(
                     window.paint_path(path, bg_muted);
                 }
                 let mut slash = PathBuilder::stroke(px(1.5 * scale));
-                slash.move_to(point(bounds.left(), bounds.bottom()));
-                slash.line_to(point(bounds.right(), bounds.top()));
+                slash.move_to(point(bounds.left(), bounds.top()));
+                slash.line_to(point(bounds.right(), bounds.bottom()));
                 if let Ok(path) = slash.build() {
                     window.paint_path(path, text_muted);
                 }

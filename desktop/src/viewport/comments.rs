@@ -19,7 +19,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Focusable, FontWeight, HighlightStyle, ListAlignment,
-    ListState, Pixels, Role, StyledText, canvas, div, list, prelude::*, px, rgba,
+    ListState, Pixels, Role, StrikethroughStyle, StyledText, TextStyleRefinement, UnderlineStyle,
+    canvas, div, list, prelude::*, px, rgba,
 };
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
@@ -86,6 +87,31 @@ impl Row {
     // so a press on a scrolled row doesn't jump back to the top.
     fn selected(&self, selection: Option<&str>) -> bool {
         selection == Some(self.id.as_str())
+    }
+
+    fn decorate_preview(&self, style: &mut TextStyleRefinement, text_color: gpui::Hsla) {
+        let color = self
+            .color
+            .map(|[r, g, b]| gpui::Hsla::from(gpui::rgb(u32::from_be_bytes([0, r, g, b]))));
+        match self.kind {
+            "annotations.highlightLabel" => {
+                style.background_color = Some(color.unwrap_or(text_color).opacity(0.45));
+            }
+            "annotations.underlineLabel" | "annotations.squiggleLabel" => {
+                style.underline = Some(UnderlineStyle {
+                    color,
+                    thickness: px(1.),
+                    wavy: self.kind == "annotations.squiggleLabel",
+                });
+            }
+            "annotations.strikeOutLabel" => {
+                style.strikethrough = Some(StrikethroughStyle {
+                    color,
+                    thickness: px(1.),
+                });
+            }
+            _ => {}
+        }
     }
 
     /// The card is one action. Its painted text and replies are not
@@ -235,7 +261,7 @@ fn kind_label(entity: &Entity) -> &'static str {
             _ => "annotations.annotationLabel",
         },
         Kind::Note => "annotations.popUpNoteLabel",
-        Kind::TextBox => "annotations.inlineNoteLabel",
+        Kind::TextBox => "annotations.text",
         Kind::PlacedImage => "annotations.imageLabel",
         Kind::Shape => match field("tool") {
             Some("draw") => "annotations.freehandLineLabel",
@@ -951,7 +977,9 @@ impl Viewer {
                         ),
                 );
             } else if !row.text.is_empty() {
-                body = body.child(div().text_sm().line_clamp(3).child(highlighted_text(
+                let mut preview = div().text_sm().line_clamp(3);
+                row.decorate_preview(preview.text_style(), theme.text);
+                body = body.child(preview.child(highlighted_text(
                     row.text.clone(),
                     &query_for_rows,
                     highlight_bg,
@@ -1332,6 +1360,48 @@ mod tests {
             materialized: false,
             image_data: None,
             fields: fields.as_object().unwrap().clone(),
+        }
+    }
+
+    #[test]
+    fn annotation_card_labels_inline_text_and_decorates_markup() {
+        let textbox = row(&entity(
+            "text",
+            0,
+            Kind::TextBox,
+            json!({"text": "Example"}),
+        ));
+        assert_eq!(Strings::default().text(textbox.kind), "Text");
+        let color: gpui::Hsla = gpui::rgb(0xab1234).into();
+        for (subtype, highlight, underline, strikeout) in [
+            ("Highlight", Some(color.opacity(0.45)), None, None),
+            ("Underline", None, Some(false), None),
+            ("Squiggly", None, Some(true), None),
+            ("StrikeOut", None, None, Some(color)),
+        ] {
+            let markup = row(&entity(
+                "mark",
+                0,
+                Kind::TextMarkup,
+                json!({
+                    "subtype": subtype, "contents": "Example", "color": "#ab1234"
+                }),
+            ));
+            let mut style = TextStyleRefinement::default();
+            markup.decorate_preview(&mut style, gpui::rgb(0).into());
+            assert_eq!(
+                (
+                    style.background_color,
+                    style.underline.map(|line| (line.wavy, line.color)),
+                    style.strikethrough.and_then(|line| line.color),
+                ),
+                (
+                    highlight,
+                    underline.map(|wavy| (wavy, Some(color))),
+                    strikeout
+                ),
+                "{subtype}"
+            );
         }
     }
 
