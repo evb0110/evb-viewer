@@ -502,6 +502,47 @@ impl Field {
             || self.align != align
     }
 
+    /// Updates scale and density of an inline text/search field (`FieldFrame`) in place.
+    pub(crate) fn set_inline_text_layout(
+        &mut self,
+        compact: bool,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let font_size = if compact {
+            tokens::FONT_SIZE_XS * scale
+        } else {
+            tokens::FONT_SIZE_SM * scale
+        };
+        let line_height = if compact {
+            tokens::CONTROL_LINE_HEIGHT_XS * scale
+        } else {
+            tokens::CONTROL_LINE_HEIGHT_SM * scale
+        };
+        if (self.font_size - font_size).abs() > 1e-3
+            || (self.line_height - line_height).abs() > 1e-3
+        {
+            self.font_size = font_size;
+            self.line_height = line_height;
+            self.layout = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn needs_inline_text_layout(&self, compact: bool, scale: f32) -> bool {
+        let font_size = if compact {
+            tokens::FONT_SIZE_XS * scale
+        } else {
+            tokens::FONT_SIZE_SM * scale
+        };
+        let line_height = if compact {
+            tokens::CONTROL_LINE_HEIGHT_XS * scale
+        } else {
+            tokens::CONTROL_LINE_HEIGHT_SM * scale
+        };
+        (self.font_size - font_size).abs() > 1e-3 || (self.line_height - line_height).abs() > 1e-3
+    }
+
     pub(crate) fn is_disabled(&self) -> bool {
         self.disabled
     }
@@ -544,9 +585,35 @@ impl Field {
         self.composition.is_some()
     }
 
-    #[cfg(test)]
     pub(crate) fn is_bare(&self) -> bool {
         self.bare
+    }
+
+    /// Returns `(line_top, line_bottom, glyph_top, glyph_bottom)` for the first
+    /// painted line using the host shaper's actual ascent/descent metrics and
+    /// GPUI's `paint_line` centering formula.
+    #[cfg(test)]
+    pub(crate) fn painted_glyph_vertical_span(&self) -> Option<(Pixels, Pixels, Pixels, Pixels)> {
+        let bounds = self.bounds?;
+        let layout = self.layout.as_ref()?;
+        let line = layout.lines.first()?;
+        let mut max_ascent = px(0.0);
+        let mut max_descent = px(0.0);
+        for run in &line.runs {
+            for part in &run.payload.parts {
+                if part.line.ascent > max_ascent {
+                    max_ascent = part.line.ascent;
+                }
+                if part.line.descent > max_descent {
+                    max_descent = part.line.descent;
+                }
+            }
+        }
+        let line_h = px(self.line_height);
+        let padding_top = (line_h - max_ascent - max_descent) / 2.0;
+        let glyph_top = bounds.top() + padding_top;
+        let glyph_bottom = glyph_top + max_ascent + max_descent;
+        Some((bounds.top(), bounds.bottom(), glyph_top, glyph_bottom))
     }
 
     pub(crate) fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -1678,7 +1745,18 @@ impl Render for Field {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .overflow_hidden()
-            .when(self.bare, |el| el.flex_1().min_w_0().w_full())
+            .when(self.bare, |el| {
+                el.flex_1()
+                    .min_w_0()
+                    .w_full()
+                    .when(self.is_single_line(), |el| {
+                        // Fill the full inner height inside the wrapper's border so
+                        // vertical clipping never cuts descenders ("gjpqy") or tall
+                        // uppercase diacritics ("ÄÖÜ") while keeping horizontal
+                        // clipping and centered text position unchanged.
+                        el.h_full().flex().items_center()
+                    })
+            })
             .when(!self.bare, |el| {
                 el.flex_none()
                     .w(px(self.width + 2.0 * 6.0))

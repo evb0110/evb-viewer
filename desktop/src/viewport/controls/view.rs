@@ -578,7 +578,15 @@ impl Viewer {
                 .on_mouse_down_out(cx.listener(|viewer, _, window, cx| {
                     viewer.blur_page_editor(window, cx);
                 }))
-                .child(div().flex_1().min_w_0().flex().items_center().child(field))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .child(field),
+                )
                 .when(show_edges && count > 0, |row| {
                     row.child(
                         div()
