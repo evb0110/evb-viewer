@@ -33,7 +33,6 @@ pub const PRESETS: [(&str, &str); 5] = [
 ];
 
 /// Translation key for a preset's description (`optimizePdf.presets.*.description`).
-#[allow(dead_code)]
 pub fn preset_description(index: usize) -> &'static str {
     match PRESETS.get(index).map(|(id, _)| *id) {
         Some("lossless") => "optimizePdf.presets.lossless.description",
@@ -402,7 +401,6 @@ impl Diagnostics {
     }
 
     /// Diagnostic chips matching `PdfOptimizeDialog.vue::diagnosticChips`.
-    #[allow(dead_code)]
     pub fn chips(
         self,
         strings: &crate::shell::catalog::Strings,
@@ -462,9 +460,35 @@ impl Diagnostics {
     }
 }
 
+/// Keeps a ready candidate's file path and scratch lifetime alive until saved or dropped.
+pub struct CandidateOutput {
+    pub path: PathBuf,
+    _output: Option<jobs::Output>,
+}
+
+impl From<jobs::Output> for CandidateOutput {
+    fn from(output: jobs::Output) -> Self {
+        let path = output.path.clone();
+        Self {
+            path,
+            _output: Some(output),
+        }
+    }
+}
+
+#[cfg(test)]
+impl CandidateOutput {
+    pub fn for_test(path: PathBuf) -> Self {
+        Self {
+            path,
+            _output: None,
+        }
+    }
+}
+
 /// A valid copy smaller than its input, in scratch until it is saved or dropped.
 pub struct Candidate {
-    pub output: jobs::Output,
+    pub output: CandidateOutput,
     pub original: u64,
     pub optimized: u64,
     pub optimized_pages: u32,
@@ -488,13 +512,11 @@ impl Candidate {
 
     /// Whether the sample-page comparison opens automatically (`syncCandidateState` in Stable):
     /// non-lossless runs that replaced pages or recompressed/converted images.
-    #[allow(dead_code)]
     pub fn lossy_changed(&self) -> bool {
         !matches!(self.choice, Choice::Preset(0)) && self.diagnostics.lossy_work()
     }
 
     /// Diagnostic chips matching `PdfOptimizeDialog.vue::diagnosticChips`.
-    #[allow(dead_code)]
     pub fn diagnostic_chips(
         &self,
         strings: &crate::shell::catalog::Strings,
@@ -597,7 +619,7 @@ pub fn optimize(
                 return Ok(Optimized::Invalid);
             }
             Ok(Optimized::Ready(Candidate {
-                output,
+                output: output.into(),
                 original,
                 optimized,
                 optimized_pages: number("optimizedPages").unwrap_or_default() as u32,
@@ -677,6 +699,7 @@ fn tempfile_in(dir: &Path) -> std::io::Result<(PathBuf, fs::File)> {
 }
 
 /// The reduction as the dialog shows it (`formatPdfOptimizeReduction`).
+#[cfg(test)]
 pub fn reduction(original: u64, optimized: u64) -> String {
     if original == 0 || optimized >= original {
         return "0%".into();
@@ -690,7 +713,6 @@ pub fn reduction(original: u64, optimized: u64) -> String {
 }
 
 /// Locale-formatted reduction (`0%`, `<1%`, `N%`) matching the active interface language.
-#[allow(dead_code)]
 pub fn reduction_localized(
     strings: &crate::shell::catalog::Strings,
     original: u64,
