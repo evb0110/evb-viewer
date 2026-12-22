@@ -710,6 +710,7 @@ mod tests {
                 settled: true,
                 total_count: 1,
                 entries: vec![size],
+                ..Default::default()
             },
         );
         let ack = BTreeSet::new();

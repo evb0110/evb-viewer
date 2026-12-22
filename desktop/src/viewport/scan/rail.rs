@@ -27,8 +27,8 @@ pub(super) const PAGE_LIST_MIN: f32 = 128.;
 pub(super) const PAGE_LIST_MAX: f32 = 520.;
 pub(super) const NARROW_PAGE_LIST: f32 = 128.;
 /// Virtualized thumbnail rail geometry constants (PR-S14).
-pub(super) const SCAN_RAIL_MARGIN: f32 = 8.0;
-pub(super) const SCAN_RAIL_GAP: f32 = 12.0;
+pub(super) const SCAN_RAIL_MARGIN: f32 = 10.0;
+pub(super) const SCAN_RAIL_GAP: f32 = 14.0;
 pub(super) const SCAN_RAIL_LABEL_HEIGHT: f32 = 42.0;
 pub(super) const SCAN_RAIL_SCROLLBAR: f32 = 8.0;
 pub(super) const SCAN_RAIL_MIN_THUMB: f64 = 24.0;
@@ -1063,12 +1063,13 @@ impl Viewer {
                             .pt_1()
                             .flex()
                             .flex_col()
+                            .items_center()
                             .justify_start()
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .justify_between()
+                                    .justify_center()
                                     .gap_1()
                                     .child(
                                         div()
@@ -1077,7 +1078,7 @@ impl Viewer {
                                             .text_color(if own.excluded {
                                                 theme.muted
                                             } else if is_leader {
-                                                theme.primary
+                                                theme.strong
                                             } else {
                                                 theme.text
                                             })
@@ -1090,6 +1091,8 @@ impl Viewer {
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .text_center()
                                     .text_size(s(tokens::TEXT_SIZE_CAPTION))
                                     .text_color(
                                         if own.excluded || run_state == PageRunState::Detecting {
@@ -1197,27 +1200,51 @@ impl Viewer {
                                     let is_selected =
                                         is_leader || viewer.scan.selected.contains(&item.page);
                                     let is_flagged = flagged_set.contains(&item.page);
+                                    // Stable's rounded selection card wraps both thumbnail and caption.
+                                    let card = Bounds::new(
+                                        item.bounds.origin - point(px(6.0), px(6.0)),
+                                        size(
+                                            item.bounds.size.width + px(12.0),
+                                            item.bounds.size.height
+                                                + px(SCAN_RAIL_LABEL_HEIGHT)
+                                                + px(8.0),
+                                        ),
+                                    );
                                     if is_selected {
-                                        let ring = Bounds::new(
-                                            item.bounds.origin - point(px(4.0), px(4.0)),
-                                            item.bounds.size + size(px(8.0), px(8.0)),
-                                        );
-                                        window.paint_quad(fill_quad(ring, theme_copy.selected));
-                                    }
-                                    if is_leader {
-                                        let ring = Bounds::new(
-                                            item.bounds.origin - point(px(2.0), px(2.0)),
-                                            item.bounds.size + size(px(4.0), px(4.0)),
-                                        );
-                                        window.paint_quad(fill_quad(ring, theme_copy.primary));
+                                        window.paint_quad(gpui::PaintQuad {
+                                            bounds: card,
+                                            corner_radii: gpui::Corners::all(px(tokens::RADIUS_MD)),
+                                            background: theme_copy.selected.into(),
+                                            border_widths: gpui::Edges::all(px(if is_leader {
+                                                2.0
+                                            } else {
+                                                1.0
+                                            })),
+                                            border_color: if is_leader {
+                                                theme_copy.primary
+                                            } else {
+                                                theme_copy.primary.opacity(0.65)
+                                            },
+                                            border_style: Default::default(),
+                                        });
                                     } else if is_flagged {
-                                        let ring = Bounds::new(
-                                            item.bounds.origin - point(px(2.0), px(2.0)),
-                                            item.bounds.size + size(px(4.0), px(4.0)),
-                                        );
-                                        window.paint_quad(fill_quad(ring, theme_copy.warning));
+                                        window.paint_quad(gpui::PaintQuad {
+                                            bounds: card,
+                                            corner_radii: gpui::Corners::all(px(tokens::RADIUS_MD)),
+                                            background: gpui::transparent_black().into(),
+                                            border_widths: gpui::Edges::all(px(1.5)),
+                                            border_color: theme_copy.warning,
+                                            border_style: Default::default(),
+                                        });
                                     }
-                                    window.paint_quad(fill_quad(item.bounds, rgb(0xffffff)));
+                                    window.paint_quad(gpui::PaintQuad {
+                                        bounds: item.bounds,
+                                        corner_radii: gpui::Corners::all(px(2.0)),
+                                        background: rgb(0xffffff).into(),
+                                        border_widths: gpui::Edges::all(px(1.0)),
+                                        border_color: theme_copy.border,
+                                        border_style: Default::default(),
+                                    });
                                     if let Some(key) = &item.key
                                         && let Some((painted_key, image)) =
                                             document.tiles.thumbnail_image(key)

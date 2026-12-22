@@ -111,11 +111,40 @@ pub struct MatchedSizeEntry {
 }
 
 /// Document-level matched-size review reported by `scan-detect` (`IScanCleanupMatchedSizeReview`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MatchedSizeDriver {
+    pub page: u32,
+    pub half: Half,
+}
+
+impl MatchedSizeDriver {
+    fn from_value(value: &Value) -> Option<Self> {
+        let obj = value.as_object()?;
+        let page = obj
+            .get("pageNumber")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())?;
+        let half = match obj.get("half").and_then(Value::as_str)? {
+            "whole" | "full" => Half::Full,
+            "left" => Half::Left,
+            "right" => Half::Right,
+            _ => return None,
+        };
+        Some(Self { page, half })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MatchedSizeReview {
     pub settled: bool,
     pub entries: Vec<MatchedSizeEntry>,
     pub total_count: usize,
+    pub target_width_points: Option<f64>,
+    pub target_height_points: Option<f64>,
+    pub reference_width_points: Option<f64>,
+    pub reference_height_points: Option<f64>,
+    pub width_driver: Option<MatchedSizeDriver>,
+    pub height_driver: Option<MatchedSizeDriver>,
 }
 
 impl MatchedSizeReview {
@@ -157,10 +186,25 @@ impl MatchedSizeReview {
             .and_then(Value::as_u64)
             .map(|n| n as usize)
             .unwrap_or(entries.len());
+        let positive = |key: &str| {
+            obj.get(key)
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v > 0.0)
+        };
         Some(Self {
             settled,
             entries,
             total_count,
+            target_width_points: positive("targetWidthPoints"),
+            target_height_points: positive("targetHeightPoints"),
+            reference_width_points: positive("referenceWidthPoints"),
+            reference_height_points: positive("referenceHeightPoints"),
+            width_driver: obj
+                .get("widthDriver")
+                .and_then(MatchedSizeDriver::from_value),
+            height_driver: obj
+                .get("heightDriver")
+                .and_then(MatchedSizeDriver::from_value),
         })
     }
 
@@ -1252,6 +1296,7 @@ mod tests {
                 width_points: 700.0,
                 height_points: 800.0,
             }],
+            ..Default::default()
         };
         let records = Records::for_test(
             &dir,

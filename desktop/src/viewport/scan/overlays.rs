@@ -3,7 +3,7 @@
 use super::super::Viewer;
 use super::{
     Area, CutterDrag, Drag, Grip, PlacementDrag, Rendered, Shown, Side, ZoneDrag, ZoneKind,
-    ZoneToolMode,
+    ZoneToolMode, preview::PREVIEW_ZOOM_MIN,
 };
 use crate::scan::{
     findings,
@@ -14,8 +14,8 @@ use crate::scan::{
     },
 };
 use gpui::{
-    Bounds, Context, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
-    fill as fill_quad, point, px, rgb, rgba, size,
+    BorderStyle, Bounds, Context, Corners, Edges, Hsla, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Window, fill as fill_quad, point, px, quad, rgb, rgba, size,
 };
 use serde_json::{Value, json};
 
@@ -23,6 +23,10 @@ use serde_json::{Value, json};
 pub(super) const NUDGE: f64 = 0.005;
 /// How near an edge or corner a press grips it.
 pub(super) const GRIP: f32 = 8.;
+/// How near the cleaned spread seam a press grips the cutter.
+const SEAM_GRIP: f32 = 12.;
+/// Vertical overhang of the cleaned spread cutter above and below the combined spread sheet.
+const CUTTER_OVERHANG: f32 = 12.;
 /// The smallest content box a drag leaves, as a share of the page.
 pub(super) const MIN_BOX: f64 = 0.02;
 /// Minimum pointer travel before a press on the cleaned page becomes a placement drag.
@@ -63,6 +67,7 @@ pub(super) struct ZoneOverlay {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct OverlayColors {
     pub(super) primary: Hsla,
+    pub(super) paper_ink: Hsla,
     pub(super) info: Hsla,
     pub(super) warning: Hsla,
     pub(super) chrome: Hsla,
@@ -477,6 +482,129 @@ pub(super) fn paint_original_overlays(
                     colors.page,
                 ));
             }
+        }
+    }
+}
+
+/// Paints Stable's content box outline (1.5px stroke) and 8 white-filled circular handles
+/// (`radius = 4.5px`, 1.5px border) mapped to `canvas_content` inside `fitted`
+/// (`ContentBoxOverlay.vue`).
+pub(super) fn paint_content_box(
+    window: &mut Window,
+    fitted: Bounds<Pixels>,
+    canvas_content: Area,
+    colors: OverlayColors,
+) {
+    let (ox, oy) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
+    let (fw, fh) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
+    if fw <= 0.0 || fh <= 0.0 {
+        return;
+    }
+    let left = (ox + canvas_content.x.clamp(0.0, 1.0) as f32 * fw).clamp(ox, ox + fw);
+    let top = (oy + canvas_content.y.clamp(0.0, 1.0) as f32 * fh).clamp(oy, oy + fh);
+    let right = (ox + (canvas_content.x + canvas_content.w).clamp(0.0, 1.0) as f32 * fw)
+        .clamp(left, ox + fw);
+    let bottom = (oy + (canvas_content.y + canvas_content.h).clamp(0.0, 1.0) as f32 * fh)
+        .clamp(top, oy + fh);
+    let bw = right - left;
+    let bh = bottom - top;
+    if bw < 4.0 || bh < 4.0 {
+        return;
+    }
+
+    let stroke = colors.paper_ink;
+    paint_rect_outline(
+        window,
+        Bounds::new(point(px(left), px(top)), size(px(bw), px(bh))),
+        1.5,
+        stroke,
+    );
+
+    let r = 4.5_f32;
+    let d = r * 2.0;
+    let white: Hsla = rgb(0xffffff).into();
+    let handle_points = [
+        (left, top),
+        (left + bw * 0.5, top),
+        (right, top),
+        (right, top + bh * 0.5),
+        (right, bottom),
+        (left + bw * 0.5, bottom),
+        (left, bottom),
+        (left, top + bh * 0.5),
+    ];
+    for (hx, hy) in handle_points {
+        window.paint_quad(quad(
+            Bounds::new(point(px(hx - r), px(hy - r)), size(px(d), px(d))),
+            Corners::all(px(r)),
+            white,
+            Edges::all(px(1.5)),
+            stroke,
+            BorderStyle::Solid,
+        ));
+    }
+}
+
+/// Paints Stable's vertical slate spread cutter line and centered 6-dot grab pill at `seam_x`,
+/// extending `12px` above and below `combined` (`CutterOverlay.vue`).
+pub(super) fn paint_spread_cutter(
+    window: &mut Window,
+    combined: Bounds<Pixels>,
+    seam_x: f32,
+    colors: OverlayColors,
+) {
+    let (cw, ch) = (
+        f32::from(combined.size.width),
+        f32::from(combined.size.height),
+    );
+    if cw <= 0.0 || ch <= 0.0 {
+        return;
+    }
+    let y_top = f32::from(combined.origin.y) - CUTTER_OVERHANG;
+    let line_h = ch + CUTTER_OVERHANG * 2.0;
+    let line_color = colors.primary;
+
+    // Contrast halo behind the line (`box-shadow: 0 0 0 1px var(--app-bg)`).
+    window.paint_quad(fill_quad(
+        Bounds::new(
+            point(px(seam_x - 2.5), px(y_top)),
+            size(px(5.0), px(line_h)),
+        ),
+        colors.chrome.opacity(0.85),
+    ));
+    window.paint_quad(fill_quad(
+        Bounds::new(
+            point(px(seam_x - 1.5), px(y_top)),
+            size(px(3.0), px(line_h)),
+        ),
+        line_color,
+    ));
+
+    // Centered rounded grab pill (`24px x 18px`, 6-dot vertical grip).
+    let pill_w = 24.0_f32;
+    let pill_h = 18.0_f32;
+    let cy_f = f32::from(combined.origin.y) + ch * 0.5;
+    let pill_x = seam_x - pill_w * 0.5;
+    let pill_y = cy_f - pill_h * 0.5;
+    window.paint_quad(quad(
+        Bounds::new(point(px(pill_x), px(pill_y)), size(px(pill_w), px(pill_h))),
+        Corners::all(px(6.0)),
+        colors.chrome,
+        Edges::all(px(1.5)),
+        line_color,
+        BorderStyle::Solid,
+    ));
+    for row in 0..3 {
+        for col in 0..2 {
+            let dot_x = seam_x - 3.5 + col as f32 * 5.0;
+            let dot_y = cy_f - 5.0 + row as f32 * 4.0;
+            window.paint_quad(
+                fill_quad(
+                    Bounds::new(point(px(dot_x), px(dot_y)), size(px(2.0), px(2.0))),
+                    line_color,
+                )
+                .corner_radii(px(1.0)),
+            );
         }
     }
 }
@@ -1097,6 +1225,128 @@ impl Viewer {
         } else {
             self.scan.output_bounds.push((half, bounds));
         }
+    }
+
+    pub(super) fn scan_cleaned_half_at(&self, pos: Point<Pixels>) -> Option<Half> {
+        self.scan
+            .output_bounds
+            .iter()
+            .copied()
+            .find(|(_, b)| {
+                pos.x >= b.origin.x
+                    && pos.x <= b.origin.x + b.size.width
+                    && pos.y >= b.origin.y
+                    && pos.y <= b.origin.y + b.size.height
+            })
+            .map(|(half, _)| half)
+    }
+
+    /// Handles a left mouse press near the Cleaned spread seam (`±12px`).
+    /// Returns `true` if the seam was hit (either resetting `manual_split` on double-click or
+    /// starting a cutter drag).
+    pub(super) fn scan_cleaned_cutter_press(
+        &mut self,
+        event: &MouseDownEvent,
+        running: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if running || self.scan.zoom > PREVIEW_ZOOM_MIN + 0.001 {
+            return false;
+        }
+        let (Some(combined), Some(seam_x)) = (
+            self.scan.preview_ui.cleaned_combined_bounds,
+            self.scan.preview_ui.cleaned_seam_x,
+        ) else {
+            return false;
+        };
+        let p = event.position;
+        if (f32::from(p.x) - f32::from(seam_x)).abs() > SEAM_GRIP
+            || p.y < combined.origin.y - px(CUTTER_OVERHANG)
+            || p.y > combined.origin.y + combined.size.height + px(CUTTER_OVERHANG)
+        {
+            return false;
+        }
+        if event.click_count == 2 {
+            let current_page = self.scan.page;
+            self.scan_edit(
+                |o| o.edit_page(current_page, |pg| pg.manual_split = None),
+                cx,
+            );
+            self.record(json!({"event": "scan-cutter-reset", "page": current_page}));
+            return true;
+        }
+        let options = self.scan_options(cx);
+        let page = options.page(self.scan.page);
+        let record = self.shared().and_then(|shared| {
+            let doc = shared.read(cx);
+            doc.scan
+                .current(doc.generation)
+                .and_then(|r| r.page(self.scan.page))
+                .cloned()
+        });
+        let cut_x = self
+            .scan_cutter_x(self.scan_current_preview(), &page, record.as_ref())
+            .unwrap_or(0.5);
+        let rotation = self
+            .scan_current_preview()
+            .map_or(page.rotation_degrees, |sh| sh.rotation);
+        self.scan.cutter_drag = Some(CutterDrag {
+            start_x: cut_x,
+            now_x: cut_x,
+            rotation,
+        });
+        self.scan.preview_ui.cleaned_cutter_drag_start_px = Some(f32::from(p.x));
+        self.record(json!({"event": "scan-cutter-start", "x": cut_x}));
+        cx.notify();
+        true
+    }
+
+    pub(super) fn scan_cleaned_cutter_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(combined) = self.scan.preview_ui.cleaned_combined_bounds else {
+            return false;
+        };
+        let Some(start_px) = self.scan.preview_ui.cleaned_cutter_drag_start_px else {
+            return false;
+        };
+        let Some(cutter) = &mut self.scan.cutter_drag else {
+            return false;
+        };
+        let cw = f32::from(combined.size.width).max(1.0);
+        let dx = f64::from((f32::from(event.position.x) - start_px) / cw);
+        let next_x = clamp_split_x(cutter.start_x + dx);
+        if (next_x - cutter.now_x).abs() > 1e-6 {
+            cutter.now_x = next_x;
+            cx.notify();
+        }
+        true
+    }
+
+    pub(super) fn scan_cleaned_cutter_release(&mut self, cx: &mut Context<Self>) -> bool {
+        self.scan.preview_ui.cleaned_cutter_drag_start_px = None;
+        let Some(cutter) = self.scan.cutter_drag.take() else {
+            return false;
+        };
+        if (cutter.now_x - cutter.start_x).abs() > 1e-6 {
+            let page = self.scan.page;
+            self.scan_edit(
+                |o| {
+                    o.edit_page(page, |p| {
+                        p.manual_split = Some(Split {
+                            x_normalized: cutter.now_x,
+                            rotation_degrees: cutter.rotation,
+                        });
+                    })
+                },
+                cx,
+            );
+            self.record(json!({"event": "scan-cutter", "page": page, "x": cutter.now_x}));
+        }
+        cx.notify();
+        true
     }
 
     pub(super) fn scan_placement_press(

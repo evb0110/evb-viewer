@@ -4079,12 +4079,13 @@ impl Render for Viewer {
                 .then(|| settings.strings.text("zoom.zoomToAreaHint").to_owned())
         });
         // Fullscreen is Stable's Zen mode: no toolbar and no status bar.
-        // Scan cleanup replaces the reader toolbar and hides the reader status
-        // bar, matching Stable's `ScanCleanupWorkspace.vue` toolbar teleport.
+        // Scan cleanup replaces the reader toolbar (matching Stable's
+        // `ScanCleanupWorkspace.vue` toolbar teleport) while keeping the bottom
+        // status bar visible.
         let zen = crate::shell::fullscreen(window);
         let scan_open = self.scan_open();
         let toolbar = (!zen && !scan_open).then(|| self.header(window, cx));
-        let status_bar = (!zen && !scan_open).then(|| self.status_bar(window, cx));
+        let status_bar = (!zen).then(|| self.status_bar(window, cx));
         let opening = self.opening_indicator(cx);
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();

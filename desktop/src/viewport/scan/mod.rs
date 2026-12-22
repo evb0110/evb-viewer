@@ -1414,7 +1414,7 @@ impl Viewer {
                     .justify_center()
                     .gap(s(tokens::SPACE_SM))
                     .h(s(tokens::CONTROL_HEIGHT_SM))
-                    .min_w(s(144.0))
+                    .w(s(184.0))
                     .px(s(tokens::SPACE_6XL))
                     .rounded(s(tokens::CONTROL_RADIUS))
                     .border_1()
@@ -1446,7 +1446,7 @@ impl Viewer {
                     .justify_center()
                     .gap(s(tokens::SPACE_SM))
                     .h(s(tokens::CONTROL_HEIGHT_SM))
-                    .min_w(s(144.0))
+                    .w(s(184.0))
                     .px(s(tokens::SPACE_6XL))
                     .rounded(s(tokens::CONTROL_RADIUS))
                     .border_1()
@@ -2367,10 +2367,10 @@ mod tests {
             SettingsTab::Document
         );
 
-        // 2. Preview compare toggle (Cleaned <-> Original) and zoom buttons without header shift.
+        // 2. Preview compare toggle (Original | Cleaned) and zoom buttons without header shift.
         let zoom_in = cx.debug_bounds("scan-zoomin").unwrap();
         let zoom_reset = cx.debug_bounds("scan-zoomreset").unwrap();
-        let orig_seg = cx.debug_bounds("scan-preview-view-mode-1").unwrap();
+        let orig_seg = cx.debug_bounds("scan-preview-view-mode-0").unwrap();
         cx.simulate_click(orig_seg.center(), Modifiers::none());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
