@@ -1396,27 +1396,27 @@ impl Viewer {
         else {
             return None;
         };
-        let (tone, detail, running, cancel) = match &dialog.state {
-            State::Running(run) => (
-                ToastTone::Info,
-                if run.stop.stopped() {
+        let (tone, detail, percent, cancel) = match &dialog.state {
+            State::Running(run) => {
+                let percent = run.percent();
+                let stopping = run.stop.stopped();
+                let detail = if stopping {
                     text(cx, "optimizePdf.cancelling")
                 } else {
                     cx.global::<Settings>()
                         .active
                         .strings
-                        .format_percent(run.percent())
-                },
-                true,
-                !run.stop.stopped(),
-            ),
+                        .format_percent(percent)
+                };
+                (ToastTone::Info, detail, Some(percent as u8), !stopping)
+            }
             State::Ready(..) => (
                 ToastTone::Success,
                 text(cx, "optimizePdf.ready.title"),
-                false,
+                None,
                 false,
             ),
-            State::Notice(title, ..) => (ToastTone::Warning, text(cx, title), false, false),
+            State::Notice(title, ..) => (ToastTone::Warning, text(cx, title), None, false),
             State::Choosing | State::Saving => return None,
         };
         let target = viewer.downgrade();
@@ -1439,7 +1439,8 @@ impl Viewer {
                 });
             },
         ));
-        item.spinning = running;
+        item.spinning = percent.is_some();
+        item.progress_percent = percent;
         if cancel {
             let target = viewer.downgrade();
             item = item.action(ToastAction::new(
@@ -3646,6 +3647,7 @@ mod tests {
             });
             let toast = view.read(cx).optimize_toast("tab", &view, cx).unwrap();
             assert_eq!(toast.description.as_deref(), Some("50%"));
+            assert_eq!(toast.progress_percent, Some(50));
             assert_eq!(toast.actions.len(), 2);
             assert!(!stop.stopped());
             (toast.actions[0].on_click)(window, cx);
