@@ -2521,7 +2521,6 @@ impl Viewer {
                 div()
                     .flex()
                     .flex_1()
-                    .min_w_0()
                     .items_center()
                     .justify_end()
                     .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
