@@ -957,7 +957,7 @@ impl Viewer {
 
         let dismiss_viewer = cx.entity().downgrade();
         let viewport = window.viewport_size();
-        let window_height = window.inner_window_bounds().get_bounds().size.height;
+        let window_height = ui::content_size(window).height;
         let overlay = |modal| {
             deferred(
                 anchored().position(point(px(0.), px(0.))).child(
