@@ -270,6 +270,11 @@ pub enum TabEvent {
     Ready {
         ok: bool,
     },
+    FileOpenFailed {
+        key: &'static str,
+        path: PathBuf,
+    },
+    FileOpened(PathBuf),
     Workspace(Action),
     /// The row chosen from a list the window showed here (`Viewer::show_choices`).
     Chosen(usize),
@@ -511,7 +516,15 @@ impl Viewer {
         viewer.tab.from_disk = from_disk;
         // Opening attaches this tab to its shared owner. Install the seed first
         // so a synchronous open cannot lose that owner to an empty seed.
-        if let Some(result) = initial {
+        if let Some(Err(error)) = initial {
+            // The window subscribes after constructing the tab.
+            let tab = cx.weak_entity();
+            viewer.next_document += 1;
+            let id = viewer.next_document;
+            cx.defer(move |cx| {
+                let _ = tab.update(cx, |viewer, cx| viewer.opened(id, Err(error), cx));
+            });
+        } else if let Some(result) = initial {
             viewer.next_document += 1;
             viewer.opened(viewer.next_document, result, cx);
             if !stand_ins.is_empty()
@@ -1014,6 +1027,20 @@ impl Viewer {
         }
         if was_reopening {
             cx.defer(|cx| session::update_restart_reopen_finished(true, cx));
+        }
+    }
+
+    pub(super) fn report_open_failure(
+        &mut self,
+        key: &'static str,
+        path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(path) = path {
+            self.record(json!({"event": "open-failed", "error": key}));
+            cx.emit(TabEvent::FileOpenFailed { key, path });
+        } else {
+            self.open_error(key, None, cx);
         }
     }
 

@@ -1242,13 +1242,23 @@ impl Viewer {
                     let key =
                         application::open_error_key(&error.code, self.options.file.as_deref());
                     self.status = Status::Empty;
-                    self.open_error(key, self.options.file.clone(), cx);
+                    let path = self.owner().map_or_else(
+                        || self.options.file.clone(),
+                        |owner| Some(owner.read(cx).destination()),
+                    );
+                    self.report_open_failure(key, path, cx);
                 }
                 self.open_failed(cx);
                 cx.notify();
                 return;
             }
         };
+        if matches!(self.status, Status::Opening) {
+            let opened_path = self
+                .owner()
+                .map_or_else(|| path.clone(), |owner| owner.read(cx).destination());
+            cx.emit(TabEvent::FileOpened(opened_path));
+        }
         let (session, replies) = reader.subscribe();
         #[cfg(not(test))]
         let pump = self.pump(id, replies, cx);
