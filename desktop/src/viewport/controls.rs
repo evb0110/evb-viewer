@@ -2063,6 +2063,7 @@ impl Viewer {
                         (selected + 1) % len
                     };
                     dialog.scroll.scroll_to_item(dialog.selected);
+                    window.focus(&dialog.focus, cx);
                     cx.notify();
                 }
                 "space" | "enter" if !event.is_held => self.activate_row(selected, 1, window, cx),

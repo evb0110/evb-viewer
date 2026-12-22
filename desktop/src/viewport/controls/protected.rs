@@ -17,8 +17,8 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, Role, SharedString, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role, SharedString,
+    Subscription, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -462,7 +462,11 @@ impl Viewer {
         match key {
             "escape" if !m.modified() => self.dismiss(window, cx),
             "tab" => {
-                let next = if m.shift { (row + 2) % 3 } else { (row + 1) % 3 };
+                let next = if m.shift {
+                    (row + 2) % 3
+                } else {
+                    (row + 1) % 3
+                };
                 *selected = next;
                 if next == FIELD {
                     window.focus(&field_focus, cx);
@@ -592,7 +596,7 @@ impl Viewer {
     ) -> AnyElement {
         match &dialog.panel {
             Panel::Password(password) => self.password_overlay(dialog, password, window, cx),
-            Panel::Unprotected(notice) => self.unprotected_overlay(dialog, notice, cx),
+            Panel::Unprotected(notice) => self.unprotected_overlay(dialog, notice, window, cx),
             _ => div().into_any_element(),
         }
     }
@@ -614,7 +618,8 @@ impl Viewer {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let title = text(cx, "errors.file.passwordPromptTitle");
-        let description = text(cx, "errors.file.passwordPromptDescription").replace("{name}", &name);
+        let description =
+            text(cx, "errors.file.passwordPromptDescription").replace("{name}", &name);
         let label = text(cx, "errors.file.passwordPromptLabel");
         let cancel = text(cx, "common.cancel");
         let open = text(cx, "errors.file.passwordPromptOpen");
@@ -728,6 +733,7 @@ impl Viewer {
         &self,
         dialog: &Dialog,
         notice: &UnprotectedDialog,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
@@ -737,7 +743,6 @@ impl Viewer {
         let title = text(cx, "errors.save.unencryptedTitle");
         let description = text(cx, "errors.save.unencryptedDescription");
         let field_label = text(cx, "errors.save.unencryptedDontShowAgain");
-        let value = if notice.dont_show { "✓" } else { "—" };
         let cancel = text(cx, "common.cancel");
         let action = text(cx, "errors.save.unencryptedContinue");
         let entity = cx.entity();
@@ -752,32 +757,36 @@ impl Viewer {
                 })
             }
         };
-        let selected = dialog.selected == FIELD;
-        let announced = format!("{field_label} {value}");
-        let field = div()
-            .id(("protected-row", FIELD))
-            .role(Role::Button)
-            .aria_label(SharedString::from(announced))
-            .aria_selected(selected)
-            .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
-            .flex()
-            .justify_between()
-            .items_center()
-            .rounded_md()
-            .px_2()
-            .py_2()
-            .gap_3()
-            .cursor_pointer()
-            .hover(move |s| s.bg(theme.selected))
-            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                window.prevent_default()
+        let checkbox_selected = dialog.selected == DONT_SHOW
+            && dialog.focus.is_focused(window)
+            && window.last_input_was_keyboard();
+        let checkbox = div()
+            .id(("protected-row", DONT_SHOW))
+            .rounded(pad(tokens::CONTROL_RADIUS))
+            .when(checkbox_selected, |el| {
+                el.shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(0.), theme.primary.opacity(0.25))
+                        .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),
+                ])
             })
-            .child(div().min_w_0().whitespace_normal().child(field_label))
-            .child(div().text_color(theme.primary).child(value))
-            .on_click({
-                let press = row(FIELD);
-                move |_: &ClickEvent, window, cx| press(window, cx)
-            });
+            .child(
+                ui::Checkbox::new("unencrypted-save-dont-show-again", notice.dont_show)
+                    .label(field_label)
+                    .on_change({
+                        let entity = entity.clone();
+                        move |checked, _, cx| {
+                            entity.update(cx, |viewer, cx| {
+                                if let Some(dialog) = &mut viewer.controls.dialog {
+                                    dialog.selected = DONT_SHOW;
+                                    if let Panel::Unprotected(notice) = &mut dialog.panel {
+                                        notice.dont_show = checked;
+                                    }
+                                }
+                                cx.notify();
+                            })
+                        }
+                    }),
+            );
         let dismiss = {
             let entity = entity.clone();
             move |window: &mut Window, cx: &mut App| {
@@ -802,7 +811,7 @@ impl Viewer {
                             .whitespace_normal()
                             .child(description),
                     )
-                    .child(field),
+                    .child(checkbox),
             )
             .button(ui::DialogButton::ghost(cancel, row(1)))
             .button(ui::DialogButton::primary(action, row(2)))
@@ -1020,7 +1029,9 @@ fn password_field_masks_edits_blocks_copy_cut_and_keeps_footer_height_stable(
     );
     // Paste replaces selection and strips newlines.
     cx.update(|_, cx| {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted\r\npass\n".to_owned()));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            "pasted\r\npass\n".to_owned(),
+        ));
     });
     cx.simulate_keystrokes(paste);
     cx.run_until_parked();
@@ -1097,6 +1108,61 @@ fn password_field_masks_edits_blocks_copy_cut_and_keeps_footer_height_stable(
         Some(FIELD)
     );
     assert!(cx.update(|window, cx| field.focus_handle(cx).is_focused(window)));
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("unencrypted-checkbox", cx);
+
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.show_panel(
+            Panel::Unprotected(UnprotectedDialog {
+                saving: Saving::Save,
+                dont_show: false,
+            }),
+            window,
+            cx,
+        );
+        if let Some(dialog) = &mut viewer.controls.dialog {
+            dialog.selected = CONTINUE;
+        }
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Real Checkbox is rendered with debug bounds and starts unchecked.
+    let checkbox = cx
+        .debug_bounds("unencrypted-save-dont-show-again")
+        .expect("unencrypted save dialog must render ui::Checkbox");
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).unprotected_rows()),
+        vec!["dont-show:false", "cancel", "continue"]
+    );
+
+    // Clicking the checkbox toggles dont_show without closing the dialog.
+    cx.simulate_click(checkbox.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| view.read(cx).controls.dialog.is_some()));
+    assert_eq!(
+        cx.update(|_, cx| view.read(cx).unprotected_rows()),
+        vec!["dont-show:true", "cancel", "continue"]
+    );
+
+    // Dismissing on Cancel leaves the setting unsuppressed.
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.unprotected_row(CANCEL, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| view.read(cx).controls.dialog.is_none()));
+    assert!(
+        cx.update(|_, cx| !cx.global::<Settings>().suppresses_unencrypted_notice()),
+        "Cancel must not suppress future unencrypted-save notices"
+    );
 
     std::fs::remove_dir_all(dir).unwrap();
 }
