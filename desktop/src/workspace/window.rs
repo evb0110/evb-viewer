@@ -2058,7 +2058,16 @@ impl WorkspaceWindow {
                 self.reconcile_tab_lifecycle(cx);
             }
             TabEvent::FileOpenFailed { key, path } => {
-                self.report_open_failure(key, path.clone(), cx)
+                self.report_open_failure(key, path.clone(), cx);
+                if !self.restoring.contains(tab)
+                    && !self.moving(tab)
+                    && self.tabs.get(tab).is_some_and(|viewer| {
+                        let viewer = viewer.read(cx);
+                        viewer.can_reuse_for_open() && !viewer.unsaved(cx)
+                    })
+                {
+                    self.remove_tab(tab, window, cx);
+                }
             }
             TabEvent::FileOpened(path) => self.clear_open_failure(path, cx),
             TabEvent::Workspace(action) => self.run(*action, window, cx),

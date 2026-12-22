@@ -3040,7 +3040,12 @@ fn an_open_failure_at_launch_reaches_the_window(cx: &mut gpui::TestAppContext) {
         assert_eq!(host.dismissible_count(), 1);
         let item = host.item_for_test(&host.ids()[0]).unwrap();
         assert!(item.description.as_ref().unwrap().contains("missing.pdf"));
-        assert!(workspace.agent_tabs().1[0].3.read(cx).settled());
+        let tabs = workspace.agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        let viewer = tabs[0].3.read(cx);
+        assert!(viewer.settled());
+        assert!(viewer.title(cx).is_empty());
+        assert!(viewer.file(cx).is_none());
     });
 }
 
