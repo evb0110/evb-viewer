@@ -20,15 +20,19 @@ use crate::{
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement as _, PathBuilder, Pixels, Point, Render, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window,
-    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, rgba, svg,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, PathBuilder, Pixels, Point,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled as _,
+    Subscription, Window, WindowId, anchored, canvas, deferred, div, point,
+    prelude::FluentBuilder as _, px, rgba, svg,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Side, Sizable as _, Size,
     menu::{PopupMenu, PopupMenuItem},
 };
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 /// Paint order of an open menu, the library's popup layer.
 const MENU_PRIORITY: usize = 100;
@@ -300,31 +304,106 @@ pub struct MenuClosed;
 
 /// Menus open in one GPUI `App`: a tooltip does not show over an open menu.
 #[derive(Default)]
-struct OpenMenus(Rc<Cell<usize>>);
+struct OpenMenus(Rc<RefCell<Vec<Rc<OpenMenu>>>>);
 
 impl Global for OpenMenus {}
 
-/// Counts one open menu while it lives.
-struct Shown(Rc<Cell<usize>>);
+struct OpenMenu {
+    window: WindowId,
+    /// A menu hides tooltips behind it; a popover has tooltips of its own.
+    hides_tooltips: bool,
+    close: Box<dyn Fn(&mut Window, &mut App)>,
+}
+
+/// Lists one open menu or toolbar popover while it lives.
+pub(crate) struct Shown {
+    all: Rc<RefCell<Vec<Rc<OpenMenu>>>>,
+    this: Rc<OpenMenu>,
+}
 
 impl Shown {
-    fn new(cx: &mut App) -> Self {
-        let open = cx.default_global::<OpenMenus>().0.clone();
-        open.set(open.get() + 1);
-        Self(open)
+    fn menu<T: Clone + 'static>(window: &Window, cx: &mut Context<Menu<T>>) -> Self {
+        let menu = cx.entity().downgrade();
+        Self::new(true, window, cx, move |window, cx| {
+            let _ = menu.update(cx, |menu, cx| menu.close(window, cx));
+        })
+    }
+
+    pub(crate) fn popover(
+        window: &Window,
+        cx: &mut App,
+        close: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self::new(false, window, cx, close)
+    }
+
+    fn new(
+        hides_tooltips: bool,
+        window: &Window,
+        cx: &mut App,
+        close: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        let all = cx.default_global::<OpenMenus>().0.clone();
+        let this = Rc::new(OpenMenu {
+            window: window.window_handle().window_id(),
+            hides_tooltips,
+            close: Box::new(close),
+        });
+        all.borrow_mut().push(this.clone());
+        Self { all, this }
     }
 }
 
 impl Drop for Shown {
     fn drop(&mut self) {
-        self.0.set(self.0.get().saturating_sub(1));
+        self.all
+            .borrow_mut()
+            .retain(|open| !Rc::ptr_eq(open, &self.this));
     }
+}
+
+/// Lets a press on `trigger` close the window's open menu and run `open` in the same update,
+/// so no frame is without a menu. A press on the trigger whose menu is open (`own`) only
+/// closes it. With no menu open the press does nothing here: the trigger's `on_click` opens,
+/// as Stable's does. The press goes no further, so its release is not a click as well.
+pub fn switch_on_press<E: InteractiveElement>(
+    trigger: E,
+    own: impl Fn(&App) -> bool + 'static,
+    open: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> E {
+    trigger.capture_any_mouse_down(move |event, window, cx| {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let here = window.window_handle().window_id();
+        let shown: Vec<_> = cx
+            .default_global::<OpenMenus>()
+            .0
+            .borrow()
+            .iter()
+            .filter(|menu| menu.window == here)
+            .cloned()
+            .collect();
+        if shown.is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+        let own = own(cx);
+        for menu in shown {
+            (menu.close)(window, cx);
+        }
+        super::tooltip::dismiss_active_tooltips(cx);
+        if !own {
+            open(event, window, cx);
+        }
+    })
 }
 
 /// Whether a menu is open in `cx`, so a tooltip stays hidden behind it (Stable hides it).
 pub fn any_open(cx: &App) -> bool {
     cx.try_global::<OpenMenus>()
-        .is_some_and(|open| open.0.get() > 0)
+        .is_some_and(|open| open.0.borrow().iter().any(|menu| menu.hides_tooltips))
 }
 
 enum OpenContent<T: 'static> {
@@ -1896,7 +1975,7 @@ impl<T: Clone + 'static> Menu<T> {
                 owner: this,
             });
             self.open = Some(Open {
-                _shown: Shown::new(cx),
+                _shown: Shown::menu(window, cx),
                 content: OpenContent::Panel { panel, focus },
                 anchor,
                 previous,
@@ -1936,7 +2015,7 @@ impl<T: Clone + 'static> Menu<T> {
                 }
             });
             self.open = Some(Open {
-                _shown: Shown::new(cx),
+                _shown: Shown::menu(window, cx),
                 content: OpenContent::Rich { panel, focus },
                 anchor,
                 previous,
@@ -1978,7 +2057,7 @@ impl<T: Clone + 'static> Menu<T> {
         );
         popup.focus_handle(cx).focus(window, cx);
         self.open = Some(Open {
-            _shown: Shown::new(cx),
+            _shown: Shown::menu(window, cx),
             content: OpenContent::Popup {
                 popup,
                 pending_select_first: std::rc::Rc::new(std::cell::Cell::new(false)),

@@ -329,6 +329,25 @@ fn track_button(el: impl IntoElement, id: &'static str, cx: &Context<Viewer>) ->
         .child(el)
 }
 
+/// Lets a press on a toolbar menu's button take over from another open menu.
+fn menu_trigger(
+    button: gpui::Div,
+    id: &'static str,
+    cx: &Context<Viewer>,
+    open: impl Fn(&mut Viewer, &mut Window, &mut Context<Viewer>) + 'static,
+) -> gpui::Div {
+    let viewer = cx.entity().downgrade();
+    crate::ui::menu::switch_on_press(
+        button,
+        move |cx| {
+            viewer
+                .upgrade()
+                .is_some_and(|viewer| viewer.read(cx).menu_opened_by(id, cx))
+        },
+        cx.listener(move |viewer, _: &MouseDownEvent, window, cx| open(viewer, window, cx)),
+    )
+}
+
 struct TaskTrigger {
     id: &'static str,
     label_key: &'static str,
@@ -408,7 +427,18 @@ impl Viewer {
             };
             button = button.aria_description(hint.clone()).tooltip_text(hint);
         }
-        track_button(button, diagnostic_id(action), cx).into_any_element()
+        let button = track_button(button, diagnostic_id(action), cx);
+        if action == Action::Menu && state.enabled {
+            return crate::ui::menu::switch_on_press(
+                button,
+                |_| false,
+                cx.listener(move |viewer, _: &MouseDownEvent, window, cx| {
+                    viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
+                }),
+            )
+            .into_any_element();
+        }
+        button.into_any_element()
     }
 
     fn control(
@@ -494,17 +524,16 @@ impl Viewer {
             .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .round_sides(!primary_enabled && trigger_enabled, true)
             .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                viewer.open_command_menu(
-                    &[
-                        Action::Reader(Command::Save),
-                        Action::Reader(Command::SaveAs),
-                    ],
-                    "save",
-                    "toolbar.saveOptions",
-                    window,
-                    cx,
-                );
+                viewer.open_save_menu(window, cx);
             }));
+        let trigger = div()
+            .flex_none()
+            .child(trigger)
+            .when(trigger_enabled, |el| {
+                menu_trigger(el, "save", cx, |viewer, window, cx| {
+                    viewer.open_save_menu(window, cx)
+                })
+            });
 
         div()
             .flex_none()
@@ -514,6 +543,19 @@ impl Viewer {
             .child(primary)
             .child(trigger)
             .into_any_element()
+    }
+
+    fn open_save_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_command_menu(
+            &[
+                Action::Reader(Command::Save),
+                Action::Reader(Command::SaveAs),
+            ],
+            "save",
+            "toolbar.saveOptions",
+            window,
+            cx,
+        );
     }
 
     fn edge_page_button(
@@ -862,7 +904,17 @@ impl Viewer {
                     viewer.toggle_zoom_popover(window, cx);
                 }));
         }
-        let display = track_button(display.app_tooltip(tip, ""), "actual-size", cx);
+        let open = self.controls.zoom_popover.is_some();
+        let display =
+            track_button(display.app_tooltip(tip, ""), "actual-size", cx).when(enabled, |button| {
+                crate::ui::menu::switch_on_press(
+                    button,
+                    move |_| open,
+                    cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
+                        viewer.open_zoom_popover(window, cx);
+                    }),
+                )
+            });
 
         div()
             .flex_none()
@@ -1332,7 +1384,15 @@ impl Viewer {
                     viewer.open_command_menu(actions, id, key, window, cx);
                 }));
         }
-        track_button(btn.app_tooltip(label, ""), trigger.id, cx).into_any_element()
+        let btn = track_button(btn.app_tooltip(label, ""), trigger.id, cx);
+        if !enabled {
+            return btn.into_any_element();
+        }
+        let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
+        menu_trigger(btn, id, cx, move |viewer, window, cx| {
+            viewer.open_command_menu(actions, id, key, window, cx);
+        })
+        .into_any_element()
     }
 
     fn set_button_bounds(&mut self, id: &'static str, rect: gpui::Bounds<gpui::Pixels>) {
@@ -3280,6 +3340,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    fn a_press_on_another_menu_button_switches_menus_at_once(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("menu-switch", cx);
+        cx.update(|window, _| window.resize(gpui::size(px(1440.), px(900.))));
+        cx.run_until_parked();
+        let button = |cx: &mut gpui::VisualTestContext, id: &str| {
+            cx.read(|cx| {
+                let buttons = &view.read(cx).buttons;
+                buttons
+                    .iter()
+                    .find(|(key, _)| *key == id)
+                    .unwrap()
+                    .1
+                    .center()
+            })
+        };
+        let opened_by = |cx: &mut gpui::VisualTestContext, id: &str| {
+            cx.read(|cx| view.read(cx).menu_opened_by(id, cx))
+        };
+        let zoom_open = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| view.read(cx).controls.zoom_popover.is_some())
+        };
+        let none = gpui::Modifiers::none();
+        let (annotate, scan, zoom) = (
+            button(cx, "toolbar-annotate"),
+            button(cx, "toolbar-scan-ocr"),
+            button(cx, "actual-size"),
+        );
+
+        // The first menu opens on the click, as Stable's does.
+        cx.simulate_mouse_down(annotate, MouseButton::Left, none);
+        assert!(!cx.read(|cx| view.read(cx).menu_open(cx)));
+        cx.simulate_mouse_up(annotate, MouseButton::Left, none);
+        assert!(opened_by(cx, "toolbar-annotate"));
+
+        cx.simulate_mouse_down(scan, MouseButton::Left, none);
+        assert!(opened_by(cx, "toolbar-scan-ocr"), "the press switches");
+        cx.simulate_mouse_up(scan, MouseButton::Left, none);
+        assert!(
+            opened_by(cx, "toolbar-scan-ocr"),
+            "the release changes nothing"
+        );
+
+        cx.simulate_mouse_down(zoom, MouseButton::Left, none);
+        assert!(zoom_open(cx) && !cx.read(|cx| view.read(cx).menu_open(cx)));
+        cx.simulate_mouse_up(zoom, MouseButton::Left, none);
+        assert!(zoom_open(cx));
+
+        cx.simulate_mouse_down(annotate, MouseButton::Left, none);
+        assert!(!zoom_open(cx) && opened_by(cx, "toolbar-annotate"));
+        cx.simulate_mouse_up(annotate, MouseButton::Left, none);
+
+        // A second press on the open menu's own button closes it for good.
+        cx.simulate_click(annotate, none);
+        assert!(!cx.read(|cx| view.read(cx).menu_open(cx)));
+        assert!(cx.update(|window, cx| view.read(cx).focus.is_focused(window)));
+        cx.simulate_click(annotate, none);
+        assert!(opened_by(cx, "toolbar-annotate"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
