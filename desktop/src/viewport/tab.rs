@@ -3147,6 +3147,7 @@ pub(super) mod tests {
     fn presenting_opening_indicator_dismisses_on_next_frame_without_waiting_for_settle(
         cx: &mut TestAppContext,
     ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
         let dir = crate::store::testing::scratch("presenting-dismiss");
         let path = dir.join("sample.pdf");
         let log_path = dir.join("viewer.jsonl");

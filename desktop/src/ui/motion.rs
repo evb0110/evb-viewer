@@ -7,24 +7,35 @@
 
 use super::tokens::{DURATION_MENU, DURATION_OVERLAY, EASE_OUT};
 use gpui::{
-    Animation, AnimationElement, AnimationExt as _, App, Div, ElementId, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Styled, Svg, TimedTransformation, Transformation, div,
-    svg,
+    Animation, AnimationElement, AnimationExt as _, App, Div, ElementId, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SpringAnimation,
+    SpringAnimationElement, SpringConfig, Styled, Svg, TimedTransformation, Transformation, canvas,
+    div, fill, percentage, point, px, svg,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-/// An icon by its name in the set. The loading circle turns, as Stable's `app-spin`: GPUI
-/// moves it in the picture it already has, so no view renders again for it, and it keeps its
-/// angle whatever changes around it.
-pub fn icon(name: &'static str) -> Svg {
-    let icon = svg().path(name);
+/// An icon of the set. The loading circle turns, as Stable's `app-spin`: GPUI moves it in the
+/// picture it already has, so no view renders again for it, and it keeps its angle whatever
+/// changes around it.
+pub fn icon(name: &'static str, size: Pixels, color: Hsla) -> Div {
+    let place = div().size(size).flex_none();
     if name != "ph:circle-notch" {
-        return icon;
+        return place.child(svg().path(name).size_full().text_color(color));
     }
     // Each step presents the whole window again: 30 a second look smooth at this size.
-    icon.with_timed_transformation(
-        TimedTransformation::rotation(Duration::from_secs(1), Transformation::default())
-            .with_max_fps(30.),
+    let turn = TimedTransformation::rotation(Duration::from_secs(1), Transformation::default())
+        .with_max_fps(30.);
+    // GPUI draws specks along the edges of a turned picture. This one is half as large again
+    // around the same circle, so its edges stay outside the clip.
+    place.relative().overflow_hidden().child(
+        svg()
+            .path(name)
+            .absolute()
+            .top(-size / 4.)
+            .left(-size / 4.)
+            .size(size * 1.5)
+            .text_color(color)
+            .with_timed_transformation(turn),
     )
 }
 
@@ -43,6 +54,83 @@ pub fn overlay_in<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
 ) -> AnimationElement<E> {
     fade_in(surface, id, DURATION_OVERLAY)
+}
+
+/// Moves a bar or a mark to `target` and follows it when it moves on, where Stable has a short
+/// transition. It starts at rest: nothing moves when it first shows.
+pub fn glide<E: IntoElement + 'static>(
+    element: E,
+    id: impl Into<ElementId>,
+    target: f32,
+    place: impl FnOnce(E, f32) -> E + 'static,
+) -> SpringAnimationElement<E> {
+    // Critically damped: nine tenths of the way in 130 ms, and never past the target.
+    const SETTLE: SpringConfig = SpringConfig::new(900., 60., 1.);
+    element.with_spring(id, SpringAnimation::new(SETTLE).to(target), place)
+}
+
+/// Turns the caret of a section between right (closed) and down (open).
+pub fn caret(icon: Svg, open: bool) -> SpringAnimationElement<Svg> {
+    let turn = if open { 0.25 } else { 0. };
+    glide(icon.path("ph:caret-right"), "caret", turn, |icon, turn| {
+        icon.with_transformation(Transformation::rotate(percentage(turn.clamp(0., 1.))))
+    })
+}
+
+/// Stable's `app-progress-carousel`: half the bar runs through it every 2 s. GPUI moves it in the
+/// picture it already has, so a long job renders nothing for it. The `soft` one fades at its ends.
+pub fn sweep(track: Hsla, color: Hsla, radius: Pixels, soft: bool) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            // GPUI leaves out what starts outside the clip, so an empty lead reaches into it.
+            const LEAD: Pixels = px(2.);
+            let half = bounds.size.width / 2.;
+            let size = gpui::size(half + LEAD, bounds.size.height);
+            let (half_width, width) = (f32::from(half), f32::from(size.width));
+            let height = f32::from(size.height);
+            let paint = if soft { "url(#soft)" } else { "#000" };
+            let rounding = f32::from(radius.min(size.height / 2.));
+            let shape = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}"><linearGradient id="soft"><stop stop-opacity="0"/><stop offset=".3" stop-opacity=".55"/><stop offset=".7"/><stop offset="1" stop-opacity="0"/></linearGradient><rect width="{half_width}" height="{height}" rx="{rounding}" fill="{paint}"/></svg>"##
+            );
+            let at = |x| Transformation::translate(point(x, px(0.)));
+            let mut runner = svg()
+                .data(shape.as_bytes())
+                .size_full()
+                .text_color(color)
+                .with_timed_transformation(
+                    TimedTransformation::new(Duration::from_secs(2))
+                        .from(at(-half))
+                        .to(at(bounds.size.width)),
+                )
+                .into_any_element();
+            runner.prepaint_as_root(bounds.origin, size.into(), window, cx);
+            runner
+        },
+        move |bounds, mut runner, window, cx| {
+            // One layer keeps the runner above the track wherever it is.
+            window.paint_layer(|window| {
+                window.paint_quad(fill(bounds, track).corner_radii(radius.min(bounds.size.height / 2.)));
+                runner.paint(window, cx);
+            });
+        },
+    )
+    .size_full()
+}
+
+/// Stable's `snip-flash`: the mark of a captured region fades out over 400 ms.
+pub fn flash(mark: Div) -> AnimationElement<Div> {
+    mark.with_animation(
+        "flash",
+        Animation::new(Duration::from_millis(400)),
+        |mark, x| {
+            mark.opacity(if x < 0.35 {
+                1. - 0.3 * ease_out(x / 0.35)
+            } else {
+                0.7 * (1. - ease_out((x - 0.35) / 0.65))
+            })
+        },
+    )
 }
 
 fn fade_in<E: Styled + IntoElement + 'static>(
@@ -322,9 +410,7 @@ mod tests {
     impl Render for Loading {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             self.0.set(self.0.get() + 1);
-            icon("ph:circle-notch")
-                .size(px(16.))
-                .text_color(gpui::red())
+            icon("ph:circle-notch", px(16.), gpui::red())
         }
     }
 

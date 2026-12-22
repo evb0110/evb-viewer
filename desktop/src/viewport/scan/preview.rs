@@ -2251,12 +2251,11 @@ impl Viewer {
                 .justify_center()
                 .gap(px(tokens::SPACE_5XL * scale))
                 .p(px(tokens::SPACE_12XL * scale))
-                .child(
-                    crate::ui::motion::icon("ph:circle-notch")
-                        .size(px(tokens::CONTROL_ICON_LG * scale))
-                        .flex_none()
-                        .text_color(theme.muted),
-                )
+                .child(crate::ui::motion::icon(
+                    "ph:circle-notch",
+                    px(tokens::CONTROL_ICON_LG * scale),
+                    theme.muted,
+                ))
                 .child(
                     div()
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))

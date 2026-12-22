@@ -31,8 +31,6 @@ pub struct ProgressBar {
     value: Option<f32>,
     variant: ProgressBarVariant,
     width: Option<Pixels>,
-    /// Indeterminate bar horizontal offset fraction (`0.0..=1.0`) when animated by caller.
-    phase: f32,
 }
 
 impl ProgressBar {
@@ -43,7 +41,6 @@ impl ProgressBar {
             value: None,
             variant: ProgressBarVariant::Inline,
             width: None,
-            phase: 0.35,
         }
     }
 
@@ -60,14 +57,6 @@ impl ProgressBar {
 
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = Some(width);
-        self
-    }
-
-    /// Optional horizontal offset (`0.0..=1.0`) for an animated indeterminate bar.
-    pub fn phase(mut self, phase: f32) -> Self {
-        if phase.is_finite() {
-            self.phase = phase.rem_euclid(1.0);
-        }
         self
     }
 }
@@ -102,28 +91,29 @@ impl RenderOnce for ProgressBar {
         let percent = self.value.map(|v| f64::from((v * 100.0).round()));
 
         let indicator = match self.value {
-            Some(fraction) => div()
-                .debug_selector(|| format!("{}-fill", self.id))
-                .h_full()
-                .w(relative(fraction))
-                .rounded(radius)
-                .bg(indicator_bg),
-            None => {
-                // Stable renders an indeterminate bar segment (40% width) over the track
-                // without changing the bar's height or reserving extra space.
-                let seg_width = 0.40_f32;
-                let left = self.phase * (1.0 - seg_width);
+            Some(fraction) => super::motion::glide(
                 div()
                     .debug_selector(|| format!("{}-fill", self.id))
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(relative(left))
-                    .w(relative(seg_width))
+                    .h_full()
                     .rounded(radius)
-                    .bg(indicator_bg.opacity(0.75))
+                    .bg(indicator_bg),
+                "fill",
+                fraction,
+                |fill, fraction| fill.w(relative(fraction)),
+            )
+            .into_any_element(),
+            None if cx.reduce_motion() => div()
+                .size_full()
+                .rounded(radius)
+                .bg(indicator_bg)
+                .opacity(tokens::OPACITY_MUTED)
+                .into_any_element(),
+            None => {
+                let soft = self.variant == ProgressBarVariant::Edge;
+                super::motion::sweep(track_bg, indicator_bg, radius, soft).into_any_element()
             }
         };
+        let sweeps = self.value.is_none() && !cx.reduce_motion();
 
         div()
             .id(self.id.clone())
@@ -141,7 +131,7 @@ impl RenderOnce for ProgressBar {
             .when(self.width.is_none(), |el| el.w_full())
             .h(height)
             .rounded(radius)
-            .bg(track_bg)
+            .when(!sweeps, |bar| bar.bg(track_bg))
             .child(indicator)
     }
 }
@@ -206,5 +196,49 @@ mod tests {
 
         let fill = cx.debug_bounds("prog-inline-fill").unwrap();
         assert!((f32::from(fill.size.width) - f32::from(inline_det.size.width) * 0.5).abs() < 1.0);
+    }
+
+    #[gpui::test]
+    fn the_fill_glides_to_a_new_value_and_then_rests(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Settings::load(None)));
+        for reduce in [false, true] {
+            cx.update(|cx| cx.set_reduce_motion(reduce));
+            let handle = cx.open_window(size(px(280.), px(80.)), |_, _| ProgressHarness {
+                value: Some(0.2),
+            });
+            let view = handle.entity(cx).unwrap();
+            let mut cx = VisualTestContext::from_window(handle.into(), cx);
+            cx.run_until_parked();
+            // Frames asked for, and how far the bar is filled once they are drawn.
+            let frame = |cx: &mut VisualTestContext| {
+                cx.background_executor
+                    .advance_clock(std::time::Duration::from_millis(16));
+                let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+                cx.run_until_parked();
+                let mut width = |id| f32::from(cx.debug_bounds(id).unwrap().size.width);
+                (asked, width("prog-inline-fill") / width("prog-inline"))
+            };
+            let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+            let (asked, filled) = frame(&mut cx);
+            assert!(
+                asked == 0 && near(filled, 0.2),
+                "it starts in place: {filled}"
+            );
+
+            view.update(&mut cx, |bar, cx| {
+                bar.value = Some(0.8);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let steps: Vec<f32> = (0..30).map(|_| frame(&mut cx).1).collect();
+            assert!(steps.is_sorted());
+            let between = steps.iter().filter(|&&at| at > 0.21 && at < 0.79).count();
+            assert_eq!(between > 5, !reduce, "{steps:?}");
+            let (asked, filled) = frame(&mut cx);
+            assert!(
+                asked == 0 && near(filled, 0.8),
+                "it rests: {asked}, {filled}"
+            );
+        }
     }
 }

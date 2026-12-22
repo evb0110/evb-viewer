@@ -159,12 +159,6 @@ fn divider(theme: Theme, scale: f32) -> gpui::Div {
         .bg(theme.border)
 }
 
-fn icon_svg(name: &'static str, size: f32, color: gpui::Hsla) -> gpui::Svg {
-    crate::ui::motion::icon(name)
-        .size(px(size))
-        .text_color(color)
-}
-
 impl Viewer {
     pub(super) fn document_file_bytes(&self, cx: &App) -> Option<u64> {
         if let Some(doc) = &self.document
@@ -224,9 +218,9 @@ impl Viewer {
             } else {
                 theme.muted.opacity(tokens::OPACITY_DISABLED)
             })
-            .child(icon_svg(
+            .child(crate::ui::motion::icon(
                 "ph:folder-open",
-                folder_icon_size,
+                px(folder_icon_size),
                 if can_show_in_folder {
                     theme.muted
                 } else {
@@ -330,7 +324,7 @@ impl Viewer {
                 .px(px(6. * scale))
                 .rounded(px(tokens::RADIUS_SM))
                 .text_color(tint)
-                .child(icon_svg(icon_name, 13.5 * scale, tint))
+                .child(crate::ui::motion::icon(icon_name, px(13.5 * scale), tint))
                 .when(show_save_label, |button| {
                     button.child(
                         div()
@@ -380,7 +374,7 @@ impl Viewer {
             let focus = self.controls.update_status_focus.clone();
             let tooltip = status.tooltip.clone();
             let label_el = div().min_w_0().truncate().child(status.label.clone());
-            let icon_el = icon_svg(status.icon, 12.5 * scale, tint).flex_none();
+            let icon_el = crate::ui::motion::icon(status.icon, px(12.5 * scale), tint);
 
             let mut control = div()
                 .id("status-update")

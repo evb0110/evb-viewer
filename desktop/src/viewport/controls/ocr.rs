@@ -1506,12 +1506,11 @@ impl Viewer {
                             .min_w_0()
                             .text_size(pad(tokens::TEXT_SIZE_KICKER))
                             .text_color(theme.muted)
-                            .child(
-                                crate::ui::motion::icon("ph:circle-notch")
-                                    .flex_none()
-                                    .size(pad(tokens::ICON_SIZE_SM))
-                                    .text_color(theme.muted),
-                            )
+                            .child(crate::ui::motion::icon(
+                                "ph:circle-notch",
+                                pad(tokens::ICON_SIZE_SM),
+                                theme.muted,
+                            ))
                             .child(
                                 div()
                                     .min_w_0()

@@ -15,9 +15,10 @@ Sans, Lilex and GpuiTestColor) are not application assets.
 The toolbar embeds Phosphor Icons 2.1.1 from @iconify-json/ph 1.2.2.
 The SVG paths come from https://github.com/phosphor-icons/core.
 The Phosphor MIT license follows in desktop/assets/phosphor/LICENSE.
-It also embeds two icons from desktop/assets/evb: print-current-page.svg,
-EVB Viewer's own icon under its MIT license, and book-open-first-single.svg,
-EVB Viewer's variant of the Phosphor book-open icon.
+It also embeds three icons from desktop/assets/evb: print-current-page.svg,
+EVB Viewer's own icon under its MIT license, and book-open-first-single.svg
+and loading-circle.svg, EVB Viewer's variants of the Phosphor book-open and
+circle-notch icons.
 
 GPUI 0.3.0, Zed Industries, Inc. and contributors
 https://github.com/zed-industries/gpui

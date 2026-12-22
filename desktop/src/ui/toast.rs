@@ -1060,10 +1060,12 @@ impl Render for ToastHost {
                             .pt(px(tokens::SPACE_3XS))
                             .text_color(tone_color)
                             .child(if item.spinning {
-                                super::motion::icon("ph:circle-notch")
-                                    .size(px(tokens::CONTROL_ICON_SM))
-                                    .text_color(tone_color)
-                                    .into_any_element()
+                                super::motion::icon(
+                                    "ph:circle-notch",
+                                    px(tokens::CONTROL_ICON_SM),
+                                    tone_color,
+                                )
+                                .into_any_element()
                             } else {
                                 Icon::empty()
                                     .with_size(Size::Size(px(tokens::TOOLBAR_ICON_SIZE)))
@@ -1126,14 +1128,20 @@ impl Render for ToastHost {
                             .h(px(tokens::SPACE_SM))
                             .rounded_full()
                             .bg(rgba(palette.bg_accented))
-                            .child(
-                                div()
+                            .child({
+                                let bar = div()
                                     .debug_selector(|| format!("toast-bar-{id}"))
                                     .h_full()
-                                    .w(relative(fraction))
                                     .rounded_full()
-                                    .bg(tone_color),
-                            )
+                                    .bg(tone_color);
+                                let fill = |bar: gpui::Div, fraction| bar.w(relative(fraction));
+                                if item.progress_percent.is_some() {
+                                    super::motion::glide(bar, "progress", fraction, fill)
+                                        .into_any_element()
+                                } else {
+                                    fill(bar, fraction).into_any_element()
+                                }
+                            })
                     }));
                 super::motion::overlay_in(card, SharedString::from(format!("toast-in-{id}")))
                     .into_any_element()

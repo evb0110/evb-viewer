@@ -1391,12 +1391,11 @@ impl Viewer {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(primary_fg)
                 .when(running, |b| {
-                    b.child(
-                        ui::motion::icon("ph:circle-notch")
-                            .size(px(15.0 * scale))
-                            .flex_none()
-                            .text_color(primary_fg),
-                    )
+                    b.child(ui::motion::icon(
+                        "ph:circle-notch",
+                        px(15.0 * scale),
+                        primary_fg,
+                    ))
                 })
                 .when(!running, |b| {
                     b.children(icon_svg("ph:stack-plus", 15.0 * scale, primary_fg))

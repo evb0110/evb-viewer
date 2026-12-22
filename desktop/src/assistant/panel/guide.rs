@@ -249,11 +249,12 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                 .items_start()
                 .gap(px(tokens::SPACE_SM * scale))
                 .child(
-                    crate::ui::motion::icon(status_icon)
-                        .size(px(tokens::ICON_SIZE_SM * scale))
-                        .flex_none()
-                        .mt(px(tokens::SPACE_3XS * scale))
-                        .text_color(status_color),
+                    crate::ui::motion::icon(
+                        status_icon,
+                        px(tokens::ICON_SIZE_SM * scale),
+                        status_color,
+                    )
+                    .mt(px(tokens::SPACE_3XS * scale)),
                 )
                 .child(
                     div()
