@@ -189,6 +189,31 @@ impl Strings {
     }
 }
 
+/// Formats a finite floating-point number with up to `max_fraction_digits`
+/// fractional digits using `decimal_sep`, trimming trailing zeros, with
+/// half-away-from-zero rounding and no thousands grouping (for editable numeric
+/// inputs such as `ui::NumberField`).
+pub(crate) fn format_decimal_plain(
+    value: f64,
+    max_fraction_digits: usize,
+    decimal_sep: &str,
+) -> String {
+    if !value.is_finite() {
+        return "0".to_owned();
+    }
+    let negative = value.is_sign_negative();
+    let (int_part, frac_full) = round_decimal_half_away(value.abs(), max_fraction_digits);
+    let trimmed = frac_full.trim_end_matches('0');
+    let frac_part = (!trimmed.is_empty()).then_some(trimmed);
+    let is_zero = int_part.bytes().all(|b| b == b'0')
+        && frac_part.is_none_or(|frac| frac.bytes().all(|b| b == b'0'));
+    let sign = if negative && !is_zero { "-" } else { "" };
+    match frac_part {
+        Some(frac) => format!("{sign}{int_part}{decimal_sep}{frac}"),
+        None => format!("{sign}{int_part}"),
+    }
+}
+
 fn format_float(
     value: f64,
     fraction_digits: usize,
