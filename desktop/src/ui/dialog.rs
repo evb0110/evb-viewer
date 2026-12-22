@@ -118,6 +118,7 @@ pub struct Dialog {
     width: f32,
     fullscreen: bool,
     flush_body: bool,
+    height: Option<f32>,
     close_label: Option<SharedString>,
     close_icon: &'static str,
     on_dismiss: Option<Handler>,
@@ -142,6 +143,7 @@ impl Dialog {
             width: tokens::MODAL_MAX_WIDTH,
             fullscreen: false,
             flush_body: false,
+            height: None,
             close_label: None,
             close_icon: "ph:x",
             on_dismiss: None,
@@ -191,7 +193,13 @@ impl Dialog {
         self
     }
 
-    /// The body runs edge to edge and its rows own their insets.
+    /// The height the dialog keeps whatever its body holds, when the window has room.
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    /// The body runs edge to edge; its content owns its insets and its scrolling.
     pub fn flush_body(mut self) -> Self {
         self.flush_body = true;
         self
@@ -434,9 +442,14 @@ impl RenderOnce for Dialog {
             .py(pad(body_padding))
             .text_size(pad(tokens::FONT_SIZE_SM))
             .when(self.flush_body, |body| body.p_0().gap_0())
-            .children(self.body)
-            .overflow_y_scrollbar()
-            .id("dialog-body");
+            .children(self.body);
+        let body = if self.flush_body {
+            body.into_any_element()
+        } else {
+            body.overflow_y_scrollbar()
+                .id("dialog-body")
+                .into_any_element()
+        };
 
         let footer = (!buttons.is_empty()).then(|| {
             div()
@@ -556,6 +569,7 @@ impl RenderOnce for Dialog {
             .w(px(width))
             .max_w_full()
             .max_h_full()
+            .when_some(self.height, |surface, height| surface.h(pad(height)))
             .rounded(pad(tokens::RADIUS_3XL))
             .bg(theme.overlay)
             .text_color(theme.text)

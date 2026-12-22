@@ -25,8 +25,6 @@ use icu_normalizer::DecomposingNormalizerBorrowed;
 /// Stable's floating `CompactTaskMenu`: `29rem` by `45rem`.
 const SHEET_WIDTH: f32 = 464.0;
 const SHEET_HEIGHT: f32 = 720.0;
-/// What the dialog frame takes of its height around the body.
-const SHEET_CHROME: f32 = 66.0;
 /// Stable's compact shell (`COMPACT_SHELL_MEDIA_QUERY`).
 const COMPACT_WIDTH: f32 = 640.0;
 
@@ -946,6 +944,7 @@ impl Viewer {
         let modal = ui::Dialog::new(&dialog.focus, title)
             .width(SHEET_WIDTH)
             .fullscreen(sheet.compact)
+            .height(SHEET_HEIGHT)
             .flush_body()
             .keyboard(false)
             .close_ring(false)
@@ -960,9 +959,6 @@ impl Viewer {
                 });
             });
 
-        // A fixed body: the sheet keeps its size and place while the search narrows the list.
-        let height = (SHEET_HEIGHT * scale).min(f32::from(window.viewport_size().height) - 64.0)
-            - SHEET_CHROME * scale;
         let compact = sheet.compact;
         // Stable's inset of rows from their list, and of the list from the dialog's edges
         // (its scrollbar gutter, which the narrow sheet has none of).
@@ -976,13 +972,7 @@ impl Viewer {
         } else {
             (tokens::SCROLLBAR_SIZE + tokens::SPACE_XS) * scale
         });
-        let mut body = div().flex().flex_col().min_h_0().px(edge).map(|body| {
-            if sheet.compact {
-                body.flex_1()
-            } else {
-                body.h(px(height.max(160.0)))
-            }
-        });
+        let mut body = div().flex().flex_col().flex_1().min_h_0().px(edge);
         let (row_height, text_size, icon_size, gap) = if compact {
             (
                 tokens::COMPACT_LIST_ROW_HEIGHT,
@@ -1130,6 +1120,7 @@ impl Viewer {
         let list_focused = dialog.focus.is_focused(window);
         let mut list = div()
             .id("more-tools-list")
+            .debug_selector(|| "more-tools-list".into())
             .role(Role::Menu)
             .flex()
             .flex_col()
@@ -1331,6 +1322,26 @@ mod tests {
                 "cmd:settings",
             ]
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_list_ends_inside_a_short_window(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-short", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(400.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
+            });
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let list = cx
+            .debug_bounds("more-tools-list")
+            .expect("the list is drawn");
+        assert!(list.bottom() <= px(400.), "{list:?}");
+        assert!(list.size.height > px(100.), "{list:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
