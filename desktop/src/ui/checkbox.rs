@@ -221,7 +221,7 @@ impl RenderOnce for Checkbox {
             .read(cx)
             .clone()
             .tab_stop(!self.disabled);
-        let focused = handle.is_focused(window);
+        let focused = handle.is_focused(window) && window.last_input_was_keyboard();
         let state = self.state;
         let disabled = self.disabled;
         let active_fill = state != CheckboxState::Unchecked;
@@ -307,7 +307,10 @@ impl RenderOnce for Checkbox {
             .flex()
             .items_start()
             .min_w_0()
-            .when(disabled, |el| el.opacity(OPACITY_DISABLED))
+            .when(disabled, |el| {
+                el.opacity(OPACITY_DISABLED)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
             .when(!disabled, |el| el.cursor_pointer())
             .when(is_card, |el| {
                 // Permanent 1px border + inset focus shadow: zero layout shift across states.

@@ -114,7 +114,7 @@ impl RenderOnce for Disclosure {
             .read(cx)
             .clone()
             .tab_stop(!self.disabled);
-        let focused = handle.is_focused(window);
+        let focused = handle.is_focused(window) && window.last_input_was_keyboard();
         let open = self.open;
         let disabled = self.disabled;
         let on_click = self.on_toggle.clone();
@@ -174,7 +174,10 @@ impl RenderOnce for Disclosure {
             .line_height(relative(LINE_HEIGHT_TEXT))
             .font_weight(FontWeight::MEDIUM)
             .text_color(if disabled { theme.muted } else { theme.text })
-            .when(disabled, |el| el.opacity(OPACITY_DISABLED))
+            .when(disabled, |el| {
+                el.opacity(OPACITY_DISABLED)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
             .when(!disabled, |el| {
                 el.cursor_pointer().hover(move |st| st.text_color(hover_fg))
             })
