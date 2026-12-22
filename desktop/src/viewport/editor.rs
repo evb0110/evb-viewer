@@ -637,7 +637,23 @@ impl Viewer {
         let Some((_, mut edits)) = self.edit_snapshot() else {
             return;
         };
-        let changed = if redo { edits.redo() } else { edits.undo() };
+        use crate::history::ledger::Direction;
+        let direction = if redo {
+            Direction::Redo
+        } else {
+            Direction::Undo
+        };
+        let note_open = self
+            .shared()
+            .is_some_and(|shared| shared.read(cx).has_open_note());
+        let changed = match edits.step(direction, note_open) {
+            Ok(changed) => changed,
+            Err(error) => {
+                self.editor.feedback(error.message);
+                cx.notify();
+                return;
+            }
+        };
         if changed {
             self.commit_edits(edits, cx);
             self.editor.feedback_key("");
@@ -1052,7 +1068,13 @@ impl Viewer {
             .then(|| (self.shown_generation(), edits.generation()));
         let mut note = draft.note.clone();
         let (id, number) = (doc.id, note.page());
-        let page = doc.pages[number - 1];
+        let Some(&page) = number.checked_sub(1).and_then(|index| doc.pages.get(index)) else {
+            self.editor
+                .feedback("The note's page is no longer available.");
+            self.settle_close(false, cx);
+            cx.notify();
+            return;
+        };
         if let Some(rect) = draft.new_label_rect(window, doc.label_scale(&note).unwrap_or(1.), cx) {
             note.set_box_rect(rect);
         }

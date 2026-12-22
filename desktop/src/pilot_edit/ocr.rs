@@ -184,12 +184,17 @@ impl PilotEdit {
     /// the bytes are still the ones it left. Otherwise (a Save or another program changed them since)
     /// it finds no work and leaves the timeline; nothing is written. A Save holding the directory makes
     /// it wait for the next try.
-    pub(super) fn step(&mut self, direction: Direction) -> bool {
+    pub fn step(&mut self, direction: Direction, note_open: bool) -> Result<bool, Error> {
         let slot = self.document.clone();
         let kept = self.history.file_revisions();
         let mut restored = None;
         let mut moved = None;
+        let mut blocked = false;
         let mut file = |checkpoint: &FileCheckpoint, direction: Direction| {
+            if note_open {
+                blocked = true;
+                return Outcome::Failed;
+            }
             let Ok(mut slot) = slot.directory.try_lock() else {
                 return Outcome::Failed;
             };
@@ -225,6 +230,13 @@ impl PilotEdit {
             self.bytes += 1;
             self.moved = moved.map(|map| (self.bytes, map));
         }
-        changed
+        if blocked {
+            return Err(Error::new(
+                "note",
+                "Finish or cancel the note being written first.",
+            ));
+        }
+        self.generation += u64::from(changed);
+        Ok(changed)
     }
 }

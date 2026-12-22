@@ -1679,16 +1679,16 @@ impl PilotEdit {
         self.history.can_redo()
     }
 
+    #[cfg(test)]
     pub fn undo(&mut self) -> bool {
-        let changed = self.step(crate::history::ledger::Direction::Undo);
-        self.generation += u64::from(changed);
-        changed
+        self.step(crate::history::ledger::Direction::Undo, false)
+            .unwrap()
     }
 
+    #[cfg(test)]
     pub fn redo(&mut self) -> bool {
-        let changed = self.step(crate::history::ledger::Direction::Redo);
-        self.generation += u64::from(changed);
-        changed
+        self.step(crate::history::ledger::Direction::Redo, false)
+            .unwrap()
     }
 
     pub fn dirty(&self) -> bool {

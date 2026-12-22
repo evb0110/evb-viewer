@@ -115,7 +115,7 @@ impl SharedDocument {
             return Err(Error::new("busy", key));
         }
         // An open note is not in the history yet; its page could move or go away under it.
-        if !self.notes.is_empty() {
+        if self.has_open_note() {
             return Err(Error::new(
                 "note",
                 "Finish or cancel the note being written first.",
