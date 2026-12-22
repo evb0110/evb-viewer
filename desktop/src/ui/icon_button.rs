@@ -315,7 +315,12 @@ impl RenderOnce for IconButton {
             .as_ref()
             .is_some_and(|handle| handle.is_focused(window) && window.last_input_was_keyboard());
 
-        let mut button = div()
+        #[cfg(test)]
+        let selector = format!("icon-button:{}", self.id);
+        let button = div();
+        #[cfg(test)]
+        let button = button.debug_selector(|| selector);
+        let mut button = button
             .id(self.id)
             .role(self.role)
             .aria_label(label.clone())
@@ -419,7 +424,7 @@ impl RenderOnce for IconButton {
                     gpui::anchored()
                         .anchor(Anchor::TopLeft)
                         .snap_to_window_with_margin(gpui::Edges::all(px(8.)))
-                        .child(
+                        .child(super::motion::menu_in(
                             div()
                                 .mt(height + px(4.))
                                 .px_2p5()
@@ -437,7 +442,8 @@ impl RenderOnce for IconButton {
                                     tip_detail,
                                     cx,
                                 )),
-                        ),
+                            "focus-tooltip-in",
+                        )),
                 )
                 .with_priority(95),
             );

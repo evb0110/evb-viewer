@@ -183,6 +183,7 @@ struct ZoomPopover {
     synced_percent: String,
     _focus: Subscription,
     _blur: Subscription,
+    _shown: ui::menu::Shown,
 }
 
 /// Where keyboard focus goes when an inline toolbar editor or popover closes.
@@ -212,6 +213,8 @@ pub(super) struct Controls {
     zoom_button_focus: FocusHandle,
     /// The view's one anchored menu: the application, tab and page menus (C3).
     menu: Option<(Entity<ui::Menu<Choice>>, gpui::Subscription)>,
+    /// The button the open menu belongs to, so a second press on it only closes the menu.
+    menu_trigger: Option<&'static str>,
     /// Focus captured before opening the anchored menu, restored before dispatching OS text actions.
     menu_focus: Option<FocusHandle>,
     /// Set when the document's page set changes while a menu may be open; cleared and closed on
@@ -243,9 +246,6 @@ pub(super) struct Controls {
     update_status_focus: FocusHandle,
     /// The document whose XFA notice the reader closed: it is told once per open.
     pub(super) xfa_dismissed: Option<PathBuf>,
-    /// Last measured width of this viewer pane (used by Start/Settings/Combine
-    /// responsive breakpoints so split panes respond to pane width, not window width).
-    pub(super) pane_width: f32,
     #[cfg(test)]
     pub(super) submitted_print_queue: Option<Option<String>>,
 }
@@ -263,6 +263,7 @@ impl Controls {
             zoom_button_focus: cx.focus_handle().tab_stop(true),
             menu: None,
             menu_focus: None,
+            menu_trigger: None,
             menu_stale: false,
             app_menu_at: None,
             picker: false,
@@ -278,7 +279,6 @@ impl Controls {
             recent_scroll: gpui::ScrollHandle::new(),
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
-            pane_width: 0.0,
             #[cfg(test)]
             submitted_print_queue: None,
         }
@@ -1096,6 +1096,12 @@ impl Viewer {
         let target = self.document.as_ref().map(|doc| doc.id);
         self.dispatch(Action::Menu, Origin::Platform, target, window, cx);
         self.controls.app_menu_at = None;
+        self.controls.menu_trigger = Some("window-menu");
+    }
+
+    /// Whether the open menu belongs to the button `trigger`.
+    pub(crate) fn menu_opened_by(&self, trigger: &str, cx: &App) -> bool {
+        self.controls.menu_open(cx) && self.controls.menu_trigger == Some(trigger)
     }
 
     #[cfg(test)]
@@ -1236,6 +1242,7 @@ impl Viewer {
         self.close_page_editor(FocusReturn::None, window, cx);
         self.close_zoom_popover(FocusReturn::None, window, cx);
         self.controls.menu_stale = false;
+        self.controls.menu_trigger = None;
         if !self.controls.menu_open(cx) {
             self.controls.menu_focus = window.focused(cx);
         }
@@ -1597,12 +1604,19 @@ impl Viewer {
         let blur = cx.on_focus_out(&popover_focus, window, |viewer, _, window, cx| {
             viewer.close_zoom_popover(FocusReturn::None, window, cx);
         });
+        let viewer = cx.entity().downgrade();
+        let shown = ui::menu::Shown::popover(window, cx, move |window, cx| {
+            let _ = viewer.update(cx, |viewer, cx| {
+                viewer.close_zoom_popover(FocusReturn::Page, window, cx)
+            });
+        });
         self.controls.zoom_popover = Some(ZoomPopover {
             field,
             focus: popover_focus,
             synced_percent: percent,
             _focus: on_focus,
             _blur: blur,
+            _shown: shown,
         });
         window.focus(&focus, cx);
         cx.notify();
@@ -1861,6 +1875,7 @@ impl Viewer {
             window,
             cx,
         );
+        self.controls.menu_trigger = Some(trigger);
     }
 
     pub(super) fn jump_edge(&mut self, last: bool, cx: &mut Context<Self>) {

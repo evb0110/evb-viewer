@@ -353,8 +353,6 @@ pub(super) struct Sidebar {
     numbering_scroll: gpui::ScrollHandle,
     /// Inline Number Pages form state when expanded in `Panel::Pages`.
     pub numbering: Option<super::controls::numbering::SidebarNumbering>,
-    /// Last measured viewer body width (logical pixels) for the 548 px dock threshold.
-    pub pane_width: f32,
 }
 
 impl Sidebar {
@@ -376,7 +374,6 @@ impl Sidebar {
             numbering_open: false,
             numbering_scroll: Default::default(),
             numbering: None,
-            pane_width: 0.0,
         }
     }
 }
@@ -384,6 +381,9 @@ impl Sidebar {
 /// State retained for a background tab released under the W22 tab memory policy.
 struct ColdTab {
     path: PathBuf,
+    /// The version of the file on release. `None` when a linked view has saved it since, or when the
+    /// tab has not opened it yet.
+    revision: Option<std::sync::Arc<str>>,
     view: ViewState,
     selection: super::pages::Selection,
     title: String,
@@ -402,6 +402,8 @@ pub(super) struct Tab {
     reopening: bool,
     /// Present when this tab's engine session and tiles were released to save memory (W22).
     cold: Option<ColdTab>,
+    /// The version a cold tab was released at, until its reopen has compared it.
+    slept_at: Option<std::sync::Arc<str>>,
     pub history: History,
     pending_view: Option<ViewState>,
     pending_note: Option<NoteDraft>,
@@ -504,6 +506,7 @@ impl Viewer {
         {
             viewer.tab.cold = Some(ColdTab {
                 path: path.clone(),
+                revision: None,
                 view: view.clone(),
                 selection: Default::default(),
                 title: checkpoint.file_name.clone().unwrap_or_else(|| {
@@ -684,6 +687,7 @@ impl Viewer {
         self.remember(cx);
         self.tab.cold = Some(ColdTab {
             path,
+            revision: self.document.as_ref().map(|doc| doc.revision.clone()),
             view,
             selection,
             title,
@@ -708,6 +712,7 @@ impl Viewer {
         if self.tab.restoring.is_some() {
             self.tab.settled = false;
         }
+        self.tab.slept_at = cold.revision;
         self.rail.selection = cold.selection;
         self.ledger.set_hidden(false);
         self.record(json!({"event": "tab-resumed-cold", "page": page, "zoom": zoom}));
@@ -1058,6 +1063,20 @@ impl Viewer {
     /// Joins the opened document to its shared owner and applies the view it starts at: the seed's (a
     /// restored session or a moved tab), else the recent position, else the defaults.
     pub(super) fn attach(&mut self, cx: &mut Context<Self>) {
+        let slept_at = self.tab.slept_at.take();
+        let Some(document) = &self.document else {
+            return;
+        };
+        // Another program changed the file while this tab was cold. The annotations and the undo
+        // history of the old version do not fit the new pages, so the file opens as a new document.
+        let replaced = slept_at.is_some_and(|revision| revision != document.revision);
+        if replaced {
+            let history = std::mem::take(&mut self.tab.history);
+            self.detach(false, cx);
+            self.tab.history = history;
+            self.editor = Default::default();
+            self.rail.selection = Default::default();
+        }
         let Some(document) = &self.document else {
             return;
         };
@@ -1068,7 +1087,12 @@ impl Viewer {
                 .tab
                 .shared
                 .clone()
-                .or_else(|| document::find(&grant, from_disk, cx))
+                .or_else(|| {
+                    // A linked view can still show the old version.
+                    (!replaced)
+                        .then(|| document::find(&grant, from_disk, cx))
+                        .flatten()
+                })
                 .unwrap_or_else(|| {
                     let edits = document.edits.clone();
                     let revision = document.revision.to_string();
@@ -1251,6 +1275,7 @@ impl Viewer {
                 // generation, selection, and view so it resumes cleanly when activated.
                 self.tab.generation = generation;
                 cold.path = path;
+                cold.revision = None;
                 match &moved {
                     Ok(Some(map)) => {
                         Self::follow(&mut cold.view, map);
@@ -1697,55 +1722,47 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(crate) fn pane(&self) -> gpui::Size<Pixels> {
+        self.pane
+    }
+
+    /// The host hands over the pane's size before it renders the view, so the first frame after
+    /// a split, a resize or a closed panel is laid out for the size it is drawn at.
+    pub(crate) fn set_pane(&mut self, pane: gpui::Size<Pixels>) {
+        self.pane = pane;
+    }
+
+    /// The pane's width, or the window's for a view without a host.
     pub(super) fn effective_pane_width(&self, window: &Window) -> f32 {
-        let viewport_width = f32::from(window.viewport_size().width);
-        if self.controls.pane_width > 0.0 {
-            self.controls.pane_width.min(viewport_width)
+        let width = f32::from(self.pane.width);
+        if width > 0.0 {
+            width
         } else {
-            viewport_width
+            f32::from(window.viewport_size().width)
         }
     }
 
-    pub(super) fn record_sidebar_pane_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        if width > 0.0 && (self.controls.pane_width - width).abs() >= 1.0 {
-            self.controls.pane_width = width;
-            if self.document.is_none()
-                || self.is_settings_page()
-                || self.is_combine_page()
-                || self.is_task_manager_page()
-            {
-                let entity = cx.entity();
-                cx.defer(move |cx| {
-                    entity.update(cx, |_, cx| cx.notify());
-                });
-            }
+    /// The widths of a docked sidebar and its resize sash.
+    pub(super) fn docked_widths(&self, cx: &gpui::App) -> [f32; 2] {
+        let pane = f32::from(self.pane.width);
+        let Some(sidebar) = self.tab.sidebar.as_ref().filter(|sidebar| sidebar.open) else {
+            return [0.0; 2];
+        };
+        if sidebar_is_overlay(pane) {
+            return [0.0; 2];
         }
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
-        let persisted =
-            (active.sidebar_width as f32).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
-        if let Some(sidebar) = self.tab.sidebar.as_mut()
-            && (sidebar.pane_width - width).abs() >= 1.0
-        {
-            let old_width = sidebar.pane_width;
-            let logical = sidebar
-                .live_width
-                .unwrap_or(persisted)
-                .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
-            let was_overlay = old_width > 0.0 && sidebar_is_overlay(old_width);
-            let old_docked = docked_sidebar_width(logical, old_width, scale);
-            let new_docked = docked_sidebar_width(logical, width, scale);
-            sidebar.pane_width = width;
-            if sidebar.open
-                && (was_overlay != sidebar_is_overlay(width)
-                    || (old_docked - new_docked).abs() >= 0.5)
-            {
-                let entity = cx.entity();
-                cx.defer(move |cx| {
-                    entity.update(cx, |_, cx| cx.notify());
-                });
-            }
-        }
+        let logical = sidebar.live_width.unwrap_or(active.sidebar_width as f32);
+        [
+            docked_sidebar_width(logical, pane, active.scale()),
+            SIDEBAR_SASH_WIDTH,
+        ]
+    }
+
+    /// The width beside a docked sidebar, for the pages and the text review.
+    pub(super) fn reading_width(&self, cx: &gpui::App) -> f32 {
+        let [sidebar, sash] = self.docked_widths(cx);
+        f32::from(self.pane.width) - sidebar - sash
     }
 
     pub(super) fn sidebar_dragging(&self) -> bool {
@@ -1756,6 +1773,7 @@ impl Viewer {
     }
 
     pub(super) fn move_sidebar_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let pane_width = f32::from(self.pane.width);
         let Some(sidebar) = self.tab.sidebar.as_mut() else {
             return;
         };
@@ -1764,9 +1782,8 @@ impl Viewer {
         };
         let scale = cx.global::<Settings>().active.scale().max(0.5);
         let delta = f32::from(event.position.x - start_x) / scale;
-        let max_logical = if sidebar.pane_width >= SIDEBAR_DOCK_THRESHOLD {
-            let max_px =
-                (sidebar.pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - SIDEBAR_SASH_WIDTH).max(0.0);
+        let max_logical = if pane_width >= SIDEBAR_DOCK_THRESHOLD {
+            let max_px = (pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - SIDEBAR_SASH_WIDTH).max(0.0);
             (max_px / scale).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32)
         } else {
             SIDEBAR_WIDTH_MAX as f32
@@ -2009,6 +2026,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Option<AnyElement>, Option<AnyElement>) {
+        let pane_width = self.effective_pane_width(window);
         let Some(sidebar) = self.tab.sidebar.as_mut().filter(|s| s.open) else {
             self.rail.hide();
             self.clear_note_bounds();
@@ -2016,12 +2034,6 @@ impl Viewer {
         };
         let panel = sidebar.panel;
         let numbering_open = sidebar.numbering_open;
-        let viewport_width = f32::from(window.viewport_size().width);
-        let pane_width = if sidebar.pane_width > 0.0 {
-            sidebar.pane_width.min(viewport_width)
-        } else {
-            viewport_width
-        };
         let overlay = sidebar_is_overlay(pane_width);
         let live_width = sidebar.live_width;
         let dragging = sidebar.dragging.is_some();
@@ -4185,6 +4197,86 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn a_file_replaced_while_its_tab_was_cold_opens_as_a_new_document(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::store::testing::scratch("cold-replaced");
+        let file = dir.join("report.pdf");
+        fs::write(&file, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let options = test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::application::install_test_workspace(cx);
+            session::install(
+                None,
+                None,
+                Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1000.0, 760.0),
+                cx,
+            );
+        });
+        let readers = cx.update(|cx| cx.global::<session::Session>().readers.clone());
+        let opened = readers.inert_pdf_pages(file.clone(), vec![PAGE; 5]);
+        let _old = opened.reader.clone();
+        let (viewer, cx) = cx.add_window_view(|window, cx| {
+            Viewer::tab(
+                options,
+                TabSeed {
+                    tab_id: Some("replaced".into()),
+                    initial: Some(Ok(opened)),
+                    ..TabSeed::default()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let box_on_page_5 = json!({
+            "kind": "text-box", "identity": {"id": "last", "pdfRef": "15 0 R"}, "pageIndex": 4,
+            "revision": 1, "persistedRevision": 1, "deleted": false,
+            "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+            "text": "end", "color": "#ff0000", "fontSize": 12, "rotation": 0
+        });
+        // A visible cold tab wakes on its next draw, so the file changes in the same update.
+        let (old_key, _new) = cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                let shared = v.shared().unwrap().clone();
+                shared.update(cx, |shared, cx| {
+                    shared.cancel_import(cx);
+                    let edits = shared.edits.as_mut().unwrap();
+                    edits
+                        .import(vec![serde_json::from_value(box_on_page_5).unwrap()], "old")
+                        .unwrap();
+                    cx.notify();
+                });
+                v.jump(5);
+                v.editor.selected = vec!["last".into()];
+                assert!(v.release_cold(cx));
+                // Another program writes a shorter version in place.
+                fs::write(&file, b"%PDF-1.4\n%shorter\n%%EOF\n").unwrap();
+                let new = readers.inert_pdf_pages(file.clone(), vec![PAGE; 2]).reader;
+                assert!(v.resume_if_cold(cx));
+                (shared.read(cx).key, new)
+            })
+        });
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            viewer.update(cx, |v, cx| {
+                assert_eq!(v.pages().len(), 2);
+                v.annotation_key("right", false, window, cx);
+                assert_eq!(v.page, 2);
+                assert_ne!(v.shared().unwrap().read(cx).key, old_key);
+                let edits = v.document.as_ref().unwrap().edits.as_ref().unwrap();
+                assert!(edits.get("last").is_none());
+                assert!(v.editor.selected.is_empty());
+            });
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
     async fn cold_tab_releases_session_and_resumes_at_page_and_zoom(cx: &mut gpui::TestAppContext) {
         let dir = crate::store::testing::scratch("cold-tab");
         let file = dir.join("cold-resume.pdf");
@@ -4431,13 +4523,11 @@ pub(super) mod tests {
                 );
 
                 // Docked vs overlay follows 548 px pane threshold.
-                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-                sidebar.pane_width = 500.0;
+                viewer.set_pane(gpui::size(px(500.), px(700.)));
                 let (docked, overlay) = viewer.sidebar_elements(window, cx);
                 assert!(docked.is_none() && overlay.is_some());
 
-                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-                sidebar.pane_width = 600.0;
+                viewer.set_pane(gpui::size(px(600.), px(700.)));
                 let (docked, overlay) = viewer.sidebar_elements(window, cx);
                 assert!(docked.is_some() && overlay.is_none());
             });

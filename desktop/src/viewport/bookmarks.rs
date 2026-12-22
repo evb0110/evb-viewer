@@ -559,10 +559,11 @@ fn page_y_ratio(item: &Value) -> Option<f64> {
 }
 
 fn read_action_dict_entry<'a>(dict: &'a [Value], key: &str) -> Option<&'a Value> {
-    dict.iter().find_map(|entry| {
-        let pair = entry.as_array()?;
-        (pair.len() == 2 && pair[0].as_str() == Some(key)).then_some(&pair[1])
-    })
+    dict.iter()
+        .find_map(|entry| match entry.as_array()?.as_slice() {
+            [name, value] if name.as_str() == Some(key) => Some(value),
+            _ => None,
+        })
 }
 
 fn read_action_name(value: &Value) -> Option<&str> {

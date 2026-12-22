@@ -795,7 +795,7 @@ impl RenderOnce for Dialog {
         }
         let dismiss = self.on_dismiss;
         let on_bounds = self.on_bounds;
-        div()
+        let layer = div()
             .absolute()
             .inset_0()
             .overflow_hidden()
@@ -820,7 +820,9 @@ impl RenderOnce for Dialog {
                         on_bounds(*surface, cx)
                     }
                 })
-            })
+            });
+        // A dialog that replaces another has its own focus, so it fades in too.
+        super::motion::overlay_in(layer, &self.focus)
     }
 }
 
@@ -917,6 +919,8 @@ mod tests {
 
     #[gpui::test]
     fn focus_outline_leaves_the_surface_visible_inside_close_and_ghost(cx: &mut TestAppContext) {
+        // Judges the finished surface, not its fade.
+        cx.update(|cx| cx.set_reduce_motion(true));
         let (_, cx) = setup(cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let close = cx.debug_bounds("dialog-close").unwrap();
@@ -1107,6 +1111,8 @@ mod tests {
     fn dialog_fits_inset_container_short_window_and_split_pane_and_scrolls_body(
         cx: &mut TestAppContext,
     ) {
+        // Judges the finished surface, not its fade.
+        cx.update(|cx| cx.set_reduce_motion(true));
         struct InsetHost {
             focus: FocusHandle,
             body_height: f32,

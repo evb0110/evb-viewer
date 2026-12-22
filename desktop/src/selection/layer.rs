@@ -468,7 +468,12 @@ impl Layer {
             Read::Structure => page.structure = Some(None),
             Read::Annotations { notes: true, .. } => page.next_index = None,
             Read::Annotations { notes: false, .. } => page.link_index = None,
-            Read::Resolve(link) => Arc::make_mut(&mut page.links)[link].target = Target::None,
+            // A page that left the view and came back has not read its links again.
+            Read::Resolve(link) => {
+                if let Some(link) = Arc::make_mut(&mut page.links).get_mut(link) {
+                    link.target = Target::None;
+                }
+            }
         }
     }
 

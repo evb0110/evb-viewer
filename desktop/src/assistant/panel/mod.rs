@@ -483,6 +483,18 @@ fn mount_with_state(
         .bg(theme.border)
         .hover(move |s| s.bg(theme.primary.opacity(0.6)))
         .cursor_col_resize()
+        .when(drag_state.read(cx).is_some(), |sash| {
+            sash.child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    |_, _, window, _| {
+                        window.set_window_cursor_style(gpui::CursorStyle::ResizeColumn)
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+        })
         .on_mouse_down(
             MouseButton::Left,
             move |event: &MouseDownEvent, window, cx| {
@@ -590,6 +602,6 @@ fn mount_with_state(
             )
             .when_some(lightbox_el, |el, overlay| el.child(overlay))
             .into_any_element(),
-        px(panel_width + 4.0),
+        window.pixel_snap(px(panel_width)) + window.pixel_snap(px(4.0)),
     ))
 }

@@ -20,7 +20,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, ParentElement, RenderOnce, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative, svg,
 };
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 /// Which end of the disclosure trigger carries the caret icon.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -123,6 +123,22 @@ impl RenderOnce for Disclosure {
             .tab_stop(!self.disabled);
         let focused = handle.is_focused(window) && window.last_input_was_keyboard();
         let open = self.open;
+        // Set while closed: a section that is open when it first shows does not unfold.
+        let unfold = window
+            .use_keyed_state((self.id.clone(), "unfold"), cx, |_, _| {
+                Rc::new(Cell::new(false))
+            })
+            .read(cx)
+            .clone();
+        let height = window
+            .use_keyed_state((self.id.clone(), "height"), cx, |_, _| {
+                Rc::new(Cell::new(gpui::Pixels::ZERO))
+            })
+            .read(cx)
+            .clone();
+        if !open {
+            unfold.set(true);
+        }
         let disabled = self.disabled;
         let on_click = self.on_toggle.clone();
         let on_key = self.on_toggle.clone();
@@ -241,16 +257,19 @@ impl RenderOnce for Disclosure {
             .child(trigger);
 
         if open && !self.body.is_empty() {
-            container = container.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .min_w_0()
-                    .pt(s(SPACE_3XL))
-                    .gap(s(SPACE_3XL))
-                    .children(self.body),
-            );
+            let body = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .pt(s(SPACE_3XL))
+                .gap(s(SPACE_3XL))
+                .children(self.body);
+            container = container.child(if unfold.get() {
+                super::motion::expand(body, "unfold", height).into_any_element()
+            } else {
+                body.into_any_element()
+            });
         }
 
         container
@@ -316,6 +335,23 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(cx.debug_bounds("adv-trigger").unwrap(), trigger_before);
         assert!(cx.debug_bounds("adv-body").is_some());
+
+        // The body unfolds to its own height, in place.
+        let section = |cx: &mut VisualTestContext| cx.debug_bounds("unfolding").unwrap();
+        let body = cx.debug_bounds("adv-body").unwrap();
+        assert!(section(&mut cx).bottom() < body.bottom());
+        let mut heights = Vec::new();
+        for _ in 0..20 {
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            heights.push(section(&mut cx).size.height);
+            assert_eq!(cx.debug_bounds("adv-body").unwrap(), body);
+        }
+        assert!(heights.is_sorted() && heights[2] < heights[19]);
+        assert_eq!(section(&mut cx).bottom(), body.bottom());
+        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();

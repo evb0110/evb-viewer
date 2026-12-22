@@ -1680,9 +1680,11 @@ mod tests {
         impl gpui::Render for PaneHost {
             fn render(
                 &mut self,
-                _: &mut gpui::Window,
-                _: &mut gpui::Context<Self>,
+                window: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
             ) -> impl gpui::IntoElement {
+                let pane = gpui::size(self.width, window.viewport_size().height);
+                self.viewer.update(cx, |viewer, _| viewer.set_pane(pane));
                 div()
                     .w_full()
                     .h_full()
@@ -1719,10 +1721,6 @@ mod tests {
         });
 
         cx.simulate_resize(gpui::size(px(1400.), px(820.)));
-        // Two refresh passes: first measures the 500 px pane container and records
-        // `controls.pane_width`, second lays out Combine using `effective_pane_width`.
-        cx.refresh().unwrap();
-        cx.run_until_parked();
         cx.refresh().unwrap();
         cx.run_until_parked();
 
@@ -1761,8 +1759,6 @@ mod tests {
                 cx.notify();
             });
         });
-        cx.refresh().unwrap();
-        cx.run_until_parked();
         cx.refresh().unwrap();
         cx.run_until_parked();
 

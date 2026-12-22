@@ -343,10 +343,6 @@ pub(super) enum PanelResize {
 pub(super) struct Workspace {
     open: bool,
     focus: Option<FocusHandle>,
-    /// Whether the pane is under `NARROW_PANE`, as measured at the last frame.
-    narrow: bool,
-    /// Last measured workspace width in logical pixels for panel sash clamping.
-    workspace_width: f32,
     /// User-resized widths matching Stable (`useScanCleanupPanelWidths.ts`).
     page_list_width: f32,
     settings_width: f32,
@@ -433,8 +429,6 @@ impl Default for Workspace {
         Self {
             open: false,
             focus: None,
-            narrow: false,
-            workspace_width: 0.0,
             page_list_width: PAGE_LIST_DEFAULT,
             settings_width: SETTINGS_WIDTH_DEFAULT,
             resizing_panel: None,
@@ -963,8 +957,13 @@ impl Viewer {
         ))
     }
 
+    /// Whether the workspace has room for one column beside the page list only.
+    fn scan_narrow(&self) -> bool {
+        self.pane.width > px(0.0) && self.pane.width < px(NARROW_PANE)
+    }
+
     fn scan_effective_panel_widths(&self) -> (f32, f32) {
-        let ws = self.scan.workspace_width;
+        let ws = f32::from(self.pane.width);
         if ws <= 0.0 {
             return (
                 self.scan
@@ -1030,7 +1029,7 @@ impl Viewer {
         let left_zone = div()
             .flex()
             .flex_1()
-            .when(self.scan.narrow, |el| el.flex_none())
+            .when(self.scan_narrow(), |el| el.flex_none())
             .min_w_0()
             .items_center()
             .gap(s(tokens::SPACE_5XL))
@@ -1070,7 +1069,7 @@ impl Viewer {
                     )
                     .child(back_label),
             )
-            .when(!self.scan.narrow, |el| {
+            .when(!self.scan_narrow(), |el| {
                 el.child(
                     div()
                         .min_w_0()
@@ -1131,7 +1130,7 @@ impl Viewer {
                 .aria_label(SharedString::from(status_aria.clone()))
                 .flex()
                 .flex_col()
-                .w(s(if self.scan.narrow { 180. } else { 280. }))
+                .w(s(if self.scan_narrow() { 180. } else { 280. }))
                 .px(s(tokens::SPACE_3XL))
                 .py(s(tokens::SPACE_SM))
                 .gap(s(tokens::SPACE_SM))
@@ -1430,7 +1429,7 @@ impl Viewer {
         let right_zone = div()
             .flex()
             .flex_1()
-            .when(self.scan.narrow, |el| el.flex_none())
+            .when(self.scan_narrow(), |el| el.flex_none())
             .min_w_0()
             .items_center()
             .justify_end()
@@ -1478,7 +1477,7 @@ impl Viewer {
                     .justify_center()
                     .gap(s(tokens::SPACE_SM))
                     .h(s(tokens::CONTROL_HEIGHT_SM))
-                    .when(!self.scan.narrow, |el| el.w(s(184.0)))
+                    .when(!self.scan_narrow(), |el| el.w(s(184.0)))
                     .px(s(tokens::SPACE_6XL))
                     .rounded(s(tokens::CONTROL_RADIUS))
                     .border_1()
@@ -1671,7 +1670,7 @@ impl Viewer {
                 }))
         };
 
-        let body = if self.scan.narrow {
+        let body = if self.scan_narrow() {
             div()
                 .flex()
                 .flex_row()
@@ -1717,28 +1716,17 @@ impl Viewer {
                 ))
                 .child(rail)
         };
-        let entity = cx.entity();
-        let measure = canvas(
-            move |bounds, _, cx| {
-                let width = f32::from(bounds.size.width);
-                let narrow = width < NARROW_PANE;
-                let cur = entity.read(cx);
-                if cur.scan.narrow != narrow || (cur.scan.workspace_width - width).abs() > 1.0 {
-                    let entity = entity.clone();
-                    // A notification made while the frame is drawn is dropped.
-                    cx.defer(move |cx| {
-                        entity.update(cx, |viewer, cx| {
-                            viewer.scan.narrow = narrow;
-                            viewer.scan.workspace_width = width;
-                            cx.notify();
-                        })
-                    });
-                }
-            },
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .size_full();
+        // One pointer for the whole window while a sash is dragged.
+        let drag_pointer = self.scan.resizing_panel.is_some().then(|| {
+            canvas(
+                |_, _, _| {},
+                |_, (), window, _| {
+                    window.set_window_cursor_style(gpui::CursorStyle::ResizeColumn);
+                },
+            )
+            .absolute()
+            .size_full()
+        });
         // A pane too short for the narrow arrangement scrolls as a whole.
         let content = div()
             .id("scan-cleanup")
@@ -1801,7 +1789,7 @@ impl Viewer {
                 .min_w_0()
                 .min_h_0()
                 .bg(theme.chrome)
-                .child(measure)
+                .children(drag_pointer)
                 .child(content)
                 .into_any_element(),
         )

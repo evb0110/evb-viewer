@@ -620,19 +620,22 @@ enum CellAlign {
     Right,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InlineRunKind {
-    Bold,
-    Italic,
-    Code,
-    Strike,
-    Link,
+/// What the marks around a stretch of text add up to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct InlineStyle {
+    bold: bool,
+    italic: bool,
+    code: bool,
+    strike: bool,
+    link: bool,
 }
 
 #[derive(Clone, Debug)]
 struct ParsedInline {
     text: SharedString,
-    runs: Vec<(Range<usize>, InlineRunKind)>,
+    /// In text order, side by side and covering the whole text, as
+    /// [`StyledText::with_highlights`] needs: it adds up their lengths.
+    runs: Vec<(Range<usize>, InlineStyle)>,
 }
 
 #[derive(Clone, Debug)]
@@ -649,128 +652,106 @@ struct ParsedHeading {
     inline: ParsedInline,
 }
 
-fn collect_inline(
-    nodes: &[markdown_ast::Node],
-    buf: &mut String,
-    runs: &mut Vec<(Range<usize>, InlineRunKind)>,
-) {
+fn collect_inline(nodes: &[markdown_ast::Node], style: InlineStyle, inline: &mut InlineBuilder) {
     for node in nodes {
         match node {
-            markdown_ast::Node::Text(t) => buf.push_str(&t.value),
+            markdown_ast::Node::Text(t) => inline.push(&t.value, style),
             markdown_ast::Node::InlineCode(c) => {
-                let start = buf.len();
-                buf.push_str(&c.value);
-                let end = buf.len();
-                if end > start {
-                    runs.push((start..end, InlineRunKind::Code));
-                }
+                inline.push(
+                    &c.value,
+                    InlineStyle {
+                        code: true,
+                        ..style
+                    },
+                );
             }
             markdown_ast::Node::Strong(s) => {
-                let start = buf.len();
-                collect_inline(&s.children, buf, runs);
-                let end = buf.len();
-                if end > start {
-                    runs.push((start..end, InlineRunKind::Bold));
-                }
+                collect_inline(
+                    &s.children,
+                    InlineStyle {
+                        bold: true,
+                        ..style
+                    },
+                    inline,
+                );
             }
             markdown_ast::Node::Emphasis(e) => {
-                let start = buf.len();
-                collect_inline(&e.children, buf, runs);
-                let end = buf.len();
-                if end > start {
-                    runs.push((start..end, InlineRunKind::Italic));
-                }
+                let style = InlineStyle {
+                    italic: true,
+                    ..style
+                };
+                collect_inline(&e.children, style, inline);
             }
             markdown_ast::Node::Delete(d) => {
-                let start = buf.len();
-                collect_inline(&d.children, buf, runs);
-                let end = buf.len();
-                if end > start {
-                    runs.push((start..end, InlineRunKind::Strike));
-                }
+                let style = InlineStyle {
+                    strike: true,
+                    ..style
+                };
+                collect_inline(&d.children, style, inline);
             }
             markdown_ast::Node::Link(l) => {
-                let start = buf.len();
-                collect_inline(&l.children, buf, runs);
-                let end = buf.len();
-                if end > start && approved_url(&l.url).is_some() {
-                    runs.push((start..end, InlineRunKind::Link));
-                }
+                let link = style.link || approved_url(&l.url).is_some();
+                collect_inline(&l.children, InlineStyle { link, ..style }, inline);
             }
-            markdown_ast::Node::Image(img) => buf.push_str(&img.alt),
-            markdown_ast::Node::Break(_) => buf.push(' '),
-            markdown_ast::Node::Html(h) => buf.push_str(&h.value),
+            markdown_ast::Node::Image(img) => inline.push(&img.alt, style),
+            markdown_ast::Node::Break(_) => inline.push(" ", style),
+            markdown_ast::Node::Html(h) => inline.push(&h.value, style),
             _ => {
                 if let Some(children) = node.children() {
-                    collect_inline(children, buf, runs);
+                    collect_inline(children, style, inline);
                 }
             }
         }
     }
 }
 
+#[derive(Default)]
+struct InlineBuilder {
+    text: String,
+    runs: Vec<(Range<usize>, InlineStyle)>,
+}
+
+impl InlineBuilder {
+    fn push(&mut self, text: &str, style: InlineStyle) {
+        if !text.is_empty() {
+            let start = self.text.len();
+            self.text.push_str(text);
+            self.runs.push((start..self.text.len(), style));
+        }
+    }
+}
+
 fn parse_inline(nodes: &[markdown_ast::Node]) -> ParsedInline {
-    let mut buf = String::new();
-    let mut runs = Vec::new();
-    collect_inline(nodes, &mut buf, &mut runs);
+    let mut inline = InlineBuilder::default();
+    collect_inline(nodes, InlineStyle::default(), &mut inline);
     ParsedInline {
-        text: SharedString::from(buf),
-        runs,
+        text: SharedString::from(inline.text),
+        runs: inline.runs,
     }
 }
 
 fn styled_inline(inline: &ParsedInline, theme: Theme, dark: bool, base_bold: bool) -> StyledText {
     let palette = if dark { tokens::DARK } else { tokens::LIGHT };
     let code_bg: gpui::Hsla = rgba(palette.bg_accented).into();
-    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = inline
-        .runs
-        .iter()
-        .map(|(range, kind)| {
-            let style = match kind {
-                InlineRunKind::Bold => HighlightStyle {
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    ..Default::default()
-                },
-                InlineRunKind::Italic => HighlightStyle {
-                    font_style: Some(FontStyle::Italic),
-                    ..Default::default()
-                },
-                InlineRunKind::Code => HighlightStyle {
-                    background_color: Some(code_bg),
-                    ..Default::default()
-                },
-                InlineRunKind::Strike => HighlightStyle {
-                    strikethrough: Some(gpui::StrikethroughStyle {
-                        thickness: px(1.0),
-                        color: Some(theme.muted),
-                    }),
-                    ..Default::default()
-                },
-                InlineRunKind::Link => HighlightStyle {
-                    color: Some(theme.primary),
-                    underline: Some(UnderlineStyle {
-                        thickness: px(1.0),
-                        color: Some(theme.primary),
-                        wavy: false,
-                    }),
-                    ..Default::default()
-                },
-            };
-            (range.clone(), style)
-        })
-        .collect();
-    if base_bold && !inline.text.is_empty() {
-        highlights.insert(
-            0,
-            (
-                0..inline.text.len(),
-                HighlightStyle {
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    ..Default::default()
-                },
-            ),
-        );
-    }
+    let highlights = inline.runs.iter().map(|(range, style)| {
+        let highlight = HighlightStyle {
+            color: style.link.then_some(theme.primary),
+            font_weight: (style.bold || base_bold).then_some(FontWeight::SEMIBOLD),
+            font_style: style.italic.then_some(FontStyle::Italic),
+            background_color: style.code.then_some(code_bg),
+            underline: style.link.then_some(UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(theme.primary),
+                wavy: false,
+            }),
+            strikethrough: style.strike.then_some(gpui::StrikethroughStyle {
+                thickness: px(1.0),
+                color: Some(theme.muted),
+            }),
+            ..Default::default()
+        };
+        (range.clone(), highlight)
+    });
     StyledText::new(inline.text.clone()).with_highlights(highlights)
 }
 
@@ -1349,6 +1330,72 @@ mod tests {
         assert_eq!(kinds("number"), Some(CodeTokenKind::Keyword));
         assert_eq!(kinds("return"), Some(CodeTokenKind::Keyword));
         assert_eq!(kinds("\"ok\""), Some(CodeTokenKind::Literal));
+    }
+
+    /// Marks inside marks once gave the text code lengths that did not add up,
+    /// so it cut inside a letter and the app ended. This platform's own text
+    /// system draws these cells: the test harness's does not cut the text.
+    #[test]
+    fn table_cells_with_marks_inside_marks_draw() {
+        use gpui::AppContext as _;
+
+        let cells = [
+            "**`dpi`** \u{2014} разрешение страницы",
+            "**[Отчёт](https://example.org)** о доходах за год",
+            "**Цена *брутто*** за штуку товара",
+            "~~**Ω *β***~~ γ δ `ж` 日本語",
+        ];
+        let rows: String = cells.iter().map(|cell| format!("| {cell} |\n")).collect();
+        let source = SharedString::from(format!("| **`A`** \u{2014} имя |\n| --- |\n{rows}"));
+        let mut cx = gpui::HeadlessAppContext::new(crate::field::test_text_system());
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let window = cx
+            .open_window(gpui::size(px(800.), px(600.)), |_, cx| {
+                cx.new(|_| Host {
+                    source,
+                    copied_block: None,
+                    on_copy: None,
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+    }
+
+    #[test]
+    fn inline_marks_add_up_in_text_order() {
+        let mut inline = InlineBuilder::default();
+        let tree = markdown_ast::Node::Strong(markdown_ast::Strong {
+            children: vec![
+                markdown_ast::Node::Text(markdown_ast::Text {
+                    value: "Ω ".into(),
+                    position: None,
+                }),
+                markdown_ast::Node::InlineCode(markdown_ast::InlineCode {
+                    value: "β".into(),
+                    position: None,
+                }),
+            ],
+            position: None,
+        });
+        collect_inline(&[tree], InlineStyle::default(), &mut inline);
+        inline.push(" γ", InlineStyle::default());
+        let bold = InlineStyle {
+            bold: true,
+            ..InlineStyle::default()
+        };
+        assert_eq!(
+            inline.runs,
+            [
+                (0..3, bold),
+                (3..5, InlineStyle { code: true, ..bold }),
+                (5..8, InlineStyle::default()),
+            ]
+        );
     }
 
     #[gpui::test]

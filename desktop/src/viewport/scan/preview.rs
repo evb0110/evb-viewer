@@ -1052,7 +1052,7 @@ impl Viewer {
             .flex_wrap()
             .items_center()
             .map(|el| {
-                if self.scan.narrow {
+                if self.scan_narrow() {
                     el.justify_center()
                 } else {
                     el.justify_between()
@@ -1066,7 +1066,7 @@ impl Viewer {
             .border_color(theme.border)
             .bg(theme.chrome)
             .child(left_cluster)
-            .child(right_cluster.when(self.scan.narrow, |el| {
+            .child(right_cluster.when(self.scan_narrow(), |el| {
                 el.w_full().min_w_0().justify_center()
             }))
             .into_any_element()
@@ -2302,7 +2302,7 @@ impl Viewer {
             .flex_1()
             .min_w_0()
             .map(|s| {
-                if self.scan.narrow {
+                if self.scan_narrow() {
                     s.flex_grow(2.0).min_h(px(NARROW_PREVIEW_HEIGHT))
                 } else {
                     s.min_h_0()

@@ -9,6 +9,8 @@
 //!   source keeps its tab, its document and its edits, and says so.
 //!
 //! A window whose only tab moved away closes (`shouldCloseSourceWindowAfterTransfer`).
+#[cfg(test)]
+mod first_frame;
 pub(crate) mod teardown;
 
 use super::{
@@ -51,6 +53,7 @@ use gpui::{
 };
 use serde_json::json;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
@@ -344,6 +347,15 @@ fn toast_labels(cx: &App) -> ui::ToastLabels {
     }
 }
 
+/// What decides where a pane's shown tab is in its strip.
+#[derive(PartialEq)]
+struct TabPlace {
+    shown: String,
+    /// The width of the strip, what its row reserves at each end, and the interface scale.
+    room: [Pixels; 4],
+    labels: Vec<String>,
+}
+
 pub struct WorkspaceWindow {
     /// The checkpoint owner id.
     pub id: String,
@@ -377,15 +389,15 @@ pub struct WorkspaceWindow {
     /// Per-tab focus handles for arrow/Home/End keyboard navigation along the strip.
     tab_focuses: HashMap<String, FocusHandle>,
     /// Tabs whose painted title is cut short: hovering one shows the whole name.
-    shortened_tabs: HashSet<String>,
+    shortened_tabs: Rc<RefCell<HashSet<String>>>,
     /// Per-pane horizontal scroll handles for overflowing tab strips.
     tab_scrolls: HashMap<String, ScrollHandle>,
     /// Tab and pointer position where a middle-button press began (closed on matching release).
     middle_press: Option<(String, Point<Pixels>)>,
     /// Pane whose non-title-row empty strip received a left press (opens a new tab on double-click).
     empty_strip_down: Option<String>,
-    /// Each pane's shown tab as last placed in its strip, to follow it when it moves.
-    tab_shown: HashMap<String, (String, [Pixels; 3])>,
+    /// What placed each pane's shown tab in its strip, to follow it when that changes.
+    tab_shown: RefCell<HashMap<String, TabPlace>>,
     /// Each pane's split-view trigger button as last painted.
     pane_split_bounds: HashMap<String, Bounds<Pixels>>,
     /// Anchored split-view menu (`PaneSplitMenu.vue`) built on C3 `ui::Menu`.
@@ -457,6 +469,16 @@ fn pane_title_row_reserve_end(
     } else {
         px(0.)
     }
+}
+
+/// The length a split shares between its two sides, and the length each side gets. The layout puts
+/// edges on device pixels, so the lengths are whole ones.
+fn split_lengths(ratio: f64, length: Pixels, window: &Window) -> (f64, Pixels, Pixels) {
+    let available = f64::from(f32::from(length) - SASH).max(0.0);
+    let share = Node::clamp_ratio_for_size(ratio, available) as f32;
+    let first = window.pixel_snap(length * share);
+    let second = length - first - window.pixel_snap(px(SASH));
+    (available, first, second.max(px(0.)))
 }
 
 fn window_options(frame: Frame, cx: &App) -> WindowOptions {
@@ -574,6 +596,7 @@ impl WorkspaceWindow {
         });
         let activation = cx.observe_window_activation(window, |workspace, window, cx| {
             if window.is_window_active() {
+                ui::motion::follow_system(cx);
                 session::set_front(window.window_handle(), cx);
                 // Refresh the snapshot and defer menu rebuilding until this
                 // `&mut WorkspaceWindow` borrow ends; calling `shell::menus`
@@ -626,11 +649,11 @@ impl WorkspaceWindow {
             split_bounds: HashMap::new(),
             tab_bounds: HashMap::new(),
             tab_focuses: HashMap::new(),
-            shortened_tabs: HashSet::new(),
+            shortened_tabs: Rc::default(),
             tab_scrolls: HashMap::new(),
             middle_press: None,
             empty_strip_down: None,
-            tab_shown: HashMap::new(),
+            tab_shown: RefCell::default(),
             pane_split_bounds: HashMap::new(),
             split_menu,
             split_direction: Direction::Right,
@@ -903,7 +926,7 @@ impl WorkspaceWindow {
         self.model.activate(tab);
         // Choosing the shown tab again also brings it back into view.
         if let Some(pane) = self.model.pane_of(tab) {
-            self.tab_shown.remove(&pane.id);
+            self.tab_shown.get_mut().remove(&pane.id);
         }
         self.record_activation(tab);
         self.focus_active(window, cx);
@@ -916,43 +939,20 @@ impl WorkspaceWindow {
     }
 
     /// Scrolls the shown tab into view when it is chosen and when its layout changes: the strip
-    /// narrowed, or tabs before it did. Scrolling the strip by hand changes neither.
-    fn follow_shown_tab(
-        &mut self,
-        pane: &str,
-        tab: &str,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &App,
-    ) {
-        let Some(scroll) = self.tab_scrolls.get(pane) else {
+    /// has a new width, or its tabs do. Scrolling the strip by hand changes neither. The strip
+    /// scrolls in the frame being built.
+    fn follow_shown_tab(&self, pane: &Pane, place: TabPlace, cx: &App) {
+        let Some(scroll) = self.tab_scrolls.get(&pane.id) else {
             return;
         };
-        let Some(index) = self
-            .model
-            .pane_of(tab)
-            .and_then(|pane| pane.tabs.iter().position(|id| id == tab))
-        else {
-            return;
-        };
-        if cx.has_active_drag() {
+        let shown = pane.tabs.iter().position(|id| *id == place.shown);
+        let mut places = self.tab_shown.borrow_mut();
+        if cx.has_active_drag() || places.get(&pane.id) == Some(&place) {
             return;
         }
-        let list = scroll.bounds();
-        let start = bounds.left() - list.left() - scroll.offset().x;
-        let placed = (tab.to_owned(), [list.size.width, start, bounds.size.width]);
-        // A fraction of a pixel is layout snapping under a scroll, not a move.
-        let moved = self.tab_shown.get(pane).is_none_or(|(shown, was)| {
-            shown != tab
-                || was
-                    .iter()
-                    .zip(&placed.1)
-                    .any(|(a, b)| (*a - *b).abs() > px(1.))
-        });
-        if moved {
+        if let Some(index) = shown {
             scroll.scroll_to_item(index);
-            self.tab_shown.insert(pane.to_owned(), placed);
-            window.request_animation_frame();
+            places.insert(pane.id.clone(), place);
         }
     }
 
@@ -1037,7 +1037,7 @@ impl WorkspaceWindow {
 
     #[cfg(test)]
     pub(super) fn shortened_tab_for_test(&self, tab: &str) -> bool {
-        self.shortened_tabs.contains(tab)
+        self.shortened_tabs.borrow().contains(tab)
     }
 
     #[cfg(test)]
@@ -1325,6 +1325,15 @@ impl WorkspaceWindow {
             theme,
             &labels,
             self.window_menu_bounds.clone(),
+            {
+                let workspace = workspace.clone();
+                move |cx| {
+                    workspace
+                        .upgrade()
+                        .and_then(|workspace| workspace.read(cx).active_viewer().cloned())
+                        .is_some_and(|viewer| viewer.read(cx).menu_opened_by("window-menu", cx))
+                }
+            },
             move |button, window, cx| {
                 let _ = workspace.update(cx, |workspace, cx| {
                     if let Some(viewer) = workspace.active_viewer().cloned() {
@@ -2211,36 +2220,15 @@ impl WorkspaceWindow {
                 self.reopen_closed_tab(window, cx);
             }
             Action::NewWhiteboard => {
-                let root = session::profile(cx).unwrap_or_else(std::env::temp_dir);
-                match crate::whiteboard::create_whiteboard_file(&root) {
-                    Ok(path) => {
-                        let has_doc = self.active_viewer().is_some_and(|v| {
-                            let v = v.read(cx);
-                            !v.vacant()
-                                && !v.is_settings_page()
-                                && !v.is_combine_page()
-                                && !v.is_task_manager_page()
-                        });
-                        if has_doc {
-                            self.split(Direction::Right, false, window, cx);
-                        }
-                        self.open_prepared(path.clone(), false, None, window, cx);
-                        session::log(
-                            json!({"event": "whiteboard-created", "path": path.to_string_lossy()}),
-                            cx,
-                        );
-                    }
-                    Err(error) => {
-                        stderr_line!("evb-viewer-next: cannot create whiteboard: {error}");
-                        let message = cx
-                            .global::<Settings>()
-                            .active
-                            .strings
-                            .text("errors.file.open")
-                            .to_owned();
-                        self.add_notices(vec![format!("{message} ({error})")], cx);
-                    }
-                }
+                let has_doc = self.active_viewer().is_some_and(|v| {
+                    let v = v.read(cx);
+                    !v.vacant()
+                        && !v.is_settings_page()
+                        && !v.is_combine_page()
+                        && !v.is_task_manager_page()
+                });
+                let split = has_doc.then(|| (self.model.active_pane.clone(), Direction::Right));
+                self.new_whiteboard(split, window, cx);
             }
             Action::TaskManager => {
                 if let Some(tab) = self
@@ -2391,6 +2379,61 @@ impl WorkspaceWindow {
             Action::Quit => session::quit(cx),
             _ => {}
         }
+    }
+
+    /// Makes a whiteboard and opens it in the tab in front, or in a new pane beside `split`. The
+    /// new pane waits until the file is open, so it never shows an empty page first.
+    fn new_whiteboard(
+        &mut self,
+        split: Option<(String, Direction)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = session::profile(cx).unwrap_or_else(std::env::temp_dir);
+        let path = match crate::whiteboard::create_whiteboard_file(&root) {
+            Ok(path) => path,
+            Err(error) => {
+                stderr_line!("evb-viewer-next: cannot create whiteboard: {error}");
+                let message = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .text("errors.file.open")
+                    .to_owned();
+                self.add_notices(vec![format!("{message} ({error})")], cx);
+                return;
+            }
+        };
+        session::log(
+            json!({"event": "whiteboard-created", "path": path.to_string_lossy()}),
+            cx,
+        );
+        let Some((target, direction)) = split else {
+            self.open_prepared(path, false, None, window, cx);
+            return;
+        };
+        let readers = cx.global::<session::Session>().readers.clone();
+        let file = path.clone();
+        let opening = cx
+            .background_executor()
+            .spawn(async move { Opened::open(file, None, readers, None) });
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = opening.await;
+            let _ = this.update_in(cx, |workspace, window, cx| {
+                let mut seed = match opened {
+                    Ok(opened) => Seed::opened(Ok(opened)),
+                    // The tab opens it again and reports the error itself.
+                    Err(_) => Seed::of(TabSeed {
+                        path: Some(path),
+                        ..TabSeed::default()
+                    }),
+                };
+                seed.pane = workspace.model.split_pane(&target, direction);
+                let id = workspace.add(seed, false, window, cx);
+                workspace.activate(&id, window, cx);
+            });
+        })
+        .detach();
     }
 
     fn split(
@@ -2595,42 +2638,7 @@ impl WorkspaceWindow {
                 .detach();
             }
             SplitChoice::NewWhiteboard => {
-                let root = session::profile(cx).unwrap_or_else(std::env::temp_dir);
-                match crate::whiteboard::create_whiteboard_file(&root) {
-                    Ok(path) => {
-                        let Some(new_pane) = self.model.split_pane(&pane_id, self.split_direction)
-                        else {
-                            return;
-                        };
-                        let id = self.add(
-                            Seed {
-                                pane: Some(new_pane),
-                                ..Seed::of(TabSeed {
-                                    path: Some(path.clone()),
-                                    ..TabSeed::default()
-                                })
-                            },
-                            false,
-                            window,
-                            cx,
-                        );
-                        self.activate(&id, window, cx);
-                        session::log(
-                            json!({"event": "whiteboard-created", "path": path.to_string_lossy()}),
-                            cx,
-                        );
-                    }
-                    Err(error) => {
-                        stderr_line!("evb-viewer-next: cannot create whiteboard: {error}");
-                        let message = cx
-                            .global::<Settings>()
-                            .active
-                            .strings
-                            .text("errors.file.open")
-                            .to_owned();
-                        self.add_notices(vec![format!("{message} ({error})")], cx);
-                    }
-                }
+                self.new_whiteboard(Some((pane_id, self.split_direction)), window, cx);
             }
             SplitChoice::MoveTab(tab_id) => {
                 if !self.tabs.contains_key(&tab_id) || self.moving(&tab_id) {
@@ -2985,7 +2993,7 @@ impl WorkspaceWindow {
         self.subscriptions.remove(tab);
         self.checked_kept_notices.remove(tab);
         self.tab_bounds.remove(tab);
-        self.shortened_tabs.remove(tab);
+        self.shortened_tabs.borrow_mut().remove(tab);
         self.tab_focuses.remove(tab);
         if self
             .middle_press
@@ -3600,33 +3608,29 @@ impl WorkspaceWindow {
     fn top_strips_element(
         &self,
         node: &Node,
+        width: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match node {
             Node::Leaf { pane_id } => match self.model.pane(pane_id) {
-                Some(pane) => self.pane_strip(&pane.clone(), window, cx),
+                Some(pane) => self.pane_strip(&pane.clone(), width, window, cx),
                 None => div().into_any_element(),
             },
             Node::Split {
                 orientation: Orientation::Vertical,
                 first,
                 ..
-            } => self.top_strips_element(first, window, cx),
+            } => self.top_strips_element(first, width, window, cx),
             Node::Split {
-                id,
                 orientation: Orientation::Horizontal,
                 ratio,
                 first,
                 second,
+                ..
             } => {
                 let theme = Theme::new(cx.global::<Settings>().active.dark);
-                let available_size = self
-                    .split_bounds
-                    .get(id)
-                    .map(|(_, b)| (f64::from(b.size.width) - f64::from(SASH)).max(0.0))
-                    .unwrap_or(0.0);
-                let share = Node::clamp_ratio_for_size(*ratio, available_size) as f32;
+                let (_, first_width, second_width) = split_lengths(*ratio, width, window);
                 div()
                     .flex()
                     .flex_row()
@@ -3634,23 +3638,30 @@ impl WorkspaceWindow {
                     .min_w_0()
                     .child(
                         div()
-                            .w(relative(share))
+                            .flex_none()
+                            .w(first_width)
                             .min_w_0()
-                            .child(self.top_strips_element(first, window, cx)),
+                            .child(self.top_strips_element(first, first_width, window, cx)),
                     )
                     .child(div().flex_none().w(px(SASH)).bg(theme.border))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.top_strips_element(second, window, cx)),
-                    )
+                    .child(div().flex_1().min_w_0().child(self.top_strips_element(
+                        second,
+                        second_width,
+                        window,
+                        cx,
+                    )))
                     .into_any_element()
             }
         }
     }
 
-    fn pane_strip(&self, pane: &Pane, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn pane_strip(
+        &self,
+        pane: &Pane,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let active_pane = pane.id == self.model.active_pane;
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
@@ -3703,6 +3714,7 @@ impl WorkspaceWindow {
             .pl(px(tokens::SPACE_3XL * scale))
             .pt(px(tokens::SPACE_3XS * scale));
         let mut previous_shown = true;
+        let mut labels = Vec::with_capacity(pane.tabs.len());
         for tab in &pane.tabs {
             let Some(viewer) = self.tabs.get(tab) else {
                 continue;
@@ -3730,6 +3742,7 @@ impl WorkspaceWindow {
                     strings.text("assistant.working")
                 ));
             }
+            labels.push(label.clone());
             let id = tab.clone();
             let menu_id = tab.clone();
             let keyboard_id = tab.clone();
@@ -3959,12 +3972,9 @@ impl WorkspaceWindow {
                             )
                         }),
                     )
-                    .when(self.shortened_tabs.contains(tab), |el| {
-                        el.app_tooltip_with(title.clone(), "", "", Duration::from_millis(800))
-                    })
                     .child({
                         let text = gpui::SharedString::from(format!("\u{2068}{title}\u{2069}"));
-                        let (workspace, tab) = (cx.entity(), tab.clone());
+                        let (names, tab) = (self.shortened_tabs.clone(), tab.clone());
                         let measured = text.clone();
                         div()
                             .relative()
@@ -3974,7 +3984,7 @@ impl WorkspaceWindow {
                             .child(text)
                             .child(
                                 canvas(
-                                    move |bounds, window, cx| {
+                                    move |bounds, window, _| {
                                         let style = window.text_style();
                                         let size = style.font_size.to_pixels(window.rem_size());
                                         let run = style.to_run(measured.len());
@@ -3983,22 +3993,22 @@ impl WorkspaceWindow {
                                             .shape_line(measured, size, &[run], None)
                                             .width;
                                         let shortened = width > bounds.size.width + px(0.5);
-                                        workspace.update(cx, |workspace, _| {
-                                            let changed = if shortened {
-                                                workspace.shortened_tabs.insert(tab)
-                                            } else {
-                                                workspace.shortened_tabs.remove(&tab)
-                                            };
-                                            if changed {
-                                                window.request_animation_frame();
-                                            }
-                                        });
+                                        if shortened {
+                                            names.borrow_mut().insert(tab);
+                                        } else {
+                                            names.borrow_mut().remove(&tab);
+                                        }
                                     },
                                     |_, _, _, _| {},
                                 )
                                 .absolute()
                                 .size_full(),
                             )
+                    })
+                    .app_tooltip_when(title.clone(), "", "", Duration::from_millis(800), {
+                        // Read after the title above is measured.
+                        let (names, tab) = (self.shortened_tabs.clone(), tab.clone());
+                        move || names.borrow().contains(&tab)
                     })
                     .when(working, |tab| {
                         tab.child(div().text_color(theme.primary).child("…"))
@@ -4040,14 +4050,10 @@ impl WorkspaceWindow {
                     .relative()
                     .child({
                         let (workspace, tab) = (cx.entity(), tab.clone());
-                        let pane = pane.id.clone();
                         canvas(
-                            move |bounds, window, cx| {
-                                workspace.update(cx, |workspace, cx| {
+                            move |bounds, _, cx| {
+                                workspace.update(cx, |workspace, _| {
                                     workspace.tab_bounds.insert(tab.clone(), bounds);
-                                    if shown {
-                                        workspace.follow_shown_tab(&pane, &tab, bounds, window, cx);
-                                    }
                                 });
                             },
                             |_, _, _, _| {},
@@ -4056,6 +4062,15 @@ impl WorkspaceWindow {
                         .inset_0()
                     }),
             );
+        }
+        if let Some(shown) = pane.active.clone() {
+            let room = [width, reserve_start, reserve_end, px(scale)];
+            let place = TabPlace {
+                shown,
+                room,
+                labels,
+            };
+            self.follow_shown_tab(pane, place, cx);
         }
         let pane_id = pane.id.clone();
         let new_tab = div()
@@ -4095,6 +4110,7 @@ impl WorkspaceWindow {
         let split_pane_id = pane.id.clone();
         let split_bounds_pane = pane.id.clone();
         let split_workspace = cx.entity();
+        let split_press_pane = pane.id.clone();
         let action_size = (row - 2. * tokens::TAB_NEW_BLOCK_INSET * scale).max(0.);
         let split_btn = ui::IconButton::new(
             gpui::SharedString::from(format!("pane-split-{}", pane.id)),
@@ -4129,6 +4145,15 @@ impl WorkspaceWindow {
             }
         }));
         let split_trigger = div()
+            .when(!split_disabled, |trigger| {
+                ui::menu::switch_on_press(
+                    trigger,
+                    move |_| split_open,
+                    cx.listener(move |workspace, _: &MouseDownEvent, window, cx| {
+                        workspace.open_split_menu(&split_press_pane, window, cx);
+                    }),
+                )
+            })
             .debug_selector(|| format!("pane-split-{}", pane.id))
             .occlude()
             .relative()
@@ -4212,7 +4237,13 @@ impl WorkspaceWindow {
         strip.into_any_element()
     }
 
-    fn pane_element(&self, pane: &Pane, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn pane_element(
+        &self,
+        pane: &Pane,
+        mut size: gpui::Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // Focus can enter the reader without a mouse event. Keep the focused
         // control in place while changing panes.
         let workspace = cx.weak_entity();
@@ -4233,16 +4264,21 @@ impl WorkspaceWindow {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let strings = settings.active.strings.clone();
+        let settings_scale = settings.active.scale();
         let (top, _, _) = self.shown_layout(window).edges(&pane.id);
         // Top-edge panes render their tab strips above the shared toolbar (Row 0);
         // lower panes in vertical splits keep their own strip above their content.
-        let lower_strip =
-            (!top && !shell::fullscreen(window)).then(|| self.pane_strip(pane, window, cx));
+        let lower_strip = (!top && !shell::fullscreen(window))
+            .then(|| self.pane_strip(pane, size.width, window, cx));
         let pane_id = pane.id.clone();
         let capture_pane_id = pane.id.clone();
+        if lower_strip.is_some() {
+            size.height -= window.pixel_snap(px((chrome::ROW * settings_scale).round()));
+        }
         let content = pane.active.as_ref().and_then(|tab| {
             if !self.moving(tab) {
                 return self.tabs.get(tab).map(|viewer| {
+                    viewer.update(cx, |viewer, _| viewer.set_pane(size));
                     // GPUI rebuilds accessibility nodes during prepaint only.
                     if window.is_a11y_active() {
                         viewer.clone().into_any_element()
@@ -4503,10 +4539,17 @@ impl WorkspaceWindow {
         self.sync_context(cx);
     }
 
-    fn node_element(&self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// `size` is what `node` fills: every split and view is laid out for the frame it is in.
+    fn node_element(
+        &self,
+        node: &Node,
+        size: gpui::Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match node {
             Node::Leaf { pane_id } => match self.model.pane(pane_id) {
-                Some(pane) => self.pane_element(&pane.clone(), window, cx),
+                Some(pane) => self.pane_element(&pane.clone(), size, window, cx),
                 None => div().into_any_element(),
             },
             Node::Split {
@@ -4518,22 +4561,21 @@ impl WorkspaceWindow {
             } => {
                 let theme = Theme::new(cx.global::<Settings>().active.dark);
                 let horizontal = *orientation == Orientation::Horizontal;
-                let available_size = self
-                    .split_bounds
-                    .get(id)
-                    .map(|(_, b)| {
-                        let axis = if horizontal {
-                            f64::from(b.size.width)
-                        } else {
-                            f64::from(b.size.height)
-                        };
-                        (axis - f64::from(SASH)).max(0.0)
-                    })
-                    .unwrap_or(0.0);
-                let share = Node::clamp_ratio_for_size(*ratio, available_size) as f32;
+                let axis = if horizontal { size.width } else { size.height };
+                let (available_size, first_length, second_length) =
+                    split_lengths(*ratio, axis, window);
+                let (mut first_size, mut second_size) = (size, size);
+                if horizontal {
+                    first_size.width = first_length;
+                    second_size.width = second_length;
+                } else {
+                    first_size.height = first_length;
+                    second_size.height = second_length;
+                }
                 let entity = cx.entity();
                 let split = id.clone();
                 let orientation = *orientation;
+                let dragging = self.dragging.as_ref() == Some(id);
                 let bounds = canvas(
                     move |bounds, _, cx| {
                         entity.update(cx, |workspace, _| {
@@ -4542,21 +4584,31 @@ impl WorkspaceWindow {
                                 .insert(split.clone(), (orientation, bounds));
                         })
                     },
-                    |_, _, _, _| {},
+                    move |_, _, window, _| {
+                        if dragging {
+                            window.set_window_cursor_style(if horizontal {
+                                gpui::CursorStyle::ResizeColumn
+                            } else {
+                                gpui::CursorStyle::ResizeRow
+                            });
+                        }
+                    },
                 )
                 .absolute()
                 .size_full();
                 let first = div()
-                    .when(horizontal, |d| d.w(relative(share)).h_full())
-                    .when(!horizontal, |d| d.h(relative(share)).w_full())
+                    .flex_none()
+                    .when(horizontal, |d| d.w(first_length).h_full())
+                    .when(!horizontal, |d| d.h(first_length).w_full())
                     .min_w_0()
                     .min_h_0()
-                    .child(self.node_element(first, window, cx));
-                let second = div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(self.node_element(second, window, cx));
+                    .child(self.node_element(first, first_size, window, cx));
+                let second = div().flex_1().min_w_0().min_h_0().child(self.node_element(
+                    second,
+                    second_size,
+                    window,
+                    cx,
+                ));
                 let drag = id.clone();
                 let key_split = id.clone();
                 let current_ratio = *ratio;
@@ -4595,18 +4647,6 @@ impl WorkspaceWindow {
                     .on_key_down(cx.listener(
                         move |workspace, event: &gpui::KeyDownEvent, _, cx| {
                             let m = event.keystroke.modifiers;
-                            let available_size = workspace
-                                .split_bounds
-                                .get(&key_split)
-                                .map(|(_, b)| {
-                                    let axis = if horizontal {
-                                        f64::from(b.size.width)
-                                    } else {
-                                        f64::from(b.size.height)
-                                    };
-                                    (axis - f64::from(SASH)).max(0.0)
-                                })
-                                .unwrap_or(0.0);
                             let next = Node::step_ratio_for_key(
                                 current_ratio,
                                 available_size,
@@ -4640,6 +4680,8 @@ impl WorkspaceWindow {
 
 impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        first_frame::record(&cx.entity(), window, cx);
         self.sync_title(window, cx);
         self.reconcile_maximized_pane();
         self.tab_focuses.retain(|id, _| self.tabs.contains_key(id));
@@ -4651,6 +4693,7 @@ impl Render for WorkspaceWindow {
         self.tab_scrolls
             .retain(|pane_id, _| self.model.pane(pane_id).is_some());
         self.tab_shown
+            .get_mut()
             .retain(|pane_id, _| self.model.pane(pane_id).is_some());
         for pane in &self.model.panes {
             self.tab_scrolls.entry(pane.id.clone()).or_default();
@@ -4688,6 +4731,22 @@ impl Render for WorkspaceWindow {
                 .child(div().flex_1().min_h_0().child(panel))
                 .into_any_element()
         });
+        let mut body = ui::content_size(window);
+        body.width -= self.assistant_reserve;
+        if !zen {
+            let strip = (chrome::ROW * scale).max(if self.frame.drawn(window) {
+                chrome::ROW
+            } else {
+                0.
+            });
+            for bar in [
+                strip,
+                tokens::TOOLBAR_ROW_HEIGHT * scale,
+                tokens::STATUSBAR_HEIGHT * scale,
+            ] {
+                body.height -= window.pixel_snap(px(bar.round()));
+            }
+        }
         let top_strip = (!zen).then(|| {
             let drawn = self.frame.drawn(window);
             let row = (chrome::ROW * scale).max(if drawn { chrome::ROW } else { 0. });
@@ -4716,11 +4775,15 @@ impl Render for WorkspaceWindow {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(self.top_strips_element(&layout, window, cx)),
+                        .child(self.top_strips_element(&layout, body.width, window, cx)),
                 )
                 .children(assistant_stub)
         });
-        let cache_chrome = !window.is_a11y_active();
+        let shown_pane = |cx: &App| self.active_viewer().map(|viewer| viewer.read(cx).pane());
+        let old_pane = shown_pane(cx);
+        let panes = self.node_element(&layout, body, window, cx);
+        // The bars show the zoom, which follows the size of the active pane.
+        let cache_chrome = !window.is_a11y_active() && shown_pane(cx) == old_pane;
         let shared_toolbar = (!zen).then(|| {
             let cacheable = self
                 .active_viewer()
@@ -4957,6 +5020,7 @@ impl Render for WorkspaceWindow {
             if !event.dragging() {
                 workspace.dragging = None;
                 workspace.schedule_checkpoint(cx);
+                cx.notify();
                 return;
             }
             if let Some((orientation, bounds)) = workspace.split_bounds.get(&split) {
@@ -4983,6 +5047,7 @@ impl Render for WorkspaceWindow {
             cx.listener(|workspace, _, _, cx| {
                 if workspace.dragging.take().is_some() {
                     workspace.schedule_checkpoint(cx);
+                    cx.notify();
                 }
             }),
         )
@@ -4999,13 +5064,7 @@ impl Render for WorkspaceWindow {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .size_full()
-                        .child(self.node_element(&layout, window, cx)),
-                )
+                .child(div().flex_1().min_w_0().size_full().child(panes))
                 .children(assistant),
         )
         .children(shared_status_bar)
