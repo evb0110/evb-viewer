@@ -107,6 +107,18 @@ function localNumberFormat(code) {
     return `NumberFormat { decimal: ${JSON.stringify(decimal)}, group: ${JSON.stringify(group)}, min_group_digits: ${minGroupDigits}, percent_suffix: ${JSON.stringify(percentSuffix)} }`;
 }
 
+const settingsAboutDescription = {
+    de: 'Zeigt die App-Version und rechtliche Hinweise.',
+    en: 'View the app version and legal notices.',
+    es: 'Consulta la versión de la aplicación y los avisos legales.',
+    fr: 'Consultez la version de l’application et les mentions légales.',
+    it: 'Visualizza la versione dell’app e le note legali.',
+    nl: 'Bekijk de appversie en juridische kennisgevingen.',
+    pt: 'Consulte a versão da aplicação e as informações legais.',
+    'pt-BR': 'Veja a versão do aplicativo e as informações legais.',
+    ru: 'Версия приложения и правовая информация.',
+};
+
 const chunks = [];
 const names = [];
 const numberFormats = [];
@@ -121,6 +133,11 @@ for (const { code, name } of LOCALE_DEFINITIONS) {
     if (Object.keys(values).length !== base.length) {
         throw new Error(`Unexpected desktop translation in ${code}`);
     }
+    const aboutDescription = settingsAboutDescription[code];
+    if (typeof aboutDescription !== 'string') {
+        throw new Error(`Missing Next About description for ${code}`);
+    }
+    values['settings.aboutDescription'] = aboutDescription;
     // One zlib stream per locale. Loading the active language does not expand the others.
     writeFileSync(join(output, `${code}.json.gz`), gzipSync(JSON.stringify(values), { level: 9 }));
     names.push(`(${JSON.stringify(code)}, ${JSON.stringify(name)})`);
