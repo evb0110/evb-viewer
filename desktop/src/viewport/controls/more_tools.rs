@@ -957,6 +957,7 @@ impl Viewer {
 
         let dismiss_viewer = cx.entity().downgrade();
         let viewport = window.viewport_size();
+        let window_height = window.inner_window_bounds().get_bounds().size.height;
         let overlay = |modal| {
             deferred(
                 anchored().position(point(px(0.), px(0.))).child(
@@ -970,24 +971,25 @@ impl Viewer {
             .with_priority(100)
             .into_any_element()
         };
-        let modal = ui::Dialog::new(&dialog.focus, title)
-            .width(SHEET_WIDTH)
-            .fullscreen(sheet.compact)
-            .height(SHEET_HEIGHT.min(
-                (f32::from(viewport.height) - tokens::OVERLAY_VIEWPORT_GUTTER).max(0.) / scale,
-            ))
-            .flush_body()
-            .keyboard(false)
-            .close_ring(false)
-            .on_dismiss(dismiss_label, move |window, cx| {
-                let _ = dismiss_viewer.update(cx, |viewer, cx| viewer.dismiss(window, cx));
-            })
-            .when(in_section, |modal| {
-                let viewer = cx.entity().downgrade();
-                modal.on_back(move |window, cx| {
-                    let _ = viewer.update(cx, |viewer, cx| viewer.more_tools_back(window, cx));
+        let modal =
+            ui::Dialog::new(&dialog.focus, title)
+                .width(SHEET_WIDTH)
+                .fullscreen(sheet.compact)
+                .height(SHEET_HEIGHT.min(
+                    (f32::from(window_height) - tokens::OVERLAY_VIEWPORT_GUTTER).max(0.) / scale,
+                ))
+                .flush_body()
+                .keyboard(false)
+                .close_ring(false)
+                .on_dismiss(dismiss_label, move |window, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| viewer.dismiss(window, cx));
                 })
-            });
+                .when(in_section, |modal| {
+                    let viewer = cx.entity().downgrade();
+                    modal.on_back(move |window, cx| {
+                        let _ = viewer.update(cx, |viewer, cx| viewer.more_tools_back(window, cx));
+                    })
+                });
 
         let compact = sheet.compact;
         // Stable's inset of rows from their list, and of the list from the dialog's edges
