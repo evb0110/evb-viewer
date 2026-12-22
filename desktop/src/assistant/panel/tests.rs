@@ -1024,6 +1024,50 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
         close_image_preview(&owner, cx);
         assert_eq!(cx.global::<Assistant>().panels[&owner].expanded_image, None);
     });
+
+    // Wide, Reasoning is a column beside the list. Below Stable's 640 px it
+    // stacks under the list, in a popup as wide as its rows.
+    visual.update(|window, cx| open_picker(&owner, window, cx));
+    let picker_at = |visual: &mut gpui::VisualTestContext, width: f32, height: f32| {
+        visual.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        // The popover follows the trigger's bounds from the frame before.
+        for _ in 0..2 {
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        [
+            "assistant-model-picker-popover-content",
+            "assistant-picker-list-and-rail",
+            "assistant-picker-effort-column",
+        ]
+        .map(|part| visual.debug_bounds(part).unwrap())
+    };
+
+    let [_, list, effort] = picker_at(visual, 1100., 760.);
+    assert!(effort.left() >= list.right());
+
+    for height in [760., 420.] {
+        let [popup, list, effort] = picker_at(visual, 600., height);
+        assert!(effort.top() >= list.bottom());
+        assert!(popup.size.width < gpui::px(404.), "{popup:?}");
+        assert!(popup.top() >= gpui::px(0.) && popup.right() <= gpui::px(600.));
+        assert!(list.size.height > gpui::px(0.) && effort.size.height > gpui::px(0.));
+        assert!(effort.bottom() <= popup.bottom());
+    }
+
+    // A client-decorated Linux window adds a 20 px shadow margin on each side,
+    // so a 600 px window measures 640 px. It still stacks.
+    #[cfg(target_os = "linux")]
+    {
+        let handle = visual.update(|window, _| window.window_handle());
+        visual.simulate_window_decorations_change(
+            handle,
+            gpui::Decorations::Client {
+                tiling: gpui::Tiling::default(),
+            },
+        );
+        let [_, list, effort] = picker_at(visual, 640., 800.);
+        assert!(effort.top() >= list.bottom());
+    }
 }
 
 #[test]

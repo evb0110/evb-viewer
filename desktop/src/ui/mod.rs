@@ -77,6 +77,18 @@ use std::borrow::Cow;
 /// it as each window's root view.
 pub type Root = gpui_component::Root;
 
+/// The window as the app sees it: Stable's `100vw` by `100vh`. A
+/// client-decorated Linux window is larger than this by the shadow margin the
+/// root draws around the frame, and `viewport_size` includes that margin.
+pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
+    let margin = gpui_component::window_paddings(window);
+    let viewport = window.viewport_size();
+    gpui::size(
+        viewport.width - margin.left - margin.right,
+        viewport.height - margin.top - margin.bottom,
+    )
+}
+
 /// Stable's UI family (`--app-font-ui`), embedded as static faces made by
 /// desktop/scripts/ui-font.py from Stable's own Noto Sans subsets.
 pub const FONT: &str = tokens::FONT_UI[0];

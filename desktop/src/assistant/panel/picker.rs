@@ -20,7 +20,7 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui::{Popover, PopoverAlign, PopoverSide, TooltipExt as _, popover, tokens},
+    ui::{self, Popover, PopoverAlign, PopoverSide, TooltipExt as _, popover, tokens},
 };
 use accesskit::Toggled;
 use gpui::{
@@ -894,17 +894,14 @@ fn render_picker_content(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
-    let viewport = window.viewport_size();
+    let viewport = ui::content_size(window);
     let viewport_w = f32::from(viewport.width).max(320.0);
     let viewport_h = f32::from(viewport.height).max(260.0);
     let stacked = viewport_w < STACK_BREAKPOINT;
 
     let max_width = (viewport_w - tokens::SPACE_16XL).max(280.0);
-    let total_width = if stacked {
-        max_width.min(RAIL_WIDTH + LIST_WIDTH)
-    } else {
-        (RAIL_WIDTH + LIST_WIDTH + EFFORT_WIDTH).min(max_width)
-    };
+    // Stacked, the popup is as wide as its longest row, as Stable's is.
+    let wide_width = (RAIL_WIDTH + LIST_WIDTH + EFFORT_WIDTH).min(max_width);
     let desired_body_h = if stacked {
         tokens::ASSISTANT_PICKER_STACKED_LIST_HEIGHT
             + tokens::ASSISTANT_PICKER_STACKED_EFFORT_HEIGHT
@@ -913,7 +910,6 @@ fn render_picker_content(
     };
     let max_total_h = (viewport_h - 96.0).max(220.0);
     let total_height = (desired_body_h + FOOTER_HEIGHT).min(max_total_h);
-    let body_height = (total_height - FOOTER_HEIGHT).max(160.0);
 
     let bg_rail = Hsla::from(rgba(palette.bg_muted)).opacity(0.30);
     let bg_column = Hsla::from(rgba(palette.bg_muted)).opacity(0.40);
@@ -1642,6 +1638,7 @@ fn render_picker_content(
         .child(list_box);
 
     let list_and_rail = div()
+        .debug_selector(|| "assistant-picker-list-and-rail".to_owned())
         .flex()
         .flex_row()
         .min_w_0()
@@ -1649,9 +1646,10 @@ fn render_picker_content(
         .overflow_hidden()
         .when(!stacked, |el| el.flex_1().h_full())
         .when(stacked, |el| {
-            el.w_full().h(px(
-                tokens::ASSISTANT_PICKER_STACKED_LIST_HEIGHT.min(body_height * 0.55)
-            ))
+            // Both halves give way to a short window in proportion to these heights.
+            el.w_full()
+                .h(px(tokens::ASSISTANT_PICKER_STACKED_LIST_HEIGHT))
+                .flex_shrink(1.)
         })
         .when_some(rail_el, |el, rail| el.child(rail))
         .child(list_col);
@@ -1798,6 +1796,7 @@ fn render_picker_content(
     let effort_nav_owner = owner.clone();
     let effort_col = div()
         .id("assistant-picker-effort-column")
+        .debug_selector(|| "assistant-picker-effort-column".to_owned())
         .flex()
         .flex_col()
         .min_h_0()
@@ -1810,7 +1809,11 @@ fn render_picker_content(
                 .border_color(theme.border)
         })
         .when(stacked, |el| {
-            el.flex_1().w_full().border_t_1().border_color(theme.border)
+            el.w_full()
+                .h(px(tokens::ASSISTANT_PICKER_STACKED_EFFORT_HEIGHT))
+                .flex_shrink(1.)
+                .border_t_1()
+                .border_color(theme.border)
         })
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if event.keystroke.modifiers.modified() {
@@ -1970,7 +1973,8 @@ fn render_picker_content(
     let jump_owner = owner.clone();
     div()
         .id("assistant-model-picker")
-        .w(px(total_width))
+        .when(!stacked, |el| el.w(px(wide_width)))
+        .when(stacked, |el| el.max_w(px(max_width)))
         .h(px(total_height))
         .flex()
         .flex_col()
