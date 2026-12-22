@@ -9,7 +9,6 @@ struct NumberFormat {
     decimal: &'static str,
     group: &'static str,
     min_group_digits: usize,
-    #[allow(dead_code)]
     percent_suffix: &'static str,
 }
 
@@ -106,7 +105,6 @@ impl Strings {
 
     /// Formats a signed integer with locale-appropriate thousands grouping,
     /// matching `Intl.NumberFormat(locale).format(value)`.
-    #[allow(dead_code)]
     pub fn format_int(&self, value: i64) -> String {
         let digits = format_grouped_digits(&value.unsigned_abs().to_string(), self.number_format());
         if value < 0 {
@@ -134,7 +132,6 @@ impl Strings {
     /// Formats an integer percentage value (e.g. `50` -> `"50%"` in English,
     /// `"50\u{a0}%"` in German/Russian/French/Spanish), matching
     /// `Intl.NumberFormat(locale, { style: 'percent' }).format(percent / 100)`.
-    #[allow(dead_code)]
     pub fn format_percent(&self, percent: i64) -> String {
         let fmt = self.number_format();
         format!("{}{}", self.format_int(percent), fmt.percent_suffix)
