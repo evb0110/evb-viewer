@@ -1246,7 +1246,7 @@ fn matched_canvas_preview_matches_written_pdf_pages() {
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable"]
-fn original_quality_cleanup_includes_unsaved_annotations() {
+fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
     use crate::{
         layout::PageBox,
         pilot_edit::{NoteDraft, PilotEdit},
@@ -1258,24 +1258,41 @@ fn original_quality_cleanup_includes_unsaved_annotations() {
         generation: 0,
         file_revision: None,
     };
-    let original = crate::whiteboard::build_blank_pdf(1);
-    std::fs::write(&basis.input, &original).unwrap();
+    std::fs::write(&basis.input, crate::whiteboard::build_blank_pdf(1)).unwrap();
     let page = PageBox {
-        view_box: [0., 0., 612., 792.],
+        view_box: [0., 0., 595., 842.],
         rotation: 0,
         user_unit: 1.,
     };
     let mut edit = PilotEdit::new(basis.input.clone(), None);
     let mut note = NoteDraft::sticky(0, page, [100., 100.], "#ffc400").unwrap();
-    note.text = "Unsaved scan note".into();
-    edit.accept_note(PilotEdit::prepare_note(note, page).unwrap())
+    note.text = "Saved scan note".into();
+    edit.accept_sticky(note).unwrap();
+    let (_scratch, seeded) = edit
+        .output_edits([page].into())
+        .apply(&basis.input)
         .unwrap();
+    let original = std::fs::read(seeded).unwrap();
+    std::fs::write(&basis.input, &original).unwrap();
+
+    let mut edit = PilotEdit::new(basis.input.clone(), None);
+    let notes = PilotEdit::read_annotations(&basis.input).unwrap();
+    assert_eq!(notes.len(), 1);
+    let id = notes[0].identity.id.clone();
+    edit.import(notes, &crate::engine::file_revision(&basis.input).unwrap())
+        .unwrap();
+    edit.remove(&id).unwrap();
     let options = Options {
         preserve_original_quality: true,
+        crop: false,
         layout_mode: LayoutMode::ForceSingle,
         ..Default::default()
     };
     let records = detect(&basis, &options);
+    let before = cleanup(&basis, &options, &records, None, &Stop::default()).unwrap();
+    let notes = PilotEdit::read_annotations(&before.output.path).unwrap();
+    assert_eq!(notes[0].fields["contents"], "Saved scan note");
+
     let output = job::convert(
         &jobs::app().unwrap(),
         1,
@@ -1290,8 +1307,10 @@ fn original_quality_cleanup_includes_unsaved_annotations() {
         &mut |_, _| {},
     )
     .unwrap();
-    let notes = PilotEdit::read_annotations(&output.output.path).unwrap();
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].fields["contents"], "Unsaved scan note");
+    assert!(
+        PilotEdit::read_annotations(&output.output.path)
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(std::fs::read(&basis.input).unwrap(), original);
 }
