@@ -288,6 +288,10 @@ struct Entry {
 }
 
 impl Entry {
+    fn counts_down(&self) -> bool {
+        self.remaining.is_some() && self.item.progress_percent.is_none()
+    }
+
     fn trimmable(&self) -> bool {
         matches!(
             self.item.lifetime,
@@ -507,13 +511,13 @@ impl ToastHost {
     }
 
     fn toggle_details(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.advance(cx);
         if let Some(entry) = self
             .entries
             .iter_mut()
             .find(|entry| entry.item.id.as_ref() == id)
         {
             entry.expanded = !entry.expanded;
-            self.last_tick = Some(cx.background_executor().now());
             cx.notify();
         }
     }
@@ -567,6 +571,24 @@ impl ToastHost {
                 true
             }
         });
+    }
+
+    /// Hovering pauses every countdown at what its bar shows.
+    fn set_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.advance(cx);
+        self.hovered = hovered;
+        cx.notify();
+    }
+
+    /// The time since the last tick, which the bars already show.
+    fn since_tick(&self, cx: &App) -> Duration {
+        if self.paused() {
+            return Duration::ZERO;
+        }
+        let now = cx.background_executor().now();
+        self.last_tick
+            .map(|tick| now.saturating_duration_since(tick))
+            .unwrap_or_default()
     }
 
     fn needs_clock(&self) -> bool {
@@ -699,9 +721,7 @@ impl ToastHost {
 
     #[cfg(test)]
     pub fn set_hovered_for_test(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        self.hovered = hovered;
-        self.last_tick = Some(cx.background_executor().now());
-        cx.notify();
+        self.set_hovered(hovered, cx);
     }
 }
 
@@ -782,6 +802,19 @@ impl Render for ToastHost {
         self.transient_slots = ((available / (FAILURE_CARD_HEIGHT * scale.max(1.) + gap)) as usize)
             .clamp(1, MAX_TRANSIENT_CARDS);
 
+        // The clock only decides when a toast ends. Its bar shrinks with every frame.
+        let since_tick = self.since_tick(cx);
+        let mut visible = self.queued_visibility();
+        if !cx.reduce_motion()
+            && !self.paused()
+            && self
+                .entries
+                .iter()
+                .any(|entry| visible(entry) && entry.counts_down())
+        {
+            window.request_animation_frame();
+        }
+
         let mut visible = self.queued_visibility();
         let cards: Vec<AnyElement> = self
             .entries
@@ -804,6 +837,7 @@ impl Render for ToastHost {
                             .remaining
                             .zip(item.lifetime.duration())
                             .map(|(left, total)| {
+                                let left = left.saturating_sub(since_tick);
                                 (left.as_secs_f32() / total.as_secs_f32()).clamp(0., 1.)
                             })
                     });
@@ -1094,6 +1128,7 @@ impl Render for ToastHost {
                             .bg(rgba(palette.bg_accented))
                             .child(
                                 div()
+                                    .debug_selector(|| format!("toast-bar-{id}"))
                                     .h_full()
                                     .w(relative(fraction))
                                     .rounded_full()
@@ -1154,10 +1189,7 @@ impl Render for ToastHost {
             .flex_col()
             .items_end()
             .gap(px(gap))
-            .on_hover(cx.listener(|host, hovered: &bool, _, cx| {
-                host.hovered = *hovered;
-                host.last_tick = Some(cx.background_executor().now());
-            }))
+            .on_hover(cx.listener(|host, hovered: &bool, _, cx| host.set_hovered(*hovered, cx)))
             .children(cards)
             .children(dismiss_all);
 
@@ -1302,6 +1334,53 @@ mod tests {
                 "persistent stays until dismissed"
             );
         });
+    }
+
+    #[gpui::test]
+    fn a_countdown_bar_shrinks_with_every_frame_and_rests_while_paused(cx: &mut TestAppContext) {
+        const FRAME: Duration = Duration::from_millis(16);
+        let (toasts, visual) = setup(cx);
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.push(ToastItem::new("info", ToastTone::Info, "Saved"), cx);
+            });
+        });
+        visual.run_until_parked();
+        // Frames asked for, and the width of the bar once they are drawn.
+        let frame = |visual: &mut VisualTestContext| {
+            visual.background_executor.advance_clock(FRAME);
+            let asked = visual.update(|window, cx| window.simulate_next_frame(cx));
+            visual.run_until_parked();
+            let bar = visual.debug_bounds("toast-bar-info").unwrap();
+            (asked, f32::from(bar.size.width))
+        };
+        let step = tokens::TOASTER_WIDTH * FRAME.as_secs_f32() / DEFAULT_LIFETIME.as_secs_f32();
+
+        let mut before = frame(visual).1;
+        for _ in 0..30 {
+            let (_, width) = frame(visual);
+            let moved = before - width;
+            assert!((moved - step).abs() < 1., "moved {moved} of {step} px");
+            before = width;
+        }
+
+        // Hovering between two ticks neither gives time back nor asks for frames.
+        visual.update(|_, cx| toasts.update(cx, |host, cx| host.set_hovered(true, cx)));
+        visual.run_until_parked();
+        frame(visual);
+        for _ in 0..10 {
+            let (asked, width) = frame(visual);
+            assert_eq!(asked, 0);
+            assert!((before - width).abs() < 1., "{before} became {width}");
+        }
+
+        visual.update(|_, cx| toasts.update(cx, |host, cx| host.set_hovered(false, cx)));
+        visual.run_until_parked();
+        for _ in 0..30 {
+            frame(visual);
+        }
+        let width = frame(visual).1;
+        assert!((before - width - 31. * step).abs() < 2.);
     }
 
     #[gpui::test]
