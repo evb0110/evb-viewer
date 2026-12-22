@@ -1609,8 +1609,6 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
-        let scale = active.scale();
-        let doc_pages = doc.pages.len() as u32;
         let opening_page = doc
             .edits
             .as_ref()
@@ -1625,6 +1623,12 @@ impl Viewer {
             .then(|| self.render_sidebar_numbering(can_number, cx))
             .flatten()
             .unzip();
+        let opening_field = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|sidebar| sidebar.numbering.as_ref())
+            .map(|numbering| numbering.opening_field().clone());
         let scroll = self
             .tab
             .sidebar
@@ -1763,26 +1767,17 @@ impl Viewer {
                                         )
                                     }),
                             )
-                            .child({
-                                let total = doc_pages;
-                                let shown = opening_page.unwrap_or(1);
-                                let entity = cx.entity();
-                                super::controls::numbering::stepper(
+                            .children(opening_field.map(|field| {
+                                crate::ui::number_field(
+                                    &field,
                                     "sidebar-opening-page",
-                                    strings.text("pageNumbering.openingPage"),
-                                    shown,
-                                    [shown > 1, shown < total],
-                                    theme,
-                                    scale,
-                                    move |up, _, cx| {
-                                        let next = if up { shown + 1 } else { shown - 1 };
-                                        entity.update(cx, |viewer, cx| {
-                                            // Stored from zero; page 1 is the default.
-                                            viewer.set_opening_page(Some(next - 1), cx)
-                                        });
-                                    },
+                                    strings.text("pageNumbering.openingPage").to_owned(),
+                                    strings.text("common.decrement").to_owned(),
+                                    strings.text("common.increment").to_owned(),
+                                    cx,
                                 )
-                            })
+                                .compact()
+                            }))
                             .flex_none()
                             .px_1(),
                     )
