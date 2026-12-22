@@ -298,6 +298,15 @@ impl PageRecord {
     pub fn blank(&self) -> bool {
         self.reason.as_deref() == Some("blank")
     }
+
+    pub fn skipped_as_blank(&self, options: &Options) -> bool {
+        let page = options.page(self.page);
+        options.skip_blank_pages
+            && !options.preserve_original_quality
+            && self.blank()
+            && page.manual_content_boxes.is_empty()
+            && page.manual_zones.is_empty()
+    }
 }
 
 /// What the views read: the bytes a job reads and how they are named for the records they leave.
@@ -369,6 +378,17 @@ impl Records {
 
     pub fn page(&self, page: u32) -> Option<&PageRecord> {
         self.pages.get(page.checked_sub(1)? as usize)
+    }
+
+    pub fn all_included_pages_blank(&self, options: &Options, subset: Option<&[u32]>) -> bool {
+        let mut included = self.pages.iter().filter(|page| {
+            subset.is_none_or(|subset| subset.contains(&page.page))
+                && !options.page(page.page).excluded
+        });
+        included
+            .next()
+            .is_some_and(|page| page.skipped_as_blank(options))
+            && included.all(|page| page.skipped_as_blank(options))
     }
 
     pub fn size_review(&self, page: u32) -> Option<&MatchedSizeEntry> {
@@ -1018,6 +1038,49 @@ pub fn convert(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipping_blank_pages_requires_at_least_one_page_to_keep() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages = ["blank", "bimodal-text"]
+            .into_iter()
+            .zip(1..)
+            .map(|(reason, page)| {
+                PageRecord::read(
+                    &json!({"pageNumber": page, "classification": "single-uncut-page",
+                        "recommendedOutputModeReason": reason}),
+                    page,
+                )
+                .unwrap()
+            })
+            .collect();
+        let mut options = Options {
+            skip_blank_pages: true,
+            ..Default::default()
+        };
+        let basis = Basis {
+            input: dir.path().join("scan.pdf"),
+            generation: 0,
+        };
+        let records = Records::for_test(dir.path(), basis, options.detection_signature(), pages);
+        assert!(!records.all_included_pages_blank(&options, None));
+        assert!(records.all_included_pages_blank(&options, Some(&[1])));
+        options.edit_page(2, |page| page.excluded = true);
+        assert!(records.all_included_pages_blank(&options, None));
+        options.edit_page(1, |page| {
+            page.manual_content_boxes.full = Some(Rect {
+                x_normalized: 0.0,
+                y_normalized: 0.0,
+                width_normalized: 1.0,
+                height_normalized: 1.0,
+                rotation_degrees: 0,
+            });
+        });
+        assert!(!records.all_included_pages_blank(&options, None));
+        options.reset_pages([1]);
+        options.preserve_original_quality = true;
+        assert!(!records.all_included_pages_blank(&options, None));
+    }
 
     #[test]
     fn a_preview_without_records_says_detection_is_open() {

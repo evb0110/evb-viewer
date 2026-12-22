@@ -85,6 +85,9 @@ impl SharedDocument {
             return Ok(());
         };
         let options = self.scan.options.clone();
+        if records.all_included_pages_blank(&options, pages.as_deref()) {
+            return Err("scanCleanup.runDisabled.allBlank");
+        }
         let page_count = records.pages.len() as u32;
         let run_pages: Vec<u32> = match &pages {
             Some(subset) => subset

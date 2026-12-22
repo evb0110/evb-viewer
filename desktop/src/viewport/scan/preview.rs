@@ -1488,14 +1488,13 @@ impl Viewer {
 
         let stage_body: AnyElement = if let Some(shown) = shown {
             let is_blank_skipped = !own.excluded
-                && options.skip_blank_pages
                 && self.shared().is_some_and(|shared| {
                     let document = shared.read(cx);
                     document
                         .scan
                         .current(document.generation)
                         .and_then(|records| records.page(page))
-                        .is_some_and(|record| record.blank())
+                        .is_some_and(|record| record.skipped_as_blank(&options))
                 });
             let empty_message = if !showing_original && own.excluded {
                 Some(strings.text("scanCleanup.preview.excluded").to_owned())
