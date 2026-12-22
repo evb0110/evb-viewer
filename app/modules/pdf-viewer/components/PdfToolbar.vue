@@ -171,6 +171,19 @@
                         @click="handleToolbarCommand('fit-height')"
                     />
                 </div>
+                <div
+                    v-if="isCommandInline('continuous-scroll')"
+                    class="toolbar-group-item"
+                    data-collapse-at="scroll"
+                >
+                    <ToolbarButton
+                        :icon="getReaderCommandToolbarIcon('continuous-scroll')"
+                        :active="continuousScroll"
+                        :tooltip="t('zoom.continuousScroll')"
+                        :disabled="!hasInteractiveDocument || !canToggleContinuousScroll"
+                        @click="handleToolbarCommand('toggle-continuous-scroll')"
+                    />
+                </div>
             </div>
         </div>
 
@@ -293,6 +306,7 @@ const {
     canRedo,
     canNavigateBack = false,
     canNavigateForward = false,
+    canToggleContinuousScroll = true,
     isAnySaving,
     isHistoryBusy,
     isPreparingPrint = false,
@@ -307,6 +321,7 @@ const {
     canToggleSidebar?: boolean;
     canPrint?: boolean;
     canSaveAs?: boolean;
+    canToggleContinuousScroll?: boolean;
     saveLabel?: string | undefined;
     canSave: boolean;
     canUndo: boolean;
@@ -321,6 +336,7 @@ const {
     isPreparingPrint?: boolean;
     isFitWidthActive: boolean;
     isFitHeightActive: boolean;
+    continuousScroll: boolean;
     showSidebar: boolean;
     dragMode: boolean;
     annotationTool: TAnnotationTool;
@@ -341,6 +357,7 @@ const emit = defineEmits<{
     'toggle-sidebar': [];
     'fit-width': [];
     'fit-height': [];
+    'toggle-continuous-scroll': [];
     'enable-drag': [];
     'disable-drag': [];
     'quick-note': [];
@@ -359,6 +376,7 @@ type TToolbarCommand =
     | 'toggle-sidebar'
     | 'fit-width'
     | 'fit-height'
+    | 'toggle-continuous-scroll'
     | 'enable-drag'
     | 'disable-drag'
     | 'quick-note'
@@ -404,6 +422,7 @@ const toolbarCommandHandlers = {
     'toggle-sidebar': () => emit('toggle-sidebar'),
     'fit-width': () => emit('fit-width'),
     'fit-height': () => emit('fit-height'),
+    'toggle-continuous-scroll': () => emit('toggle-continuous-scroll'),
     'enable-drag': () => emit('enable-drag'),
     'disable-drag': () => emit('disable-drag'),
     'quick-note': () => emit('quick-note'),
@@ -566,6 +585,12 @@ function handleToolbarCommand(command: TToolbarCommand) {
     .toolbar-center {
         --pdf-toolbar-page-field-width: 5.75rem;
         --pdf-toolbar-zoom-display-width: 5.25rem;
+    }
+}
+
+@container (width < 36em) {
+    [data-collapse-at='scroll'] {
+        display: none;
     }
 }
 
