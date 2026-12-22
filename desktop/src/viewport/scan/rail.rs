@@ -1,0 +1,1249 @@
+//! Scan cleanup thumbnail rail: virtualization, filtering, badges, and page selection.
+
+use super::super::{Placed, Viewer, thumbnails};
+use super::{Act, EditScope, controls::short_mode_key};
+use crate::{
+    ocr::session::fill,
+    scan::{
+        findings,
+        job::{self, Layout},
+        review::PageRunState,
+        settings::{Options, OutputMode, PageLayout, PageOverride},
+    },
+    shell::{settings::Settings, theme::Theme},
+    tiles::{self, TileKey},
+};
+use gpui::{
+    AnyElement, App, Bounds, ClickEvent, Context, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString, canvas, div,
+    fill as fill_quad, point, prelude::*, px, rgb, size,
+};
+use serde_json::json;
+use std::collections::BTreeSet;
+
+pub(super) const PAGE_LIST: f32 = 176.;
+pub(super) const NARROW_PAGE_LIST: f32 = 128.;
+pub(super) const SCAN_RAIL_MARGIN: f32 = 8.0;
+pub(super) const SCAN_RAIL_GAP: f32 = 12.0;
+pub(super) const SCAN_RAIL_LABEL_HEIGHT: f32 = 42.0;
+pub(super) const SCAN_RAIL_SCROLLBAR: f32 = 8.0;
+pub(super) const SCAN_RAIL_MIN_THUMB: f64 = 24.0;
+
+/// One mounted virtualized row in the scan-cleanup thumbnail rail (PR-S14).
+#[derive(Clone)]
+pub(super) struct ScanRailItem {
+    pub(super) page: u32,
+    pub(super) position: usize,
+    pub(super) bounds: Bounds<Pixels>,
+    pub(super) visible: bool,
+    pub(super) key: Option<TileKey>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ScanRailBar {
+    pub(super) viewport: f64,
+    pub(super) range: f64,
+    pub(super) top: f64,
+    pub(super) length: f64,
+}
+
+impl ScanRailBar {
+    pub(super) fn new(viewport: f64, content: f64, scroll: f64) -> Option<Self> {
+        if content <= viewport || viewport <= SCAN_RAIL_MIN_THUMB {
+            return None;
+        }
+        let range = content - viewport;
+        let length = (viewport * viewport / content).max(SCAN_RAIL_MIN_THUMB);
+        let top = (viewport - length) * (scroll / range).clamp(0.0, 1.0);
+        Some(Self {
+            viewport,
+            range,
+            top,
+            length,
+        })
+    }
+
+    pub(super) fn scroll_at(&self, y: f64, grab: f64) -> f64 {
+        ((y - grab) / (self.viewport - self.length).max(1.0)).clamp(0.0, 1.0) * self.range
+    }
+
+    pub(super) fn page_delta(&self, y: f64) -> f64 {
+        if y < self.top {
+            -self.viewport
+        } else if y >= self.top + self.length {
+            self.viewport
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Virtualized scan-cleanup thumbnail rail state (PR-S14).
+#[derive(Default)]
+pub(super) struct ScanRail {
+    pub(super) scroll: f32,
+    pub(super) followed_page: u32,
+    pub(super) needs_review_only: bool,
+    pub(super) origin: Point<Pixels>,
+    pub(super) shown: Option<Bounds<Pixels>>,
+    pub(super) items: Vec<ScanRailItem>,
+    pub(super) wanted_visible: Vec<TileKey>,
+    pub(super) wanted_overscan: Vec<TileKey>,
+    /// `(page, row_top, thumb_height)` for each currently displayed page.
+    pub(super) tops: Vec<(u32, f64, f64)>,
+    pub(super) content_height: f64,
+    pub(super) thumb_drag: Option<f64>,
+}
+
+impl ScanRail {
+    pub(super) fn row_total_height(thumb_height: f64) -> f64 {
+        thumb_height + f64::from(SCAN_RAIL_LABEL_HEIGHT)
+    }
+
+    pub(super) fn range_for_band(&self, min_y: f64, max_y: f64) -> std::ops::Range<usize> {
+        let start = self
+            .tops
+            .partition_point(|&(_, top, height)| top + Self::row_total_height(height) < min_y);
+        let end = self.tops.partition_point(|&(_, top, _)| top <= max_y);
+        start..end.max(start)
+    }
+
+    pub(super) fn bar(&self) -> Option<ScanRailBar> {
+        let shown = self.shown?;
+        ScanRailBar::new(
+            f64::from(f32::from(shown.size.height)),
+            self.content_height,
+            f64::from(self.scroll),
+        )
+    }
+}
+
+/// Computes the ordered 1-based pages shown in the scan-cleanup rail (PR-S14).
+/// When `needs_review_only` is active, keeps `leader` visible so answering its finding
+/// does not pull the row out from under the user until another page leads.
+pub(super) fn scan_rail_displayed_pages(
+    total: u32,
+    flagged: &[u32],
+    needs_review_only: bool,
+    leader: u32,
+) -> Vec<u32> {
+    if !needs_review_only {
+        return (1..=total).collect();
+    }
+    let mut set = BTreeSet::new();
+    for &page in flagged {
+        if page >= 1 && page <= total {
+            set.insert(page);
+        }
+    }
+    if leader >= 1 && leader <= total {
+        set.insert(leader);
+    }
+    set.into_iter().collect()
+}
+
+/// The pages toggled by a row's quick Exclude/Include eye button: acts on the full multi-page
+/// selection when the clicked page is part of it, otherwise only on that page (`eyeTargetsSelection`).
+pub(super) fn scan_rail_exclude_targets(page: u32, selected: &BTreeSet<u32>) -> Vec<u32> {
+    if selected.len() >= 2 && selected.contains(&page) {
+        selected.iter().copied().collect()
+    } else {
+        vec![page]
+    }
+}
+
+/// Resolves the effective output mode displayed for a thumbnail row (`displayedOutputMode`).
+pub(super) fn scan_rail_effective_mode(
+    options: &Options,
+    own: &PageOverride,
+    record: Option<&job::PageRecord>,
+) -> OutputMode {
+    if let Some(mode) = own.output_mode_override {
+        return mode;
+    }
+    if options.output_mode != OutputMode::Auto {
+        return options.output_mode;
+    }
+    record
+        .and_then(|r| r.recommended)
+        .unwrap_or(OutputMode::Auto)
+}
+
+/// Concise status line under one scan-cleanup thumbnail (`statusSummary` in `ScanCleanupThumbnailRail.vue`).
+pub(super) fn scan_rail_row_summary(
+    options: &Options,
+    own: &PageOverride,
+    record: Option<&job::PageRecord>,
+    run_state: PageRunState,
+    strings: &crate::shell::catalog::Strings,
+) -> String {
+    if own.excluded {
+        return strings.text("scanCleanup.pages.excludedBadge").to_owned();
+    }
+    if run_state == PageRunState::Detecting && record.is_none() {
+        return strings.text("scanCleanup.pages.detecting").to_owned();
+    }
+    let mut parts = Vec::new();
+    let layout_key = match own.layout_override {
+        PageLayout::Single => Some("scanCleanup.pages.override.single"),
+        PageLayout::Spread => Some("scanCleanup.pages.override.spread"),
+        PageLayout::KeepLeft => Some("scanCleanup.pages.override.keepLeft"),
+        PageLayout::KeepRight => Some("scanCleanup.pages.override.keepRight"),
+        PageLayout::Auto => record.map(|r| match r.layout {
+            Layout::Single => "scanCleanup.pages.classification.single",
+            Layout::Spread => "scanCleanup.pages.classification.spread",
+            Layout::Offcut => "scanCleanup.pages.classification.offcut",
+        }),
+    };
+    if let Some(key) = layout_key {
+        parts.push(strings.text(key).to_owned());
+    }
+    if !options.preserve_original_quality {
+        let mode = scan_rail_effective_mode(options, own, record);
+        if mode != OutputMode::Auto {
+            parts.push(strings.text(short_mode_key(mode)).to_owned());
+        }
+    }
+    if own.rotation_degrees != 0 {
+        parts.push(format!("{}°", own.rotation_degrees));
+    }
+    parts.join(" · ")
+}
+
+/// Honest header count badge and accessible label for the scan-cleanup page rail (PR-S14).
+pub(super) fn scan_rail_count_badge(
+    displayed: usize,
+    total: u32,
+    filtered: bool,
+    strings: &crate::shell::catalog::Strings,
+) -> (String, String) {
+    let total_label = strings.count("scanCleanup.pages.count", total as usize);
+    if filtered && displayed != total as usize {
+        (
+            format!("{displayed}/{total}"),
+            format!("{displayed} / {total_label}"),
+        )
+    } else {
+        (total.to_string(), total_label)
+    }
+}
+
+impl Viewer {
+    /// Applies a wheel scroll delta to the scan-cleanup thumbnail rail using the
+    /// shared reader wheel normalization (`wheel::pixel_delta`).
+    pub(in crate::viewport) fn scroll_scan_rail_wheel(&mut self, delta: gpui::ScrollDelta) -> f32 {
+        let delta = super::super::wheel::pixel_delta(delta);
+        self.scan.rail.scroll -= f32::from(delta.y);
+        self.scan.rail.scroll
+    }
+
+    /// Whether the scan-cleanup thumbnail rail wants `key` right now (PR-S14).
+    pub(in crate::viewport) fn scan_rail_wants(&self, key: &TileKey) -> bool {
+        self.scan.open && self.scan.rail.wanted_visible.contains(key)
+    }
+
+    pub(super) fn scan_rail_displayed(&self, cx: &App) -> (Vec<u32>, Vec<u32>) {
+        let total = self.scan_page_count();
+        let (records, options, acknowledged_sizes, detecting) = self
+            .shared()
+            .map(|shared| {
+                let document = shared.read(cx);
+                (
+                    document.scan.current(document.generation).cloned(),
+                    document.scan.options.clone(),
+                    document.scan.acknowledged_size_pages.clone(),
+                    document.scan.detecting.is_some(),
+                )
+            })
+            .unwrap_or_default();
+        let flagged =
+            findings::flagged_pages(total, records.as_deref(), &options, &acknowledged_sizes);
+        let filtered = self.scan.rail.needs_review_only && (!flagged.is_empty() || detecting);
+        let displayed = scan_rail_displayed_pages(total, &flagged, filtered, self.scan.page);
+        (displayed, flagged)
+    }
+
+    pub(super) fn scan_toggle_excluded(&mut self, page: u32, cx: &mut Context<Self>) {
+        let options = self.scan_options(cx);
+        let next_excluded = !options.page(page).excluded;
+        let targets = scan_rail_exclude_targets(page, &self.scan.selected);
+        self.scan_edit(
+            |o| {
+                o.edit_pages(targets.iter().copied(), |p| {
+                    p.excluded = next_excluded;
+                })
+            },
+            cx,
+        );
+        self.record(json!({
+            "event": "scan-rail-exclude",
+            "pages": targets,
+            "excluded": next_excluded
+        }));
+    }
+
+    pub(super) fn scan_thumbnail_key_for(
+        &self,
+        page: u32,
+        extra_rotation: u16,
+        inner: f64,
+        scale_factor: f32,
+    ) -> Option<TileKey> {
+        let index = page.checked_sub(1)? as usize;
+        let page_box = self.pages().get(index)?;
+        let (turned_w, turned_h) = page_box.turned_size(extra_rotation);
+        if turned_w <= 0.0 || turned_h <= 0.0 {
+            return None;
+        }
+        let sf = f64::from(scale_factor);
+        let tile_cap = self.options.tile.max(thumbnails::RASTER_WIDTH_BUCKET);
+        let bucket_w = thumbnails::raster_width_bucket(inner, sf).min(tile_cap);
+        let mut scale = f64::from(bucket_w) / turned_w;
+        let mut pixel_w = bucket_w;
+        let mut pixel_h = (turned_h * scale).round().max(1.0) as u32;
+        if pixel_h > tile_cap {
+            scale = f64::from(tile_cap) / turned_h;
+            pixel_h = tile_cap;
+            pixel_w = (turned_w * scale).round().max(1.0) as u32;
+        }
+        let placed = Placed {
+            page: page as usize,
+            origin: (0, 0),
+            raster: (pixel_w, pixel_h),
+            scale,
+            rotation: (page_box.rotation + extra_rotation) % 360,
+        };
+        let full = [0, 0, i64::from(pixel_w), i64::from(pixel_h)];
+        tiles::grid(pixel_w, pixel_h, full, tile_cap)
+            .first()
+            .and_then(|rect| self.key(&placed, *rect))
+    }
+
+    /// Virtualizes the scan-cleanup thumbnail rail and plans its thumbnails onto B4's
+    /// dedicated thumbnail render lane (PR-S14).
+    pub(super) fn prepare_scan_rail(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.scan.rail.shown = Some(bounds);
+        let inner =
+            f64::from(f32::from(bounds.size.width) - 2.0 * SCAN_RAIL_MARGIN - SCAN_RAIL_SCROLLBAR)
+                .max(1.0);
+        let options = self.scan_options(cx);
+        let (displayed, flagged) = self.scan_rail_displayed(cx);
+        let detecting = self
+            .shared()
+            .is_some_and(|shared| shared.read(cx).scan.detecting.is_some());
+        if self.scan.rail.needs_review_only && flagged.is_empty() && !detecting {
+            self.scan.rail.needs_review_only = false;
+        }
+
+        let mut y = f64::from(SCAN_RAIL_MARGIN);
+        let mut tops = Vec::with_capacity(displayed.len());
+        for &page in &displayed {
+            let extra_rot = options.page(page).rotation_degrees;
+            let thumb_h = self
+                .pages()
+                .get(page.saturating_sub(1) as usize)
+                .map(|page_box| {
+                    let (w, h) = page_box.turned_size(extra_rot);
+                    if w > 0.0 {
+                        (h * (inner / w)).max(1.0)
+                    } else {
+                        inner
+                    }
+                })
+                .unwrap_or(inner);
+            tops.push((page, y, thumb_h));
+            y += ScanRail::row_total_height(thumb_h) + f64::from(SCAN_RAIL_GAP);
+        }
+        self.scan.rail.content_height = tops.last().map_or(0.0, |&(_, top, height)| {
+            top + ScanRail::row_total_height(height) + f64::from(SCAN_RAIL_MARGIN)
+        });
+        self.scan.rail.tops = tops;
+
+        let content = self.scan.rail.content_height;
+        let visible = f64::from(f32::from(bounds.size.height));
+        if self.scan.rail.followed_page != self.scan.page {
+            if let Some(&(_, top, height)) = self
+                .scan
+                .rail
+                .tops
+                .iter()
+                .find(|&&(p, _, _)| p == self.scan.page)
+                && let Some(next_scroll) = thumbnails::resolve_reveal_scroll_top(
+                    f64::from(self.scan.rail.scroll),
+                    visible,
+                    content,
+                    top,
+                    ScanRail::row_total_height(height),
+                )
+            {
+                self.scan.rail.scroll = next_scroll as f32;
+            }
+            self.scan.rail.followed_page = self.scan.page;
+        }
+
+        let max_scroll = (content - visible).max(0.0) as f32;
+        self.scan.rail.scroll = self.scan.rail.scroll.clamp(0.0, max_scroll);
+        let scroll = f64::from(self.scan.rail.scroll);
+        let policy = self.ledger.policy();
+        let virtual_overscan = f64::from(policy.thumbnail_virtual_overscan_px);
+        let render_overscan = f64::from(policy.thumbnail_render_overscan_px);
+
+        let virtual_range = self.scan.rail.range_for_band(
+            scroll - virtual_overscan,
+            scroll + visible + virtual_overscan,
+        );
+        let render_range = self
+            .scan
+            .rail
+            .range_for_band(scroll - render_overscan, scroll + visible + render_overscan);
+
+        let centre_y = scroll + visible / 2.0;
+        let mut items = Vec::with_capacity(virtual_range.len());
+        let mut visible_demand: Vec<(u64, usize, TileKey)> = Vec::new();
+        let mut overscan_demand: Vec<(u64, usize, TileKey)> = Vec::new();
+
+        for position in virtual_range {
+            let (page, top, height) = self.scan.rail.tops[position];
+            let total_h = ScanRail::row_total_height(height);
+            let is_visible = top + total_h >= scroll && top <= scroll + visible;
+            let in_render_band = render_range.contains(&position);
+            let extra_rot = options.page(page).rotation_degrees;
+            let key = if in_render_band {
+                self.scan_thumbnail_key_for(page, extra_rot, inner, scale_factor)
+            } else {
+                None
+            };
+            if let Some(tile_key) = &key {
+                let mid = top + total_h / 2.0;
+                let dist = ((mid - centre_y).abs() * 100.0).round() as u64;
+                if is_visible {
+                    visible_demand.push((dist, position, tile_key.clone()));
+                } else {
+                    overscan_demand.push((dist, position, tile_key.clone()));
+                }
+            }
+            items.push(ScanRailItem {
+                page,
+                position,
+                bounds: Bounds::new(
+                    point(
+                        bounds.origin.x + px(SCAN_RAIL_MARGIN),
+                        bounds.origin.y + px((top - scroll) as f32),
+                    ),
+                    size(px(inner as f32), px(height as f32)),
+                ),
+                visible: is_visible,
+                key,
+            });
+        }
+
+        visible_demand.sort_by_key(|(dist, pos, _)| (*dist, *pos));
+        overscan_demand.sort_by_key(|(dist, pos, _)| (*dist, *pos));
+        let wanted_visible: Vec<TileKey> = visible_demand.into_iter().map(|(_, _, k)| k).collect();
+        let wanted_overscan: Vec<TileKey> =
+            overscan_demand.into_iter().map(|(_, _, k)| k).collect();
+
+        let changed = self.scan.rail.origin != bounds.origin
+            || self.scan.rail.items.len() != items.len()
+            || self.scan.rail.wanted_visible != wanted_visible
+            || self.scan.rail.wanted_overscan != wanted_overscan
+            || self.scan.rail.items.iter().zip(&items).any(|(a, b)| {
+                a.page != b.page
+                    || a.position != b.position
+                    || a.bounds != b.bounds
+                    || a.visible != b.visible
+            });
+        self.scan.rail.origin = bounds.origin;
+        self.scan.rail.items = items;
+        self.scan.rail.wanted_visible = wanted_visible;
+        self.scan.rail.wanted_overscan = wanted_overscan;
+        self.plan_scan_thumbnails(cx);
+        changed
+    }
+
+    pub(super) fn plan_scan_thumbnails(&mut self, cx: &mut Context<Self>) {
+        let visible = self.scan.rail.wanted_visible.clone();
+        let overscan = self.scan.rail.wanted_overscan.clone();
+        let changed = visible != self.planned;
+        if changed {
+            self.generation += 1;
+            self.planned = visible.clone();
+        }
+        let retry = self
+            .document
+            .as_ref()
+            .is_some_and(|document| document.tiles.missing() > 0 || self.ledger.over_share());
+        if changed || retry || overscan != self.rail_overscan {
+            self.rail_overscan = overscan.clone();
+            if let Some(document) = self.document.as_mut() {
+                let mut keep = Vec::with_capacity(visible.len() + overscan.len());
+                keep.extend(visible.iter().cloned());
+                keep.extend(overscan.iter().cloned());
+                document.session.plan(&keep);
+                document.tiles.plan_with_rail(
+                    Vec::new(),
+                    visible,
+                    overscan,
+                    Vec::new(),
+                    &mut self.ledger,
+                );
+            }
+        }
+        self.send_requests(cx);
+    }
+
+    pub(super) fn scan_select_page(
+        &mut self,
+        page: u32,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let total = self.scan_page_count();
+        let page = page.clamp(1, total);
+        let toggle = modifiers.control || modifiers.platform;
+        if modifiers.shift {
+            let (displayed, _) = self.scan_rail_displayed(cx);
+            let raw_anchor = self.scan.anchor.unwrap_or(self.scan.page).clamp(1, total);
+            let anchor = if displayed.contains(&raw_anchor) {
+                raw_anchor
+            } else {
+                self.scan.page.clamp(1, total)
+            };
+            if !toggle {
+                self.scan.selected.clear();
+            }
+            if let (Some(a), Some(b)) = (
+                displayed.iter().position(|&p| p == anchor),
+                displayed.iter().position(|&p| p == page),
+            ) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                for &p in &displayed[lo..=hi] {
+                    self.scan.selected.insert(p);
+                }
+                self.scan.anchor = Some(anchor);
+            } else {
+                self.scan.selected.insert(page);
+                self.scan.anchor = Some(page);
+            }
+            if self.scan.selected.len() >= 2 {
+                self.scan.scope = EditScope::Selected;
+            } else if self.scan.scope == EditScope::Selected {
+                self.scan.scope = EditScope::Page;
+            }
+        } else if toggle {
+            if self.scan.selected.is_empty() {
+                self.scan.selected.insert(self.scan.page.clamp(1, total));
+            }
+            if !self.scan.selected.remove(&page) || self.scan.selected.is_empty() {
+                self.scan.selected.insert(page);
+            }
+            self.scan.anchor = Some(page);
+            if self.scan.selected.len() >= 2 {
+                self.scan.scope = EditScope::Selected;
+            } else if self.scan.scope == EditScope::Selected {
+                self.scan.scope = EditScope::Page;
+            }
+        } else {
+            self.scan.selected.clear();
+            self.scan.selected.insert(page);
+            self.scan.anchor = Some(page);
+            if self.scan.scope == EditScope::Selected {
+                self.scan.scope = EditScope::Page;
+            }
+        }
+        if page != self.scan.page {
+            self.scan.page = page;
+            self.scan.drag = None;
+            self.scan.cutter_drag = None;
+            self.scan.zone_drag = None;
+            self.scan.selected_zone = None;
+            self.scan.placement_drag = None;
+            self.scan.active_placement = None;
+            self.scan.output_bounds.clear();
+            self.record(
+                json!({"event": "scan-page", "page": page, "selected": self.scan.selected.len()}),
+            );
+        } else {
+            self.record(
+                json!({"event": "scan-select", "page": page, "selected": self.scan.selected.len()}),
+            );
+        }
+        cx.notify();
+    }
+
+    pub(super) fn scan_page_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let entity = cx.entity();
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let (records, options, acknowledged_sizes, detecting, running) = self
+            .shared()
+            .map(|shared| {
+                let document = shared.read(cx);
+                (
+                    document.scan.current(document.generation).cloned(),
+                    document.scan.options.clone(),
+                    document.scan.acknowledged_size_pages.clone(),
+                    document.scan.detecting.is_some(),
+                    document.scan.run.is_some() || document.scan.has_queued_run(),
+                )
+            })
+            .unwrap_or_default();
+        let total = self.scan_page_count();
+        let (displayed, flagged) = self.scan_rail_displayed(cx);
+        let flagged_count = flagged.len();
+        let filtered = self.scan.rail.needs_review_only && (!flagged.is_empty() || detecting);
+        let (count_text, count_aria) =
+            scan_rail_count_badge(displayed.len(), total, filtered, &strings);
+        let show_needs_review = flagged_count > 0 || self.scan.rail.needs_review_only;
+        let needs_review_label = fill(
+            strings.text("scanCleanup.pages.needsReview"),
+            &[("count", flagged_count.to_string())],
+        );
+        let can_redetect = !detecting && !running;
+        let redetect_label = strings.text("scanCleanup.detectAll.action").to_owned();
+        let retry_word = strings.text("common.retry").to_owned();
+        let selected_count = self.scan.selected.len();
+        let busy = running;
+        let theme_copy = *theme;
+
+        let mut header = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_2()
+            .py_1p5()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("scan-pages-count")
+                            .role(Role::Status)
+                            .aria_label(SharedString::from(count_aria))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(strings.text("sidebar.pages").to_owned()),
+                            )
+                            .child(div().text_color(theme.muted).child(count_text)),
+                    )
+                    .child(
+                        div()
+                            .id("scan-pages-redetect")
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(redetect_label))
+                            .px_1()
+                            .py_0p5()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .text_color(if can_redetect {
+                                theme.text
+                            } else {
+                                theme.muted.opacity(0.5)
+                            })
+                            .when(can_redetect, |el| {
+                                el.cursor_pointer()
+                                    .hover(move |s| s.bg(theme_copy.selected))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        |_: &MouseDownEvent, window, _| window.prevent_default(),
+                                    )
+                                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                        viewer.scan_apply(Act::Detection, 0, window, cx);
+                                    }))
+                            })
+                            .child("↻"),
+                    ),
+            );
+
+        if show_needs_review {
+            header = header.child(
+                div()
+                    .id("scan-needs-review-toggle")
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(needs_review_label.clone()))
+                    .aria_toggled(if filtered {
+                        accesskit::Toggled::True
+                    } else {
+                        accesskit::Toggled::False
+                    })
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if filtered {
+                        theme.warning
+                    } else {
+                        theme.border
+                    })
+                    .bg(if filtered {
+                        theme.selected
+                    } else {
+                        theme.chrome
+                    })
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .when(!busy, |el| {
+                        el.cursor_pointer()
+                            .hover(move |s| s.bg(theme_copy.selected))
+                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                viewer.scan.rail.needs_review_only =
+                                    !viewer.scan.rail.needs_review_only;
+                                viewer.scan.rail.followed_page = 0;
+                                viewer.record(json!({
+                                    "event": "scan-rail-filter",
+                                    "needsReviewOnly": viewer.scan.rail.needs_review_only
+                                }));
+                                cx.notify();
+                            }))
+                    })
+                    .when(busy, |el| el.opacity(0.45))
+                    .child(needs_review_label),
+            );
+        }
+
+        if selected_count >= 2 {
+            let selected_label = strings.count("pageOps.pagesSelected", selected_count);
+            header = header.child(
+                div()
+                    .id("scan-pages-selected")
+                    .role(Role::Status)
+                    .aria_label(SharedString::from(selected_label.clone()))
+                    .text_xs()
+                    .text_color(theme.primary)
+                    .child(selected_label),
+            );
+        }
+
+        let rows: Vec<_> = self
+            .scan
+            .rail
+            .items
+            .iter()
+            .map(|item| {
+                let page = item.page;
+                let record = records.as_ref().and_then(|r| r.page(page));
+                let size_review = options
+                    .match_page_size
+                    .then(|| records.as_ref().and_then(|r| r.size_review(page)))
+                    .flatten();
+                let own = options.page(page);
+                let run_state = self
+                    .shared()
+                    .map(|shared| shared.read(cx).scan.page_run_state(page, own.excluded))
+                    .unwrap_or(PageRunState::Idle);
+                let page_findings = findings::page_findings(
+                    record,
+                    &own,
+                    size_review,
+                    acknowledged_sizes.contains(&page),
+                );
+                let flagged = !page_findings.is_empty();
+                let customized = options.page_overrides.contains_key(&page);
+                let is_leader = page == self.scan.page;
+                let is_selected = is_leader || self.scan.selected.contains(&page);
+                let summary = scan_rail_row_summary(&options, &own, record, run_state, &strings);
+                let attention_text = page_findings.first().map(|&f| {
+                    strings
+                        .text(findings::summary_key(f, size_review))
+                        .to_owned()
+                });
+                let run_label = match run_state {
+                    PageRunState::Detecting => Some(fill(
+                        strings.text("scanCleanup.pages.detectionPending"),
+                        &[("page", page.to_string())],
+                    )),
+                    PageRunState::Processing => Some(fill(
+                        strings.text("scanCleanup.pages.processing"),
+                        &[("page", page.to_string())],
+                    )),
+                    PageRunState::Processed => {
+                        Some(strings.text("scanCleanup.pages.processed").to_owned())
+                    }
+                    PageRunState::Idle => None,
+                };
+                let mut aria_parts = vec![page.to_string()];
+                if !summary.is_empty() {
+                    aria_parts.push(summary.clone());
+                }
+                if let Some(status) = &run_label {
+                    aria_parts.push(status.clone());
+                }
+                if let Some(attention) = &attention_text {
+                    aria_parts.push(attention.clone());
+                }
+                if customized {
+                    aria_parts.push(
+                        strings
+                            .text("scanCleanup.settings.scope.pageCustomized")
+                            .to_owned(),
+                    );
+                }
+
+                let eye_targets_sel = selected_count >= 2 && self.scan.selected.contains(&page);
+                let exclude_label = if eye_targets_sel {
+                    fill(
+                        strings.text(if own.excluded {
+                            "scanCleanup.pages.includeSelectedInOutput"
+                        } else {
+                            "scanCleanup.pages.excludeSelectedInOutput"
+                        }),
+                        &[("count", selected_count.to_string())],
+                    )
+                } else {
+                    strings
+                        .text(if own.excluded {
+                            "scanCleanup.pages.excludedFromOutput"
+                        } else {
+                            "scanCleanup.pages.includeInOutput"
+                        })
+                        .to_owned()
+                };
+                let failed = item.key.as_ref().is_some_and(|key| {
+                    self.document
+                        .as_ref()
+                        .is_some_and(|doc| doc.tiles.thumbnail_failed(key))
+                });
+                let at = item.bounds.origin - self.scan.rail.origin;
+
+                let mut markers = div().flex().items_center().gap_1();
+                if customized {
+                    markers = markers.child(
+                        div()
+                            .id(("scan-page-customized", page as usize))
+                            .aria_label(SharedString::from(
+                                strings
+                                    .text("scanCleanup.settings.scope.pageCustomized")
+                                    .to_owned(),
+                            ))
+                            .text_xs()
+                            .text_color(theme.primary)
+                            .child("●"),
+                    );
+                }
+                match run_state {
+                    PageRunState::Detecting | PageRunState::Processing => {
+                        if let Some(active_label) = run_label.clone() {
+                            markers = markers.child(
+                                div()
+                                    .id(("scan-page-active", page as usize))
+                                    .aria_label(SharedString::from(active_label))
+                                    .text_xs()
+                                    .text_color(theme.primary)
+                                    .child("⟳"),
+                            );
+                        }
+                    }
+                    PageRunState::Processed => {
+                        markers = markers.child(
+                            div()
+                                .id(("scan-page-processed", page as usize))
+                                .aria_label(SharedString::from(
+                                    strings.text("scanCleanup.pages.processed").to_owned(),
+                                ))
+                                .text_xs()
+                                .text_color(theme.primary)
+                                .child("✓"),
+                        );
+                    }
+                    PageRunState::Idle => {
+                        if let Some(attention) = attention_text.clone() {
+                            markers = markers.child(
+                                div()
+                                    .id(("scan-page-attention", page as usize))
+                                    .role(Role::Button)
+                                    .aria_label(SharedString::from(attention))
+                                    .px_0p5()
+                                    .rounded_sm()
+                                    .text_xs()
+                                    .text_color(theme.warning)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        viewer.scan_select_page(page, Modifiers::default(), cx);
+                                    }))
+                                    .child("⚠"),
+                            );
+                        }
+                    }
+                }
+
+                div()
+                    .id(("scan-page", page as usize))
+                    .role(Role::ListItem)
+                    .aria_label(SharedString::from(aria_parts.join(" · ")))
+                    .aria_selected(is_selected)
+                    .aria_position_in_set(item.position)
+                    .when(is_leader, |el| el.aria_active_descendant())
+                    .absolute()
+                    .left(at.x)
+                    .top(at.y)
+                    .w(item.bounds.size.width)
+                    .h(item.bounds.size.height + px(SCAN_RAIL_LABEL_HEIGHT))
+                    .flex()
+                    .flex_col()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default()
+                    })
+                    .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                        viewer.scan_select_page(page, event.modifiers(), cx)
+                    }))
+                    .child(
+                        div()
+                            .relative()
+                            .w(item.bounds.size.width)
+                            .h(item.bounds.size.height)
+                            .when(own.excluded, |el| el.bg(theme.chrome.opacity(0.55)))
+                            .child(
+                                div()
+                                    .id(("scan-page-exclude", page as usize))
+                                    .role(Role::Switch)
+                                    .aria_label(SharedString::from(exclude_label))
+                                    .aria_toggled(if !own.excluded {
+                                        accesskit::Toggled::True
+                                    } else {
+                                        accesskit::Toggled::False
+                                    })
+                                    .absolute()
+                                    .top(px(4.0))
+                                    .right(px(4.0))
+                                    .px_1()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(if own.excluded {
+                                        theme.warning
+                                    } else {
+                                        theme.border
+                                    })
+                                    .bg(theme.chrome.opacity(0.92))
+                                    .text_xs()
+                                    .text_color(if own.excluded {
+                                        theme.warning
+                                    } else {
+                                        theme.text
+                                    })
+                                    .when(!busy, |el| {
+                                        el.cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                                                    cx.stop_propagation();
+                                                }),
+                                            )
+                                            .on_click(cx.listener(
+                                                move |viewer, _: &ClickEvent, _, cx| {
+                                                    cx.stop_propagation();
+                                                    viewer.scan_toggle_excluded(page, cx);
+                                                },
+                                            ))
+                                    })
+                                    .child(if own.excluded { "✕" } else { "◉" }),
+                            )
+                            .when(failed, |el| {
+                                el.child(
+                                    div()
+                                        .id(("scan-thumb-retry", page as usize))
+                                        .role(Role::Button)
+                                        .aria_label(SharedString::from(retry_word.clone()))
+                                        .absolute()
+                                        .bottom(px(4.0))
+                                        .right(px(4.0))
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(theme.elevated)
+                                        .border_1()
+                                        .border_color(theme.error)
+                                        .text_xs()
+                                        .text_color(theme.error)
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .on_click(cx.listener(
+                                            move |viewer, _: &ClickEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(doc) = viewer.document.as_mut() {
+                                                    doc.tiles.retry_failed_thumbnail(page);
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(retry_word.clone()),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(SCAN_RAIL_LABEL_HEIGHT))
+                            .pt_1()
+                            .flex()
+                            .flex_col()
+                            .justify_start()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(if own.excluded {
+                                                theme.muted
+                                            } else if is_leader {
+                                                theme.primary
+                                            } else {
+                                                theme.text
+                                            })
+                                            .when(is_leader, |el| {
+                                                el.font_weight(gpui::FontWeight::SEMIBOLD)
+                                            })
+                                            .child(page.to_string()),
+                                    )
+                                    .child(markers),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(
+                                        if own.excluded || run_state == PageRunState::Detecting {
+                                            theme.muted
+                                        } else if flagged {
+                                            theme.warning
+                                        } else {
+                                            theme.muted
+                                        },
+                                    )
+                                    .truncate()
+                                    .child(summary),
+                            ),
+                    )
+            })
+            .collect();
+
+        let flagged_set: BTreeSet<u32> = flagged.into_iter().collect();
+        let list = div()
+            .id("scan-pages")
+            .role(Role::List)
+            .aria_label(SharedString::from(
+                strings.text("scanCleanup.pages.title").to_owned(),
+            ))
+            .aria_size_of_set(displayed.len())
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
+                viewer.scroll_scan_rail_wheel(event.delta);
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|viewer, event: &MouseDownEvent, _, cx| {
+                    let Some(shown) = viewer.scan.rail.shown else {
+                        return;
+                    };
+                    if f32::from(event.position.x)
+                        < f32::from(shown.right()) - SCAN_RAIL_SCROLLBAR - 2.0
+                    {
+                        return;
+                    }
+                    let Some(bar) = viewer.scan.rail.bar() else {
+                        return;
+                    };
+                    let y = f64::from(f32::from(event.position.y - shown.origin.y));
+                    let delta = bar.page_delta(y);
+                    if delta == 0.0 {
+                        viewer.scan.rail.thumb_drag = Some(y - bar.top);
+                    } else {
+                        viewer.scan.rail.scroll = (f64::from(viewer.scan.rail.scroll) + delta)
+                            .clamp(0.0, bar.range)
+                            as f32;
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+                let Some(grab) = viewer.scan.rail.thumb_drag else {
+                    return;
+                };
+                if !event.dragging() {
+                    viewer.scan.rail.thumb_drag = None;
+                    return;
+                }
+                if let (Some(shown), Some(bar)) = (viewer.scan.rail.shown, viewer.scan.rail.bar()) {
+                    let y = f64::from(f32::from(event.position.y - shown.origin.y));
+                    viewer.scan.rail.scroll = bar.scroll_at(y, grab) as f32;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|viewer, _: &MouseUpEvent, _, _| {
+                    viewer.scan.rail.thumb_drag = None;
+                }),
+            )
+            .child(
+                canvas(
+                    {
+                        let entity = entity.clone();
+                        move |bounds, window, cx| {
+                            let scale_factor = window.scale_factor();
+                            entity.update(cx, |viewer, cx| {
+                                if viewer.prepare_scan_rail(bounds, scale_factor, cx) {
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                    move |bounds, (), window, cx| {
+                        let mut painted = Vec::new();
+                        {
+                            let viewer = entity.read(cx);
+                            if let Some(document) = &viewer.document {
+                                for item in &viewer.scan.rail.items {
+                                    if !item.visible {
+                                        continue;
+                                    }
+                                    let is_leader = item.page == viewer.scan.page;
+                                    let is_selected =
+                                        is_leader || viewer.scan.selected.contains(&item.page);
+                                    let is_flagged = flagged_set.contains(&item.page);
+                                    if is_selected {
+                                        let ring = Bounds::new(
+                                            item.bounds.origin - point(px(4.0), px(4.0)),
+                                            item.bounds.size + size(px(8.0), px(8.0)),
+                                        );
+                                        window.paint_quad(fill_quad(ring, theme_copy.selected));
+                                    }
+                                    if is_leader {
+                                        let ring = Bounds::new(
+                                            item.bounds.origin - point(px(2.0), px(2.0)),
+                                            item.bounds.size + size(px(4.0), px(4.0)),
+                                        );
+                                        window.paint_quad(fill_quad(ring, theme_copy.primary));
+                                    } else if is_flagged {
+                                        let ring = Bounds::new(
+                                            item.bounds.origin - point(px(2.0), px(2.0)),
+                                            item.bounds.size + size(px(4.0), px(4.0)),
+                                        );
+                                        window.paint_quad(fill_quad(ring, theme_copy.warning));
+                                    }
+                                    window.paint_quad(fill_quad(item.bounds, rgb(0xffffff)));
+                                    if let Some(key) = &item.key
+                                        && let Some((painted_key, image)) =
+                                            document.tiles.thumbnail_image(key)
+                                        && window
+                                            .paint_image(
+                                                item.bounds,
+                                                item.bounds,
+                                                Default::default(),
+                                                image.clone(),
+                                                0,
+                                                false,
+                                            )
+                                            .is_ok()
+                                    {
+                                        painted.push(painted_key.clone());
+                                    }
+                                }
+                                if let Some(bar) = viewer.scan.rail.bar() {
+                                    let track = Bounds::new(
+                                        point(
+                                            bounds.right() - px(SCAN_RAIL_SCROLLBAR),
+                                            bounds.origin.y,
+                                        ),
+                                        size(px(SCAN_RAIL_SCROLLBAR), bounds.size.height),
+                                    );
+                                    window.paint_quad(fill_quad(
+                                        track,
+                                        theme_copy.border.opacity(0.25),
+                                    ));
+                                    let thumb = Bounds::new(
+                                        point(
+                                            bounds.right() - px(SCAN_RAIL_SCROLLBAR - 1.0),
+                                            bounds.origin.y + px(bar.top as f32),
+                                        ),
+                                        size(px(SCAN_RAIL_SCROLLBAR - 2.0), px(bar.length as f32)),
+                                    );
+                                    window.paint_quad(fill_quad(
+                                        thumb,
+                                        theme_copy.muted.opacity(0.7),
+                                    ));
+                                }
+                            }
+                        }
+                        if !painted.is_empty() {
+                            let dropped = entity.update(cx, |viewer, _| {
+                                let mut dropped = Vec::new();
+                                if let Some(document) = viewer.document.as_mut() {
+                                    for key in &painted {
+                                        document.tiles.painted(key, &mut viewer.ledger);
+                                    }
+                                    dropped
+                                        .extend(document.tiles.frame_painted(&mut viewer.ledger));
+                                }
+                                dropped
+                            });
+                            for image in dropped {
+                                let _ = window.drop_image(image);
+                            }
+                        }
+                    },
+                )
+                .size_full(),
+            )
+            .children(rows);
+
+        div()
+            .id("scan-pages-rail")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(if self.scan.narrow {
+                NARROW_PAGE_LIST
+            } else {
+                PAGE_LIST
+            }))
+            .h_full()
+            .min_h_0()
+            .border_r_1()
+            .border_color(theme.border)
+            .child(header)
+            .child(list)
+            .into_any_element()
+    }
+}
