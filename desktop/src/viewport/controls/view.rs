@@ -449,7 +449,7 @@ impl Viewer {
             .height(px(control_h))
             .icon_size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
             .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
-            .round_sides(!primary_enabled, true)
+            .round_sides(!primary_enabled && trigger_enabled, true)
             .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                 viewer.open_command_menu(
                     &[
@@ -1293,16 +1293,15 @@ impl Viewer {
                         .flex()
                         .items_center()
                         .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                        .when(Reader(Save).state(focus).visible, |cluster| {
-                            cluster.child(self.save_split_control(focus, cx))
-                        })
+                        .child(self.save_split_control(focus, cx))
                         .child(self.control(Reader(Print), focus, cx)),
                 );
             }
             // Keep Undo/Redo mounted as long as edit history exists so a
-            // temporary block (Save, dialog, label commit) never shifts controls.
-            if layout.history && Reader(Undo).state(focus).visible {
-                let has_edit_history = focus.undo || focus.redo;
+            // temporary block (Save, dialog, label commit) or DjVu view never shifts controls.
+            if layout.history {
+                let has_edit_history =
+                    Reader(Undo).state(focus).visible && (focus.undo || focus.redo);
                 if has_edit_history {
                     left = left.child(
                         div()
@@ -1401,15 +1400,7 @@ impl Viewer {
                                 focus,
                                 cx,
                             ))
-                            .when(focus.pdf, |cluster| {
-                                cluster.child(self.icon_control(
-                                    Reader(QuickNote),
-                                    None,
-                                    false,
-                                    focus,
-                                    cx,
-                                ))
-                            }),
+                            .child(self.icon_control(Reader(QuickNote), None, false, focus, cx)),
                     )
                     .child(toolbar_separator(theme, scale));
             }
@@ -1422,38 +1413,34 @@ impl Viewer {
                             .flex()
                             .items_center()
                             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                            .when(focus.pdf, |cluster| {
-                                cluster.child(self.task_menu_trigger(
+                            .child(self.task_menu_trigger(
+                                TaskTrigger {
+                                    id: "toolbar-annotate",
+                                    label_key: "mobile.annotate",
+                                    icon: Some("ph:pen-nib"),
+                                    actions: super::ANNOTATE_MENU,
+                                },
+                                focus.tool.is_some_and(|tool| {
+                                    tool != Reader(QuickNote) || !layout.interaction
+                                }),
+                                focus.editable && Draw.state(focus).enabled,
+                                cx,
+                            ))
+                            .child(
+                                self.task_menu_trigger(
                                     TaskTrigger {
-                                        id: "toolbar-annotate",
-                                        label_key: "mobile.annotate",
-                                        icon: Some("ph:pen-nib"),
-                                        actions: super::ANNOTATE_MENU,
+                                        id: "toolbar-scan-ocr",
+                                        label_key: "toolbar.scanAndOcr",
+                                        icon: None,
+                                        actions: SCAN_OCR_MENU,
                                     },
-                                    focus.tool.is_some_and(|tool| {
-                                        tool != Reader(QuickNote) || !layout.interaction
-                                    }),
-                                    focus.editable && Draw.state(focus).enabled,
+                                    focus.scan || focus.review,
+                                    SCAN_OCR_MENU
+                                        .iter()
+                                        .any(|action| action.state(focus).enabled),
                                     cx,
-                                ))
-                            })
-                            .when(focus.pdf, |cluster| {
-                                cluster.child(
-                                    self.task_menu_trigger(
-                                        TaskTrigger {
-                                            id: "toolbar-scan-ocr",
-                                            label_key: "toolbar.scanAndOcr",
-                                            icon: None,
-                                            actions: SCAN_OCR_MENU,
-                                        },
-                                        focus.scan || focus.review,
-                                        SCAN_OCR_MENU
-                                            .iter()
-                                            .any(|action| action.state(focus).enabled),
-                                        cx,
-                                    ),
-                                )
-                            }),
+                                ),
+                            ),
                     )
                     .child(toolbar_separator(theme, scale));
             }
