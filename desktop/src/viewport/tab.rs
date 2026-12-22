@@ -1172,6 +1172,7 @@ impl Viewer {
 
     /// The view's open failed. A tab that was moving or restoring answers its window.
     pub(super) fn open_failed(&mut self, cx: &mut Context<Self>) {
+        self.tab.pending_view = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         if !self.tab.settled {
             self.tab.settled = true;
@@ -2691,6 +2692,44 @@ pub(super) mod tests {
         let (dir, view, cx) = editable_tab("reader", cx);
         cx.update(|window, cx| view.update(cx, |viewer, cx| check(viewer, window, cx)));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn failed_tab_restore_opens_the_next_file_on_its_own_first_page(cx: &mut TestAppContext) {
+        let dir = crate::store::testing::scratch("failed-restore");
+        install(cx, Some(dir.clone()), None);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(test_options(), "failed-restore".into(), window, cx)
+        });
+        let next = dir.join("next.pdf");
+        fs::write(&next, b"%PDF-1.4\n").unwrap();
+        let _reader = cx.update(|_, cx| {
+            cx.global::<session::Session>()
+                .readers
+                .inert_pdf_pages(next.clone(), vec![PAGE; 4])
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut saved = viewer.capture_view(false);
+                saved.page = 3;
+                saved.zoom = Zoom::Manual(1.5);
+                viewer.open_path_with_view(dir.join("missing.pdf"), saved, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.open_path(next.clone(), cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(!view.read(cx).vacant());
+            assert_eq!(view.read(cx).page, 1);
+            assert_ne!(view.read(cx).zoom, Zoom::Manual(1.5));
+            assert!(
+                session::recent_files(cx)
+                    .iter()
+                    .any(|(_, path)| path == &next)
+            );
+        });
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
