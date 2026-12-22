@@ -379,7 +379,6 @@ impl Session for Codex {
         self.rpc.stop();
     }
 
-    #[cfg(all(test, unix))]
     fn process_id(&self) -> Option<u32> {
         Some(self.rpc.process_id())
     }

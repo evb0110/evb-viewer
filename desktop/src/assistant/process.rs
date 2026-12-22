@@ -86,7 +86,7 @@ impl Provider {
         })
     }
 
-    #[cfg(all(test, unix))]
+    #[allow(dead_code)]
     pub fn id(&self) -> u32 {
         self.child.id()
     }

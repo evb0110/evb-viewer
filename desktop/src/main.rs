@@ -63,6 +63,8 @@ pub mod selection;
 mod session;
 mod shell;
 mod store;
+#[allow(dead_code)]
+mod task_manager;
 mod text_layout;
 mod tiles;
 mod ui;

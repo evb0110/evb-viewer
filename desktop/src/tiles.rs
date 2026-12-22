@@ -26,6 +26,16 @@ pub const THUMBNAIL_MAX_ATTEMPTS: u8 = 3;
 /// Per-thumbnail render timeout matching Stable's thumbnail scheduler (SB-T4).
 pub const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// CPU and GPU byte totals split between page rasters and rail thumbnails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct TileMemoryBreakdown {
+    pub page_cpu_bytes: u64,
+    pub page_gpu_bytes: u64,
+    pub thumbnail_cpu_bytes: u64,
+    pub thumbnail_gpu_bytes: u64,
+}
+
 /// The pixels of a tile are a function of exactly these fields.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TileKey {
@@ -965,6 +975,22 @@ impl<I> Tiles<I> {
             }
             _ => None,
         }
+    }
+
+    /// Live CPU and GPU bytes split between page tiles and rail thumbnails.
+    #[allow(dead_code)]
+    pub fn memory_breakdown(&self) -> TileMemoryBreakdown {
+        let mut out = TileMemoryBreakdown::default();
+        for entry in self.entries.values() {
+            if entry.thumbnail {
+                out.thumbnail_cpu_bytes = out.thumbnail_cpu_bytes.saturating_add(entry.lease.cpu());
+                out.thumbnail_gpu_bytes = out.thumbnail_gpu_bytes.saturating_add(entry.lease.gpu());
+            } else {
+                out.page_cpu_bytes = out.page_cpu_bytes.saturating_add(entry.lease.cpu());
+                out.page_gpu_bytes = out.page_gpu_bytes.saturating_add(entry.lease.gpu());
+            }
+        }
+        out
     }
 
     fn larger_committed_thumbnail_key(&self, demand: &TileKey) -> Option<&TileKey> {
@@ -3247,6 +3273,67 @@ mod tests {
         assert_eq!(tiles.next_visible_request(3, &ledger), None);
         // After text settles, next_ahead_request dispatches offscreen page 2.
         assert_eq!(tiles.next_ahead_request(4, &ledger), Some(ahead));
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn memory_breakdown_splits_page_and_thumbnail_cpu_and_gpu_bytes() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(16 * 1024 * 1024 * 1024)));
+        let mut tiles = Tiles::<u32>::default();
+        let page = TileKey {
+            document: 1,
+            revision: Arc::from("r1"),
+            appearance: 0,
+            page: 1,
+            rotation: 0,
+            scale: 1000,
+            raster: (512, 512),
+            rect: [0, 0, 512, 512],
+        };
+        let thumb = TileKey {
+            raster: (128, 160),
+            rect: [0, 0, 128, 160],
+            ..page.clone()
+        };
+        tiles.plan_with_rail(
+            vec![page.clone()],
+            Vec::new(),
+            vec![thumb.clone()],
+            Vec::new(),
+            &mut ledger,
+        );
+        assert_eq!(tiles.next_visible_request(1, &ledger), Some(page.clone()));
+        assert_eq!(tiles.next_rail_request(2, &ledger), Some(thumb.clone()));
+        assert_eq!(
+            tiles.delivered(1, true, &mut ledger),
+            Delivery::Ready(page.clone())
+        );
+        assert_eq!(
+            tiles.delivered(2, true, &mut ledger),
+            Delivery::Ready(thumb.clone())
+        );
+        tiles.uploaded(&page, 1u32);
+        tiles.uploaded(&thumb, 2u32);
+        tiles.painted(&page, &mut ledger);
+        tiles.painted(&thumb, &mut ledger);
+
+        let breakdown = tiles.memory_breakdown();
+        assert_eq!(breakdown.page_cpu_bytes, page.bytes());
+        assert_eq!(breakdown.page_gpu_bytes, page.bytes());
+        assert_eq!(breakdown.thumbnail_cpu_bytes, thumb.bytes());
+        assert_eq!(breakdown.thumbnail_gpu_bytes, thumb.bytes());
+        assert_eq!(
+            breakdown.page_cpu_bytes + breakdown.thumbnail_cpu_bytes,
+            ledger.cpu()
+        );
+        assert_eq!(
+            breakdown.page_gpu_bytes + breakdown.thumbnail_gpu_bytes,
+            ledger.gpu()
+        );
+
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);

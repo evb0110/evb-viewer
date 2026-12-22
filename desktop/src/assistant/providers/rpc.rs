@@ -157,7 +157,7 @@ impl Rpc {
         let _ = self.write(&message);
     }
 
-    #[cfg(all(test, unix))]
+    #[allow(dead_code)]
     pub fn process_id(&self) -> u32 {
         self.provider.lock().unwrap().id()
     }

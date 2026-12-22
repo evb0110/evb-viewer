@@ -243,13 +243,27 @@ pub fn native_process_capacity() -> usize {
     native_process_capacity_for(logical_cpus, host_memory_bytes(), None)
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Phase {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
     Queued,
     Running,
     /// A stop was asked for; the worker has not ended yet.
     Stopping,
     Ended,
+}
+
+/// Snapshot of one active or queued job for Task Manager sampling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct JobSummary {
+    pub id: JobId,
+    pub owner: OwnerId,
+    pub kind: String,
+    pub operation: Option<String>,
+    pub input: Option<PathBuf>,
+    pub phase: Phase,
+    pub engine_pid: Option<u32>,
+    pub progress: Option<(u32, u32)>,
 }
 
 /// The worker's ending, judged by the supervisor.
@@ -274,6 +288,8 @@ struct Job {
     spec: Arc<Spec>,
     attempt: AttemptId,
     phase: Phase,
+    engine_pid: Option<u32>,
+    progress: Option<(u32, u32)>,
     updates: mpsc::Sender<Update>,
     control: Option<mpsc::Sender<Msg>>,
 }
@@ -357,6 +373,8 @@ impl Supervisor {
             spec: Arc::new(spec),
             attempt: state.next_attempt,
             phase: Phase::Queued,
+            engine_pid: None,
+            progress: None,
             updates,
             control: None,
         };
@@ -405,6 +423,8 @@ impl Supervisor {
         };
         job.attempt = attempt;
         job.phase = Phase::Queued;
+        job.engine_pid = None;
+        job.progress = None;
         state.queue.push_back(id);
         self.shared.admit(&mut state);
         Ok(attempt)
@@ -461,6 +481,45 @@ impl Supervisor {
     /// How many engines run now.
     pub fn running(&self) -> usize {
         self.shared.lock().running
+    }
+
+    /// Snapshot of every queued, running, or stopping job for Task Manager sampling.
+    #[allow(dead_code)]
+    pub fn active_jobs(&self) -> Vec<JobSummary> {
+        let state = self.shared.lock();
+        let mut out: Vec<JobSummary> = state
+            .jobs
+            .iter()
+            .filter(|(_, job)| job.phase != Phase::Ended)
+            .map(|(&id, job)| {
+                let kind = job
+                    .spec
+                    .job
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("job")
+                    .to_owned();
+                let operation = job
+                    .spec
+                    .job
+                    .get("options")
+                    .and_then(|opts| opts.get("operation"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                JobSummary {
+                    id,
+                    owner: job.spec.owner,
+                    kind,
+                    operation,
+                    input: job.spec.inputs.first().cloned(),
+                    phase: job.phase,
+                    engine_pid: job.engine_pid,
+                    progress: job.progress,
+                }
+            })
+            .collect();
+        out.sort_by_key(|j| j.id);
+        out
     }
 
     /// Runs one job to its end on the calling thread: its output and report, or why not (`None`
@@ -611,8 +670,15 @@ impl Shared {
     /// Forwards a running attempt's report; anything else is stale.
     fn report(&self, id: JobId, attempt: AttemptId, report: Report) {
         let mut state = self.lock();
-        match state.jobs.get(&id) {
+        match state.jobs.get_mut(&id) {
             Some(job) if job.attempt == attempt && job.phase == Phase::Running => {
+                match &report {
+                    Report::Started { engine, .. } => job.engine_pid = Some(*engine),
+                    Report::Progress { completed, total } => {
+                        job.progress = Some((*completed, *total))
+                    }
+                    _ => {}
+                }
                 Self::send_to(id, job, report)
             }
             _ => state.stale += 1,
@@ -631,6 +697,8 @@ impl Shared {
                 (_, Ending::Failed { error, retryable }) => Report::Failed { error, retryable },
             };
             job.phase = Phase::Ended;
+            job.engine_pid = None;
+            job.progress = None;
             job.control = None;
             Self::send_to(id, job, report);
         } else {

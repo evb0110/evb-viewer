@@ -189,6 +189,20 @@ impl Reader {
         self.pages.read().unwrap().len()
     }
 
+    /// Live OS process ID of the backing `evb-engine view` process, if active.
+    #[allow(dead_code)]
+    pub(crate) fn pid(&self) -> Option<u32> {
+        let pid = self.pid.load(Ordering::Acquire);
+        (pid != 0).then_some(pid)
+    }
+
+    /// Count of in-flight and pending tile/text requests on this reader.
+    #[allow(dead_code)]
+    pub(crate) fn active_requests(&self) -> usize {
+        let guard = self.queue.lock().unwrap();
+        guard.active.len() + guard.pending.len()
+    }
+
     fn matches(&self, grant: &Grant, revision: &str) -> bool {
         self.revision == revision && self.grant.same_document(grant)
             && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)

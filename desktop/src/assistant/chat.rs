@@ -208,7 +208,7 @@ impl Conversation {
             .collect()
     }
 
-    #[cfg(all(test, unix))]
+    #[allow(dead_code)]
     pub fn process_id(&self) -> Option<u32> {
         self.process
             .lock()
