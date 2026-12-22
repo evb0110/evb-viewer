@@ -895,7 +895,9 @@ fn password_dialog_escape_and_cancel_cancel_immediately_while_checking(
         viewer.status = Status::Opening;
         let mut dialog = PasswordDialog::new(path.clone(), window, cx);
         dialog.checking = true;
-        dialog.field.update(cx, |f, cx| f.set_disabled(true, cx));
+        dialog
+            .field
+            .update(cx, |f, cx| f.set_disabled(true, None, cx));
         viewer.show_panel(Panel::Password(dialog), window, cx);
         let esc = KeyDownEvent {
             keystroke: gpui::Keystroke::parse("escape").unwrap(),
@@ -921,7 +923,9 @@ fn password_dialog_escape_and_cancel_cancel_immediately_while_checking(
         viewer.status = Status::Opening;
         let mut dialog = PasswordDialog::new(path.clone(), window, cx);
         dialog.checking = true;
-        dialog.field.update(cx, |f, cx| f.set_disabled(true, cx));
+        dialog
+            .field
+            .update(cx, |f, cx| f.set_disabled(true, None, cx));
         viewer.show_panel(Panel::Password(dialog), window, cx);
         // Non-Escape keys and Open stay ignored while checking.
         let enter = KeyDownEvent {
