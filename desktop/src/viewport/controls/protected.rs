@@ -531,7 +531,7 @@ impl Viewer {
         let asks = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
             shared.asks_before_save(cx)
-                && (matches!(saving, Saving::Repair) || shared.dirty() || shared.save_failed())
+                && (!matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed())
         });
         if !asks {
             return self.run_save(saving, cx);
@@ -1157,6 +1157,39 @@ fn password_field_masks_edits_blocks_copy_cut_and_keeps_footer_height_stable(
     );
     assert!(cx.update(|window, cx| field.focus_handle(cx).is_focused(window)));
 
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn clean_protected_save_as_requires_confirmation_before_the_picker(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{
+        catalog::Command,
+        commands::{Action, Origin},
+    };
+
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("protected-save-as", cx);
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.shared().unwrap().update(cx, |shared, _| {
+            shared.protected = true;
+        });
+        viewer.save_guarded(Saving::Save, window, cx);
+        assert!(viewer.unprotected_rows().is_empty());
+    });
+    for choice in [CANCEL, CONTINUE] {
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_action(Action::Reader(Command::SaveAs), Origin::Menu, window, cx);
+            assert_eq!(
+                viewer.unprotected_rows(),
+                ["dont-show:false", "cancel", "continue"]
+            );
+            viewer.activate_row(choice, 1, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.did_prompt_for_new_path(), choice == CONTINUE);
+    }
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
     std::fs::remove_dir_all(dir).unwrap();
 }
 
