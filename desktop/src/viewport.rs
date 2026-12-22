@@ -16,6 +16,7 @@ mod annotations;
 mod annotations_panel;
 mod bookmarks;
 mod capture;
+pub(crate) mod chrome;
 mod comments;
 mod context_menu;
 mod controls;
@@ -31,6 +32,7 @@ mod review;
 mod scan;
 mod scrollbar;
 mod styles;
+pub(crate) use chrome::SharedChrome;
 pub(crate) use controls::{ChoiceRow, RestartState};
 pub(crate) use reader::Readers;
 mod tab;
@@ -676,6 +678,8 @@ pub struct Viewer {
     /// medium reading speeds at 0 blurred pages and prevents mode flip-flopping.
     fast_motion_tracker: FastMotionTracker,
     hand: bool,
+    #[cfg(test)]
+    render_count: Rc<Cell<usize>>,
     drag: Option<Drag>,
     /// A middle or Cmd/Ctrl press on a link, waiting to open it in a new tab on release.
     link_tab_press: Option<(
@@ -898,6 +902,8 @@ impl Viewer {
             fast_motion_previews: Vec::new(),
             fast_motion_tracker: FastMotionTracker::default(),
             hand: false,
+            #[cfg(test)]
+            render_count: Rc::new(Cell::new(0)),
             drag: None,
             link_tab_press: None,
             thumb_drag_tail: None,
@@ -917,13 +923,14 @@ impl Viewer {
             scan_loading: DelayedLoading::default(),
         };
         viewer.tab.id = tab_id;
+        cx.on_focus(&viewer.focus, window, |_, _, cx| cx.notify())
+            .detach();
         cx.on_blur(&viewer.focus, window, |viewer, _, cx| {
             viewer.cancel_capture(cx);
-            if let Some(doc) = &mut viewer.document
-                && doc.text.leave_link().is_some()
-            {
-                cx.notify();
+            if let Some(doc) = &mut viewer.document {
+                let _ = doc.text.leave_link();
             }
+            cx.notify();
         })
         .detach();
         cx.observe_window_activation(window, |viewer, window, cx| {
@@ -944,8 +951,10 @@ impl Viewer {
             let equalize = cx.global::<Settings>().active.equalize_page_widths;
             if equalize != viewer.equalize_widths {
                 viewer.set_equalize_widths(equalize);
-                cx.notify();
             }
+            // Any Settings change (theme, language, scale, annotation colours,
+            // equal widths) must invalidate `.cached()` inactive panes too.
+            cx.notify();
         })
         .detach();
         cx.refresh_windows();
@@ -2252,7 +2261,12 @@ impl Viewer {
         self.release_text(event.position, cx);
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Keys in the scan cleanup workspace are its own (A22), its undo included; a dialog's come first.
         if self.accepts_input() && self.scan_key(event, window, cx) {
             cx.stop_propagation();
@@ -4113,6 +4127,8 @@ fn rotate_render_image(image: &RenderImage, delta_degrees: u16) -> Option<Arc<Re
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        self.render_count.set(self.render_count.get() + 1);
         self.needs_chrome_sync = false;
         // Dismiss Presenting BEFORE building toolbar, status bar, and opening
         // overlay on the exact frame the visible tiles are ready to paint, so
@@ -4142,10 +4158,6 @@ impl Render for Viewer {
             self.area_armed
                 .then(|| settings.strings.text("zoom.zoomToAreaHint").to_owned())
         });
-        // Fullscreen is Stable's Zen mode: no toolbar and no status bar.
-        let zen = crate::shell::fullscreen(window);
-        let toolbar = (!zen).then(|| self.header(window, cx));
-        let status_bar = (!zen).then(|| self.status_bar(window, cx));
         let opening = self.opening_indicator(cx);
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();
@@ -4166,7 +4178,7 @@ impl Render for Viewer {
                 .role(Role::Status)
                 .aria_label(hint_text.clone())
                 .absolute()
-                .top(px(TOOLBAR + 8.0))
+                .top(px(8.0))
                 .left_0()
                 .right_0()
                 .flex()
@@ -4470,18 +4482,6 @@ impl Render for Viewer {
                     }
                 }
             }))
-            .on_action(cx.listener(|viewer, _: &field::CommitPage, window, cx| {
-                viewer.commit_page_editor(controls::FocusReturn::Page, window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &field::CancelPage, window, cx| {
-                viewer.cancel_page_editor(controls::FocusReturn::Button, window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &field::CommitZoom, window, cx| {
-                viewer.commit_zoom_custom(window, cx)
-            }))
-            .on_action(cx.listener(|viewer, _: &field::CancelZoom, window, cx| {
-                viewer.close_zoom_popover(controls::FocusReturn::Button, window, cx)
-            }))
             .on_action(cx.listener(|viewer, _: &field::CommitNote, window, cx| {
                 viewer.commit_note(window, cx)
             }))
@@ -4494,7 +4494,6 @@ impl Render for Viewer {
             .relative()
             .bg(theme.chrome)
             .text_color(theme.text)
-            .children(toolbar)
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 if viewer.sidebar_dragging() {
                     viewer.move_sidebar_drag(event, cx);
@@ -4571,21 +4570,200 @@ impl Render for Viewer {
                         .children(sidebar_overlay)
                 }
             })
-            .children(status_bar)
             .children(hint)
             .children(modal)
             .children(conversion)
-            .children(
-                (!zen)
-                    .then(|| self.zoom_popover_layer(window, cx))
-                    .flatten(),
-            )
-            .children(self.controls.menu_layer(cx))
             .children(self.review_menu_layer(cx))
     }
 }
 
 impl Viewer {
+    /// Renders the window's shared toolbar bar, zoom popover, and anchored menu
+    /// layer directly against this `Viewer`'s own `Context<Viewer>` (R17.1).
+    pub(super) fn render_shared_toolbar(
+        &mut self,
+        toolbar_width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (
+        gpui::AnyElement,
+        Option<gpui::AnyElement>,
+        Option<gpui::AnyElement>,
+    ) {
+        if self.controls.take_menu_stale() {
+            self.close_menu(window, cx);
+            self.close_page_editor(controls::FocusReturn::None, window, cx);
+            self.close_zoom_popover(controls::FocusReturn::None, window, cx);
+        }
+        self.sync_inline_editors(window, cx);
+        if self.scan_open() && self.shared().is_some() {
+            let bar = self.scan_toolbar_element(window, cx);
+            let menu = self.controls.menu_layer(cx);
+            return (bar, None, menu);
+        }
+        let bar = self.header(toolbar_width, window, cx);
+        let zoom_popover = self.zoom_popover_layer(window, cx);
+        let menu = self.controls.menu_layer(cx);
+        (bar, zoom_popover, menu)
+    }
+
+    /// Whether the shared toolbar has fixed height and no open deferred overlay,
+    /// so `WorkspaceWindow` can cache it across inactive-pane notifications.
+    pub(crate) fn toolbar_cacheable(&self, cx: &gpui::App) -> bool {
+        !self.scan_open()
+            && !self.controls.menu_open(cx)
+            && self.controls.zoom_popover_field().is_none()
+    }
+
+    /// Cancels transient toolbar state (half-typed page/zoom inputs and open
+    /// menus) without committing when switching active pane or tab (R17.1).
+    pub(super) fn cancel_toolbar_transients(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_page_editor(controls::FocusReturn::None, window, cx);
+        self.close_zoom_popover(controls::FocusReturn::None, window, cx);
+        self.close_menu(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn render_count(&self) -> usize {
+        self.render_count.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_for_test(&self) -> usize {
+        self.page
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scroll_for_test(&mut self, dy: f64, cx: &mut Context<Self>) {
+        self.scroll.top = (self.scroll.top + dy).max(0.0);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zoom_scale_for_test(&self) -> f64 {
+        self.scale(self.viewport)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn button_bounds_for_test(&self, id: &str) -> Option<Bounds<Pixels>> {
+        self.buttons
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, rect)| *rect)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_page_editor_and_type_for_test(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler as _;
+        self.open_page_editor(window, cx);
+        if let Some(field) = self.controls.page_editor_field().cloned() {
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, text, window, cx);
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_editor_open_for_test(&self) -> bool {
+        self.controls.page_editor_field().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_zoom_popover_and_type_for_test(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler as _;
+        self.open_zoom_popover(window, cx);
+        if let Some(field) = self.controls.zoom_popover_field().cloned() {
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, text, window, cx);
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zoom_popover_open_for_test(&self) -> bool {
+        self.controls.zoom_popover_field().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scan_open_for_test(&self) -> bool {
+        self.scan_open()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mount_selectable_text_for_test(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = &mut self.document {
+            let place = doc.text.placement(1);
+            doc.text = crate::selection::tests::linked_page(serde_json::json!([]));
+            if let Some(place) = place {
+                doc.text.place(std::iter::once(place));
+            }
+            doc.text.select_all();
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_text_for_test(&self) -> String {
+        self.document
+            .as_ref()
+            .map(|doc| doc.text.copy_text())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn equalize_widths_for_test(&self) -> bool {
+        self.equalize_widths
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_edits_count_for_test(&self) -> usize {
+        self.document
+            .as_ref()
+            .and_then(|doc| doc.edits.as_ref())
+            .map_or(0, |edits| edits.live().count())
+    }
+
+    /// Queues and completes pending visible page tiles through the real
+    /// `Tiles::next_request` -> `Viewer::reply` pipeline so tests can prove an
+    /// inactive `.cached()` pane repaints on finished page renders.
+    #[cfg(test)]
+    pub(crate) fn deliver_pending_tiles_for_test(&mut self, cx: &mut Context<Self>) -> usize {
+        let mut delivered = 0;
+        loop {
+            let next_id = self.tile_request_id.wrapping_add(1);
+            let Some(doc_id) = self.document.as_mut().and_then(|doc| {
+                doc.tiles.next_request(next_id, &self.ledger)?;
+                Some(doc.id)
+            }) else {
+                break;
+            };
+            self.tile_request_id = next_id;
+            let tile = crate::engine::Tile {
+                generation: next_id,
+                width: 4,
+                height: 4,
+                pixels: vec![0xff; 4 * 4 * 4],
+                reused: false,
+            };
+            self.reply(doc_id, None, Ok(Reply::Tile(tile)), None, cx);
+            delivered += 1;
+        }
+        delivered
+    }
     /// Collect all notices this viewer wants in the window's toast stack (W15).
     pub(crate) fn collect_toasts(
         &self,

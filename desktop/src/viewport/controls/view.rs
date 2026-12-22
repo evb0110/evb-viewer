@@ -1206,6 +1206,7 @@ impl Viewer {
 
     pub(in crate::viewport) fn header(
         &self,
+        toolbar_width: gpui::Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1213,11 +1214,10 @@ impl Viewer {
         use Command::*;
 
         let focus = self.visual_focus_state(window, cx);
-        let pane_width = window.use_state(cx, |window, _| window.viewport_size().width);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let width = f32::from(*pane_width.read(cx)) / scale;
+        let width = f32::from(toolbar_width) / scale;
         let layout = ToolbarLayout::for_width(width);
         let has_document = focus.document.is_some();
 
@@ -1471,12 +1471,7 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_none()
-            .on_children_prepainted(move |bounds, window, cx| {
-                if let Some(bar) = bounds.first()
-                    && bar.size.width != *pane_width.read(cx)
-                {
-                    pane_width.write(cx, bar.size.width);
-                }
+            .on_children_prepainted(move |_, window, cx| {
                 let viewer_entity = viewer_entity.clone();
                 window.defer(cx, move |window, cx| {
                     let page_focus = viewer_entity.update(cx, |viewer, cx| {
@@ -3189,17 +3184,6 @@ mod tests {
                 "relative/sample.pdf".to_owned(),
                 unavailable.to_owned()
             )
-        );
-    }
-
-    #[test]
-    fn start_page_insets_clear_toolbar_and_status_bar() {
-        let (top, bottom) = super::super::status_bar::settings_page_vertical_insets(1.0);
-        assert_eq!(top, tokens::TOOLBAR_ROW_HEIGHT.round());
-        assert_eq!(bottom, tokens::STATUSBAR_HEIGHT.round());
-        assert!(
-            bottom >= 30.0,
-            "Start page must leave bottom clearance for the status bar"
         );
     }
 
