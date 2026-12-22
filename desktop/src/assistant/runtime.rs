@@ -37,7 +37,6 @@ pub struct Panel {
     pub field: Entity<Field>,
     pub scroll: ScrollHandle,
     pub buttons: Vec<FocusHandle>,
-    pub strip: FocusHandle,
     /// Images pasted into this composer, not yet sent.
     pub images: Vec<super::panel::Pasted>,
     /// The composer's last refusal, shown until the next change.
