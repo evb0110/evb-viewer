@@ -53,6 +53,7 @@ fn menu_icon_color(dark: bool, danger: bool, disabled: bool) -> gpui::Hsla {
 /// Stable's gap between a dropdown and its trigger (`sideOffset: 8` in
 /// `AppDropdownMenuContent.vue`). It clears the toolbar's bottom line.
 const SIDE_OFFSET: f32 = tokens::SPACE_3XL;
+pub(crate) const MENU_MARGIN: f32 = 8.;
 
 /// One icon toggle button inside [`MenuEntry::IconBar`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -290,6 +291,20 @@ impl From<f32> for MenuLayout {
 }
 
 /// A row was chosen. Emitted before [`MenuClosed`].
+impl MenuAnchor {
+    fn placement(self, scale: f32) -> (Point<Pixels>, Anchor) {
+        let gap = px(SIDE_OFFSET * scale);
+        match self {
+            Self::Point(position) => (position, Anchor::TopLeft),
+            Self::Below(bounds) => (point(bounds.left(), bounds.bottom() + gap), Anchor::TopLeft),
+            Self::BelowEnd(bounds) => (
+                point(bounds.right(), bounds.bottom() + gap),
+                Anchor::TopRight,
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuChosen<T>(pub T);
 
@@ -907,7 +922,13 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
             self.submenu = None;
         }
         self.highlighted = Some(next);
-        if let (Some(scroll), RichFocus::Row(index)) = (&self.scroll, next) {
+        if let Some(scroll) = &self.scroll {
+            let index = match next {
+                RichFocus::Row(index)
+                | RichFocus::ColorSwatch { entry: index, .. }
+                | RichFocus::BookmarkToggle { entry: index, .. }
+                | RichFocus::BookmarkSwatch { entry: index, .. } => index,
+            };
             scroll.scroll_to_item(index);
         }
         cx.notify();
@@ -1139,6 +1160,19 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
 
         let toolbar = matches!(self.layout, MenuLayout::Toolbar(_));
         let pdf_context = matches!(self.layout, MenuLayout::PdfContext);
+        let toolbar_height = if toolbar {
+            self.owner.upgrade().and_then(|owner| {
+                let anchor = owner.read(cx).open.as_ref()?.anchor;
+                match anchor {
+                    MenuAnchor::Below(_) | MenuAnchor::BelowEnd(_) => {
+                        toolbar_menu_max_height(window, anchor.placement(scale).0.y)
+                    }
+                    MenuAnchor::Point(_) => None,
+                }
+            })
+        } else {
+            None
+        };
         let item_icon_size = if toolbar {
             tokens::TOOLBAR_ICON_SIZE
         } else {
@@ -1149,9 +1183,13 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .flex()
             .flex_col()
             .when_some(self.scroll.as_ref(), |body, scroll| {
-                body.max_h(menu_max_height(window))
-                    .overflow_y_scroll()
-                    .track_scroll(scroll)
+                // The panel's top and bottom borders sit outside the scrolling body.
+                body.max_h(toolbar_height.map_or_else(
+                    || menu_max_height(window),
+                    |height| (height - px(2.)).max(px(0.)),
+                ))
+                .overflow_y_scroll()
+                .track_scroll(scroll)
             })
             // Stable pads the toolbar panel and group by 4px each, plus scrollbar gutters.
             .when(toolbar, |body| {
@@ -1530,6 +1568,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     let icon_color = menu_icon_color(dark, item.danger, disabled);
                     let mut row = div()
                         .id(("menu-rich-item", ix))
+                        .debug_selector(move || format!("menu-rich-row-{ix}"))
                         .role(Role::MenuItem)
                         .aria_label(item.label.clone())
                         .when(highlighted && !disabled, |el| el.aria_active_descendant())
@@ -2160,6 +2199,15 @@ pub fn validate_section_icons<T>(entries: &[MenuEntry<T>]) -> Result<(), String>
     )
 }
 
+/// Keep a menu from the top half below its trigger. Lower anchors keep the
+/// existing fitting behavior.
+pub(crate) fn toolbar_menu_max_height(window: &Window, top: Pixels) -> Option<Pixels> {
+    let height = window.viewport_size().height;
+    (top <= height / 2.).then(|| {
+        (height - top - px(MENU_MARGIN) - window.client_inset().unwrap_or_default()).max(px(0.))
+    })
+}
+
 fn menu_max_height(window: &Window) -> gpui::Pixels {
     (window.viewport_size().height - px(16.)).max(px(160.))
 }
@@ -2339,15 +2387,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
     let scale = cx
         .try_global::<Settings>()
         .map_or(1.0, |settings| settings.active.scale());
-    let gap = px(SIDE_OFFSET * scale);
-    let (position, corner) = match open.anchor {
-        MenuAnchor::Point(position) => (position, Anchor::TopLeft),
-        MenuAnchor::Below(bounds) => (point(bounds.left(), bounds.bottom() + gap), Anchor::TopLeft),
-        MenuAnchor::BelowEnd(bounds) => (
-            point(bounds.right(), bounds.bottom() + gap),
-            Anchor::TopRight,
-        ),
-    };
+    let (position, corner) = open.anchor.placement(scale);
     let child: AnyElement = match &open.content {
         OpenContent::Popup {
             popup,
@@ -2380,7 +2420,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
             anchored()
                 .position(position)
                 .anchor(corner)
-                .snap_to_window_with_margin(px(8.))
+                .snap_to_window_with_margin(px(MENU_MARGIN))
                 .child(child),
         )
         .with_priority(MENU_PRIORITY)
@@ -2489,6 +2529,54 @@ mod tests {
             });
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn short_toolbar_menu_stays_below_its_trigger_and_scrolls_to_the_last_row(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::shell::settings::PreferenceEdit;
+
+        let (host, cx, seen) = setup(cx);
+        cx.simulate_resize(gpui::size(px(1600.), px(500.)));
+        for (preference, scale) in [(2, 1.0), (4, 1.25)] {
+            let bottom = cx.update(|window, cx| {
+                Settings::set_preference(PreferenceEdit::UiScale(preference), cx);
+                let menu = host.read(cx).menu.clone();
+                let trigger = Bounds::new(point(px(100.), px(60.)), gpui::size(px(30.), px(36.)));
+                menu.update(cx, |menu, cx| {
+                    menu.open(
+                        "Annotate",
+                        (0..24)
+                            .map(|i| {
+                                MenuItem::new(
+                                    if i == 23 { "last" } else { "row" },
+                                    format!("Row {i}"),
+                                )
+                                .into()
+                            })
+                            .collect(),
+                        MenuAnchor::Below(trigger),
+                        MenuLayout::Toolbar(240.),
+                        window,
+                        cx,
+                    );
+                });
+                px(500. - 8.) - window.client_inset().unwrap_or_default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let first = cx.debug_bounds("menu-rich-row-0").unwrap();
+            assert!(first.top() >= px(96. + SIDE_OFFSET * scale));
+            for _ in 0..24 {
+                press(cx, "down");
+            }
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let last = cx.debug_bounds("menu-rich-row-23").unwrap();
+            assert!(last.top() >= px(96. + SIDE_OFFSET * scale));
+            assert!(last.bottom() <= bottom);
+            press(cx, "enter");
+            assert_eq!(seen.borrow().iter().rev().nth(1).unwrap(), "chosen last");
+        }
     }
 
     #[gpui::test]
