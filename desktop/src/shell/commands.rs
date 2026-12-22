@@ -1758,6 +1758,7 @@ mod tests {
             InsertPagesAfter,
             MovePagesUp,
             MovePagesDown,
+            EqualizePageSizes,
             NumberPages,
             SetOpeningPage,
             ResetOpeningPage,
@@ -1825,6 +1826,7 @@ mod tests {
                 | InsertPagesAfter
                 | MovePagesUp
                 | MovePagesDown
+                | EqualizePageSizes
                 | NumberPages
                 | SetOpeningPage
                 | ResetOpeningPage
