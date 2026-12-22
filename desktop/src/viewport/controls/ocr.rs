@@ -174,8 +174,8 @@ fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
-fn custom_range_invalid(settings: &Choice, total: u32) -> bool {
-    settings.page_range == PageRange::Custom && chooser::custom_problem(&settings.custom, total)
+fn custom_range_invalid(settings: &Choice, custom: &str, total: u32) -> bool {
+    settings.page_range == PageRange::Custom && chooser::custom_problem(custom, total)
 }
 
 fn inset_focus_ring(color: gpui::Hsla, width: f32) -> Vec<BoxShadow> {
@@ -489,7 +489,11 @@ impl Viewer {
                 targets.extend([Act::PageRange, Act::Languages, Act::Policy, Act::Options]);
                 targets.push(Act::Close);
                 let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
-                    && !custom_range_invalid(form, total);
+                    && !custom_range_invalid(
+                        form,
+                        &dialog.custom.read(cx).text().replace('–', "-"),
+                        total,
+                    );
                 if states.is_some() && valid && !document.saving {
                     targets.push(Act::Start);
                 }
@@ -720,6 +724,10 @@ impl Viewer {
         let Some(document) = self.ocr_document() else {
             return;
         };
+        let Some(dialog) = self.ocr_dialog() else {
+            return;
+        };
+        let custom = dialog.custom.read(cx).text().replace('–', "-");
         let total = self.pages().len() as u32;
         let current = self.page as u32;
         let shown = self.shown_generation();
@@ -728,10 +736,15 @@ impl Viewer {
             if document.current(shown).is_err() {
                 return Some("errors.pageOps.changed");
             }
-            if custom_range_invalid(&document.ocr.settings, total) {
+            if custom_range_invalid(&document.ocr.settings, &custom, total) {
                 return Some("errors.ocr.noValidPages");
             }
-            let Some(pages) = document.ocr.settings.pages(current, total) else {
+            let pages = if document.ocr.settings.page_range == PageRange::Custom {
+                chooser::custom_pages(&custom, total)
+            } else {
+                document.ocr.settings.pages(current, total)
+            };
+            let Some(pages) = pages else {
                 return Some("errors.ocr.noValidPages");
             };
             document.start_ocr(pages, cx).err()
@@ -1414,9 +1427,10 @@ impl Viewer {
                     cx,
                 ));
 
+                let custom = ocr.custom.read(cx).text().replace('–', "-");
                 if form.page_range == PageRange::Custom {
-                    let range_error = !form.custom.trim().is_empty()
-                        && chooser::custom_problem(&form.custom, total);
+                    let range_error =
+                        !custom.trim().is_empty() && chooser::custom_problem(&custom, total);
                     body = body.child(
                         div()
                             .flex()
@@ -1549,7 +1563,7 @@ impl Viewer {
                     "ocr.languagePicker.startWithoutDownload"
                 };
                 let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
-                    && !custom_range_invalid(form, total);
+                    && !custom_range_invalid(form, &custom, total);
                 footer_buttons.push(FooterAction::new(
                     Act::Close,
                     ButtonKind::Ghost,
@@ -2331,6 +2345,43 @@ mod tests {
             });
         });
         cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_linked_ocr_dialog_validates_its_own_range(cx: &mut gpui::TestAppContext) {
+        let (pair, cx) = linked(cx, "ocr-linked-range");
+        let (shared, a, b, dir) = cx.read(|cx| {
+            let pair = pair.read(cx);
+            (
+                pair.shared.clone(),
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.dir.clone(),
+            )
+        });
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.ocr.settings.page_range = PageRange::Custom;
+                doc.ocr.settings.custom = "99".into();
+            })
+        });
+        open(&a, cx);
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.ocr.settings.custom = "1".into();
+            })
+        });
+        open(&b, cx);
+        cx.read(|cx| assert!(!a.read(cx).ocr_targets(cx).contains(&Act::Start)));
+        cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.start_ocr(window, cx)));
+        cx.read(|cx| {
+            assert_eq!(shared.read(cx).ocr.status, Status::Idle);
+            assert_eq!(
+                a.read(cx).ocr_dialog().unwrap().refusal,
+                Some("errors.ocr.noValidPages")
+            );
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

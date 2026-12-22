@@ -2820,6 +2820,7 @@ mod tests {
                     let basis = job::Basis {
                         input: dir.join("sample.pdf"),
                         generation: document.generation,
+                        file_revision: None,
                     };
                     let detection = document.scan.options.detection_signature();
                     let serial = document.scan.begin(basis.clone(), 4).serial;

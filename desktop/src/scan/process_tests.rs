@@ -14,6 +14,7 @@ fn fixture(name: &str) -> Basis {
     Basis {
         input,
         generation: 0,
+        file_revision: None,
     }
 }
 
@@ -62,6 +63,7 @@ fn converting_a_blank_scan_reports_no_output_pages() {
     let basis = Basis {
         input: dir.path().join("blank.pdf"),
         generation: 0,
+        file_revision: None,
     };
     std::fs::write(&basis.input, crate::whiteboard::build_blank_pdf(1)).unwrap();
     let options = Options {
@@ -74,6 +76,7 @@ fn converting_a_blank_scan_reports_no_output_pages() {
         1,
         job::Cleanup {
             basis: &basis,
+            output_edits: None,
             options: &options,
             records: &records,
             pages: None,
@@ -129,6 +132,7 @@ fn detection_reads_every_page_and_the_preview_uses_its_records() {
     // A new generation of the same file is other bytes.
     let next = Basis {
         generation: 1,
+        file_revision: None,
         ..basis.clone()
     };
     assert!(!records.fits(&next, &options));
@@ -265,6 +269,7 @@ fn cleanup(
         3,
         job::Cleanup {
             basis,
+            output_edits: None,
             options,
             records,
             pages,
@@ -328,6 +333,7 @@ fn a_stopped_cleanup_leaves_nothing() {
         4,
         job::Cleanup {
             basis: &basis,
+            output_edits: None,
             options: &options,
             records: &records,
             pages: None,
@@ -427,6 +433,7 @@ fn hex_fixture(name: &str, out: &str) -> Basis {
     Basis {
         input: path,
         generation: 0,
+        file_revision: None,
     }
 }
 
@@ -700,6 +707,7 @@ fn auto_keeps_the_midtones_of_a_tonal_plate() {
     let basis = Basis {
         input,
         generation: 0,
+        file_revision: None,
     };
     let options = Options::default();
     let records = detect(&basis, &options);
@@ -1174,6 +1182,7 @@ fn matched_canvas_preview_matches_written_pdf_pages() {
     let basis = Basis {
         input: source,
         generation: 0,
+        file_revision: None,
     };
     let options = Options {
         output_mode: OutputMode::Bw,
@@ -1189,6 +1198,7 @@ fn matched_canvas_preview_matches_written_pdf_pages() {
     let written_basis = Basis {
         input: cleaned.output.path.clone(),
         generation: 0,
+        file_revision: None,
     };
     let supervisor = jobs::app().unwrap();
     let raw_opts = Options::default();
@@ -1232,4 +1242,75 @@ fn matched_canvas_preview_matches_written_pdf_pages() {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
+    use crate::{
+        layout::PageBox,
+        pilot_edit::{NoteDraft, PilotEdit},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let basis = Basis {
+        input: dir.path().join("scan.pdf"),
+        generation: 0,
+        file_revision: None,
+    };
+    std::fs::write(&basis.input, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let page = PageBox {
+        view_box: [0., 0., 595., 842.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let mut edit = PilotEdit::new(basis.input.clone(), None);
+    let mut note = NoteDraft::sticky(0, page, [100., 100.], "#ffc400").unwrap();
+    note.text = "Saved scan note".into();
+    edit.accept_sticky(note).unwrap();
+    let (_scratch, seeded) = edit
+        .output_edits([page].into())
+        .apply(&basis.input)
+        .unwrap();
+    let original = std::fs::read(seeded).unwrap();
+    std::fs::write(&basis.input, &original).unwrap();
+
+    let mut edit = PilotEdit::new(basis.input.clone(), None);
+    let notes = PilotEdit::read_annotations(&basis.input).unwrap();
+    assert_eq!(notes.len(), 1);
+    let id = notes[0].identity.id.clone();
+    edit.import(notes, &crate::engine::file_revision(&basis.input).unwrap())
+        .unwrap();
+    edit.remove(&id).unwrap();
+    let options = Options {
+        preserve_original_quality: true,
+        crop: false,
+        layout_mode: LayoutMode::ForceSingle,
+        ..Default::default()
+    };
+    let records = detect(&basis, &options);
+    let before = cleanup(&basis, &options, &records, None, &Stop::default()).unwrap();
+    let notes = PilotEdit::read_annotations(&before.output.path).unwrap();
+    assert_eq!(notes[0].fields["contents"], "Saved scan note");
+
+    let output = job::convert(
+        &jobs::app().unwrap(),
+        1,
+        job::Cleanup {
+            basis: &basis,
+            output_edits: Some(&edit.output_edits([page].into())),
+            options: &options,
+            records: &records,
+            pages: None,
+        },
+        &Stop::default(),
+        &mut |_, _| {},
+    )
+    .unwrap();
+    assert!(
+        PilotEdit::read_annotations(&output.output.path)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(std::fs::read(&basis.input).unwrap(), original);
 }
