@@ -119,7 +119,6 @@ impl Strings {
     /// Formats a finite floating-point number with up to `max_fraction_digits`
     /// fractional digits, trimming trailing fractional zeros and normalizing `-0` to `0`,
     /// matching `Intl.NumberFormat(locale, { maximumFractionDigits })`.
-    #[allow(dead_code)]
     pub fn format_decimal(&self, value: f64, max_fraction_digits: usize) -> String {
         format_float(value, max_fraction_digits, true, self.number_format())
     }

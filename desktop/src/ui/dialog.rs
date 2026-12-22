@@ -104,7 +104,6 @@ impl DialogButton {
 
     /// Place this button on the leading edge of the footer while keeping it in
     /// the dialog's button focus and selection order.
-    #[allow(dead_code)]
     pub fn leading(mut self) -> Self {
         self.leading = true;
         self

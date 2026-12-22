@@ -11,8 +11,7 @@ use crate::{
     pilot_edit::Margins,
     shell::{catalog::Strings, settings::Settings, theme::Theme},
     ui::{
-        self, DialogButton, NumberChanged, NumberCommitted, NumberField, NumberFieldConfig,
-        SegmentOption, tokens,
+        self, DialogButton, NumberChanged, NumberCommitted, NumberField, NumberFieldConfig, tokens,
     },
 };
 use gpui::{
@@ -58,9 +57,8 @@ enum FocusStop {
 
 struct CropEditFields {
     margins: [Entity<NumberField>; 4],
-    margin_subs: Vec<Subscription>,
     range: Entity<Field>,
-    _range_subs: Vec<Subscription>,
+    _subs: Vec<Subscription>,
 }
 
 pub(in crate::viewport) struct CropDialog {
@@ -406,12 +404,13 @@ impl Viewer {
                 cx.notify();
             }
         });
+        let mut subs = margin_subs;
+        subs.extend([range_focus, range_blur, range_observe]);
         if let Some((_, crop)) = self.crop_dialog() {
             crop.fields = Some(Box::new(CropEditFields {
                 margins,
-                margin_subs,
                 range,
-                _range_subs: vec![range_focus, range_blur, range_observe],
+                _subs: subs,
             }));
         }
     }
@@ -454,19 +453,19 @@ impl Viewer {
         }
         crop.unit = next_unit;
         let margins_pt = crop.margins_pt;
-        let has_fields = crop.fields.is_some();
+        let margin_entities = crop.fields.as_ref().map(|f| f.margins.clone());
         let stops = crop.focus_stops();
         if let Some(idx) = stops.iter().position(|s| *s == FocusStop::Unit) {
             *selected = idx;
         }
-        if has_fields {
-            let (margins, margin_subs) =
-                Self::build_margin_fields(next_unit, margins_pt, window, cx);
-            if let Some((_, crop)) = self.crop_dialog()
-                && let Some(fields) = crop.fields.as_mut()
-            {
-                fields.margins = margins;
-                fields.margin_subs = margin_subs;
+        if let Some(margin_entities) = margin_entities {
+            let config = margin_field_config(next_unit);
+            for (side, nf) in margin_entities.into_iter().enumerate() {
+                let converted = next_unit.points_to_unit(margins_pt[side]);
+                nf.update(cx, |field, cx| {
+                    field.set_config(config, Some(window), cx);
+                    field.set_value(Some(converted), Some(window), cx);
+                });
             }
         }
         cx.notify();
@@ -1016,45 +1015,32 @@ impl Viewer {
             .child(preview_container)
             .child(margins_col);
 
-        // Units selector (`pt`, `mm`, `in`) via `ui::SegmentedControl`.
-        let unit_options: Vec<SegmentOption<Unit>> = Unit::ALL
-            .into_iter()
-            .map(|u| SegmentOption::new(u, strings.text(u.label_key()).to_owned()))
-            .collect();
-        let units_label = strings.text("crop.units").to_owned();
-        let units_section = div()
-            .id("crop-units")
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(pad(tokens::SPACE_SM))
-            .child(
-                div()
-                    .text_size(pad(tokens::TEXT_SIZE_BODY))
-                    .line_height(relative(tokens::LINE_HEIGHT_XS))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.strong)
-                    .child(units_label.clone()),
-            )
-            .child(
-                div().max_w(pad(tokens::CONTENT_WIDTH_XS)).child(
-                    ui::SegmentedControl::new(
-                        "crop-unit-segmented",
-                        units_label,
-                        unit_options,
-                        crop.unit,
-                    )
-                    .equal_widths(true)
-                    .on_change({
-                        let view = view.clone();
-                        move |next_unit, window, cx| {
-                            view.update(cx, |viewer, cx| {
-                                viewer.set_crop_unit(next_unit, window, cx);
-                            });
-                        }
-                    }),
-                ),
-            );
+        // Units selector (`pt`, `mm`, `in`) via horizontal `ui::RadioGroup`,
+        // matching Stable's `<AppRadioGroup orientation="horizontal">`.
+        let active_unit_index = active_stop.and_then(|stop| {
+            (stop == FocusStop::Unit)
+                .then(|| Unit::ALL.iter().position(|u| *u == crop.unit))
+                .flatten()
+        });
+        let mut units_section = ui::RadioGroup::new(
+            "crop-unit-group",
+            strings.text("crop.units").to_owned(),
+            active_unit_index,
+        )
+        .horizontal();
+        for (index, unit_option) in Unit::ALL.into_iter().enumerate() {
+            let entity = view.clone();
+            units_section = units_section.option(ui::ChoiceRow::new(
+                ("crop-unit-option", index),
+                strings.text(unit_option.label_key()).to_owned(),
+                crop.unit == unit_option,
+                move |window, cx| {
+                    entity.update(cx, |viewer, cx| {
+                        viewer.set_crop_unit(unit_option, window, cx);
+                    });
+                },
+            ));
+        }
 
         // Page scope section matching `PdfPageScopeRadioGroup.vue`.
         let scope_choices = crop.scope_choices();
@@ -1520,76 +1506,95 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        // Initial unit is pt: Top shows 72.
-        let top_pt = cx.read(|cx| {
+        // Initial unit is pt: Top shows 72, and all 3 unit radios sit horizontally on one row.
+        let pt_btn = cx
+            .debug_bounds("crop-unit-option-0")
+            .expect("pt unit radio");
+        let mm_btn = cx
+            .debug_bounds("crop-unit-option-1")
+            .expect("mm unit radio");
+        let in_btn = cx
+            .debug_bounds("crop-unit-option-2")
+            .expect("in unit radio");
+        assert_eq!(pt_btn.top(), mm_btn.top(), "unit radios sit horizontally");
+        assert_eq!(mm_btn.top(), in_btn.top(), "unit radios sit horizontally");
+        assert!(pt_btn.right() < mm_btn.left() && mm_btn.right() < in_btn.left());
+
+        let (initial_unit, initial_pts, initial_top, initial_entity_id) = cx.read(|cx| {
             let viewer = view.read(cx);
             let Panel::Crop(crop) = &viewer.controls.dialog.as_ref().unwrap().panel else {
                 panic!("crop dialog expected");
             };
+            let nf = &crop.fields.as_ref().unwrap().margins[0];
             (
                 crop.unit,
                 crop.margins_pt,
-                crop.fields.as_ref().unwrap().margins[0]
-                    .read(cx)
-                    .value()
-                    .unwrap(),
+                nf.read(cx).value().unwrap(),
+                nf.entity_id(),
             )
         });
-        assert_eq!(top_pt.0, Unit::Pt);
-        assert_eq!(top_pt.1, [72.0, 36.0, 18.0, 9.0]);
-        assert!((top_pt.2 - 72.0).abs() < 1e-6);
+        assert_eq!(initial_unit, Unit::Pt);
+        assert_eq!(initial_pts, [72.0, 36.0, 18.0, 9.0]);
+        assert!((initial_top - 72.0).abs() < 1e-6);
 
-        // Click mm segment (index 1).
-        let mm_btn = cx
-            .debug_bounds("crop-unit-segmented-1")
-            .expect("mm unit segment");
+        // Click mm radio (index 1): updates in-place via set_config without recreating entity.
         cx.simulate_click(mm_btn.center(), Modifiers::none());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let (unit, pts, top_mm, step_mm) = cx.read(|cx| {
+        let (unit, pts, top_mm, step_mm, mm_entity_id) = cx.read(|cx| {
             let viewer = view.read(cx);
             let Panel::Crop(crop) = &viewer.controls.dialog.as_ref().unwrap().panel else {
                 panic!("crop dialog expected");
             };
-            let nf = crop.fields.as_ref().unwrap().margins[0].read(cx);
+            let nf = &crop.fields.as_ref().unwrap().margins[0];
             (
                 crop.unit,
                 crop.margins_pt,
-                nf.value().unwrap(),
-                nf.config().step,
+                nf.read(cx).value().unwrap(),
+                nf.read(cx).config().step,
+                nf.entity_id(),
             )
         });
         assert_eq!(unit, Unit::Mm);
         assert_eq!(pts, [72.0, 36.0, 18.0, 9.0], "physical points stay exact");
         assert!((top_mm - 25.4).abs() < 0.05);
         assert_eq!(step_mm, 1.0);
+        assert_eq!(
+            mm_entity_id, initial_entity_id,
+            "NumberField updated in place"
+        );
 
-        // Click in segment (index 2).
+        // Click in radio (index 2).
         let in_btn = cx
-            .debug_bounds("crop-unit-segmented-2")
-            .expect("in unit segment");
+            .debug_bounds("crop-unit-option-2")
+            .expect("in unit radio");
         cx.simulate_click(in_btn.center(), Modifiers::none());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let (unit, pts, top_in, step_in) = cx.read(|cx| {
+        let (unit, pts, top_in, step_in, in_entity_id) = cx.read(|cx| {
             let viewer = view.read(cx);
             let Panel::Crop(crop) = &viewer.controls.dialog.as_ref().unwrap().panel else {
                 panic!("crop dialog expected");
             };
-            let nf = crop.fields.as_ref().unwrap().margins[0].read(cx);
+            let nf = &crop.fields.as_ref().unwrap().margins[0];
             (
                 crop.unit,
                 crop.margins_pt,
-                nf.value().unwrap(),
-                nf.config().step,
+                nf.read(cx).value().unwrap(),
+                nf.read(cx).config().step,
+                nf.entity_id(),
             )
         });
         assert_eq!(unit, Unit::In);
         assert_eq!(pts, [72.0, 36.0, 18.0, 9.0], "physical points stay exact");
         assert!((top_in - 1.0).abs() < 1e-6);
         assert_eq!(step_in, 0.01);
+        assert_eq!(
+            in_entity_id, initial_entity_id,
+            "NumberField updated in place"
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }
