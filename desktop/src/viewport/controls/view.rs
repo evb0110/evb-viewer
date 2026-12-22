@@ -15,6 +15,7 @@ use gpui::{
     MouseDownEvent, Role, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
     svg,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use unicode_segmentation::UnicodeSegmentation;
 
 fn diagnostic_id(action: Action) -> &'static str {
@@ -2183,6 +2184,7 @@ impl Viewer {
         theme: Theme,
         scale: f32,
         main_width: f32,
+        page_scrolls: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let dark = cx.global::<Settings>().active.dark;
@@ -2367,11 +2369,10 @@ impl Viewer {
                 .id("recent-files")
                 .flex()
                 .flex_col()
-                .flex_1()
-                .min_h_0()
+                .when(page_scrolls, |d| d.flex_none())
+                .when(!page_scrolls, |d| d.flex_1().min_h_0())
                 .border_t_1()
-                .border_color(theme.border)
-                .overflow_y_scroll();
+                .border_color(theme.border);
 
             if !compact_table {
                 let col_head = div()
@@ -2646,12 +2647,17 @@ impl Viewer {
                 list = list.child(row);
             }
 
+            let list = if page_scrolls {
+                list.into_any_element()
+            } else {
+                list.overflow_y_scrollbar().into_any_element()
+            };
             let count_label = strings.count("emptyState.itemsCount", filtered.len());
             div()
                 .flex()
                 .flex_col()
-                .flex_1()
-                .min_h_0()
+                .when(page_scrolls, |d| d.flex_none())
+                .when(!page_scrolls, |d| d.flex_1().min_h_0())
                 .child(list)
                 .when(!compact_table, |d| {
                     d.child(
@@ -2676,7 +2682,8 @@ impl Viewer {
             .id("start-recent-card")
             .flex()
             .flex_col()
-            .flex_1()
+            .when(page_scrolls, |d| d.flex_none())
+            .when(!page_scrolls, |d| d.flex_1())
             .w_full()
             .min_h_0()
             .overflow_hidden()
@@ -2718,7 +2725,13 @@ impl Viewer {
             let whiteboard_label = text(cx, "menu.newWhiteboard");
             let pane_width = self.effective_pane_width(window);
             let start_layout = super::settings_page::start_layout(pane_width, scale);
-            let recent = self.start_recent(theme, scale, start_layout.main_width, cx);
+            let recent = self.start_recent(
+                theme,
+                scale,
+                start_layout.main_width,
+                !start_layout.side_rail,
+                cx,
+            );
             let open_panel = div()
                 .id("start-open-panel")
                 .flex()

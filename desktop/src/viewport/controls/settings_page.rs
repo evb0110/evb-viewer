@@ -26,8 +26,13 @@ use gpui::{
     KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
     relative, rgba, svg,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use icu_normalizer::DecomposingNormalizerBorrowed;
-use std::path::{Path, PathBuf};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 const UI_SCALE_KEYS: [&str; 5] = [
@@ -637,14 +642,17 @@ impl Viewer {
         let scale = settings.scale();
         let viewport_width = self.effective_pane_width(window);
         let layout = start_layout(viewport_width, scale);
-        // Narrow Combine scrolls as one page, rail included, and stacks the rail
-        // below Stable's 28rem (`PdfEmptyState.vue`). The other sections keep theirs.
-        let page_scrolls = active == StartRailSection::Combine && !layout.side_rail;
-        let stacked = page_scrolls && viewport_width <= 448.0 * scale;
+        let page_scrolls = !layout.side_rail && active != StartRailSection::Settings;
+        let stacked = !layout.side_rail && viewport_width <= 448.0 * scale;
         let pane_py = if page_scrolls {
             0.0
         } else {
             START_PANE_PADDING.0
+        };
+        let pane_px = if page_scrolls {
+            0.0
+        } else {
+            START_PANE_PADDING.1 * scale
         };
         let recent_count = session::recent_entries(cx).len();
 
@@ -656,7 +664,7 @@ impl Viewer {
         let rail_item = |id: &'static str,
                          icon: &'static str,
                          label: String,
-                         tip: String,
+                         disabled_reason: Option<String>,
                          badge: Option<usize>,
                          is_active: bool| {
             let icon_color = if is_active {
@@ -664,6 +672,28 @@ impl Viewer {
             } else {
                 rail_item_fg
             };
+            let label: SharedString = label.into();
+            let clipped = Rc::new(Cell::new(false));
+            let measure = {
+                let label = label.clone();
+                let clipped = clipped.clone();
+                gpui::canvas(
+                    move |bounds, window, _| {
+                        let style = window.text_style();
+                        let run = style.to_run(label.len());
+                        let width = window
+                            .text_system()
+                            .shape_line(label, px(tokens::TEXT_SIZE_UI * scale), &[run], None)
+                            .width;
+                        clipped.set(width > bounds.size.width);
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0()
+            };
+            let disabled = disabled_reason.is_some();
+            let tip = disabled_reason.map_or_else(|| label.clone(), SharedString::from);
             div()
                 .id(id)
                 .role(Role::Button)
@@ -694,7 +724,15 @@ impl Viewer {
                         .flex_none()
                         .text_color(icon_color),
                 )
-                .child(div().min_w_0().flex_1().truncate().child(label))
+                .child(
+                    div()
+                        .relative()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .child(label)
+                        .child(measure),
+                )
                 .children(badge.filter(|&count| count > 0).map(|count| {
                     div()
                         .flex_none()
@@ -704,7 +742,9 @@ impl Viewer {
                         .text_color(theme.muted)
                         .child(count.to_string())
                 }))
-                .app_tooltip(tip, "")
+                .app_tooltip_when(tip, "", "", ui::TOOLTIP_DELAY, move || {
+                    disabled || clipped.get()
+                })
         };
 
         let combine_busy = self.combine_busy();
@@ -712,12 +752,8 @@ impl Viewer {
         let recent_btn = rail_item(
             "start-rail-recent",
             "ph:clock",
-            recent_label.clone(),
-            if combine_busy {
-                leave_tip.clone()
-            } else {
-                recent_label
-            },
+            recent_label,
+            combine_busy.then(|| leave_tip.clone()),
             Some(recent_count),
             active == StartRailSection::Recent,
         )
@@ -735,8 +771,8 @@ impl Viewer {
         let combine_btn = rail_item(
             "start-rail-combine",
             "ph:stack-plus",
-            combine_label.clone(),
             combine_label,
+            None,
             None,
             active == StartRailSection::Combine,
         )
@@ -747,12 +783,8 @@ impl Viewer {
         let settings_btn = rail_item(
             "start-rail-settings",
             "ph:gear",
-            settings_label.clone(),
-            if combine_busy {
-                leave_tip
-            } else {
-                settings_label
-            },
+            settings_label,
+            combine_busy.then_some(leave_tip),
             None,
             active == StartRailSection::Settings,
         )
@@ -807,7 +839,9 @@ impl Viewer {
             .when(!layout.side_rail, |d| {
                 d.flex_col().gap(px(tokens::SPACE_9XL * scale))
             })
-            .px(px(start_shell_padding(viewport_width, scale)))
+            .px(px(start_shell_padding(viewport_width, scale)
+                + START_PANE_PADDING.1 * scale
+                - pane_px))
             .w_full()
             .max_w(px(START_SHELL_MAX_WIDTH * scale))
             .h_full()
@@ -819,7 +853,6 @@ impl Viewer {
             .pb(px(
                 (START_PANE_PADDING.0 - pane_py + tokens::SPACE_12XL) * scale
             ))
-            .when(page_scrolls, |d| d.overflow_y_scroll())
             .child(rail)
             .child(
                 div()
@@ -833,6 +866,11 @@ impl Viewer {
                     .child(main_content),
             );
 
+        let shell = if page_scrolls {
+            shell.overflow_y_scrollbar().into_any_element()
+        } else {
+            shell.into_any_element()
+        };
         div()
             .id(root_id)
             .debug_selector(move || root_id.to_owned())
@@ -840,7 +878,7 @@ impl Viewer {
             .inset_0()
             .overflow_hidden()
             .py(px(pane_py * scale))
-            .px(px(START_PANE_PADDING.1 * scale))
+            .px(px(pane_px))
             .bg(start_bg(dark))
             .child(shell)
             .into_any_element()
@@ -1012,7 +1050,6 @@ impl Viewer {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .overflow_y_scroll()
                 .on_action(cx.listener(|viewer, _: &field::CancelSearch, _, cx| {
                     if let Some(page) = viewer.controls.settings_page.as_mut() {
                         page.about_open = false;
@@ -1134,6 +1171,7 @@ impl Viewer {
                                 ),
                         ),
                 )
+                .overflow_y_scrollbar()
                 .into_any_element();
             return self.start_shell(StartRailSection::Settings, main, window, cx);
         }
@@ -2196,7 +2234,7 @@ impl Viewer {
                 cx.stop_propagation();
             }))
             .child(search_band)
-            .child(bands)
+            .child(bands.vertical_scrollbar(&page.scroll))
             .into_any_element();
 
         self.start_shell(StartRailSection::Settings, main, window, cx)
@@ -2440,6 +2478,27 @@ mod tests {
             (f32::from(rail.top()) - (top + 32. + tokens::SPACE_10XL)).abs() < 1.,
             "{rail:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn recent_and_settings_share_the_stacked_rail(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("start-rail", cx);
+        cx.simulate_resize(gpui::size(px(420.), px(760.)));
+        open_on_empty_tab(&view, cx);
+        for root in ["settings-page", "start-page"] {
+            assert!(cx.debug_bounds(root).is_some());
+            let rail = cx.debug_bounds("start-rail").unwrap();
+            assert!(rail.size.height >= px(3. * START_RAIL_ITEM_HEIGHT));
+            cx.simulate_resize(gpui::size(px(1024.), px(760.)));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("start-rail").unwrap().size.width < rail.size.width);
+            cx.simulate_resize(gpui::size(px(420.), px(760.)));
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.close_settings_page(window, cx))
+            });
+            cx.run_until_parked();
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
