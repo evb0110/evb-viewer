@@ -22,10 +22,19 @@ const NOTE_HEADER_ACTION_SIZE: f32 = 23.0;
 const NOTE_TEXTAREA_FONT_SIZE: f32 = tokens::FONT_SIZE_SM;
 const NOTE_TEXTAREA_LINE_HEIGHT: f32 = 1.35 * NOTE_TEXTAREA_FONT_SIZE;
 
+#[derive(Clone, Copy)]
+struct ResizeGrab {
+    origin: Point<Pixels>,
+    start_pointer: Point<Pixels>,
+    start_size: Size<Pixels>,
+}
+
 #[derive(Default)]
 pub(super) struct Position {
     anchor: Option<Point<f32>>,
+    size: Option<Size<Pixels>>,
     grab: Option<Point<Pixels>>,
+    resize: Option<ResizeGrab>,
 }
 
 /// Stable's `PdfNoteTooltip` state for one viewer: follows the note marker under
@@ -403,16 +412,20 @@ impl Viewer {
         if !page.intersects(&pane) {
             return None;
         }
+        let desired = draft
+            .window
+            .size
+            .unwrap_or(size(px(NOTE_DEFAULT_WIDTH), px(NOTE_DEFAULT_HEIGHT)));
+        let max_w = (pane.size.width - px(16.)).max(px(1.));
+        let max_h = (pane.size.height - px(16.)).max(px(1.));
+        let min_w = px(NOTE_MIN_WIDTH).min((pane.size.width - px(8.)).max(px(1.)));
+        let min_h = px(NOTE_MIN_HEIGHT).min((pane.size.height - px(8.)).max(px(1.)));
         let frame = Frame {
             page,
             pane,
             size: size(
-                (pane.size.width - px(16.))
-                    .min(px(NOTE_DEFAULT_WIDTH))
-                    .max(px(NOTE_MIN_WIDTH).min(pane.size.width - px(8.))),
-                (pane.size.height - px(16.))
-                    .min(px(NOTE_DEFAULT_HEIGHT))
-                    .max(px(NOTE_MIN_HEIGHT).min(pane.size.height - px(8.))),
+                desired.width.min(max_w).max(min_w).round(),
+                desired.height.min(max_h).max(min_h).round(),
             ),
         };
         let marker_corners = doc.note_marker_corners(&draft.note);
@@ -424,6 +437,7 @@ impl Viewer {
         let origin = frame.resolve(anchor);
         let offset = origin - pane.origin;
         let moving = draft.window.grab.is_some();
+        let resizing = draft.window.resize.is_some();
 
         let existing_note = doc
             .edits
@@ -617,6 +631,49 @@ impl Viewer {
             })
         };
 
+        let resize_grip = div()
+            .id("note-resize-grip")
+            .debug_selector(|| "note-resize-grip".into())
+            .absolute()
+            .right_0()
+            .bottom_0()
+            .size(px(14.))
+            .cursor(CursorStyle::ResizeUpLeftDownRight)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if let Some(draft) = &mut viewer.editor.draft {
+                        draft.window.grab = None;
+                        draft.window.resize = Some(ResizeGrab {
+                            origin,
+                            start_pointer: event.position,
+                            start_size: frame.size,
+                        });
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let grip_ink = note_theme.border.opacity(0.85);
+                        for inset in [3.5_f32, 7.5_f32] {
+                            let p0 = point(bounds.right() - px(inset), bounds.bottom() - px(2.5));
+                            let p1 = point(bounds.right() - px(2.5), bounds.bottom() - px(inset));
+                            let mut path = PathBuilder::stroke(px(1.2));
+                            path.add_polygon(&[p0, p1], false);
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, grip_ink);
+                            }
+                        }
+                    },
+                )
+                .size_full(),
+            );
+
         let note = div()
             .on_children_prepainted(move |bounds, _, cx| {
                 view.update(cx, |viewer, _| {
@@ -642,7 +699,7 @@ impl Viewer {
             .bg(note_theme.bg)
             .border_1()
             .border_color(note_theme.border)
-            .when(!moving, |s| s.occlude())
+            .when(!moving && !resizing, |s| s.occlude())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .child(header)
             .child(field_slot)
@@ -665,7 +722,8 @@ impl Viewer {
                 save_existing_label,
                 note_theme,
                 cx,
-            ));
+            ))
+            .child(resize_grip);
 
         let card_bounds = Bounds {
             origin,
@@ -738,19 +796,22 @@ impl Viewer {
                 .size_full()
                 .relative()
                 .when(moving, |s| s.occlude().cursor(CursorStyle::ClosedHand))
+                .when(resizing, |s| {
+                    s.occlude().cursor(CursorStyle::ResizeUpLeftDownRight)
+                })
                 .on_mouse_move(cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
-                    viewer.move_note_window(frame, event.position, event.dragging(), cx);
+                    viewer.drag_note_window(frame, event.position, event.dragging(), cx);
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |viewer, event: &MouseUpEvent, _, cx| {
-                        viewer.move_note_window(frame, event.position, false, cx);
+                        viewer.drag_note_window(frame, event.position, false, cx);
                     }),
                 )
                 .on_mouse_up_out(
                     MouseButton::Left,
                     cx.listener(move |viewer, event: &MouseUpEvent, _, cx| {
-                        viewer.move_note_window(frame, event.position, false, cx);
+                        viewer.drag_note_window(frame, event.position, false, cx);
                     }),
                 )
                 .children(connector)
@@ -760,25 +821,45 @@ impl Viewer {
         )
     }
 
-    fn move_note_window(
+    fn drag_note_window(
         &mut self,
         frame: Frame,
-        point: Point<Pixels>,
+        pointer: Point<Pixels>,
         held: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(draft) = &mut self.editor.draft else {
             return;
         };
-        let Some(grab) = draft.window.grab else {
+        if let Some(grab) = draft.window.grab {
+            draft.window.anchor = Some(frame.anchor(frame.clamp(pointer - grab)));
+            if !held {
+                draft.window.grab = None;
+            }
+            self.rested = false;
+            cx.notify();
             return;
-        };
-        draft.window.anchor = Some(frame.anchor(frame.clamp(point - grab)));
-        if !held {
-            draft.window.grab = None;
         }
-        self.rested = false;
-        cx.notify();
+        if let Some(resize) = draft.window.resize {
+            let min_w = px(NOTE_MIN_WIDTH).min((frame.pane.size.width - px(8.)).max(px(1.)));
+            let min_h = px(NOTE_MIN_HEIGHT).min((frame.pane.size.height - px(8.)).max(px(1.)));
+            let max_w = (frame.pane.right() - px(8.) - resize.origin.x).max(min_w);
+            let max_h = (frame.pane.bottom() - px(8.) - resize.origin.y).max(min_h);
+            let delta = pointer - resize.start_pointer;
+            let next_w = (resize.start_size.width + delta.x)
+                .clamp(min_w, max_w)
+                .round();
+            let next_h = (resize.start_size.height + delta.y)
+                .clamp(min_h, max_h)
+                .round();
+            draft.window.size = Some(size(next_w, next_h));
+            draft.window.anchor = Some(frame.anchor(resize.origin));
+            if !held {
+                draft.window.resize = None;
+            }
+            self.rested = false;
+            cx.notify();
+        }
     }
 
     pub(super) fn note_actions(
@@ -835,7 +916,8 @@ impl Viewer {
             .flex()
             .flex_wrap()
             .gap_1p5()
-            .px(px(10.))
+            .pl(px(10.))
+            .pr(px(20.))
             .pt(px(4.))
             .pb(px(8.))
             .border_t_1()
@@ -1931,6 +2013,96 @@ mod tests {
         assert!(
             cx.debug_bounds("note-marker-tooltip").is_none(),
             "tooltip must never appear while that note is open"
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn sticky_note_window_can_be_enlarged_shrunk_and_clamped_to_pane(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::MouseButton;
+
+        let (dir, view, cx) = editable_tab("note-resize", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_resize(handle, size(px(1200.), px(820.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.tab.sidebar = None;
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let draft = NoteDraft::sticky(0, page, [80., 680.], "#f59e0b");
+                viewer.open_sticky_draft(draft, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let initial = cx.debug_bounds("note-window").expect("initial note-window");
+        assert!((f32::from(initial.size.width) - NOTE_DEFAULT_WIDTH).abs() <= 1.0);
+        assert!((f32::from(initial.size.height) - NOTE_DEFAULT_HEIGHT).abs() <= 1.0);
+
+        // 1. Drag corner grip down-right -> enlarges note window while keeping top-left pinned.
+        let grip = cx
+            .debug_bounds("note-resize-grip")
+            .expect("resize grip")
+            .center();
+        let bigger_to = grip + point(px(180.), px(140.));
+        cx.simulate_mouse_down(grip, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(bigger_to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(bigger_to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let enlarged = cx
+            .debug_bounds("note-window")
+            .expect("enlarged note-window");
+        assert!(
+            f32::from(enlarged.size.width) >= NOTE_DEFAULT_WIDTH + 170.0
+                && f32::from(enlarged.size.height) >= NOTE_DEFAULT_HEIGHT + 130.0,
+            "note window must enlarge beyond default 380x340, got {:?}",
+            enlarged.size
+        );
+        assert!(
+            (f32::from(enlarged.origin.x) - f32::from(initial.origin.x)).abs() <= 1.5
+                && (f32::from(enlarged.origin.y) - f32::from(initial.origin.y)).abs() <= 1.5,
+            "top-left origin must stay pinned during resize"
+        );
+
+        // 2. Drag far past pane bottom-right -> clamped cleanly inside pane.
+        let grip2 = cx.debug_bounds("note-resize-grip").unwrap().center();
+        let huge_to = grip2 + point(px(2000.), px(2000.));
+        cx.simulate_mouse_down(grip2, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(huge_to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(huge_to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let clamped_big = cx.debug_bounds("note-window").unwrap();
+        let pane = cx.read(|cx| view.read(cx).page_hitbox.as_ref().unwrap().bounds);
+        assert!(
+            clamped_big.right() <= pane.right() - px(7.0)
+                && clamped_big.bottom() <= pane.bottom() - px(7.0),
+            "enlarged note window must stay inside pane: card={clamped_big:?} pane={pane:?}"
+        );
+
+        // 3. Drag far up-left -> clamped to minimum size.
+        let grip3 = cx.debug_bounds("note-resize-grip").unwrap().center();
+        let tiny_to = grip3 - point(px(1500.), px(1500.));
+        cx.simulate_mouse_down(grip3, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(tiny_to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(tiny_to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let shrunk = cx.debug_bounds("note-window").unwrap();
+        assert!(
+            (f32::from(shrunk.size.width) - NOTE_MIN_WIDTH).abs() <= 1.5
+                && (f32::from(shrunk.size.height) - NOTE_MIN_HEIGHT).abs() <= 1.5,
+            "shrinking must clamp to minimum size, got {:?}",
+            shrunk.size
         );
 
         let _ = fs::remove_dir_all(dir);
