@@ -1308,7 +1308,7 @@ mod tests {
                 .icon("ph:folder-open")
                 .into(),
             MenuItem::new("disabled-row", "Disabled Row")
-                .icon("ph:prohibit")
+                .icon("ph:file-text")
                 .disabled(true)
                 .into(),
         ];
