@@ -1060,7 +1060,12 @@ impl Viewer {
         if restart_process {
             document.reader.restart();
         }
-        document.tiles.discard_settled(&mut self.ledger);
+        let dropped = if self.pane_visible {
+            document.tiles.discard_settled(&mut self.ledger)
+        } else {
+            document.tiles.release_hidden(&mut self.ledger)
+        };
+        document.dropped_stand_ins.extend(dropped);
         self.planned.clear();
         self.rested = false;
         cx.notify();
@@ -1072,7 +1077,12 @@ impl Viewer {
         let mut freed = 0u64;
         if let Some(document) = self.document.as_mut() {
             let before_used = self.ledger.used();
-            document.tiles.discard_settled(&mut self.ledger);
+            let dropped = if self.pane_visible {
+                document.tiles.discard_settled(&mut self.ledger)
+            } else {
+                document.tiles.release_hidden(&mut self.ledger)
+            };
+            document.dropped_stand_ins.extend(dropped);
             freed = freed.saturating_add(before_used.saturating_sub(self.ledger.used()));
             document
                 .dropped_stand_ins

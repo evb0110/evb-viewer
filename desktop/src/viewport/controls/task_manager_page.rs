@@ -757,33 +757,41 @@ impl Viewer {
         let self_id = cx.entity_id();
         match action {
             EndAction::RestartReader { document_key } => {
-                let mut restarted_process = false;
-                for ws_handle in all_workspaces(cx) {
-                    let Ok(ws) = ws_handle.read(cx) else { continue };
-                    let viewers: Vec<_> = ws
-                        .agent_tabs()
-                        .1
-                        .into_iter()
-                        .map(|(_, _, _, v)| v.clone())
-                        .collect();
-                    for viewer in viewers {
-                        if viewer.entity_id() == self_id {
-                            continue;
+                // Defer out of `Window::update` so `cx.windows()` includes the active window.
+                cx.spawn(async move |this, cx| {
+                    cx.update(|cx| {
+                        let mut restarted_process = false;
+                        for ws_handle in all_workspaces(cx) {
+                            let Ok(ws) = ws_handle.read(cx) else { continue };
+                            let viewers: Vec<_> = ws
+                                .agent_tabs()
+                                .1
+                                .into_iter()
+                                .map(|(_, _, _, v)| v.clone())
+                                .collect();
+                            for viewer in viewers {
+                                if viewer.entity_id() == self_id {
+                                    continue;
+                                }
+                                let matches = viewer
+                                    .read(cx)
+                                    .task_manager_doc_info(cx)
+                                    .is_some_and(|info| {
+                                        info.document_key == document_key && !info.mutating
+                                    });
+                                if matches {
+                                    let restart_proc = !restarted_process;
+                                    restarted_process = true;
+                                    viewer.update(cx, |v, cx| {
+                                        v.restart_page_reader(restart_proc, cx)
+                                    });
+                                }
+                            }
                         }
-                        let matches =
-                            viewer
-                                .read(cx)
-                                .task_manager_doc_info(cx)
-                                .is_some_and(|info| {
-                                    info.document_key == document_key && !info.mutating
-                                });
-                        if matches {
-                            let restart_proc = !restarted_process;
-                            restarted_process = true;
-                            viewer.update(cx, |v, cx| v.restart_page_reader(restart_proc, cx));
-                        }
-                    }
-                }
+                    });
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
             }
             EndAction::CancelJob { job_id } => {
                 if let Some(supervisor) = jobs::existing_app() {
@@ -803,38 +811,44 @@ impl Viewer {
     }
 
     fn free_all_rebuildable_memory(&mut self, cx: &mut Context<Self>) {
-        let self_id = cx.entity_id();
-        let mut freed = self.free_rebuildable_caches(cx);
-        for ws_handle in all_workspaces(cx) {
-            let Ok(ws) = ws_handle.read(cx) else { continue };
-            let viewers: Vec<_> = ws
-                .agent_tabs()
-                .1
-                .into_iter()
-                .map(|(_, _, _, v)| v.clone())
-                .collect();
-            for viewer in viewers {
-                if viewer.entity_id() == self_id {
-                    continue;
+        // Defer out of `Window::update` so `cx.windows()` includes the active window.
+        cx.spawn(async move |this, cx| {
+            let freed = cx.update(|cx| {
+                let mut freed = 0u64;
+                for ws_handle in all_workspaces(cx) {
+                    let Ok(ws) = ws_handle.read(cx) else { continue };
+                    let viewers: Vec<_> = ws
+                        .agent_tabs()
+                        .1
+                        .into_iter()
+                        .map(|(_, _, _, v)| v.clone())
+                        .collect();
+                    for viewer in viewers {
+                        freed = freed.saturating_add(
+                            viewer.update(cx, |v, cx| v.free_rebuildable_caches(cx)),
+                        );
+                    }
                 }
-                freed =
-                    freed.saturating_add(viewer.update(cx, |v, cx| v.free_rebuildable_caches(cx)));
-            }
-        }
-        crate::tiles::trim_allocator();
-        let strings = cx.global::<Settings>().active.strings.clone();
-        let msg = if freed > 0 {
-            fill_placeholders(
-                strings.text("taskManager.freedMemory"),
-                &[("amount", strings.format_bytes(freed))],
-            )
-        } else {
-            strings.text("taskManager.nothingToFree").to_owned()
-        };
-        if let Some(page) = self.controls.task_manager_page.as_mut() {
-            page.notice = Some((msg, Instant::now()));
-        }
-        cx.notify();
+                crate::tiles::trim_allocator();
+                freed
+            });
+            let _ = this.update(cx, |viewer, cx| {
+                let strings = cx.global::<Settings>().active.strings.clone();
+                let msg = if freed > 0 {
+                    fill_placeholders(
+                        strings.text("taskManager.freedMemory"),
+                        &[("amount", strings.format_bytes(freed))],
+                    )
+                } else {
+                    strings.text("taskManager.nothingToFree").to_owned()
+                };
+                if let Some(page) = viewer.controls.task_manager_page.as_mut() {
+                    page.notice = Some((msg, Instant::now()));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn copy_task_manager_report(&mut self, window: &Window, cx: &mut Context<Self>) {
