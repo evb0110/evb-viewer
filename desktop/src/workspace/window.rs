@@ -2464,7 +2464,10 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        let pane = self.split_pane(target, direction, false, window, cx)?;
+        let Some(pane) = self.split_pane(target, direction, false, window, cx) else {
+            crate::application::submit(paths, cx);
+            return None;
+        };
         crate::application::submit_in_pane(
             paths,
             crate::application::OpenTarget {
