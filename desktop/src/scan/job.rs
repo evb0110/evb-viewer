@@ -393,6 +393,102 @@ pub fn detect(
     })
 }
 
+/// How a preview's intrinsic cleaned raster maps onto its output canvas
+/// (`resolvePreviewMetadataPlacement` + `toPreviewSourceCropStyle` in `placement.ts`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviewPlacement {
+    pub canvas_width: f64,
+    pub canvas_height: f64,
+    /// Size the intrinsic raster occupies on the canvas after matched-canvas normalization.
+    pub content_width: f64,
+    pub content_height: f64,
+    /// Displayed rectangle of `output.image` on the canvas, in canvas pixels.
+    pub drawn_width: f64,
+    pub drawn_height: f64,
+    pub left: f64,
+    pub top: f64,
+    /// Canvas-grid columns excluded from the left and right edges of the placed image at the fold.
+    pub fold_clip_left: f64,
+    pub fold_clip_right: f64,
+}
+
+impl PreviewPlacement {
+    /// Resolves `metadata` against `image_size` (`(width, height)` in pixels).
+    pub fn from_metadata(metadata: &Value, image_size: (u32, u32)) -> Self {
+        let positive = |key: &str, fallback: f64| {
+            metadata[key]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v >= 1.0)
+                .unwrap_or(fallback)
+        };
+        let nonneg = |key: &str| {
+            metadata[key]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(0.0)
+        };
+        let img_w = f64::from(image_size.0.max(1));
+        let img_h = f64::from(image_size.1.max(1));
+        let canvas_width = positive("canvasWidthPx", img_w);
+        let canvas_height = positive("canvasHeightPx", img_h);
+        let output_width = positive("outputWidthPx", img_w);
+        let output_height = positive("outputHeightPx", img_h);
+        let content_width = positive("matchedCanvasContentWidthPx", output_width);
+        let content_height = positive("matchedCanvasContentHeightPx", output_height);
+        let intrinsic_width = positive("intrinsicRasterWidthPx", output_width);
+        let intrinsic_height = positive("intrinsicRasterHeightPx", output_height);
+        let scale_x = content_width / intrinsic_width.max(1.0);
+        let scale_y = content_height / intrinsic_height.max(1.0);
+        let drawn_width = (output_width * scale_x).max(1.0);
+        let drawn_height = (output_height * scale_y).max(1.0);
+        let offset_x = metadata["placementOffsetXPx"]
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        let offset_y = metadata["placementOffsetYPx"]
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        let left = offset_x - nonneg("matchedCanvasIntrinsicOverflowLeftPx");
+        let top = offset_y - nonneg("matchedCanvasIntrinsicOverflowTopPx");
+        let fold_clip_left = nonneg("foldClipLeftPx");
+        let fold_clip_right = nonneg("foldClipRightPx");
+        Self {
+            canvas_width,
+            canvas_height,
+            content_width,
+            content_height,
+            drawn_width,
+            drawn_height,
+            left,
+            top,
+            fold_clip_left,
+            fold_clip_right,
+        }
+    }
+
+    /// `(x, y, w, h)` of the placed raster in normalized canvas coordinates (`0..1`, `x`/`y` may
+    /// be negative when intrinsic overflow extends beyond the canvas edge).
+    pub fn normalized_content_rect(&self) -> (f64, f64, f64, f64) {
+        let cw = self.canvas_width.max(1.0);
+        let ch = self.canvas_height.max(1.0);
+        (
+            self.left / cw,
+            self.top / ch,
+            self.drawn_width / cw,
+            self.drawn_height / ch,
+        )
+    }
+
+    /// `(left_fraction, right_fraction)` of the placed raster width excluded by fold clipping.
+    pub fn fold_clip_fractions(&self) -> (f64, f64) {
+        let cw = self.content_width.max(1.0);
+        let left = (self.fold_clip_left / cw).clamp(0.0, 1.0);
+        let right = (self.fold_clip_right / cw).clamp(0.0, 1.0 - left);
+        (left, right)
+    }
+}
+
 /// One cleaned output of a previewed page: the engine's metadata and its image.
 pub struct PreviewOutput {
     pub metadata: Value,
@@ -400,30 +496,51 @@ pub struct PreviewOutput {
 }
 
 impl PreviewOutput {
-    /// The output as its page shows it: the cleaned raster at its placement on the output's canvas
-    /// (`canvasWidthPx` × `canvasHeightPx`, placed at `placementOffsetXPx`, `placementOffsetYPx`), white
-    /// around it and clipped to the canvas, as Electron's preview frame composes it.
+    /// How this output's intrinsic raster maps onto its output canvas.
+    pub fn placement(&self) -> PreviewPlacement {
+        PreviewPlacement::from_metadata(&self.metadata, self.image.dimensions())
+    }
+
+    /// The output as its page shows it: the cleaned raster scaled to its matched-canvas display
+    /// size, placed at `(placementOffsetXPx - matchedCanvasIntrinsicOverflowLeftPx,
+    /// placementOffsetYPx - matchedCanvasIntrinsicOverflowTopPx)` on `canvasWidthPx` ×
+    /// `canvasHeightPx`, fold-clipped at the spine edge and clipped to the canvas, matching
+    /// Stable's `CleanedCanvas` and the written PDF output.
     pub fn composed(&self) -> image::RgbaImage {
-        let m = &self.metadata;
-        let size = |key: &str, fallback: u32| {
-            m[key]
-                .as_f64()
-                .filter(|v| *v >= 1.0)
-                .map_or(fallback, |v| v.round() as u32)
-        };
-        let (width, height) = (
-            size("canvasWidthPx", self.image.width()),
-            size("canvasHeightPx", self.image.height()),
-        );
-        let offset = |key: &str| m[key].as_f64().unwrap_or(0.0).round() as i64;
+        let placement = self.placement();
+        let canvas_w = placement.canvas_width.round().max(1.0) as u32;
+        let canvas_h = placement.canvas_height.round().max(1.0) as u32;
+        let target_w = placement.drawn_width.round().max(1.0) as u32;
+        let target_h = placement.drawn_height.round().max(1.0) as u32;
         let mut canvas =
-            image::RgbaImage::from_pixel(width, height, image::Rgba([255, 255, 255, 255]));
-        image::imageops::overlay(
-            &mut canvas,
-            &self.image,
-            offset("placementOffsetXPx"),
-            offset("placementOffsetYPx"),
-        );
+            image::RgbaImage::from_pixel(canvas_w, canvas_h, image::Rgba([255, 255, 255, 255]));
+        let resized;
+        let source = if self.image.dimensions() == (target_w, target_h) {
+            &self.image
+        } else {
+            resized = image::imageops::resize(
+                &self.image,
+                target_w,
+                target_h,
+                image::imageops::FilterType::Triangle,
+            );
+            &resized
+        };
+        let (clip_l_frac, clip_r_frac) = placement.fold_clip_fractions();
+        let clip_l = (clip_l_frac * f64::from(target_w)).round() as u32;
+        let clip_r = (clip_r_frac * f64::from(target_w))
+            .round()
+            .min(f64::from(target_w.saturating_sub(clip_l))) as u32;
+        let visible_w = target_w.saturating_sub(clip_l + clip_r);
+        if visible_w > 0 && target_h > 0 {
+            let sub = image::GenericImageView::view(source, clip_l, 0, visible_w, target_h);
+            image::imageops::overlay(
+                &mut canvas,
+                &*sub,
+                placement.left.round() as i64 + i64::from(clip_l),
+                placement.top.round() as i64,
+            );
+        }
         canvas
     }
 
@@ -897,5 +1014,128 @@ mod tests {
         assert_eq!(entry.role, SizeReviewRole::SetsSize);
         assert_eq!(entry.axes, SizeReviewAxes::Both);
         assert_eq!(entry.half, Half::Full);
+    }
+
+    fn ink_bounds(img: &image::RgbaImage) -> Option<(u32, u32, u32, u32)> {
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0, 0);
+        for (x, y, px) in img.enumerate_pixels() {
+            if px[0] < 200 || px[1] < 200 || px[2] < 200 {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+        (min_x <= max_x).then_some((min_x, min_y, max_x, max_y))
+    }
+
+    #[test]
+    fn composed_scales_matched_canvas_without_clipping_right_or_bottom_edge() {
+        // Intrinsic raster 800x1000 scaled onto a 600x800 matched canvas with 50px margins
+        // (matchedCanvasContentWidthPx = 500, matchedCanvasContentHeightPx = 700).
+        let mut raw = image::RgbaImage::from_pixel(800, 1000, image::Rgba([255, 255, 255, 255]));
+        // Draw dark ink markers near all four edges, including x = 760..792 near the right edge.
+        for y in 20..980 {
+            for x in 16..40 {
+                raw.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+            for x in 760..792 {
+                raw.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        let output = PreviewOutput {
+            metadata: json!({
+                "half": "right",
+                "outputMode": "bw",
+                "outputWidthPx": 800,
+                "outputHeightPx": 1000,
+                "intrinsicRasterWidthPx": 800,
+                "intrinsicRasterHeightPx": 1000,
+                "canvasWidthPx": 600,
+                "canvasHeightPx": 800,
+                "matchedCanvasContentWidthPx": 500,
+                "matchedCanvasContentHeightPx": 700,
+                "placementOffsetXPx": 50,
+                "placementOffsetYPx": 50,
+            }),
+            image: raw,
+        };
+        let composed = output.composed();
+        assert_eq!(composed.dimensions(), (600, 800));
+        let (min_x, min_y, max_x, max_y) = ink_bounds(&composed).expect("ink visible");
+        // Expected on canvas: x in [50 + 16*0.625, 50 + 792*0.625] = [60, 545],
+        // y in [50 + 20*0.7, 50 + 980*0.7] = [64, 736].
+        assert!((min_x as i32 - 60).abs() <= 2, "min_x={min_x}");
+        assert!((max_x as i32 - 545).abs() <= 2, "max_x={max_x}");
+        assert!((min_y as i32 - 64).abs() <= 2, "min_y={min_y}");
+        assert!((max_y as i32 - 736).abs() <= 2, "max_y={max_y}");
+        // Right margin [555..600) must remain white, and right-edge marker must not be clipped.
+        for x in 555..600 {
+            assert_eq!(composed.get_pixel(x, 400)[0], 255, "margin polluted at {x}");
+        }
+        // Matches written PDF normalized placement (50/600, 50/800, 500/600, 700/800).
+        let (nx, ny, nw, nh) = output.placement().normalized_content_rect();
+        assert!((nx - 50.0 / 600.0).abs() < 1e-6);
+        assert!((ny - 50.0 / 800.0).abs() < 1e-6);
+        assert!((nw - 500.0 / 600.0).abs() < 1e-6);
+        assert!((nh - 700.0 / 800.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn composed_applies_intrinsic_overflow_and_fold_clip() {
+        // 400x400 intrinsic raster scaled to 200x200 on a 180x180 canvas, with intrinsic overflow
+        // shifting origin negative (-30, -25) and fold clipping 20px on the left and 30px on right.
+        let mut raw = image::RgbaImage::from_pixel(400, 400, image::Rgba([255, 255, 255, 255]));
+        // Fill entire intrinsic raster with dark ink so we can verify exact visible canvas bounds.
+        for y in 0..400 {
+            for x in 0..400 {
+                raw.put_pixel(x, y, image::Rgba([20, 20, 20, 255]));
+            }
+        }
+        let output = PreviewOutput {
+            metadata: json!({
+                "half": "left",
+                "outputMode": "bw",
+                "outputWidthPx": 400,
+                "outputHeightPx": 400,
+                "intrinsicRasterWidthPx": 400,
+                "intrinsicRasterHeightPx": 400,
+                "canvasWidthPx": 180,
+                "canvasHeightPx": 180,
+                "matchedCanvasContentWidthPx": 200,
+                "matchedCanvasContentHeightPx": 200,
+                "placementOffsetXPx": 10,
+                "placementOffsetYPx": 5,
+                "matchedCanvasIntrinsicOverflowLeftPx": 40,
+                "matchedCanvasIntrinsicOverflowTopPx": 30,
+                "foldClipLeftPx": 20,
+                "foldClipRightPx": 30,
+            }),
+            image: raw,
+        };
+        let composed = output.composed();
+        assert_eq!(composed.dimensions(), (180, 180));
+        // Left edge of placed image is 10 - 40 = -30, plus 20px fold clip => starts at -10 (clamped to 0).
+        // Right edge is -30 + 200 - 30 = 140 => ink ends at x = 139, columns [140..180) are white.
+        // Top edge is 5 - 30 = -25 (clamped to 0); bottom edge is -25 + 200 = 175 => rows [175..180) are white.
+        let (min_x, min_y, max_x, max_y) = ink_bounds(&composed).expect("ink visible");
+        assert_eq!(min_x, 0);
+        assert_eq!(min_y, 0);
+        assert!((max_x as i32 - 139).abs() <= 1, "max_x={max_x}");
+        assert!((max_y as i32 - 174).abs() <= 1, "max_y={max_y}");
+        // Also check fold-clip on left when visible inside canvas (no negative overflow).
+        let mut right_meta = output.metadata.clone();
+        right_meta["placementOffsetXPx"] = json!(15);
+        right_meta["matchedCanvasIntrinsicOverflowLeftPx"] = json!(0);
+        right_meta["foldClipLeftPx"] = json!(25);
+        right_meta["foldClipRightPx"] = json!(0);
+        let right_out = PreviewOutput {
+            metadata: right_meta,
+            image: output.image,
+        };
+        let right_composed = right_out.composed();
+        let (rmin_x, _, _, _) = ink_bounds(&right_composed).expect("ink visible");
+        // Starts at 15 + 25 = 40.
+        assert!((rmin_x as i32 - 40).abs() <= 1, "rmin_x={rmin_x}");
     }
 }
