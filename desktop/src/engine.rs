@@ -1112,7 +1112,7 @@ mod tests {
         );
         let sizes_viewport = parse_page_sizes_reply(with_viewport.as_bytes()).unwrap();
         assert!(sizes_viewport.pages[1].has_viewport);
-        let mut expected_viewport = sizes.clone();
+        let mut expected_viewport = parse_page_sizes_reply(NOLDEKE.as_bytes()).unwrap();
         expected_viewport.pages[1].has_viewport = true;
         assert_eq!(sizes_viewport, expected_viewport);
 
