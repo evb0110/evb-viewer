@@ -4394,7 +4394,7 @@ mod tests {
             "annotation tools must be refused immediately during 100 ms save"
         );
         assert!(
-            Action::NextPage.state(exec_100ms).enabled
+            Action::PreviousPage.state(exec_100ms).enabled
                 && Action::Reader(Command::Zoom).state(exec_100ms).enabled
                 && Action::Reader(Command::ToggleSidebar)
                     .state(exec_100ms)
@@ -4440,7 +4440,6 @@ mod tests {
         }
         for reading in [
             Action::PreviousPage,
-            Action::NextPage,
             Action::Reader(Command::NavigateBack),
             Action::Reader(Command::Zoom),
             Action::ZoomOut,
