@@ -711,6 +711,12 @@ pub(super) fn render_picker_control(
                 .as_ref()
                 .and_then(|inst| runtime::choice_for(owner, &inst.id, cx).model)
         })
+        .or_else(|| {
+            snapshot
+                .selected_instance
+                .as_ref()
+                .map(|inst| inst.display_name.clone())
+        })
         .unwrap_or_else(|| text(cx, "assistant.selectInstance"));
 
     let mut detail_parts = Vec::new();

@@ -115,6 +115,7 @@ pub(super) fn set_open(
 ) {
     if open {
         runtime::load_instances(cx);
+        runtime::probe_enabled(cx);
     }
     let Some((field, popover)) = cx
         .global_mut::<Assistant>()
