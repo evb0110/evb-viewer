@@ -265,6 +265,8 @@ pub struct Field {
     disabled: bool,
     read_only: bool,
     password_too_long: bool,
+    /// A PDF password, whose format limits its length; other masked text has no limit.
+    pdf_password: bool,
 }
 
 impl Drop for Field {
@@ -444,6 +446,7 @@ impl Field {
             .with_inline_style();
         field.label = Some(label);
         field.direction = BaseDirection::Ltr;
+        field.pdf_password = true;
         field
     }
 
@@ -842,6 +845,7 @@ impl Field {
             disabled: false,
             read_only: false,
             password_too_long: false,
+            pdf_password: false,
         }
     }
 
@@ -916,6 +920,7 @@ impl Field {
         next.font_family = self.font_family;
         next.disabled = self.disabled;
         next.read_only = self.read_only;
+        next.pdf_password = self.pdf_password;
         *self = next;
     }
 
@@ -1008,8 +1013,9 @@ impl Field {
                         <= 64
             }
             Mode::Password => {
-                let too_long = self.text.len() - range.len() + value.len()
-                    > crate::pilot_edit::MAX_PASSWORD_BYTES;
+                let too_long = self.pdf_password
+                    && self.text.len() - range.len() + value.len()
+                        > crate::pilot_edit::MAX_PASSWORD_BYTES;
                 if self.password_too_long != too_long {
                     self.password_too_long = too_long;
                     cx.notify();
@@ -3035,6 +3041,28 @@ mod tests {
                 assert!(f.redo.is_empty());
             });
         });
+    }
+
+    #[gpui::test]
+    fn only_a_pdf_password_has_the_formats_length_limit(cx: &mut TestAppContext) {
+        let long = "x".repeat(crate::pilot_edit::MAX_PASSWORD_BYTES + 1);
+        for (pdf, kept) in [(true, 0), (false, long.len())] {
+            let (field, cx) = cx.add_window_view(|_, cx| {
+                if pdf {
+                    return Field::password("Password".to_owned(), cx);
+                }
+                let mut field = Field::inline_search("", "Value".to_owned(), cx);
+                field.set_masked(true, cx);
+                field
+            });
+            cx.update(|window, cx| {
+                field.update(cx, |f, cx| {
+                    f.replace_text_in_range(None, &long, window, cx);
+                    assert_eq!(f.text().len(), kept);
+                    assert_eq!(f.password_too_long(), pdf);
+                });
+            });
+        }
     }
 
     #[gpui::test]
