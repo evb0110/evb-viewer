@@ -302,10 +302,12 @@ pub(super) struct PlacementDrag {
     pub(super) moved: bool,
 }
 
-/// An in-progress spread cutter drag on the Original view (PR-S07).
+/// An in-progress spread cutter drag on the Original or Cleaned view (PR-S07).
 pub(super) struct CutterDrag {
     pub(super) start_x: f64,
     pub(super) now_x: f64,
+    pub(super) start_px: f32,
+    pub(super) moved: bool,
     pub(super) rotation: u16,
 }
 
@@ -582,9 +584,7 @@ impl Viewer {
             ..Default::default()
         };
         let pages = self.pages().len() as u32;
-        let view_id = cx.entity_id();
         shared.update(cx, |document, cx| {
-            document.scan.attach_view(view_id);
             document.open_scan(pages, cx);
         });
         window.focus(&focus, cx);
@@ -595,10 +595,8 @@ impl Viewer {
     fn close_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scan.retire_pending();
         self.scan.retire_detail();
-        let view_id = cx.entity_id();
         if let Some(shared) = self.shared().cloned() {
             shared.update(cx, |document, cx| {
-                document.scan.detach_view(view_id);
                 drop(document.flush_scan_preferences(cx));
             });
         }
@@ -650,9 +648,7 @@ impl Viewer {
             ..Default::default()
         };
         let pages = self.pages().len() as u32;
-        let view_id = cx.entity_id();
         shared.update(cx, |document, cx| {
-            document.scan.attach_view(view_id);
             document.open_scan(pages, cx);
         });
         self.record(json!({"event": "scan-cleanup", "open": true, "restored": true}));
@@ -2912,6 +2908,147 @@ mod tests {
                         .get(Half::Full),
                     Some(&Alignment::BottomRight)
                 );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn cutter_press_under_4px_records_nothing_in_original_and_cleaned_views(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-cutter-threshold", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan_edit(
+                    |o| o.edit_page(1, |p| p.layout_override = PageLayout::Spread),
+                    cx,
+                );
+                // Set up painted Original geometry (400px wide, cutter at x = 200).
+                let orig_bounds = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(300.)));
+                viewer.scan.image = Some(orig_bounds);
+
+                // Original view: press 3px off-center + 2px jitter (< 4px) records nothing.
+                let press_orig = MouseDownEvent {
+                    position: point(px(303.), px(150.)),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                };
+                assert!(viewer.scan_press(&press_orig, cx));
+                viewer.scan_move(
+                    &MouseMoveEvent {
+                        position: point(px(305.), px(150.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                assert_eq!(viewer.scan_options(cx).page(1).manual_split, None);
+
+                // Original view: >= 4px drag commits manual_split.
+                assert!(viewer.scan_press(&press_orig, cx));
+                viewer.scan_move(
+                    &MouseMoveEvent {
+                        position: point(px(323.), px(150.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                let split = viewer
+                    .scan_options(cx)
+                    .page(1)
+                    .manual_split
+                    .expect("drag >= 4px records manual_split in Original view");
+                assert!((split.x_normalized - 0.55).abs() < 0.002);
+
+                // Reset and test Cleaned view.
+                viewer.scan_edit(|o| o.edit_page(1, |p| p.manual_split = None), cx);
+                viewer.scan.preview_ui.cleaned_combined_bounds = Some(orig_bounds);
+                viewer.scan.preview_ui.cleaned_seam_x = Some(px(300.));
+
+                let press_clean = MouseDownEvent {
+                    position: point(px(301.), px(150.)),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                };
+                assert!(viewer.scan_cleaned_cutter_press(&press_clean, false, cx));
+                assert!(viewer.scan_cleaned_cutter_move(
+                    &MouseMoveEvent {
+                        position: point(px(304.), px(150.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                ));
+                assert!(viewer.scan_cleaned_cutter_release(cx));
+                assert_eq!(viewer.scan_options(cx).page(1).manual_split, None);
+
+                assert!(viewer.scan_cleaned_cutter_press(&press_clean, false, cx));
+                assert!(viewer.scan_cleaned_cutter_move(
+                    &MouseMoveEvent {
+                        position: point(px(281.), px(150.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                ));
+                assert!(viewer.scan_cleaned_cutter_release(cx));
+                let split = viewer
+                    .scan_options(cx)
+                    .page(1)
+                    .manual_split
+                    .expect("drag >= 4px records manual_split in Cleaned view");
+                assert!((split.x_normalized - 0.45).abs() < 0.002);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn leaving_and_reopening_scan_cleanup_keeps_hand_changes_and_undo(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-reopen-undo", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan_edit(
+                    |o| {
+                        o.edit_page(1, |p| {
+                            p.manual_split = Some(crate::scan::settings::Split {
+                                x_normalized: 0.46,
+                                rotation_degrees: 0,
+                            });
+                        })
+                    },
+                    cx,
+                );
+                assert!(viewer.scan_history_available(cx).0);
+
+                // Leave Scan Cleanup and reopen it while the file stays open in its tab.
+                viewer.close_scan(window, cx);
+                assert!(!viewer.scan_open());
+                viewer.toggle_scan(window, cx);
+                assert!(viewer.scan_open());
+                assert_eq!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .manual_split
+                        .map(|s| s.x_normalized),
+                    Some(0.46)
+                );
+                assert!(
+                    viewer.scan_history_available(cx).0,
+                    "Undo must keep working after leaving and reopening Scan Cleanup"
+                );
+                viewer.scan_step(false, cx);
+                assert_eq!(viewer.scan_options(cx).page(1).manual_split, None);
             });
         });
         let _ = std::fs::remove_dir_all(dir);

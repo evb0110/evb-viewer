@@ -63,7 +63,6 @@ pub(super) struct PreviewUiState {
     pub(super) stage_bounds: Option<Bounds<Pixels>>,
     pub(super) cleaned_combined_bounds: Option<Bounds<Pixels>>,
     pub(super) cleaned_seam_x: Option<Pixels>,
-    pub(super) cleaned_cutter_drag_start_px: Option<f32>,
     pub(super) error_details_open: bool,
     pub(super) size_review_generation: u64,
     pub(super) matched_size_reviews: Vec<(String, job::MatchedSizeReview)>,
@@ -1554,7 +1553,8 @@ impl Viewer {
                     .map(|x| {
                         (
                             x,
-                            own.manual_split.is_some() || self.scan.cutter_drag.is_some(),
+                            own.manual_split.is_some()
+                                || self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved),
                         )
                     });
                 let mut zones_paint: Vec<ZoneOverlay> = Vec::new();
@@ -1772,11 +1772,12 @@ impl Viewer {
                 let show_content_boxes =
                     options.crop && !options.preserve_original_quality && !self.scan.zone_editing;
                 let margin_guide = self.scan.margin_boundary_visible;
-                let cutter_dragging = self.scan.cutter_drag.is_some();
+                let cutter_dragging = self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved);
                 let cutter_drag_offset = self
                     .scan
                     .cutter_drag
                     .as_ref()
+                    .filter(|d| d.moved)
                     .map(|d| (d.now_x - d.start_x) as f32);
                 let zoom = self.scan.zoom;
                 let pan = self.scan.pan;

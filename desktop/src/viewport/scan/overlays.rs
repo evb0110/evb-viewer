@@ -30,8 +30,9 @@ const SEAM_GRIP: f32 = 12.;
 const CUTTER_OVERHANG: f32 = 12.;
 /// The smallest content box a drag leaves, as a share of the page.
 pub(super) const MIN_BOX: f64 = 0.02;
-/// Minimum pointer travel before a press on the cleaned page becomes a placement drag.
+/// Minimum pointer travel before a press on the cleaned page or spread divider becomes a drag.
 pub(super) const PLACEMENT_DRAG_THRESHOLD: f32 = 4.0;
+pub(super) const CUTTER_DRAG_THRESHOLD: f32 = 4.0;
 
 pub(super) const FIXED_ALIGNMENTS: [Alignment; 9] = [
     Alignment::TopLeft,
@@ -938,9 +939,10 @@ impl Viewer {
                     self.scan.cutter_drag = Some(CutterDrag {
                         start_x: cut_x,
                         now_x: cut_x,
+                        start_px: f32::from(p.x),
+                        moved: false,
                         rotation,
                     });
-                    self.record(json!({"event": "scan-cutter-start", "x": cut_x}));
                     cx.notify();
                     return true;
                 }
@@ -1037,8 +1039,17 @@ impl Viewer {
             return;
         }
         if let Some(cutter) = &mut self.scan.cutter_drag {
-            let nx = f64::from((f32::from(event.position.x) - ix) / iw);
-            cutter.now_x = clamp_split_x(nx);
+            let delta_px = f32::from(event.position.x) - cutter.start_px;
+            if !cutter.moved && delta_px.abs() < CUTTER_DRAG_THRESHOLD {
+                return;
+            }
+            let started = !cutter.moved;
+            let start_x = cutter.start_x;
+            cutter.moved = true;
+            cutter.now_x = clamp_split_x(start_x + f64::from(delta_px / iw));
+            if started {
+                self.record(json!({"event": "scan-cutter-start", "x": start_x}));
+            }
             cx.notify();
             return;
         }
@@ -1120,7 +1131,7 @@ impl Viewer {
             return;
         }
         if let Some(cutter) = self.scan.cutter_drag.take() {
-            if (cutter.now_x - cutter.start_x).abs() > 1e-6 {
+            if cutter.moved && (cutter.now_x - cutter.start_x).abs() > 1e-6 {
                 let page = self.scan.page;
                 self.scan_edit(
                     |o| {
@@ -1221,10 +1232,10 @@ impl Viewer {
         self.scan.cutter_drag = Some(CutterDrag {
             start_x: cut_x,
             now_x: cut_x,
+            start_px: f32::from(p.x),
+            moved: false,
             rotation,
         });
-        self.scan.preview_ui.cleaned_cutter_drag_start_px = Some(f32::from(p.x));
-        self.record(json!({"event": "scan-cutter-start", "x": cut_x}));
         cx.notify();
         true
     }
@@ -1237,28 +1248,37 @@ impl Viewer {
         let Some(combined) = self.scan.preview_ui.cleaned_combined_bounds else {
             return false;
         };
-        let Some(start_px) = self.scan.preview_ui.cleaned_cutter_drag_start_px else {
-            return false;
-        };
         let Some(cutter) = &mut self.scan.cutter_drag else {
             return false;
         };
+        let delta_px = f32::from(event.position.x) - cutter.start_px;
+        if !cutter.moved && delta_px.abs() < CUTTER_DRAG_THRESHOLD {
+            return true;
+        }
+        let started = !cutter.moved;
+        let start_x = cutter.start_x;
+        cutter.moved = true;
         let cw = f32::from(combined.size.width).max(1.0);
-        let dx = f64::from((f32::from(event.position.x) - start_px) / cw);
-        let next_x = clamp_split_x(cutter.start_x + dx);
-        if (next_x - cutter.now_x).abs() > 1e-6 {
+        let dx = f64::from(delta_px / cw);
+        let next_x = clamp_split_x(start_x + dx);
+        let changed = (next_x - cutter.now_x).abs() > 1e-6;
+        if changed {
             cutter.now_x = next_x;
+        }
+        if started {
+            self.record(json!({"event": "scan-cutter-start", "x": start_x}));
+        }
+        if started || changed {
             cx.notify();
         }
         true
     }
 
     pub(super) fn scan_cleaned_cutter_release(&mut self, cx: &mut Context<Self>) -> bool {
-        self.scan.preview_ui.cleaned_cutter_drag_start_px = None;
         let Some(cutter) = self.scan.cutter_drag.take() else {
             return false;
         };
-        if (cutter.now_x - cutter.start_x).abs() > 1e-6 {
+        if cutter.moved && (cutter.now_x - cutter.start_x).abs() > 1e-6 {
             let page = self.scan.page;
             self.scan_edit(
                 |o| {
