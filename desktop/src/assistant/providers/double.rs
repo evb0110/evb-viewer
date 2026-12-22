@@ -35,3 +35,41 @@ pub fn instance(id: &str, driver: Driver) -> Instance {
         hidden_models: Vec::new(),
     }
 }
+
+pub fn script(path: &std::path::Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// A provider installed by npm. Only the login shell knows where Node lives.
+pub fn npm(home: &std::path::Path) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let bin = home.join("login bin");
+    std::fs::create_dir(&bin).unwrap();
+    script(&home.join("codex"), "#!/usr/bin/env node\n");
+    script(
+        &bin.join("node"),
+        "#!/bin/sh\nshift\nexec \"$DOUBLE\" \"$@\"\n",
+    );
+    let shell = home.join("zsh");
+    script(
+        &shell,
+        r#"#!/bin/sh
+[ "$1" = -ilc ] || exit 1
+case "$2" in "(trap - DEBUG) 2>/dev/null && trap - DEBUG; "*) ;; *) exit 1 ;; esac
+if read -r ignored; then exit 1; fi
+printf 'profile banner\n'
+printf x >> "$HOME/invocations"
+export PATH="$HOME/login bin:$PATH"
+export CLAUDECODE=stale EVB_MCP_TOKEN=stale
+exec /bin/sh -c "$2"
+"#,
+    );
+    vec![
+        ("HOME".into(), home.into()),
+        ("SHELL".into(), shell.into()),
+        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("CODEX_CLI_PATH".into(), home.join("codex").into()),
+        ("DOUBLE".into(), fake_provider().into()),
+    ]
+}

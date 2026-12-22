@@ -25,6 +25,7 @@ fn the_four_opt_in_combinations_start_only_what_they_name(cx: &mut gpui::TestApp
     let empty = tempfile::tempdir().unwrap();
     // No CLI on PATH: turning External MCP off needs no confirmation.
     let env: Vec<(OsString, OsString)> = vec![
+        ("TERM".into(), "xterm".into()),
         ("EVB_MCP_PORT".into(), free.to_string().into()),
         ("PATH".into(), empty.path().into()),
     ];
@@ -79,6 +80,7 @@ fn a_busy_external_port_is_reported_in_the_guide_without_moving_clients(
     let profile = tempfile::tempdir().unwrap();
     profile_with(profile.path(), false, true);
     let env = vec![
+        ("TERM".into(), "xterm".into()),
         ("EVB_MCP_PORT".into(), port.to_string().into()),
         ("PATH".into(), profile.path().into()),
     ];
@@ -121,22 +123,20 @@ fn external_mcp_changes_are_confirmed_and_register_with_codex(cx: &mut gpui::Tes
     let free = free_port();
     let empty = tempfile::tempdir().unwrap();
     // Only the double: the owner's ~/.codex is never read or written.
-    let env: Vec<(OsString, OsString)> = vec![
-        (
-            "CODEX_CLI_PATH".into(),
-            crate::assistant::providers::double::fake_provider().into(),
-        ),
-        ("CODEX_HOME".into(), codex_home.path().into()),
-        ("HOME".into(), empty.path().into()),
-        ("PATH".into(), empty.path().into()),
-        ("EVB_MCP_PORT".into(), free.to_string().into()),
-    ];
+    let mut env = crate::assistant::providers::double::npm(empty.path());
+    env.push(("CODEX_HOME".into(), codex_home.path().into()));
+    env.push(("EVB_MCP_PORT".into(), free.to_string().into()));
     let profile = tempfile::tempdir().unwrap();
     profile_with(profile.path(), false, false);
     cx.update(|cx| {
         cx.set_global(Settings::load(Some(profile.path())));
         install_with(Some(profile.path().to_owned()), false, env, cx);
+        assert!(!empty.path().join("invocations").exists());
         Settings::set_agent_mcp(true, cx);
+        assert!(
+            !empty.path().join("invocations").exists(),
+            "no shell on the UI thread"
+        );
     });
     cx.run_until_parked();
     cx.read(|cx| {
@@ -188,5 +188,9 @@ fn external_mcp_changes_are_confirmed_and_register_with_codex(cx: &mut gpui::Tes
         "{config}"
     );
     assert!(!serves_http(free));
+    assert_eq!(
+        std::fs::read(empty.path().join("invocations")).unwrap(),
+        b"x"
+    );
     cx.update(shutdown);
 }
