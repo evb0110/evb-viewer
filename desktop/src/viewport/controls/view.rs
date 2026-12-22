@@ -1808,18 +1808,6 @@ impl Viewer {
             );
         }
 
-        if self.controls.picker {
-            items.push(
-                ToastItem::new(
-                    format!("viewer-picker-{tab_id}"),
-                    ToastTone::Info,
-                    text(cx, "emptyState.openingDocument"),
-                )
-                .lifetime(ToastLifetime::Persistent)
-                .dismissible(false),
-            );
-        }
-
         if let Some(toast) = self.editor_toast(tab_id, &weak, cx) {
             items.push(toast);
         }
@@ -2559,7 +2547,6 @@ impl Viewer {
             if self.document.is_some()
                 || !matches!(self.status, Status::Empty)
                 || application::pending(cx) > 0
-                || self.controls.picker
             {
                 return None;
             }
