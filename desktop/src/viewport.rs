@@ -31,7 +31,7 @@ mod review;
 mod scan;
 mod scrollbar;
 mod styles;
-pub(crate) use controls::ChoiceRow;
+pub(crate) use controls::{ChoiceRow, RestartState};
 pub(crate) use reader::Readers;
 mod tab;
 pub use tab::{
@@ -1866,6 +1866,7 @@ impl Viewer {
     }
 
     fn zoom_to(&mut self, zoom: Zoom, focus: (f64, f64)) {
+        self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_settles = None;
         self.zoom_timer = None;
         self.relayout_around(focus, |viewer| viewer.zoom = zoom);
@@ -2016,6 +2017,7 @@ impl Viewer {
 
     fn scroll_by(&mut self, dx: f64, dy: f64) {
         self.wheel.fence();
+        self.editor.note_tooltip.dismiss_on_viewport_change();
         self.cancel_reveal();
         self.scroll_delta(dx, dy, None);
     }
@@ -2026,6 +2028,7 @@ impl Viewer {
         };
         if dx != 0.0 || dy != 0.0 {
             self.resize_anchor = None;
+            self.editor.note_tooltip.dismiss_on_viewport_change();
         }
         let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
         if !self.continuous {
@@ -2073,6 +2076,7 @@ impl Viewer {
         if self.geometry.is_none() || !self.wheel.accept(event, (dx, dy), intent.zooms(), now) {
             return;
         }
+        self.dismiss_note_tooltip(cx);
         self.cancel_reveal();
         self.input(
             "wheel",
@@ -2109,6 +2113,7 @@ impl Viewer {
             && self.geometry.is_some()
         {
             self.wheel.zoom(Instant::now());
+            self.dismiss_note_tooltip(cx);
             self.cancel_reveal();
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
             cx.notify();
@@ -2130,7 +2135,9 @@ impl Viewer {
             f64::from(f32::from(position.x) - self.origin.0),
             f64::from(f32::from(position.y) - self.origin.1),
         );
+        self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_to(Zoom::Manual(next), pointer);
+        crate::ui::dismiss_active_tooltips(cx);
         if !grace.is_zero() {
             self.zoom_settles = Some(Instant::now() + grace);
             let wait = cx.background_executor().timer(grace);
@@ -2250,28 +2257,36 @@ impl Viewer {
             "key",
             json!({"key":key,"secondary":false,"shift":modifiers.shift}),
         );
-        if let Some(doc) = &mut self.document {
-            if key == "tab" && !modifiers.function {
-                if let Some(area) = &self.page_hitbox
-                    && doc.text.step_link(modifiers.shift, area.bounds)
-                {
+        if key == "tab" && !modifiers.function {
+            if let Some(bounds) = self.page_hitbox.as_ref().map(|area| area.bounds) {
+                let stepped_link = self
+                    .document
+                    .as_mut()
+                    .is_some_and(|doc| doc.text.step_link(modifiers.shift, bounds));
+                if stepped_link {
+                    self.editor.note_tooltip.clear_keyboard();
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if self.step_note_marker(modifiers.shift, bounds, cx) {
                     cx.stop_propagation();
                     cx.notify();
                 }
-                return;
             }
-            if let Some(link) = doc.text.leave_link() {
-                cx.notify();
-                if key == "enter" || key == "escape" {
-                    if key == "enter"
-                        && !event.is_held
-                        && let Some(target) = doc.text.link_target(link)
-                    {
-                        self.activate_link(target, "keyboard", cx);
-                    }
-                    cx.stop_propagation();
-                    return;
+            return;
+        }
+        if let Some(doc) = &mut self.document
+            && let Some(link) = doc.text.leave_link()
+        {
+            cx.notify();
+            if key == "enter" || key == "escape" {
+                if key == "enter"
+                    && !event.is_held
+                    && let Some(target) = doc.text.link_target(link)
+                {
+                    self.activate_link(target, "keyboard", cx);
                 }
+                cx.stop_propagation();
+                return;
             }
         }
         if key == "escape" && self.cancel_annotation() {
@@ -2292,6 +2307,7 @@ impl Viewer {
             }
             "escape" => {
                 self.editor.disarm();
+                self.dismiss_note_tooltip(cx);
                 self.area_armed = false;
                 self.drag = None;
                 self.entry.clear();
@@ -2312,7 +2328,7 @@ impl Viewer {
                         px(self.origin.0 + (self.viewport.0 / 2.0) as f32),
                         px(self.origin.1 + (self.viewport.1 / 2.0) as f32),
                     );
-                    self.note_pointer(centre, window, cx);
+                    self.note_pointer(centre, false, window, cx);
                     self.finish_label(centre, window, cx);
                 }
                 self.entry.clear();
@@ -3941,13 +3957,6 @@ impl Render for Viewer {
             cx.refresh_windows();
         }
         self.resume_if_cold(cx);
-        if self.converting() {
-            return div()
-                .id("viewer")
-                .size_full()
-                .on_key_down(cx.listener(Self::on_key))
-                .child(self.conversion_dialog(cx));
-        }
         let entity = cx.entity();
         let settings = &cx.global::<Settings>().active;
         let theme = Theme::new(settings.dark);
@@ -4001,11 +4010,15 @@ impl Render for Viewer {
         ));
         let links = Rc::new(Cell::new(Vec::new()));
         let reading = self.document.is_some() && scan.is_none();
+        // A conversion's dialog holds the focus while it covers the view.
+        let conversion = self.conversion_dialog(cx);
         let area = div()
             .id("pages")
             .role(Role::Document)
             .aria_label(pages)
-            .when(reading, |area| area.track_focus(&self.focus))
+            .when(reading && conversion.is_none(), |area| {
+                area.track_focus(&self.focus)
+            })
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
@@ -4196,23 +4209,12 @@ impl Render for Viewer {
             )
             .children(opening)
             .children(self.scrollbar_page_bubble(theme, cx))
-            .when(
-                reading && self.focus.is_focused(window) && window.last_input_was_keyboard(),
-                |view| {
-                    view.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .border_2()
-                            .border_color(theme.primary),
-                    )
-                },
-            )
             .children(self.image_controls(cx))
-            .children(self.note_window(cx));
+            .children(self.note_window(cx))
+            .children(self.note_marker_tooltip(window, cx));
         div()
             .id("viewer")
-            .when(!reading, |view| {
+            .when(!reading && conversion.is_none(), |view| {
                 view.role(Role::Group)
                     .aria_label(if scan.is_some() {
                         cx.global::<Settings>()
@@ -4343,6 +4345,7 @@ impl Render for Viewer {
             .children(status_bar)
             .children(hint)
             .children(modal)
+            .children(conversion)
             .children(
                 (!zen)
                     .then(|| self.zoom_popover_layer(window, cx))
@@ -4401,6 +4404,29 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn undo_shortcut_keeps_reader_focus_without_framing_the_pages(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("reader-frame", cx);
+        let area = cx.read(|cx| view.read(cx).page_hitbox.as_ref().unwrap().bounds);
+        cx.simulate_click(area.center(), gpui::Modifiers::none());
+        cx.simulate_keystrokes("secondary-z");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).focus.is_focused(window));
+            assert!(window.last_input_was_keyboard());
+            let pages = area.scale(window.scale_factor());
+            let theme = Theme::new(cx.global::<Settings>().active.dark);
+            // GPUI paints a square border as solid strips clipped to the edges.
+            assert!(
+                !window.painted_quads().iter().any(|quad| {
+                    quad.bounds == pages && quad.background == gpui::solid_background(theme.primary)
+                }),
+                "the shortcut painted a border around the reading area"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn engine_rgba_becomes_gpui_bgra_and_a_swapped_control_differs() {

@@ -1,21 +1,467 @@
 /** Install, update, interrupt and repair Next on a disposable runner.
  * The verified installers and isolated HTTPS feed never leave the job. */
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { PDFDocument, rgb } from 'pdf-lib';
 import * as v from 'valibot';
 import { readRecentFiles, seedReturningAccount, type TAccountModels } from './installedAccount';
 import { checkLegacyProxy } from './installedMcp';
-import { fingerprint, seedElectronProfile, waitForComposition, withBlockedDraftWrites } from './installedProfile';
+import {
+    fingerprint,
+    type IInstalledNote,
+    seedElectronProfile,
+    waitForCheckpoint,
+    waitForComposition,
+    withBlockedDraftWrites,
+} from './installedProfile';
 import { continueDraft, opened, painted, readRecord, saveAndQuit, savedNotes } from './installedProof';
 import { installedReader, type TInstalledReader, waitUntil } from './installedReader';
 import { checkWindowsNamesake, checkWindowsRefusal } from './installedWindowsHold';
 import type { INativeTarget } from '../nativeArtifacts';
 import { installerFiles, PRIVATE_FEED_ROUTES } from './privateFeedRoutes';
 import type { IPrivateFeedHandle } from './privateUpdateFeed';
+
+const execFileAsync = promisify(execFile);
+
+const a11yButtonSchema = v.object({
+    role: v.string(),
+    name: v.string(),
+    enabled: v.boolean(),
+});
+
+const a11yDialogSchema = v.object({
+    role: v.string(),
+    name: v.string(),
+    buttons: v.array(a11yButtonSchema),
+});
+
+export const a11ySnapshotSchema = v.object({
+    pid: v.number(),
+    alive: v.boolean(),
+    dialogs: v.array(a11yDialogSchema),
+    updaterTexts: v.array(v.string()),
+    invoked: v.boolean(),
+    invokedButton: v.nullable(v.string()),
+    error: v.nullable(v.string()),
+});
+
+export type TA11ySnapshot = v.InferOutput<typeof a11ySnapshotSchema>;
+export type TA11yProbeMode = 'inspect' | 'press-save';
+export type TA11yProbe = (pid: number, mode: TA11yProbeMode) => Promise<TA11ySnapshot>;
+
+const SAVE_CHANGES_LABEL = 'Save changes';
+const DISCARD_CHANGES_LABEL = 'Discard changes';
+const HELD_PATTERNS = [/restart postponed/iu, /stayed open/iu] as const;
+
+const WINDOWS_A11Y_SCRIPT = String.raw`
+param([int]$TargetPid, [string]$Mode)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+
+function Out-Snap([bool]$alive, $dialogs, $texts, [bool]$invoked, $invokedBtn, $err) {
+    [ordered]@{
+        pid = $TargetPid
+        alive = $alive
+        dialogs = @($dialogs)
+        updaterTexts = @($texts)
+        invoked = $invoked
+        invokedButton = $invokedBtn
+        error = $err
+    } | ConvertTo-Json -Depth 6 -Compress
+}
+
+$proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+if ($null -eq $proc -or $proc.HasExited) {
+    Write-Output (Out-Snap $false @() @() $false $null $null)
+    exit 0
+}
+if ($proc.MainWindowHandle -eq [IntPtr]::Zero) {
+    Write-Output (Out-Snap $true @() @() $false $null 'No MainWindowHandle yet')
+    exit 0
+}
+try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+    $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $dialogs = New-Object System.Collections.ArrayList
+    $texts = New-Object System.Collections.ArrayList
+    $seenText = @{}
+    $saveTarget = $null
+    $updaterPattern = 'Restart postponed|EVB Viewer stayed open|Preparing update|Restarting to update|Updating to|is available|has been downloaded|Install and Restart|Failed to prepare|Update failed'
+
+    foreach ($el in $all) {
+        try {
+            $name = [string]$el.Current.Name
+            $ctrl = [string]$el.Current.ControlType.ProgrammaticName
+            $loc = [string]$el.Current.LocalizedControlType
+            if ($name -and ($name -match $updaterPattern) -and -not $seenText.ContainsKey($name)) {
+                $seenText[$name] = $true
+                [void]$texts.Add($name)
+            }
+            $isDialog = ($loc -match 'dialog') -or ($name -eq 'Close window with unsaved changes?') -or ($name -eq 'Updates')
+            if ($isDialog -and ($ctrl -notmatch 'Button|Text')) {
+                $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [System.Windows.Automation.ControlType]::Button
+                )
+                $btnEls = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+                $btns = New-Object System.Collections.ArrayList
+                $candSave = $null
+                $hasDiscard = $false
+                foreach ($b in $btnEls) {
+                    $bn = [string]$b.Current.Name
+                    $be = [bool]$b.Current.IsEnabled
+                    [void]$btns.Add([ordered]@{ role = [string]$b.Current.ControlType.ProgrammaticName; name = $bn; enabled = $be })
+                    if ($bn -eq 'Save changes' -and $be) { $candSave = $b }
+                    if ($bn -eq 'Discard changes') { $hasDiscard = $true }
+                }
+                if ($btns.Count -gt 0 -or $name -eq 'Close window with unsaved changes?' -or $name -eq 'Updates') {
+                    [void]$dialogs.Add([ordered]@{ role = $ctrl; name = $name; buttons = @($btns) })
+                }
+                if ($hasDiscard -and $null -ne $candSave -and $null -eq $saveTarget) {
+                    $saveTarget = $candSave
+                }
+            }
+        } catch {}
+    }
+
+    $invoked = $false
+    $invokedBtn = $null
+    $err = $null
+    if ($Mode -eq 'press-save') {
+        if ($null -eq $saveTarget) {
+            $err = 'Save changes button inside ConfirmClose dialog not found'
+        } else {
+            $patternObj = $null
+            if ($saveTarget.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$patternObj)) {
+                $patternObj.Invoke()
+                $invoked = $true
+                $invokedBtn = [string]$saveTarget.Current.Name
+            } else {
+                $err = 'Save changes button does not expose UIA InvokePattern'
+            }
+        }
+    }
+    Write-Output (Out-Snap $true $dialogs $texts $invoked $invokedBtn $err)
+} catch {
+    $stillUp = $null -ne (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue)
+    Write-Output (Out-Snap $stillUp @() @() $false $null $_.Exception.Message)
+}
+`;
+
+const MACOS_A11Y_SWIFT = String.raw`
+import AppKit
+import ApplicationServices
+import Foundation
+
+struct BtnInfo: Encodable { let role: String; let name: String; let enabled: Bool }
+struct DlgInfo: Encodable { let role: String; let name: String; let buttons: [BtnInfo] }
+struct Snap: Encodable {
+  let pid: Int32
+  let alive: Bool
+  let dialogs: [DlgInfo]
+  let updaterTexts: [String]
+  let invoked: Bool
+  let invokedButton: String?
+  let error: String?
+}
+
+func emit(_ snap: Snap) -> Never {
+  let data = try! JSONEncoder().encode(snap)
+  FileHandle.standardOutput.write(data)
+  exit(0)
+}
+
+func strAttr(_ el: AXUIElement, _ attr: String) -> String {
+  var value: CFTypeRef?
+  guard AXUIElementCopyAttributeValue(el, attr as CFString, &value) == .success, let value else { return "" }
+  return value as? String ?? ""
+}
+
+func boolAttr(_ el: AXUIElement, _ attr: String, defaultValue: Bool) -> Bool {
+  var value: CFTypeRef?
+  guard AXUIElementCopyAttributeValue(el, attr as CFString, &value) == .success, let num = value as? NSNumber else {
+    return defaultValue
+  }
+  return num.boolValue
+}
+
+func childrenOf(_ el: AXUIElement) -> [AXUIElement] {
+  var value: CFTypeRef?
+  guard AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &value) == .success,
+    let list = value as? [AXUIElement]
+  else { return [] }
+  return list
+}
+
+func labelOf(_ el: AXUIElement) -> String {
+  let title = strAttr(el, kAXTitleAttribute as String)
+  if !title.isEmpty { return title }
+  let desc = strAttr(el, kAXDescriptionAttribute as String)
+  if !desc.isEmpty { return desc }
+  return strAttr(el, kAXValueAttribute as String)
+}
+
+guard CommandLine.arguments.count == 3, let pid = Int32(CommandLine.arguments[1]) else {
+  emit(Snap(pid: 0, alive: false, dialogs: [], updaterTexts: [], invoked: false, invokedButton: nil, error: "bad args"))
+}
+let mode = CommandLine.arguments[2]
+guard let appProc = NSRunningApplication(processIdentifier: pid), !appProc.isTerminated else {
+  emit(Snap(pid: pid, alive: false, dialogs: [], updaterTexts: [], invoked: false, invokedButton: nil, error: nil))
+}
+
+let appEl = AXUIElementCreateApplication(pid)
+var winVal: CFTypeRef?
+let winErr = AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &winVal)
+guard winErr == .success, let windows = winVal as? [AXUIElement] else {
+  emit(Snap(pid: pid, alive: !appProc.isTerminated, dialogs: [], updaterTexts: [], invoked: false, invokedButton: nil, error: "AXWindows error \(winErr.rawValue)"))
+}
+
+let updaterRegex = try! NSRegularExpression(
+  pattern: "Restart postponed|EVB Viewer stayed open|Preparing update|Restarting to update|Updating to|is available|has been downloaded|Install and Restart|Failed to prepare|Update failed",
+  options: [.caseInsensitive]
+)
+
+var dialogs: [DlgInfo] = []
+var texts: [String] = []
+var seenTexts = Set<String>()
+var saveTarget: AXUIElement?
+
+func collectButtons(_ root: AXUIElement, depth: Int = 0) -> [(AXUIElement, BtnInfo)] {
+  if depth > 24 { return [] }
+  var result: [(AXUIElement, BtnInfo)] = []
+  for child in childrenOf(root) {
+    let role = strAttr(child, kAXRoleAttribute as String)
+    if role == "AXButton" {
+      let name = labelOf(child)
+      let enabled = boolAttr(child, kAXEnabledAttribute as String, defaultValue: true)
+      result.append((child, BtnInfo(role: role, name: name, enabled: enabled)))
+    }
+    result.append(contentsOf: collectButtons(child, depth: depth + 1))
+  }
+  return result
+}
+
+func walk(_ el: AXUIElement, depth: Int = 0) {
+  if depth > 36 { return }
+  let role = strAttr(el, kAXRoleAttribute as String)
+  let subrole = strAttr(el, kAXSubroleAttribute as String)
+  let name = labelOf(el)
+  if !name.isEmpty {
+    let range = NSRange(location: 0, length: (name as NSString).length)
+    if updaterRegex.firstMatch(in: name, options: [], range: range) != nil && !seenTexts.contains(name) {
+      seenTexts.insert(name)
+      texts.append(name)
+    }
+  }
+  let isDialog = (subrole == "AXDialog" || role == "AXSheet" || name == "Close window with unsaved changes?" || name == "Updates")
+    && role != "AXButton" && role != "AXStaticText"
+  if isDialog {
+    let found = collectButtons(el)
+    let infos = found.map { $0.1 }
+    if !infos.isEmpty || name == "Close window with unsaved changes?" || name == "Updates" {
+      dialogs.append(DlgInfo(role: subrole.isEmpty ? role : "\(role):\(subrole)", name: name, buttons: infos))
+    }
+    let hasDiscard = infos.contains { $0.name == "Discard changes" }
+    if hasDiscard, saveTarget == nil, let match = found.first(where: { $0.1.name == "Save changes" && $0.1.enabled }) {
+      saveTarget = match.0
+    }
+  }
+  for child in childrenOf(el) {
+    walk(child, depth: depth + 1)
+  }
+}
+
+for w in windows { walk(w) }
+
+var invoked = false
+var invokedBtn: String? = nil
+var errMsg: String? = nil
+if mode == "press-save" {
+  guard let btn = saveTarget else {
+    errMsg = "Save changes button inside ConfirmClose dialog not found"
+    emit(Snap(pid: pid, alive: !appProc.isTerminated, dialogs: dialogs, updaterTexts: texts, invoked: false, invokedButton: nil, error: errMsg))
+  }
+  let actErr = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+  if actErr == .success {
+    invoked = true
+    invokedBtn = labelOf(btn)
+  } else {
+    errMsg = "AXPress failed with error \(actErr.rawValue)"
+  }
+}
+emit(Snap(pid: pid, alive: !appProc.isTerminated, dialogs: dialogs, updaterTexts: texts, invoked: invoked, invokedButton: invokedBtn, error: errMsg))
+`;
+
+function hasHeldText(snapshot: TA11ySnapshot) {
+    return snapshot.updaterTexts.some((text) => HELD_PATTERNS.some((pattern) => pattern.test(text)));
+}
+
+function findConfirmCloseSaveButton(snapshot: TA11ySnapshot) {
+    for (const dialog of snapshot.dialogs) {
+        const hasDiscard = dialog.buttons.some((button) => button.name === DISCARD_CHANGES_LABEL);
+        if (!hasDiscard) {
+            continue;
+        }
+        const save = dialog.buttons.find((button) => button.name === SAVE_CHANGES_LABEL && /button/iu.test(button.role) && button.enabled);
+        if (save) {
+            return { dialog, save };
+        }
+    }
+    return null;
+}
+
+function formatA11yDiagnostics(phase: string, last: TA11ySnapshot | null, current: TA11ySnapshot | null) {
+    return JSON.stringify({
+        phase,
+        lastDialogs: last?.dialogs ?? [],
+        lastUpdaterTexts: last?.updaterTexts ?? [],
+        lastError: last?.error ?? null,
+        currentAlive: current?.alive ?? null,
+        currentDialogs: current?.dialogs ?? [],
+        currentUpdaterTexts: current?.updaterTexts ?? [],
+        currentError: current?.error ?? null,
+    });
+}
+
+async function createPlatformA11yProbe(platform: INativeTarget['platform']): Promise<{ probe: TA11yProbe; cleanup: () => Promise<void> }> {
+    if (platform === 'win32') {
+        const dir = await mkdtemp(join(tmpdir(), 'evb-rehearsal-a11y-'));
+        const scriptPath = join(dir, 'a11y.ps1');
+        await writeFile(scriptPath, WINDOWS_A11Y_SCRIPT, 'utf8');
+        return {
+            probe: async (pid, mode) => {
+                const { stdout } = await execFileAsync(
+                    'powershell.exe',
+                    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, String(pid), mode],
+                    { timeout: 30_000, windowsHide: true },
+                );
+                return v.parse(a11ySnapshotSchema, JSON.parse(stdout.trim()));
+            },
+            cleanup: async () => {
+                await rm(dir, { recursive: true, force: true });
+            },
+        };
+    }
+    if (platform === 'darwin') {
+        const dir = await mkdtemp(join(tmpdir(), 'evb-rehearsal-a11y-'));
+        const srcPath = join(dir, 'a11y.swift');
+        const binPath = join(dir, 'a11y');
+        await writeFile(srcPath, MACOS_A11Y_SWIFT, 'utf8');
+        await execFileAsync('swiftc', [srcPath, '-o', binPath], { timeout: 60_000 });
+        return {
+            probe: async (pid, mode) => {
+                const { stdout } = await execFileAsync(binPath, [String(pid), mode], { timeout: 30_000 });
+                return v.parse(a11ySnapshotSchema, JSON.parse(stdout.trim()));
+            },
+            cleanup: async () => {
+                await rm(dir, { recursive: true, force: true });
+            },
+        };
+    }
+    throw new Error('Accessibility dirty-tab update probe is only supported on Windows and macOS, got ' + platform);
+}
+
+export async function installStagedUpdateWithDirtySave(
+    reader: TInstalledReader,
+    options: {
+        readonly platform: INativeTarget['platform'];
+        readonly pid: number;
+        readonly file: string;
+        readonly beforeFingerprint: string;
+        readonly expectedNotes: readonly IInstalledNote[];
+        readonly probe?: TA11yProbe;
+        readonly timeoutMs?: number;
+    },
+) {
+    const owned = options.probe ? null : await createPlatformA11yProbe(options.platform);
+    const probe = options.probe ?? owned?.probe;
+    assert.ok(probe);
+    const timeoutMs = options.timeoutMs ?? 60_000;
+    let phase = 'trigger-install';
+    let lastSnapshot: TA11ySnapshot | null = null;
+
+    const assertNoHeld = (snap: TA11ySnapshot, stage: string) => {
+        if (hasHeldText(snap)) {
+            throw new Error(`Updater entered Held state during ${stage}: ${formatA11yDiagnostics(stage, lastSnapshot, snap)}`);
+        }
+    };
+
+    try {
+        await installStagedUpdate(reader);
+
+        phase = 'wait-confirm-close';
+        await waitUntil(
+            'ConfirmClose dialog with Save changes button',
+            async () => {
+                const snap = await probe(options.pid, 'inspect');
+                lastSnapshot = snap;
+                if (!snap.alive) {
+                    throw new Error('Reader exited before ConfirmClose appeared for dirty tab');
+                }
+                assertNoHeld(snap, phase);
+                return findConfirmCloseSaveButton(snap) !== null;
+            },
+            Math.min(timeoutMs, 25_000),
+        );
+
+        phase = 'press-save-changes';
+        let pressed = false;
+        for (let attempt = 0; attempt < 3 && !pressed; attempt += 1) {
+            const snap = await probe(options.pid, 'press-save');
+            lastSnapshot = snap;
+            assertNoHeld(snap, phase);
+            if (snap.invoked && snap.invokedButton === SAVE_CHANGES_LABEL) {
+                pressed = true;
+                break;
+            }
+            if (!snap.alive) {
+                throw new Error('Reader exited before Save changes could be invoked');
+            }
+            await delay(400);
+        }
+        assert.ok(pressed, 'Failed to invoke Save changes button by role and label inside ConfirmClose');
+
+        phase = 'wait-exit-after-save';
+        await waitUntil(
+            'reader exit after Save changes during update restart',
+            async () => {
+                const snap = await probe(options.pid, 'inspect');
+                lastSnapshot = snap;
+                if (!snap.alive) {
+                    return true;
+                }
+                assertNoHeld(snap, phase);
+                return false;
+            },
+            timeoutMs,
+        );
+
+        phase = 'verify-saved-pdf';
+        assert.notEqual(await fingerprint(options.file), options.beforeFingerprint, 'Dirty PDF bytes must change after Save changes');
+        assert.deepEqual(await savedNotes(options.file), options.expectedNotes);
+        console.log('Dirty tab saved via ConfirmClose Save changes and exited cleanly without Held');
+    } catch (error) {
+        let currentSnapshot: TA11ySnapshot | null = null;
+        try {
+            currentSnapshot = await probe(options.pid, 'inspect');
+        } catch {
+            // Keep lastSnapshot if the process already exited or probe failed.
+        }
+        console.error('Dirty-tab update restart failure diagnostics:', formatA11yDiagnostics(phase, lastSnapshot, currentSnapshot));
+        throw error;
+    } finally {
+        if (owned) {
+            await owned.cleanup();
+        }
+    }
+}
 
 interface ILeg {
     readonly tag: string;
@@ -239,21 +685,39 @@ export async function exerciseInstalledUpdates(
             await checkWindowsRefusal(reader, installer, bytes.sha256, candidate.version);
         }
         await saveAndQuit(reader, source, [saved]);
-        const published = await fingerprint(source);
+        let published = await fingerprint(source);
+        const expectedSaved: IInstalledNote[] = [saved];
         if (target.platform === 'win32') {
             await checkWindowsNamesake(reader, directory, installer, bytes.sha256, candidate.version);
         }
         if (direct) {
             reader.start(source);
             await opened(reader, candidate.version, source);
-            await reader.keys('close');
-            await delay(800);
+            // Leave source open with a committed unsaved edit so Install and Restart exercises
+            // ConfirmClose -> Save changes -> post-save reopen -> relaunch without entering Held.
+            await reader.keys('note', 'place', '4');
+            const dirtyNote = await waitForComposition(reader.profile, source, '4');
+            assert.equal(dirtyNote.kind, 'note');
+            assert.notEqual(dirtyNote.annotation, note.annotation);
+            await reader.keys('commit');
+            const dirtySaved: IInstalledNote = { annotation: dirtyNote.annotation, kind: dirtyNote.kind, text: '4' };
+            await waitForCheckpoint(reader.profile, source, dirtySaved);
+            assert.equal(await fingerprint(source), published);
             await stageSuccessor(reader, target, feed, successor);
             const previous = await reader.keys();
             assert.ok(previous);
-            await installStagedUpdate(reader);
+            expectedSaved.push(dirtySaved);
+            await installStagedUpdateWithDirtySave(reader, {
+                platform: target.platform,
+                pid: previous,
+                file: source,
+                beforeFingerprint: published,
+                expectedNotes: expectedSaved,
+            });
             await opened(reader, successor.version, undefined, previous);
-            console.log('Native updater relaunched without installer input', successor.version);
+            published = await fingerprint(source);
+            assert.deepEqual(await savedNotes(source), expectedSaved);
+            console.log('Native updater saved dirty tab and relaunched without installer input', successor.version);
             // The installed launcher owns restart. Forward the PDF to the
             // new reader, then require real paint and a clean second start.
             reader.start(source);
@@ -310,7 +774,7 @@ export async function exerciseInstalledUpdates(
         }
         assert.equal(await fingerprint(source), published);
         await continueDraft(reader, source, second.annotation, '3', '4');
-        await saveAndQuit(reader, source, [saved, { annotation: second.annotation, kind: second.kind, text: '3 4' }]);
+        await saveAndQuit(reader, source, [...expectedSaved, { annotation: second.annotation, kind: second.kind, text: '3 4' }]);
         const repaired = await fingerprint(source);
         if (target.platform === 'darwin') {
             await checkMacColdStarts(reader, directory);
@@ -319,7 +783,7 @@ export async function exerciseInstalledUpdates(
         await reader.uninstall();
         await verifyProfiles('uninstalled');
         assert.equal(await fingerprint(source), repaired);
-        assert.equal((await savedNotes(source)).length, 2);
+        assert.equal((await savedNotes(source)).length, expectedSaved.length + 1);
         console.log('Electron settings and Local Storage unchanged through Next installation, upgrade, repair and removal.');
         console.log(
             JSON.stringify({
@@ -328,8 +792,8 @@ export async function exerciseInstalledUpdates(
                 source: original,
                 published,
                 repaired,
-                notes: 2,
-                kinds: [note.kind, second.kind],
+                notes: expectedSaved.length + 1,
+                kinds: [...expectedSaved.map((entry) => entry.kind), second.kind],
             }),
         );
     } catch (error) {

@@ -787,3 +787,45 @@ fn a_text_markup_is_placed_over_the_quads_of_its_match() {
     assert_eq!(input["page"], 2);
     assert!(!input["quads"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn read_pages_reports_full_text_length_and_truncated_when_page_exceeds_max_chars() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    fake.page_texts
+        .lock()
+        .unwrap()
+        .insert(1, "abcdefghij".into());
+    fake.page_texts
+        .lock()
+        .unwrap()
+        .insert(2, "   \n\nhello".into());
+    let cancel = Cancel::default();
+    let id = identity();
+    let cx = Context {
+        identity: &id,
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &cancel,
+    };
+    let res = tool(
+        &cx,
+        "evb_read_document_pages",
+        json!({"tabId": "tab-a", "pages": [1, 2], "maxCharsPerPage": 4}),
+    );
+    let pages = res["structuredContent"]["pages"].as_array().unwrap();
+    assert_eq!(pages[0]["page"], 1);
+    assert_eq!(pages[0]["text"], "abcd");
+    assert_eq!(pages[0]["textLength"], 10);
+    assert_eq!(pages[0]["charCount"], 10);
+    assert_eq!(pages[0]["truncated"], true);
+    assert_eq!(pages[0]["hasText"], true);
+
+    assert_eq!(pages[1]["page"], 2);
+    assert_eq!(pages[1]["text"], "   \n");
+    assert_eq!(pages[1]["textLength"], 10);
+    assert_eq!(pages[1]["truncated"], true);
+    assert_eq!(
+        pages[1]["hasText"], true,
+        "hasText must reflect the full page text even if the prefix is whitespace"
+    );
+}

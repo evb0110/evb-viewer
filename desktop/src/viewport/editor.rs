@@ -210,6 +210,8 @@ pub(super) struct Editor {
     pub(super) selected: Vec<String>,
     /// A pointer carrying the selected annotation.
     pub(super) carry: Option<super::annotations::Carry>,
+    /// Stable's `PdfNoteTooltip` hover/focus state for sticky-note markers.
+    pub(super) note_tooltip: note::NoteTooltip,
     #[cfg(test)]
     pub(super) last_publish_target: Option<Option<std::path::PathBuf>>,
 }
@@ -584,7 +586,8 @@ impl Viewer {
                 color,
                 opacity,
             ),
-            _ => Err(Error::new("selection", "")),
+            [] => Err(Error::new("selection-empty", "")),
+            _ => Err(Error::new("selection-spans-pages", "")),
         };
         cx.notify();
         match result {
@@ -595,9 +598,12 @@ impl Viewer {
                 self.record(json!({"event":"highlight","subtype":subtype}));
                 return Some(id);
             }
-            Err(error) if error.code == "selection" => self
+            Err(error) if error.code == "selection-spans-pages" => self
                 .editor
                 .feedback_key("errors.annotation.selectionSpansPages"),
+            Err(error) if error.code == "selection-empty" => {
+                self.editor.feedback_key("errors.annotation.create")
+            }
             Err(error) => self.editor.feedback(error.message),
         }
         None
@@ -666,10 +672,12 @@ impl Viewer {
             Some(shared) => shared.update(cx, |doc, cx| doc.edit_note(&self.tab.id, note, cx)),
             None => note,
         };
+        let note_id = note.id().to_owned();
         let page = note.page();
         let draft = Draft::new(note, cx);
         window.focus(&draft.field.focus_handle(cx), cx);
         self.editor.draft = Some(draft);
+        self.suppress_note_tooltip(&note_id, cx);
         self.hide_edited_label();
         self.editor.carry = None;
         self.editor.feedback("");
@@ -747,12 +755,42 @@ impl Viewer {
     pub(super) fn note_pointer(
         &mut self,
         position: Point<Pixels>,
+        shift: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some(draft) = &self.editor.draft {
-            if draft.note.sticky_note() {
-                window.focus(&draft.field.focus_handle(cx), cx);
+        if let Some((draft_id, sticky, focus)) = self.editor.draft.as_ref().map(|draft| {
+            (
+                draft.note.id().to_owned(),
+                draft.note.sticky_note(),
+                draft.field.focus_handle(cx),
+            )
+        }) {
+            if self.editor.busy {
+                return true;
+            }
+            let hit_note = self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.note_entity_at(position))
+                .map(|entity| entity.identity.id.clone());
+            if let Some(hit_id) = hit_note {
+                self.suppress_note_tooltip(&hit_id, cx);
+                if hit_id == draft_id {
+                    window.focus(&focus, cx);
+                    return true;
+                }
+                self.after_note(window, cx, move |viewer, window, cx| {
+                    viewer.editor.select(Some(hit_id));
+                    if !shift {
+                        viewer.edit_selected(window, cx);
+                    }
+                    cx.notify();
+                });
+                return true;
+            }
+            if sticky {
+                window.focus(&focus, cx);
             } else {
                 window.focus(&self.focus, cx);
                 self.leave_label(window, cx);
@@ -763,6 +801,15 @@ impl Viewer {
             Some(tool @ (Tool::Note | Tool::Text)) if !self.editor.busy => tool,
             _ => return false,
         };
+        if tool == Tool::Note
+            && self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.note_entity_at(position))
+                .is_some()
+        {
+            return false;
+        }
         let text_size = cx.global::<Settings>().active.annotation_styles.text_size;
         let Some(doc) = &mut self.document else {
             return false;

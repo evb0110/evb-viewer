@@ -35,10 +35,17 @@ struct DjvuRestart {
     components: Arc<[(crate::engine::ComponentGrant, String)]>,
 }
 
+#[cfg(test)]
+type OpenGate = futures::channel::oneshot::Receiver<Result<(), Error>>;
+
 /// Cold opens and checkpoint restores can race. Keep weak entries so the
 /// last tab, including a failed or cancelled open, releases the process.
 #[derive(Clone, Default)]
-pub(crate) struct Readers(Arc<Mutex<Vec<Weak<Reader>>>>);
+pub(crate) struct Readers {
+    entries: Arc<Mutex<Vec<Weak<Reader>>>>,
+    #[cfg(test)]
+    open_gates: Arc<Mutex<VecDeque<OpenGate>>>,
+}
 
 pub(super) struct Reader {
     grant: Grant,
@@ -84,6 +91,19 @@ impl Readers {
         self.inert(path, vec![page], Some(catalog))
     }
 
+    /// Queues a test gate that pauses the next `Viewer::reopen` until sent `Ok(())` or `Err(...)`.
+    #[cfg(test)]
+    pub(crate) fn push_open_gate(&self) -> futures::channel::oneshot::Sender<Result<(), Error>> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.open_gates.lock().unwrap().push_back(rx);
+        tx
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_open_gate(&self) -> Option<OpenGate> {
+        self.open_gates.lock().unwrap().pop_front()
+    }
+
     #[cfg(test)]
     fn inert(
         &self,
@@ -99,12 +119,12 @@ impl Readers {
         inner.catalog = catalog;
         // The registry skips retired readers (pid zero).
         reader.pid.store(INERT_PID, Ordering::Release);
-        self.0.lock().unwrap().push(Arc::downgrade(&reader));
+        self.entries.lock().unwrap().push(Arc::downgrade(&reader));
         super::Opened::open(path, None, self.clone(), None).unwrap()
     }
 
     pub(super) fn find(&self, grant: &Grant, revision: &str) -> Option<Arc<Reader>> {
-        let mut readers = self.0.lock().unwrap();
+        let mut readers = self.entries.lock().unwrap();
         readers.retain(|reader| reader.strong_count() != 0);
         readers
             .iter()
@@ -124,7 +144,7 @@ impl Readers {
         session: Session,
         lease: Option<Arc<ReadLease>>,
     ) -> Result<Arc<Reader>, Error> {
-        let mut readers = self.0.lock().unwrap();
+        let mut readers = self.entries.lock().unwrap();
         if let Some(reader) = readers
             .iter()
             .filter_map(Weak::upgrade)

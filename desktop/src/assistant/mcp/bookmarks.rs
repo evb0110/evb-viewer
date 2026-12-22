@@ -657,42 +657,53 @@ fn check_revision(
     }
 }
 
-fn blocking_keys(items: &[Value]) -> Vec<(String, Value)> {
+fn entry_at<'a>(mut items: &'a [Value], path: &[usize]) -> Option<&'a Value> {
+    let (last, parents) = path.split_last()?;
+    for &index in parents {
+        items = kids(items.get(index)?);
+    }
+    items.get(*last)
+}
+
+type BlockingKey = (String, String, Option<u64>);
+
+fn blocking_keys(items: &[Value]) -> Vec<(BlockingKey, Value)> {
     let flat = flatten(items, &[]);
     issues(items, &flat)
         .into_iter()
         .filter(|issue| issue["severity"] == "error")
         .map(|issue| {
-            let key = format!(
-                "{}|{}|{}",
-                issue["code"].as_str().unwrap_or_default(),
-                path_key(&issue),
-                issue["page"]
-                    .as_u64()
-                    .map(|p| p.to_string())
-                    .unwrap_or_default()
-            );
-            (key, issue)
+            let code = issue["code"].as_str().unwrap_or_default().to_owned();
+            let title = path_value(&issue["path"])
+                .and_then(|path| entry_at(items, &path))
+                .and_then(|entry| entry["title"].as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            let page = issue["page"].as_u64();
+            ((code, title, page), issue)
         })
         .collect()
 }
 
 /// `assertAgentBookmarkChangeIsAllowed`: a write never adds an unsafe destination cluster.
 fn check_change(outline: &Outline, proposed: &[Value], id: &str) -> Result<(), String> {
-    let known: HashSet<String> = blocking_keys(outline.items)
-        .into_iter()
-        .map(|(k, _)| k)
-        .collect();
-    match blocking_keys(proposed)
-        .into_iter()
-        .find(|(key, _)| !known.contains(key))
-    {
-        Some((_, issue)) => Err(format!(
-            "{id} refused to apply unsafe bookmark destinations: {}",
-            issue["message"].as_str().unwrap_or_default()
-        )),
-        None => Ok(()),
+    let mut known: HashMap<BlockingKey, usize> = HashMap::new();
+    for (key, _) in blocking_keys(outline.items) {
+        *known.entry(key).or_default() += 1;
     }
+    for (key, issue) in blocking_keys(proposed) {
+        match known.get_mut(&key) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => {
+                return Err(format!(
+                    "{id} refused to apply unsafe bookmark destinations: {}",
+                    issue["message"].as_str().unwrap_or_default()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn path_input(input: &Map<String, Value>, key: &str) -> Option<Path> {
@@ -967,7 +978,8 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
             let Some(Value::Array(raw)) = raw else {
                 return Err(format!("{id} requires input.bookmarks or input.items."));
             };
-            // Every parent is found in the outline as it was, then the entries go in.
+            // Every parent is found in the outline as it was; later parent paths shift
+            // when an earlier insert lands in the same list at or before their index.
             let mut planned = Vec::new();
             for item in raw.iter().filter_map(Value::as_object) {
                 let parent =
@@ -976,12 +988,24 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
                     .ok_or_else(|| format!("{id} bookmark path was not found."))?;
                 planned.push((parent, number(item, "index"), entry(item, outline, id)?));
             }
-            for (parent, index, bookmark) in planned {
-                let list = list_at_mut(&mut items, &parent).expect("checked");
+            for step in 0..planned.len() {
+                let parent = planned[step].0.clone();
+                let index = planned[step].1;
+                let bookmark = std::mem::take(&mut planned[step].2);
+                let list = list_at_mut(&mut items, &parent)
+                    .ok_or_else(|| format!("{id} bookmark path was not found."))?;
                 let at = index.map_or(list.len(), |i| {
                     (i.trunc().max(0.0) as usize).min(list.len())
                 });
                 list.insert(at, bookmark);
+                for (later_parent, _, _) in &mut planned[step + 1..] {
+                    if later_parent.len() > parent.len()
+                        && later_parent[..parent.len()] == parent[..]
+                        && later_parent[parent.len()] >= at
+                    {
+                        later_parent[parent.len()] += 1;
+                    }
+                }
             }
             check_change(outline, &items, id)?;
             items
@@ -1410,5 +1434,106 @@ mod tests {
             ])
         );
         assert_eq!(color(Some("#000")), Value::Null);
+    }
+
+    #[test]
+    fn add_batch_shifts_later_parent_paths_after_earlier_inserts_without_panicking() {
+        let items = tree();
+        let o = outline(&items);
+
+        // Insert a new root chapter at index 0, then add children under the original [0] ("One")
+        // and under the original [0, 0] ("One.a"). Neither must land under "Preface" or panic.
+        let input = object(json!({
+            "items": [
+                {"title": "Preface", "page": 1, "parentPath": [], "index": 0},
+                {"title": "One.b", "page": 3, "parentPath": [0]},
+                {"title": "One.a.i", "page": 4, "parentPath": [0, 0]}
+            ]
+        }));
+        let next = write(&o, "bookmarks.add_batch", &input)
+            .unwrap()
+            .next
+            .unwrap();
+        assert_eq!(
+            titles(&next),
+            [
+                "0:Preface",
+                "1:One",
+                "1.0:One.a",
+                "1.0.0:One.a.i",
+                "1.1:One.b",
+                "2:Two"
+            ]
+        );
+
+        // Insert inside [0] at index 0, then add a child under the original [0, 0] ("One.a").
+        let nested = object(json!({
+            "items": [
+                {"title": "One.0", "page": 1, "parentPath": [0], "index": 0},
+                {"title": "Under One.a", "page": 2, "parentPath": [0, 0]}
+            ]
+        }));
+        let next = write(&o, "bookmarks.add_batch", &nested)
+            .unwrap()
+            .next
+            .unwrap();
+        assert_eq!(
+            titles(&next),
+            [
+                "0:One",
+                "0.0:One.0",
+                "0.1:One.a",
+                "0.1.0:Under One.a",
+                "1:Two"
+            ]
+        );
+    }
+
+    #[test]
+    fn unrelated_preexisting_bookmark_issue_does_not_block_inserting_at_start() {
+        // Chapter 1 already has 2 children pointing to page 1 (same destination as parent).
+        let items = vec![json!({
+            "title": "Chapter 1",
+            "pageIndex": 0,
+            "namedDest": null,
+            "bold": false,
+            "italic": false,
+            "color": null,
+            "items": [
+                {"title": "Sec 1", "pageIndex": 0, "namedDest": null, "bold": false, "italic": false, "color": null, "items": []},
+                {"title": "Sec 2", "pageIndex": 0, "namedDest": null, "bold": false, "italic": false, "color": null, "items": []}
+            ]
+        })];
+        let o = outline(&items);
+
+        // Inserting an unrelated chapter at index 0 shifts Chapter 1 to [1] and must be allowed.
+        let added = write(
+            &o,
+            "bookmarks.add",
+            &object(json!({"title": "Cover", "page": 1, "parentPath": [], "index": 0})),
+        )
+        .unwrap()
+        .next
+        .unwrap();
+        assert_eq!(
+            titles(&added),
+            ["0:Cover", "1:Chapter 1", "1.0:Sec 1", "1.1:Sec 2"]
+        );
+
+        // Adding a SECOND broken "Chapter 1" on page 1 must still be refused (multiset count).
+        let dup = write(
+            &o,
+            "bookmarks.add",
+            &object(json!({
+                "title": "Chapter 1",
+                "page": 1,
+                "parentPath": [],
+                "items": [
+                    {"title": "A", "page": 1},
+                    {"title": "B", "page": 1}
+                ]
+            })),
+        );
+        assert!(dup.is_err());
     }
 }

@@ -435,7 +435,7 @@ impl Viewer {
         &self,
         can_number: bool,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, AnyElement)> {
         if !can_number {
             return None;
         }
@@ -475,6 +475,7 @@ impl Viewer {
             scope_options,
             state.scope,
         )
+        .stacked()
         .on_change(move |scope, _, cx| {
             entity.update(cx, |viewer, cx| {
                 if let Some(state) = viewer
@@ -496,7 +497,8 @@ impl Viewer {
             "sidebar-numbering-range",
             range_placeholder,
             cx,
-        );
+        )
+        .compact();
 
         let style_label = text(cx, "pageNumbering.style");
         let style_field = ui::select(
@@ -504,7 +506,8 @@ impl Viewer {
             "sidebar-numbering-style",
             style_label.clone(),
             cx,
-        );
+        )
+        .compact();
 
         let prefix_label = text(cx, "pageNumbering.prefix");
         let prefix_placeholder = text(cx, "pageNumbering.prefixPlaceholder");
@@ -513,7 +516,8 @@ impl Viewer {
             "sidebar-numbering-prefix",
             prefix_placeholder,
             cx,
-        );
+        )
+        .compact();
 
         let start_label = text(cx, "pageNumbering.startAt");
         let start_value = state.start;
@@ -523,7 +527,7 @@ impl Viewer {
             .flex()
             .items_center()
             .justify_between()
-            .h(px(ui::tokens::CONTROL_HEIGHT_SM * scale))
+            .h(px(ui::tokens::CONTROL_HEIGHT_XS * scale))
             .rounded(px(ui::tokens::CONTROL_RADIUS))
             .border_1()
             .border_color(theme.border)
@@ -616,7 +620,7 @@ impl Viewer {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(3. * scale))
+                .gap(px(2. * scale))
                 .child(div().text_xs().text_color(theme.muted).child(label))
                 .child(control)
         };
@@ -624,12 +628,95 @@ impl Viewer {
         let clear_label = text(cx, "pageNumbering.clear");
         let apply_label = text(cx, "pageNumbering.applyNumbering");
 
-        Some(
+        let apply = div()
+            .id("sidebar-numbering-apply")
+            .role(Role::Button)
+            .aria_label(SharedString::from(apply_label.clone()))
+            .keyboard_control(theme)
+            .flex()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .flex_none()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(theme.primary)
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(primary_fg)
+            .when(!target_valid, |btn| {
+                btn.opacity(ui::tokens::OPACITY_DISABLED)
+            })
+            .when(target_valid, |btn| {
+                btn.cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default()
+                    })
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.apply_sidebar_numbering(cx);
+                    }))
+            })
+            .child(apply_label);
+
+        // The target line stays with Apply: it names the pages Apply will number.
+        let footer = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("numbering-summary")
+                            .role(Role::Status)
+                            .aria_label(SharedString::from(summary.clone()))
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .whitespace_normal()
+                            .text_color(if target_valid {
+                                theme.muted
+                            } else {
+                                theme.warning
+                            })
+                            .child(summary),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-numbering-clear")
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(clear_label.clone()))
+                            .keyboard_control(theme)
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.primary)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                viewer.clear_sidebar_numbering(cx);
+                            }))
+                            .child(clear_label),
+                    ),
+            )
+            .child(apply)
+            .into_any_element();
+
+        Some((
             div()
                 .id("sidebar-numbering-form")
                 .flex()
                 .flex_col()
-                .gap_2()
+                .flex_none()
+                .gap_1p5()
                 .on_action(cx.listener(|viewer, _: &field::CommitSearch, _, cx| {
                     cx.stop_propagation();
                     viewer.apply_sidebar_numbering(cx);
@@ -647,82 +734,9 @@ impl Viewer {
                 .child(field_group(style_label, style_field.into_any_element()))
                 .child(field_group(prefix_label, prefix_field.into_any_element()))
                 .child(field_group(start_label, start_stepper.into_any_element()))
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("numbering-summary")
-                                .role(Role::Status)
-                                .aria_label(SharedString::from(summary.clone()))
-                                .flex_1()
-                                .min_w_0()
-                                .text_xs()
-                                .whitespace_normal()
-                                .text_color(if target_valid {
-                                    theme.muted
-                                } else {
-                                    theme.warning
-                                })
-                                .child(summary),
-                        )
-                        .child(
-                            div()
-                                .id("sidebar-numbering-clear")
-                                .role(Role::Button)
-                                .aria_label(SharedString::from(clear_label.clone()))
-                                .keyboard_control(theme)
-                                .flex_none()
-                                .text_xs()
-                                .text_color(theme.primary)
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    |_: &MouseDownEvent, window, _| window.prevent_default(),
-                                )
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                    viewer.clear_sidebar_numbering(cx);
-                                }))
-                                .child(clear_label),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("sidebar-numbering-apply")
-                        .role(Role::Button)
-                        .aria_label(SharedString::from(apply_label.clone()))
-                        .keyboard_control(theme)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w_full()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(theme.primary)
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(primary_fg)
-                        .when(!target_valid, |btn| {
-                            btn.opacity(ui::tokens::OPACITY_DISABLED)
-                        })
-                        .when(target_valid, |btn| {
-                            btn.cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    |_: &MouseDownEvent, window, _| window.prevent_default(),
-                                )
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                    viewer.apply_sidebar_numbering(cx);
-                                }))
-                        })
-                        .child(apply_label),
-                )
                 .into_any_element(),
-        )
+            footer,
+        ))
     }
 }
 

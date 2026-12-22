@@ -230,7 +230,8 @@ impl Viewer {
                     return;
                 }
                 let select = tablet && source == Pointer::Mouse && !viewer.editor.composing();
-                if !select && viewer.note_pointer(event.position, window, cx) {
+                if !select && viewer.note_pointer(event.position, event.modifiers.shift, window, cx)
+                {
                     // The reader's focusable ancestor receives this mouse-down
                     // next. Let the newly opened field keep keyboard focus.
                     window.prevent_default();
@@ -240,6 +241,12 @@ impl Viewer {
                 if viewer.document.is_none() {
                     return;
                 }
+                let on_note_marker = !viewer.editor.tool.is_some_and(editor::Tool::markup)
+                    && viewer
+                        .document
+                        .as_ref()
+                        .and_then(|doc| doc.note_entity_at(event.position))
+                        .is_some();
                 // The wheel's zoom modifier drags out an area (#2510).
                 if (viewer.editor.image.is_some() || (!draw && !viewer.area_armed && !viewer.hand))
                     && viewer.frame_pointer(event.position)
@@ -253,7 +260,13 @@ impl Viewer {
                 } else if viewer.area_armed || modifier {
                     viewer.input("area-start", json!({}));
                     viewer.drag = Some(Drag::Area(event.position, event.position));
+                } else if viewer.hand
+                    && on_note_marker
+                    && viewer.annotation_pointer(event.position, event.click_count, window, cx)
+                {
+                    viewer.input("annotation-carry", json!({}));
                 } else if viewer.hand {
+                    viewer.dismiss_note_tooltip(cx);
                     viewer.wheel.fence();
                     viewer.input("pan-start", json!({}));
                     viewer.drag = Some(Drag::Pan(event.position, MouseButton::Left));
@@ -353,6 +366,7 @@ impl Viewer {
                 }
             }))
             .on_mouse_exit(cx.listener(|viewer, _: &gpui::MouseExitEvent, _, cx| {
+                viewer.note_tooltip_leave(cx);
                 if matches!(
                     evb_pointer::current().source,
                     Pointer::Pen | Pointer::Eraser
@@ -410,21 +424,42 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(super) fn page_cursor_at(&self, position: Point<Pixels>) -> gpui::CursorStyle {
+        let Some(doc) = &self.document else {
+            return if self.hand {
+                gpui::CursorStyle::OpenHand
+            } else {
+                gpui::CursorStyle::Arrow
+            };
+        };
+        if !self.editor.tool.is_some_and(editor::Tool::markup)
+            && doc.note_entity_at(position).is_some()
+        {
+            return gpui::CursorStyle::PointingHand;
+        }
+        if self.hand {
+            return gpui::CursorStyle::OpenHand;
+        }
+        self.editor
+            .tool
+            .filter(|_| doc.text.pdf_point(position).is_some())
+            .map_or_else(|| doc.text.cursor(position), editor::Tool::cursor)
+    }
+
     /// Page elements only get moves inside their bounds. Watch the window
-    /// for text drags and pen hover crossing the edge.
+    /// for text drags, note-marker hover tooltips, cursor changes and pen hover crossing the edge.
     pub(super) fn text_pointer(&self, window: &mut Window, entity: &gpui::Entity<Self>) {
-        let (Some(doc), Some(area)) = (&self.document, &self.page_hitbox) else {
+        let Some(area) = &self.page_hitbox else {
             return;
         };
-        if self.hand || self.capture.active() || self.area_armed || self.drag.is_some() {
+        if self.document.is_none()
+            || self.capture.active()
+            || self.area_armed
+            || self.drag.is_some()
+        {
             return;
         }
-        let tool = self.editor.tool;
-        let cursor_at = move |doc: &super::Document, position| {
-            tool.filter(|_| doc.text.pdf_point(position).is_some())
-                .map_or_else(|| doc.text.cursor(position), editor::Tool::cursor)
-        };
-        let cursor = cursor_at(doc, window.mouse_position());
+        let cursor = self.page_cursor_at(window.mouse_position());
         window.set_cursor_style(cursor, area);
         let bounds = area.bounds;
         let viewer = entity.clone();
@@ -434,20 +469,28 @@ impl Viewer {
             }
             viewer.update(cx, |viewer, cx| {
                 let inside = bounds.contains(&event.position);
-                if !inside && viewer.editor.pen_hover.take().is_some() {
-                    cx.notify();
+                if !inside {
+                    viewer.note_tooltip_leave(cx);
+                    if viewer.editor.pen_hover.take().is_some() {
+                        cx.notify();
+                    }
+                } else {
+                    viewer.note_tooltip_hover(event.position, cx);
                 }
-                let Some(doc) = &mut viewer.document else {
-                    return;
-                };
-                if doc.text.dragging() {
-                    if !event.dragging() {
-                        doc.text.end();
-                    } else if inside {
-                        doc.text.extend(event.position);
+                let dragging_text = viewer
+                    .document
+                    .as_ref()
+                    .is_some_and(|doc| doc.text.dragging());
+                if dragging_text {
+                    if let Some(doc) = &mut viewer.document {
+                        if !event.dragging() {
+                            doc.text.end();
+                        } else if inside {
+                            doc.text.extend(event.position);
+                        }
                     }
                     cx.notify();
-                } else if inside && cursor_at(doc, event.position) != cursor {
+                } else if inside && viewer.page_cursor_at(event.position) != cursor {
                     cx.notify();
                 }
             });

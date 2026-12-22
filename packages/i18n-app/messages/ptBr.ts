@@ -1430,7 +1430,11 @@ export default {
         exportMultiPageTiff: 'Exportar TIFF multipágina...',
         convertToPdf: 'Converter para PDF...',
         newTab: 'Nova Aba',
+        nextTab: 'Próxima Aba',
+        previousTab: 'Aba Anterior',
         closeTab: 'Fechar Aba',
+        closeWindow: 'Fechar Janela',
+        goToPage: 'Ir para a página',
         resizeEditorPanes: 'Redimensionar os painéis do editor',
         splitEditorRight: 'Dividir para a direita',
         splitEditorLeft: 'Dividir para a esquerda',
@@ -1555,6 +1559,7 @@ export default {
         agentAssistant: {
             disabledMessage: 'Ative o EVB Assistant nas Configurações para usar o chat do assistente.',
             contextUnavailable: 'Não foi possível restaurar o contexto deste chat do Claude. Inicie um novo chat para continuar.',
+            nodeMissing: 'O {provider} precisa do Node.js. Instale o Node.js ou adicione-o ao PATH e reinicie o EVB Viewer.',
             codexMissing: 'Codex não encontrado. Instale o Codex neste computador ou escolha o executável nas configurações.',
             invalidExecutable: '{provider} não foi reconhecido como um executável compatível. Verifique o arquivo nas configurações.',
             claudeMissing:
@@ -2120,6 +2125,8 @@ export default {
         deselect: 'Desselecionar Tudo',
         operationInProgress: 'Processando páginas...',
         movePages: 'Mover páginas',
+        movePagesUp: 'Mover páginas para cima',
+        movePagesDown: 'Mover páginas para baixo',
         canceling: 'Cancelando…',
         finishing: 'Concluindo…',
         canceled: 'Operação de páginas cancelada. O documento não foi alterado.',

@@ -68,6 +68,8 @@ const NUDGE: f64 = 0.005;
 const GRIP: f32 = 8.;
 /// The smallest content box a drag leaves, as a share of the page.
 const MIN_BOX: f64 = 0.02;
+/// Minimum pointer travel before a press on the cleaned page becomes a placement drag.
+const PLACEMENT_DRAG_THRESHOLD: f32 = 4.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Side {
@@ -357,28 +359,62 @@ impl Area {
         }
     }
 
+    /// Intersects `self` with `within`, clamping to a valid box inside `within` that is never wider
+    /// or taller than `within`.
+    fn clamped_to(self, within: Area) -> Area {
+        let right_max = within.x + within.w;
+        let bottom_max = within.y + within.h;
+        let x0 = self.x.clamp(within.x, right_max);
+        let y0 = self.y.clamp(within.y, bottom_max);
+        let x1 = (self.x + self.w).clamp(within.x, right_max);
+        let y1 = (self.y + self.h).clamp(within.y, bottom_max);
+        let min_w = MIN_BOX.min(within.w.max(0.0));
+        let min_h = MIN_BOX.min(within.h.max(0.0));
+        let (x, w) = if x1 - x0 >= min_w {
+            (x0, x1 - x0)
+        } else {
+            let x = x0.min((right_max - min_w).max(within.x));
+            (x, min_w)
+        };
+        let (y, h) = if y1 - y0 >= min_h {
+            (y0, y1 - y0)
+        } else {
+            let y = y0.min((bottom_max - min_h).max(within.y));
+            (y, min_h)
+        };
+        Area { x, y, w, h }
+    }
+
     /// Moves one side to `to`, kept inside `within` and at least `MIN_BOX` from the opposite side.
     fn with_side(self, side: Side, to: f64, within: Area) -> Area {
-        let (mut l, mut t, mut r, mut b) = (self.x, self.y, self.x + self.w, self.y + self.h);
+        let area = self.clamped_to(within);
+        let (mut l, mut t, mut r, mut b) = (area.x, area.y, area.x + area.w, area.y + area.h);
         match side {
-            Side::Left => l = to.clamp(within.x, r - MIN_BOX),
-            Side::Top => t = to.clamp(within.y, b - MIN_BOX),
-            Side::Right => r = to.clamp(l + MIN_BOX, within.x + within.w),
-            Side::Bottom => b = to.clamp(t + MIN_BOX, within.y + within.h),
+            Side::Left => l = to.clamp(within.x, (r - MIN_BOX).max(within.x)),
+            Side::Top => t = to.clamp(within.y, (b - MIN_BOX).max(within.y)),
+            Side::Right => {
+                r = to.clamp((l + MIN_BOX).min(within.x + within.w), within.x + within.w)
+            }
+            Side::Bottom => {
+                b = to.clamp((t + MIN_BOX).min(within.y + within.h), within.y + within.h)
+            }
         }
         Area {
             x: l,
             y: t,
-            w: r - l,
-            h: b - t,
+            w: (r - l).max(0.0),
+            h: (b - t).max(0.0),
         }
     }
 
     fn moved(self, dx: f64, dy: f64, within: Area) -> Area {
+        let area = self.clamped_to(within);
+        let max_x = (within.x + within.w - area.w).max(within.x);
+        let max_y = (within.y + within.h - area.h).max(within.y);
         Area {
-            x: (self.x + dx).clamp(within.x, within.x + within.w - self.w),
-            y: (self.y + dy).clamp(within.y, within.y + within.h - self.h),
-            ..self
+            x: (area.x + dx).clamp(within.x, max_x),
+            y: (area.y + dy).clamp(within.y, max_y),
+            ..area
         }
     }
 }
@@ -392,8 +428,11 @@ struct Shown {
     region: Area,
     /// The box the engine measured or was given, relative to the page.
     content: Option<Area>,
-    /// Where the cleaned raster sits on the output canvas (`0..1`), for detail tile alignment (PR-S12).
+    /// Where the cleaned raster sits on the output canvas (`0..1`, `x`/`y` may be negative when
+    /// intrinsic overflow extends past the canvas edge), for detail tile alignment (PR-S12).
     canvas_content: Area,
+    /// `(left, right)` fractions of `canvas_content.w` excluded by spine fold clipping.
+    fold_clip: (f64, f64),
 }
 
 /// What a preview was rendered from: a newer key replaces it, an older never does.
@@ -548,8 +587,10 @@ struct Drag {
 struct PlacementDrag {
     half: Half,
     bounds: Bounds<Pixels>,
+    start: Point<Pixels>,
     from: Option<Alignment>,
     hover: Alignment,
+    moved: bool,
 }
 
 /// An in-progress spread cutter drag on the Original view (PR-S07).
@@ -1128,28 +1169,15 @@ impl Rendered {
                 let half = output.half();
                 let (region, content) = placed(&output.metadata, rotation)?;
                 let mode = serde_json::from_value(output.metadata["outputMode"].clone()).ok()?;
-                let canvas_w = output.metadata["canvasWidthPx"]
-                    .as_f64()
-                    .filter(|v| *v >= 1.0)
-                    .unwrap_or_else(|| f64::from(output.image.width().max(1)));
-                let canvas_h = output.metadata["canvasHeightPx"]
-                    .as_f64()
-                    .filter(|v| *v >= 1.0)
-                    .unwrap_or_else(|| f64::from(output.image.height().max(1)));
-                let off_x = output.metadata["placementOffsetXPx"]
-                    .as_f64()
-                    .unwrap_or(0.0);
-                let off_y = output.metadata["placementOffsetYPx"]
-                    .as_f64()
-                    .unwrap_or(0.0);
-                let content_w = f64::from(output.image.width().max(1));
-                let content_h = f64::from(output.image.height().max(1));
+                let placement = output.placement();
+                let (cx, cy, cw, ch) = placement.normalized_content_rect();
                 let canvas_content = Area {
-                    x: off_x / canvas_w,
-                    y: off_y / canvas_h,
-                    w: content_w / canvas_w,
-                    h: content_h / canvas_h,
+                    x: cx,
+                    y: cy,
+                    w: cw,
+                    h: ch,
                 };
+                let fold_clip = placement.fold_clip_fractions();
                 Some(Shown {
                     half,
                     image: image_of(output.composed(), 0),
@@ -1157,6 +1185,7 @@ impl Rendered {
                     region,
                     content,
                     canvas_content,
+                    fold_clip,
                 })
             })
             .collect();
@@ -1609,8 +1638,13 @@ impl Viewer {
         let page = page.clamp(1, total);
         let toggle = modifiers.control || modifiers.platform;
         if modifiers.shift {
-            let anchor = self.scan.anchor.unwrap_or(self.scan.page).clamp(1, total);
             let (displayed, _) = self.scan_rail_displayed(cx);
+            let raw_anchor = self.scan.anchor.unwrap_or(self.scan.page).clamp(1, total);
+            let anchor = if displayed.contains(&raw_anchor) {
+                raw_anchor
+            } else {
+                self.scan.page.clamp(1, total)
+            };
             if !toggle {
                 self.scan.selected.clear();
             }
@@ -1622,14 +1656,15 @@ impl Viewer {
                 for &p in &displayed[lo..=hi] {
                     self.scan.selected.insert(p);
                 }
+                self.scan.anchor = Some(anchor);
             } else {
-                let (start, end) = (anchor.min(page), anchor.max(page));
-                for p in start..=end {
-                    self.scan.selected.insert(p);
-                }
+                self.scan.selected.insert(page);
+                self.scan.anchor = Some(page);
             }
             if self.scan.selected.len() >= 2 {
                 self.scan.scope = EditScope::Selected;
+            } else if self.scan.scope == EditScope::Selected {
+                self.scan.scope = EditScope::Page;
             }
         } else if toggle {
             if self.scan.selected.is_empty() {
@@ -1759,9 +1794,10 @@ impl Viewer {
                     &[("count", selected_pages.len().to_string())],
                 )
             } else {
+                let target_page = selected_pages.first().copied().unwrap_or(self.scan.page);
                 fill(
                     strings.text("scanCleanup.cleanUpPage"),
-                    &[("page", self.scan.page.to_string())],
+                    &[("page", target_page.to_string())],
                 )
             };
             rows.push(row(Act::CleanUpPage, clean_pages_label, String::new()));
@@ -2394,11 +2430,14 @@ impl Viewer {
         {
             return Some(drag.now);
         }
-        let placed = |rect: &Rect| Area {
-            x: output.region.x + rect.x_normalized,
-            y: output.region.y + rect.y_normalized,
-            w: rect.width_normalized,
-            h: rect.height_normalized,
+        let placed = |rect: &Rect| {
+            Area {
+                x: output.region.x + rect.x_normalized,
+                y: output.region.y + rect.y_normalized,
+                w: rect.width_normalized,
+                h: rect.height_normalized,
+            }
+            .clamped_to(output.region)
         };
         let measured = self
             .scan
@@ -2409,7 +2448,9 @@ impl Viewer {
         match page.manual_content_boxes.get(output.half) {
             Some(rect) if rect.rotation_degrees == shown.rotation => Some(placed(rect)),
             // A preview rendered with a manual box reports that box; the records keep the measured one.
-            _ => measured.map(placed).or(output.content),
+            _ => measured
+                .map(placed)
+                .or_else(|| output.content.map(|area| area.clamped_to(output.region))),
         }
     }
 
@@ -3761,12 +3802,14 @@ impl Viewer {
             .placement_overrides
             .get(half)
             .copied();
-        let hover = self.scan_placement_at(bounds, event.position);
+        let hover = from.unwrap_or(options.page_alignment);
         self.scan.placement_drag = Some(PlacementDrag {
             half,
             bounds,
+            start: event.position,
             from,
             hover,
+            moved: false,
         });
         self.record(
             json!({"event": "scan-placement-start", "page": self.scan.page, "half": half.id()}),
@@ -3783,13 +3826,25 @@ impl Viewer {
     }
 
     fn scan_placement_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(bounds) = self.scan.placement_drag.as_ref().map(|d| d.bounds) else {
+        let Some((bounds, start, already_moved)) = self
+            .scan
+            .placement_drag
+            .as_ref()
+            .map(|d| (d.bounds, d.start, d.moved))
+        else {
             return;
         };
+        let moved = already_moved
+            || f32::from(event.position.x - start.x).hypot(f32::from(event.position.y - start.y))
+                >= PLACEMENT_DRAG_THRESHOLD;
+        if !moved {
+            return;
+        }
         let hover = self.scan_placement_at(bounds, event.position);
         if let Some(drag) = &mut self.scan.placement_drag
-            && drag.hover != hover
+            && (!drag.moved || drag.hover != hover)
         {
+            drag.moved = true;
             drag.hover = hover;
             cx.notify();
         }
@@ -3799,7 +3854,7 @@ impl Viewer {
         let Some(drag) = self.scan.placement_drag.take() else {
             return;
         };
-        if drag.from != Some(drag.hover) {
+        if drag.moved && drag.from != Some(drag.hover) {
             let page = self.scan.page;
             self.scan_edit(
                 |o| {
@@ -4837,6 +4892,14 @@ impl Viewer {
                         .to_owned(),
                 );
             }
+            let shared_canvas_sizes: Vec<(f32, f32)> = shown
+                .outputs
+                .iter()
+                .map(|output| {
+                    let s = output.image.size(0);
+                    (s.width.0 as f32, s.height.0 as f32)
+                })
+                .collect();
             for (index, output) in shown.outputs.iter().enumerate() {
                 let half = output.half;
                 let image = output.image.clone();
@@ -4853,10 +4916,8 @@ impl Viewer {
                         &[("half", half_label)],
                     ),
                 );
-                let (w, h) = {
-                    let s = image.size(0);
-                    (s.width.0 as f32, s.height.0 as f32)
-                };
+                let (w, h) = shared_canvas_sizes[index];
+                let all_canvas_sizes = shared_canvas_sizes.clone();
                 let is_active = self.scan.active_placement == Some(half)
                     || self
                         .scan
@@ -4867,7 +4928,7 @@ impl Viewer {
                     .scan
                     .placement_drag
                     .as_ref()
-                    .filter(|d| d.half == half)
+                    .filter(|d| d.half == half && d.moved)
                     .map(|d| d.hover)
                     .or_else(|| own.placement_overrides.get(half).copied())
                     .unwrap_or(options.page_alignment);
@@ -4877,6 +4938,7 @@ impl Viewer {
                 let zoom = self.scan.zoom;
                 let pan = self.scan.pan;
                 let canvas_content = output.canvas_content;
+                let fold_clip = output.fold_clip;
                 let detail_tile = self
                     .scan
                     .detail_shown
@@ -4898,7 +4960,11 @@ impl Viewer {
                         .child(
                             canvas(
                                 move |bounds, _, cx| {
-                                    let fitted = zoomed_bounds(fit(bounds, w, h), zoom, pan);
+                                    let fitted = zoomed_bounds(
+                                        fit_with_shared_scale(bounds, w, h, &all_canvas_sizes),
+                                        zoom,
+                                        pan,
+                                    );
                                     entity_out.update(cx, |viewer, _| {
                                         viewer.scan_output_painted(half, fitted)
                                     });
@@ -4914,38 +4980,32 @@ impl Viewer {
                                         0,
                                         false,
                                     );
-                                    // PR-S12: paint sharper detail tile over the retained base.
+                                    // PR-S12: paint sharper detail tile over the retained base,
+                                    // aligned to matched-canvas content bounds and fold-clipped.
                                     if let Some((region, tile_image)) = detail_tile.clone() {
-                                        let (ox, oy) = (
-                                            f32::from(fitted.origin.x),
-                                            f32::from(fitted.origin.y),
+                                        let (tile_bounds, clip_bounds) = detail_tile_geometry(
+                                            fitted,
+                                            canvas_content,
+                                            fold_clip,
+                                            region,
                                         );
-                                        let (fw, fh) = (
-                                            f32::from(fitted.size.width),
-                                            f32::from(fitted.size.height),
-                                        );
-                                        let cx0 = ox + canvas_content.x as f32 * fw;
-                                        let cy0 = oy + canvas_content.y as f32 * fh;
-                                        let cw = canvas_content.w as f32 * fw;
-                                        let ch = canvas_content.h as f32 * fh;
-                                        let tile_bounds = Bounds::new(
-                                            point(
-                                                px(cx0 + region.x as f32 * cw),
-                                                px(cy0 + region.y as f32 * ch),
-                                            ),
-                                            size(
-                                                px(region.w as f32 * cw),
-                                                px(region.h as f32 * ch),
-                                            ),
-                                        );
-                                        let _ = window.paint_image(
-                                            tile_bounds,
-                                            tile_bounds,
-                                            Default::default(),
-                                            tile_image,
-                                            0,
-                                            false,
-                                        );
+                                        let mask =
+                                            clip_bounds.intersect(&window.content_mask().bounds);
+                                        if mask.size.width > px(0.0) && mask.size.height > px(0.0) {
+                                            window.with_content_mask(
+                                                Some(gpui::ContentMask { bounds: mask }),
+                                                |window| {
+                                                    let _ = window.paint_image(
+                                                        tile_bounds,
+                                                        tile_bounds,
+                                                        Default::default(),
+                                                        tile_image,
+                                                        0,
+                                                        false,
+                                                    );
+                                                },
+                                            );
+                                        }
                                     }
                                     if is_active {
                                         let (ox, oy) = (
@@ -5321,9 +5381,6 @@ impl Viewer {
         } else {
             ToastLifetime::Default
         });
-        if warning {
-            item = item.details(line.clone()).copy_text(line);
-        }
         let weak = shared.downgrade();
         item = item.on_dismiss(move |_, cx| {
             let _ = weak.update(cx, |document, cx| {
@@ -5517,6 +5574,69 @@ fn fit(bounds: Bounds<Pixels>, width: f32, height: f32) -> Bounds<Pixels> {
         ),
         size(px(w), px(h)),
     )
+}
+
+/// Fits `width` × `height` inside `slot` using the single scale that fits every canvas in
+/// `all_canvases` into an equal-sized slot (`resolvePreviewOutputFitSizes`), so spread halves
+/// keep their true relative proportions and align vertically.
+fn fit_with_shared_scale(
+    slot: Bounds<Pixels>,
+    width: f32,
+    height: f32,
+    all_canvases: &[(f32, f32)],
+) -> Bounds<Pixels> {
+    let (bw, bh) = (f32::from(slot.size.width), f32::from(slot.size.height));
+    if width <= 0.0 || height <= 0.0 || bw <= 0.0 || bh <= 0.0 {
+        return Bounds::new(slot.origin, size(px(0.), px(0.)));
+    }
+    let scale = all_canvases
+        .iter()
+        .filter(|&&(cw, ch)| cw > 0.0 && ch > 0.0)
+        .map(|&(cw, ch)| (bw / cw).min(bh / ch))
+        .fold(f32::INFINITY, f32::min);
+    let scale = if scale.is_finite() {
+        scale
+    } else {
+        (bw / width).min(bh / height)
+    };
+    let (w, h) = (width * scale, height * scale);
+    Bounds::new(
+        point(
+            slot.origin.x + px((bw - w) / 2.0),
+            slot.origin.y + px((bh - h) / 2.0),
+        ),
+        size(px(w), px(h)),
+    )
+}
+
+/// Computes the screen bounds and canvas+fold clip mask for a high-DPI detail tile over `fitted`.
+fn detail_tile_geometry(
+    fitted: Bounds<Pixels>,
+    canvas_content: Area,
+    fold_clip: (f64, f64),
+    region: Area,
+) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    let (ox, oy) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
+    let (fw, fh) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
+    let cx0 = ox + canvas_content.x as f32 * fw;
+    let cy0 = oy + canvas_content.y as f32 * fh;
+    let cw = canvas_content.w as f32 * fw;
+    let ch = canvas_content.h as f32 * fh;
+    let tile_bounds = Bounds::new(
+        point(
+            px(cx0 + region.x as f32 * cw),
+            px(cy0 + region.y as f32 * ch),
+        ),
+        size(px(region.w as f32 * cw), px(region.h as f32 * ch)),
+    );
+    let clip_l = cx0 + fold_clip.0 as f32 * cw;
+    let clip_r = cx0 + (1.0 - fold_clip.1 as f32) * cw;
+    let fold_bounds = Bounds::new(
+        point(px(clip_l), fitted.origin.y),
+        size(px((clip_r - clip_l).max(0.0)), fitted.size.height),
+    );
+    let clip_bounds = fitted.intersect(&fold_bounds);
+    (tile_bounds, clip_bounds)
 }
 
 #[cfg(test)]
@@ -5957,5 +6077,384 @@ mod tests {
                 h: 0.5
             })
         );
+    }
+
+    #[test]
+    fn fit_with_shared_scale_aligns_spread_halves_to_one_scale() {
+        let slot_left = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(800.)));
+        let slot_right = Bounds::new(point(px(408.), px(0.)), size(px(400.), px(800.)));
+        let canvases = [(900.0_f32, 1500.0_f32), (1000.0_f32, 1500.0_f32)];
+        let left = fit_with_shared_scale(slot_left, canvases[0].0, canvases[0].1, &canvases);
+        let right = fit_with_shared_scale(slot_right, canvases[1].0, canvases[1].1, &canvases);
+        // Shared scale is min(400/900, 800/1500, 400/1000, 800/1500) = 0.4,
+        // so both equal-height halves render at 600px tall and align vertically.
+        assert!((f32::from(left.size.height) - 600.0).abs() < 0.01);
+        assert!((f32::from(right.size.height) - 600.0).abs() < 0.01);
+        assert!((f32::from(left.origin.y) - f32::from(right.origin.y)).abs() < 0.01);
+        assert!((f32::from(left.size.width) - 360.0).abs() < 0.01);
+        assert!((f32::from(right.size.width) - 400.0).abs() < 0.01);
+
+        // Unequal canvas heights preserve their true ratio instead of stretching the shorter half.
+        let unequal = [(800.0_f32, 1200.0_f32), (800.0_f32, 1500.0_f32)];
+        let a = fit_with_shared_scale(slot_left, unequal[0].0, unequal[0].1, &unequal);
+        let b = fit_with_shared_scale(slot_right, unequal[1].0, unequal[1].1, &unequal);
+        let ratio = f32::from(a.size.height) / f32::from(b.size.height);
+        assert!((ratio - 0.8).abs() < 0.001, "ratio={ratio}");
+    }
+
+    #[test]
+    fn detail_tile_geometry_aligns_to_matched_canvas_and_clips_to_fold() {
+        let metadata = json!({
+            "half": "right",
+            "outputMode": "bw",
+            "inputWidthPx": 1600,
+            "inputHeightPx": 1000,
+            "sourceRegion": {"xPx": 800, "yPx": 0, "widthPx": 800, "heightPx": 1000},
+            "outputWidthPx": 800,
+            "outputHeightPx": 1000,
+            "intrinsicRasterWidthPx": 800,
+            "intrinsicRasterHeightPx": 1000,
+            "canvasWidthPx": 600,
+            "canvasHeightPx": 800,
+            "matchedCanvasContentWidthPx": 500,
+            "matchedCanvasContentHeightPx": 700,
+            "placementOffsetXPx": 50,
+            "placementOffsetYPx": 40,
+            "matchedCanvasIntrinsicOverflowLeftPx": 20,
+            "matchedCanvasIntrinsicOverflowTopPx": 10,
+            "foldClipLeftPx": 25,
+            "foldClipRightPx": 50,
+        });
+        let raw = image::RgbaImage::from_pixel(1600, 1000, image::Rgba([255, 255, 255, 255]));
+        let out_img = image::RgbaImage::from_pixel(800, 1000, image::Rgba([255, 255, 255, 255]));
+        let rendered = Rendered::from_parts(
+            Key {
+                page: 1,
+                settings: String::new(),
+                records: 0,
+                generation: 0,
+            },
+            &raw,
+            &json!({"rotationDegrees": 0}),
+            vec![job::PreviewOutput {
+                metadata,
+                image: out_img,
+            }],
+            true,
+        );
+        let shown = &rendered.outputs[0];
+        // Left = 50 - 20 = 30 on 600 canvas (0.05); top = 40 - 10 = 30 on 800 canvas (0.0375).
+        assert!((shown.canvas_content.x - 30.0 / 600.0).abs() < 1e-6);
+        assert!((shown.canvas_content.y - 30.0 / 800.0).abs() < 1e-6);
+        assert!((shown.canvas_content.w - 500.0 / 600.0).abs() < 1e-6);
+        assert!((shown.canvas_content.h - 700.0 / 800.0).abs() < 1e-6);
+        assert!((shown.fold_clip.0 - 25.0 / 500.0).abs() < 1e-6);
+        assert!((shown.fold_clip.1 - 50.0 / 500.0).abs() < 1e-6);
+
+        let fitted = Bounds::new(point(px(100.), px(50.)), size(px(600.), px(800.)));
+        let region = Area {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        };
+        let (tile, clip) =
+            detail_tile_geometry(fitted, shown.canvas_content, shown.fold_clip, region);
+        // Placed tile sits at (100 + 30, 50 + 30) with size (500, 700).
+        assert!((f32::from(tile.origin.x) - 130.0).abs() < 0.01);
+        assert!((f32::from(tile.origin.y) - 80.0).abs() < 0.01);
+        assert!((f32::from(tile.size.width) - 500.0).abs() < 0.01);
+        assert!((f32::from(tile.size.height) - 700.0).abs() < 0.01);
+        // Fold clip trims 25px on left (130+25=155) and 50px on right (130+500-50=580 -> width 425).
+        assert!((f32::from(clip.origin.x) - 155.0).abs() < 0.01);
+        assert!((f32::from(clip.size.width) - 425.0).abs() < 0.01);
+        assert!((f32::from(clip.origin.y) - 50.0).abs() < 0.01);
+        assert!((f32::from(clip.size.height) - 800.0).abs() < 0.01);
+    }
+
+    #[gpui::test]
+    fn manual_crop_intersected_with_narrowed_spread_half_drags_without_panicking(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-crop-clamp", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                // Manual crop drawn when the left spread half was 0.0..0.5, then cut line moved
+                // left so the half narrowed to 0.0..0.3.
+                let narrowed_left = Area {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 0.3,
+                    h: 1.0,
+                };
+                let narrowed_right = Area {
+                    x: 0.7,
+                    y: 0.0,
+                    w: 0.3,
+                    h: 1.0,
+                };
+                let shown = Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation: 0,
+                    },
+                    original: image_of(image::RgbaImage::new(4, 4), 0),
+                    turned: (4, 4),
+                    rotation: 0,
+                    outputs: vec![
+                        Shown {
+                            half: Half::Left,
+                            image: image_of(image::RgbaImage::new(4, 4), 0),
+                            mode: OutputMode::Bw,
+                            region: narrowed_left,
+                            content: None,
+                            canvas_content: Area {
+                                x: 0.0,
+                                y: 0.0,
+                                w: 1.0,
+                                h: 1.0,
+                            },
+                            fold_clip: (0.0, 0.0),
+                        },
+                        Shown {
+                            half: Half::Right,
+                            image: image_of(image::RgbaImage::new(4, 4), 0),
+                            mode: OutputMode::Bw,
+                            region: narrowed_right,
+                            content: None,
+                            canvas_content: Area {
+                                x: 0.0,
+                                y: 0.0,
+                                w: 1.0,
+                                h: 1.0,
+                            },
+                            fold_clip: (0.0, 0.0),
+                        },
+                    ],
+                    detected: true,
+                };
+                let mut page_override = PageOverride::default();
+                page_override.manual_content_boxes.set(
+                    Half::Left,
+                    Some(Rect {
+                        rotation_degrees: 0,
+                        x_normalized: 0.02,
+                        y_normalized: 0.1,
+                        width_normalized: 0.45,
+                        height_normalized: 0.8,
+                    }),
+                );
+                page_override.manual_content_boxes.set(
+                    Half::Right,
+                    Some(Rect {
+                        rotation_degrees: 0,
+                        x_normalized: 0.0,
+                        y_normalized: 0.1,
+                        width_normalized: 0.45,
+                        height_normalized: 0.8,
+                    }),
+                );
+
+                let left_box = viewer
+                    .scan_box(&shown, &shown.outputs[0], &page_override)
+                    .expect("left box");
+                assert!(left_box.x >= narrowed_left.x);
+                assert!(left_box.x + left_box.w <= narrowed_left.x + narrowed_left.w + 1e-9);
+                assert!(left_box.w <= narrowed_left.w + 1e-9);
+                let moved_left = left_box.moved(0.25, -0.05, narrowed_left);
+                assert!(moved_left.x >= narrowed_left.x);
+                assert!(moved_left.x + moved_left.w <= narrowed_left.x + narrowed_left.w + 1e-9);
+
+                // Full-width clamped box on a non-zero-origin right half must also move without
+                // floating-point clamp panics.
+                let right_box = viewer
+                    .scan_box(&shown, &shown.outputs[1], &page_override)
+                    .expect("right box");
+                assert!((right_box.w - narrowed_right.w).abs() < 1e-9);
+                let moved_right = right_box.moved(-0.1, 0.05, narrowed_right);
+                assert!(moved_right.x >= narrowed_right.x - 1e-9);
+                assert!(
+                    moved_right.x + moved_right.w <= narrowed_right.x + narrowed_right.w + 1e-9
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-cleanup-label", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let toggle = Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                };
+                // Start on page 1, Ctrl-click page 2 twice: page 2 becomes current, but only page 1
+                // remains in the selection that Act::CleanUpPage executes.
+                viewer.scan_select_page(2, toggle, cx);
+                viewer.scan_select_page(2, toggle, cx);
+                assert_eq!(viewer.scan.page, 2);
+                assert_eq!(viewer.scan_selected_pages(), vec![1]);
+
+                let rows = viewer.scan_rows(cx);
+                let clean_page_row = rows
+                    .iter()
+                    .find(|row| row.act == Act::CleanUpPage)
+                    .expect("CleanUpPage row");
+                assert_eq!(clean_page_row.label, "Clean up page 1");
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn shift_click_under_needs_review_uses_current_page_when_anchor_is_hidden(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-shift-filtered", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                // Flag pages 2 and 4 with a conflict so "Needs review" displays [2, 4].
+                let page_record = |page: u32, conflict: bool| job::PageRecord {
+                    page,
+                    layout: Layout::Single,
+                    confidence: if conflict { 0.4 } else { 0.95 },
+                    recommended: Some(OutputMode::Bw),
+                    reason: None,
+                    rotation: 0,
+                    content: Default::default(),
+                    cut: None,
+                    conflict,
+                    cohort_conflict: None,
+                    decision_basis: None,
+                    text_axis_sideways: false,
+                    suggested_keep_half: None,
+                };
+                let pages = vec![
+                    page_record(1, false),
+                    page_record(2, true),
+                    page_record(3, false),
+                    page_record(4, true),
+                ];
+                let shared = viewer.shared().cloned().expect("shared document");
+                shared.update(cx, |document, _| {
+                    let basis = job::Basis {
+                        input: dir.join("sample.pdf"),
+                        generation: document.generation,
+                    };
+                    let detection = document.scan.options.detection_signature();
+                    let serial = document.scan.begin(basis.clone(), 4).serial;
+                    assert!(document.scan.settle(
+                        serial,
+                        Ok(job::Records::for_test(&dir, basis, detection, pages))
+                    ));
+                });
+
+                // Anchor is on page 1 (hidden under Needs review), current page is 2.
+                viewer.scan.rail.needs_review_only = true;
+                viewer.scan.page = 2;
+                viewer.scan.anchor = Some(1);
+                viewer.scan.selected = BTreeSet::from([2]);
+
+                let (displayed, _) = viewer.scan_rail_displayed(cx);
+                assert_eq!(displayed, vec![2, 4]);
+
+                viewer.scan_select_page(
+                    4,
+                    Modifiers {
+                        shift: true,
+                        ..Modifiers::default()
+                    },
+                    cx,
+                );
+                assert_eq!(viewer.scan.selected, BTreeSet::from([2, 4]));
+                assert_eq!(viewer.scan.anchor, Some(2));
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn plain_click_on_cleaned_page_does_not_commit_placement_until_dragged(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-placement-click", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan_output_painted(
+                    Half::Full,
+                    Bounds::new(point(px(100.), px(100.)), size(px(300.), px(400.))),
+                );
+
+                // Plain click at the top-left corner must not commit TopLeft.
+                let press = MouseDownEvent {
+                    position: point(px(110.), px(110.)),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                };
+                viewer.scan_placement_press(Half::Full, &press, cx);
+                viewer.scan_placement_release(&MouseUpEvent::default(), window, cx);
+                assert_eq!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .placement_overrides
+                        .get(Half::Full),
+                    None
+                );
+
+                // Tiny sub-threshold jitter must also leave placement untouched.
+                viewer.scan_placement_press(Half::Full, &press, cx);
+                viewer.scan_placement_move(
+                    &MouseMoveEvent {
+                        position: point(px(112.), px(111.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                viewer.scan_placement_release(&MouseUpEvent::default(), window, cx);
+                assert_eq!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .placement_overrides
+                        .get(Half::Full),
+                    None
+                );
+
+                // A real drag past the threshold commits the target alignment on release.
+                viewer.scan_placement_press(Half::Full, &press, cx);
+                viewer.scan_placement_move(
+                    &MouseMoveEvent {
+                        position: point(px(380.), px(480.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                viewer.scan_placement_release(&MouseUpEvent::default(), window, cx);
+                assert_eq!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .placement_overrides
+                        .get(Half::Full),
+                    Some(&Alignment::BottomRight)
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

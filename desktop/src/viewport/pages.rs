@@ -552,12 +552,24 @@ impl Viewer {
 
     /// Extract to New PDF: the targets, with the unsaved edits, into a file the picker names. The
     /// document is not changed.
-    pub(super) fn extract_pages(&mut self, targets: Targets, cx: &mut Context<Self>) {
+    pub(super) fn extract_pages(
+        &mut self,
+        targets: Targets,
+        agent: Option<(super::agent::Answer, serde_json::Value)>,
+        cx: &mut Context<Self>,
+    ) {
+        let fail = |agent: Option<(super::agent::Answer, serde_json::Value)>| {
+            if let Some((answer, _)) = agent {
+                answer.send(Err("The page operation did not complete.".into()));
+            }
+        };
         if self.editor.blocked() {
+            fail(agent);
             return;
         }
         let (Some(shared), Some(source)) = (self.shared().cloned(), self.output_source(cx)) else {
             self.page_op_failed("extract", &Error::new("busy", "errors.pageOps.prepare"), cx);
+            fail(agent);
             return;
         };
         let Targets { pages, generation } = targets;
@@ -573,19 +585,23 @@ impl Viewer {
         let id = self.document.as_ref().map(|doc| doc.id);
         cx.spawn(async move |this, cx| {
             let choice = destination.await;
-            let _ = this.update(cx, |viewer, cx| {
+            let fallback = agent.as_ref().map(|(answer, _)| answer.clone());
+            let updated = this.update(cx, |viewer, cx| {
                 viewer.controls.set_picker(false);
                 if viewer.document.as_ref().map(|doc| doc.id) != id {
+                    fail(agent);
                     return;
                 }
                 let destination = match choice {
                     Ok(Ok(Some(path))) => path,
                     Ok(Ok(None)) => {
                         viewer.record(json!({"event": "extract-cancelled"}));
+                        fail(agent);
                         return;
                     }
                     _ => {
                         viewer.page_op_failed("extract", &Error::new("dialog", ""), cx);
+                        fail(agent);
                         return;
                     }
                 };
@@ -594,19 +610,35 @@ impl Viewer {
                 });
                 let task = match started {
                     Ok(task) => task,
-                    Err(error) => return viewer.page_op_failed("extract", &error, cx),
+                    Err(error) => {
+                        viewer.page_op_failed("extract", &error, cx);
+                        fail(agent);
+                        return;
+                    }
                 };
                 viewer.editor.feedback_key("pageOps.operationInProgress");
                 cx.spawn(async move |this, cx| {
                     let written = task.await;
-                    let _ = this.update(cx, |viewer, cx| {
-                        viewer.finish_extract_pages(written, cx);
+                    let fallback = agent.as_ref().map(|(answer, _)| answer.clone());
+                    let updated = this.update(cx, |viewer, cx| {
+                        viewer.finish_extract_pages(written, agent, cx);
                         cx.notify();
                     });
+                    if updated.is_err()
+                        && let Some(answer) = fallback
+                    {
+                        answer
+                            .finish_if_pending(Err("The page operation did not complete.".into()));
+                    }
                 })
                 .detach();
                 cx.notify();
             });
+            if updated.is_err()
+                && let Some(answer) = fallback
+            {
+                answer.finish_if_pending(Err("The page operation did not complete.".into()));
+            }
         })
         .detach();
         cx.notify();
@@ -615,11 +647,22 @@ impl Viewer {
     pub(super) fn finish_extract_pages(
         &mut self,
         written: Result<std::path::PathBuf, Error>,
+        agent: Option<(super::agent::Answer, serde_json::Value)>,
         cx: &mut Context<Self>,
     ) {
         match written {
-            Ok(path) => self.extracted_pages_saved(path, cx),
-            Err(error) => self.page_op_failed("extract", &error, cx),
+            Ok(path) => {
+                self.extracted_pages_saved(path, cx);
+                if let Some((answer, payload)) = agent {
+                    answer.send(Ok(payload));
+                }
+            }
+            Err(error) => {
+                self.page_op_failed("extract", &error, cx);
+                if let Some((answer, _)) = agent {
+                    answer.send(Err("The page operation did not complete.".into()));
+                }
+            }
         }
     }
 }
@@ -722,7 +765,7 @@ mod tests {
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.editor.feedback_key("pageOps.operationInProgress");
             let saved = std::env::temp_dir().join("extracted-p2.pdf");
-            viewer.finish_extract_pages(Ok(saved), cx);
+            viewer.finish_extract_pages(Ok(saved), None, cx);
             let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
             assert!(
                 !toasts.iter().any(|t| t.tone == ToastTone::Error),

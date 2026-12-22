@@ -1429,7 +1429,11 @@ export default {
         exportMultiPageTiff: 'Meerpagina-TIFF exporteren...',
         convertToPdf: 'Converteren naar PDF...',
         newTab: 'Nieuw tabblad',
+        nextTab: 'Volgend tabblad',
+        previousTab: 'Vorig tabblad',
         closeTab: 'Tabblad sluiten',
+        closeWindow: 'Venster sluiten',
+        goToPage: 'Ga naar pagina',
         resizeEditorPanes: 'Editorpanelen vergroten of verkleinen',
         splitEditorRight: 'Naar rechts splitsen',
         splitEditorLeft: 'Naar links splitsen',
@@ -1554,6 +1558,7 @@ export default {
         agentAssistant: {
             disabledMessage: 'Schakel EVB Assistant in bij Instellingen om assistentchat te gebruiken.',
             contextUnavailable: 'De context van deze Claude-chat kon niet worden hersteld. Start een nieuwe chat om verder te gaan.',
+            nodeMissing: '{provider} heeft Node.js nodig. Installeer Node.js of voeg het toe aan PATH en start EVB Viewer opnieuw.',
             codexMissing: 'Codex is niet gevonden. Installeer Codex op deze computer of kies het uitvoerbare bestand in Instellingen.',
             invalidExecutable: '{provider} is niet herkend als ondersteund programma. Controleer het bestand in Instellingen.',
             claudeMissing:
@@ -2115,6 +2120,8 @@ export default {
         deselect: 'Alles deselecteren',
         operationInProgress: "Pagina's verwerken...",
         movePages: "Pagina's verplaatsen",
+        movePagesUp: "Pagina's omhoog verplaatsen",
+        movePagesDown: "Pagina's omlaag verplaatsen",
         canceling: 'Annuleren…',
         finishing: 'Bezig met afronden…',
         canceled: 'Paginabewerking geannuleerd. Het document is niet gewijzigd.',

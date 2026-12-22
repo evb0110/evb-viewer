@@ -1436,7 +1436,11 @@ export default {
         exportMultiPageTiff: 'Mehrseitiges TIFF exportieren...',
         convertToPdf: 'In PDF konvertieren...',
         newTab: 'Neuer Tab',
+        nextTab: 'Nächster Tab',
+        previousTab: 'Vorheriger Tab',
         closeTab: 'Tab schließen',
+        closeWindow: 'Fenster schließen',
+        goToPage: 'Zu Seite wechseln',
         resizeEditorPanes: 'Editorbereiche in der Größe ändern',
         splitEditorRight: 'Bereich nach rechts teilen',
         splitEditorLeft: 'Bereich nach links teilen',
@@ -1562,6 +1566,8 @@ export default {
             disabledMessage: 'Aktivieren Sie EVB Assistant in den Einstellungen, um den Assistenten-Chat zu verwenden.',
             contextUnavailable:
                 'Der Claude-Chatkontext konnte nicht wiederhergestellt werden. Starten Sie einen neuen Chat, um fortzufahren.',
+            nodeMissing:
+                '{provider} benötigt Node.js. Installieren Sie Node.js oder fügen Sie es Ihrem PATH hinzu. Starten Sie dann EVB Viewer neu.',
             codexMissing:
                 'Codex wurde nicht gefunden. Installieren Sie Codex auf diesem Computer oder wählen Sie die Programmdatei in den Einstellungen.',
             invalidExecutable: '{provider} wurde nicht als unterstützte Programmdatei erkannt. Prüfen Sie die Datei in den Einstellungen.',
@@ -2128,6 +2134,8 @@ export default {
         deselect: 'Auswahl aufheben',
         operationInProgress: 'Seiten werden verarbeitet...',
         movePages: 'Seiten verschieben',
+        movePagesUp: 'Seiten nach oben verschieben',
+        movePagesDown: 'Seiten nach unten verschieben',
         canceling: 'Wird abgebrochen…',
         finishing: 'Wird abgeschlossen…',
         canceled: 'Seitenvorgang abgebrochen. Das Dokument ist unverändert.',

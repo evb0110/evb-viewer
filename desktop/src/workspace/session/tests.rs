@@ -1885,6 +1885,20 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
         .unwrap();
     assert!(is_open, "application menu must be open after F10");
 
+    // F10 marks the first row ("File"), so Right opens its submenu without pressing Down first.
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        if let Some(tree) = window.debug_a11y_tree_json() {
+            assert!(
+                tree.contains("Open File"),
+                "Right right after F10 must open the File submenu: {tree}"
+            );
+        }
+    });
+    view.simulate_keystrokes("left");
+    view.run_until_parked();
     view.simulate_keystrokes("down");
     view.run_until_parked();
     view.simulate_keystrokes("escape");
@@ -4434,6 +4448,629 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
         assert!(!left_viewer.read(cx).unsaved(cx));
         assert!(!right_viewer.read(cx).unsaved(cx));
     });
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Clean PDF `a.pdf` with a real store, saved as `b.pdf`. Returns its document, now `b.pdf`.
+fn saved_as(
+    root: &std::path::Path,
+    cx: &mut gpui::TestAppContext,
+) -> (WorkspaceHandle, Entity<SharedDocument>) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let (a, b) = (root.join("a.pdf"), root.join("b.pdf"));
+    std::fs::write(&a, b"%PDF-1.4\n").unwrap();
+    let revision = crate::engine::file_revision(&a).unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(a.clone(), page);
+        // Recent files are kept for a profile only; this one's list stays in memory.
+        cx.global_mut::<Session>().profile = Some(root.to_owned());
+        let store = Store::open(&root.join("store")).unwrap();
+        let mut edits = PilotEdit::new(a.clone(), Some(store));
+        edits.import(vec![], &revision).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(a, revision.clone(), Some(edits), cx));
+        register(&shared, cx);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let ticket = shared
+            .update(cx, |doc, cx| {
+                doc.begin_save(Some(&b), &revision, [page].into(), false, cx)
+            })
+            .unwrap()
+            .unwrap();
+        let done = ticket.run();
+        // The tab reopens this reader instead of starting the engine.
+        let _reader = cx.global::<Session>().readers.inert_pdf(b.clone(), page);
+        shared.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    (handle, shared)
+}
+
+fn present_path(
+    path: &std::path::Path,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut gpui::TestAppContext,
+) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(path.to_owned(), page);
+        present_in(opened, false, target, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// The active tab: its pane and its document.
+fn front_document(
+    handle: WorkspaceHandle,
+    cx: &mut gpui::TestAppContext,
+) -> (String, Entity<SharedDocument>) {
+    handle
+        .update(cx, |w, _, cx| {
+            let (active, tabs) = w.agent_tabs();
+            let tab = tabs
+                .into_iter()
+                .find(|(id, ..)| Some(*id) == active)
+                .unwrap();
+            (tab.1.clone(), tab.3.read(cx).shared().unwrap().clone())
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn after_save_as_the_original_opens_as_its_own_document(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("save-as-identity");
+    let (handle, saved) = saved_as(&root, cx);
+    present_path(&root.join("a.pdf"), None, cx);
+    let (_, original) = front_document(handle, cx);
+    assert_ne!(original, saved);
+    cx.read(|cx| {
+        assert_eq!(original.read(cx).name(), "a.pdf");
+        assert_eq!(saved.read(cx).name(), "b.pdf");
+        assert!(
+            recent_files(cx)
+                .iter()
+                .any(|(_, path)| path.ends_with("b.pdf"))
+        );
+    });
+    // Each file still comes back to the tab that holds it.
+    for (name, document) in [("b.pdf", &saved), ("a.pdf", &original)] {
+        present_path(&root.join(name), None, cx);
+        assert_eq!(&front_document(handle, cx).1, document);
+    }
+    assert_eq!(
+        handle.update(cx, |w, _, _| w.agent_tabs().1.len()).unwrap(),
+        2
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn after_save_as_the_original_in_a_second_pane_does_not_join_the_copy(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("save-as-identity-split");
+    let (handle, saved) = saved_as(&root, cx);
+    let (left, _) = front_document(handle, cx);
+    let original = root.join("a.pdf");
+    let right = handle
+        .update(cx, |w, window, cx| {
+            w.split_open_files_for_test(
+                &left,
+                super::super::layout::Direction::Right,
+                vec![original.clone()],
+                window,
+                cx,
+            )
+            .unwrap()
+        })
+        .unwrap();
+    let target = crate::application::OpenTarget {
+        window: handle,
+        pane: right.clone(),
+    };
+    present_path(&original, Some(target), cx);
+    let (pane, document) = front_document(handle, cx);
+    assert_eq!(pane, right);
+    assert_ne!(document, saved, "edits of a.pdf would be saved into b.pdf");
+    cx.read(|cx| {
+        assert_eq!(document.read(cx).name(), "a.pdf");
+        assert_eq!(saved.read(cx).views(), 1);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Helper: opens a dirty inert PDF with fake-publish enabled so `ConfirmClose -> Save changes`
+/// exercises the real `begin_save -> SaveTicket::run -> finish_save -> Viewer::reopen ->
+/// settle_close -> confirm_update_restart` pipeline without spawning `evb-engine`.
+fn seed_dirty_for_restart(
+    root: &std::path::Path,
+    name: &str,
+    fake_publish: bool,
+    cx: &mut gpui::App,
+) -> (Entity<SharedDocument>, Seed) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join(name);
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+    let revision = crate::engine::file_revision(&path).unwrap();
+    let mut edits = PilotEdit::new(path.clone(), None);
+    if fake_publish {
+        edits.set_fake_publish_for_test();
+    }
+    edits.import(vec![], &revision).unwrap();
+    let mut note = crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+    note.text = format!("Unsaved note for {name}");
+    edits.accept_sticky(note).unwrap();
+    assert!(edits.dirty());
+    let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
+    let mut seed = Seed::opened(Ok(opened));
+    seed.tab.shared = Some(shared.clone());
+    (shared, seed)
+}
+
+#[gpui::test]
+fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("w45-save-reopen-one");
+    let store = Store::open(&root).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (sender, writes) = mpsc::channel();
+    let (shared, gate) = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            checkpoints: checkpoints.clone(),
+        });
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        let (shared, seed) = seed_dirty_for_restart(&root, "one.pdf", true, cx);
+        window::open(options, vec![seed], None, cx);
+        let gate = cx.global::<Session>().readers.push_open_gate();
+        (shared, gate)
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+
+    let ready = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let ready = ready.clone();
+        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+
+    // Choose "Save changes": save succeeds, bumps document generation, and starts reopen().
+    cx.simulate_keystrokes(handle.window(), "down enter");
+    cx.run_until_parked();
+
+    assert!(
+        !cx.read(|cx| shared.read(cx).dirty()),
+        "Save changes must publish the dirty document"
+    );
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).restart_state(cx)),
+        crate::viewport::RestartState::Reopening,
+        "viewer must be reopening the saved bytes while gated"
+    );
+    assert_eq!(
+        ready.get(),
+        None,
+        "update restart must wait for post-save reopen instead of treating reopening() as unsaved work"
+    );
+    assert!(
+        cx.read(|cx| cx.global::<Session>().restarting.is_some()),
+        "restarting state must stay armed while waiting on post-save reopen"
+    );
+
+    // Release the reopen gate -> reopen finishes -> preservation flushes -> restart proceeds.
+    gate.send(Ok(())).unwrap();
+    for _ in 0..10 {
+        cx.run_until_parked();
+        write_queued(&writes, &checkpoints);
+    }
+    assert_eq!(
+        ready.get(),
+        Some(true),
+        "update restart must complete cleanly once post-save reopen finishes"
+    );
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).restart_state(cx)),
+        crate::viewport::RestartState::Ready
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("w45-save-reopen-two-windows");
+    let store = Store::open(&root).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (sender, writes) = mpsc::channel();
+    let (shared1, shared2, gate1, gate2) = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            checkpoints: checkpoints.clone(),
+        });
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        let (shared1, seed1) = seed_dirty_for_restart(&root, "w1.pdf", true, cx);
+        let (shared2, seed2) = seed_dirty_for_restart(&root, "w2.pdf", true, cx);
+        window::open(options.clone(), vec![seed1], None, cx);
+        window::open(options, vec![seed2], None, cx);
+        let gate1 = cx.global::<Session>().readers.push_open_gate();
+        let gate2 = cx.global::<Session>().readers.push_open_gate();
+        (shared1, shared2, gate1, gate2)
+    });
+    cx.run_until_parked();
+    let handles = cx.read(workspaces);
+    assert_eq!(handles.len(), 2);
+    let (win1, win2) = (handles[0], handles[1]);
+    let viewer1 = win1
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    let viewer2 = win2
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+
+    let ready = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let ready = ready.clone();
+        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer1.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    assert_eq!(cx.read(|cx| viewer2.read(cx).dialog_kind()), None);
+
+    // Save Window 1; Window 2 must wait until Window 1's post-save reopen finishes.
+    cx.simulate_keystrokes(win1.window(), "down enter");
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| shared1.read(cx).dirty()));
+    assert_eq!(ready.get(), None);
+    assert_eq!(
+        cx.read(|cx| viewer2.read(cx).dialog_kind()),
+        None,
+        "Window 2 must not be prompted until Window 1 settles"
+    );
+
+    // Finish Window 1 reopen -> Window 2 ConfirmClose opens.
+    gate1.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(ready.get(), None);
+    assert_eq!(
+        cx.read(|cx| viewer2.read(cx).dialog_kind()),
+        Some("confirm-close"),
+        "Window 2 ConfirmClose must open once Window 1 finishes reopening"
+    );
+
+    // Save Window 2; restart waits on Window 2's reopen, then completes once it finishes.
+    cx.simulate_keystrokes(win2.window(), "down enter");
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| shared2.read(cx).dirty()));
+    assert_eq!(ready.get(), None);
+
+    gate2.send(Ok(())).unwrap();
+    for _ in 0..10 {
+        cx.run_until_parked();
+        write_queued(&writes, &checkpoints);
+    }
+    assert_eq!(
+        ready.get(),
+        Some(true),
+        "both windows must settle before update restart completes"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn w45_update_restart_holds_on_edit_or_draft_during_reopen_wait(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("w45-save-reopen-edit-during-wait");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+
+    // Subcase A: a new committed edit arrives during the post-save reopen wait -> stays open (false).
+    let (shared_a, gate_a) = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        let (shared, seed) = seed_dirty_for_restart(&root, "edit-wait.pdf", true, cx);
+        window::open(options, vec![seed], None, cx);
+        let gate = cx.global::<Session>().readers.push_open_gate();
+        (shared, gate)
+    });
+    cx.run_until_parked();
+    let handle_a = cx.read(|cx| workspaces(cx)[0]);
+    let ready_a = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let ready = ready_a.clone();
+        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle_a.window(), "down enter");
+    cx.run_until_parked();
+    assert_eq!(ready_a.get(), None);
+
+    // Apply a new edit while the reopen wait is in flight.
+    cx.update(|cx| {
+        shared_a.update(cx, |doc, cx| {
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(0, page, [90., 220.], "#38bdf8").unwrap();
+            note.text = "New edit during wait".into();
+            doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
+            cx.notify();
+        });
+    });
+    gate_a.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        ready_a.get(),
+        Some(false),
+        "new edit during reopen wait must hold restart so the app stays open"
+    );
+    assert!(
+        cx.read(|cx| shared_a.read(cx).dirty()),
+        "new edit made during wait must remain intact"
+    );
+
+    // Subcase B: a new half-typed note draft appears during the wait -> stays open (false).
+    let gate_b = cx.update(|cx| cx.global::<Session>().readers.push_open_gate());
+    let viewer_a = handle_a
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    let ready_b = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let ready = ready_b.clone();
+        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle_a.window(), "down enter");
+    cx.run_until_parked();
+    assert_eq!(ready_b.get(), None);
+
+    cx.update(|cx| {
+        viewer_a.update(cx, |viewer, cx| {
+            let mut draft =
+                crate::pilot_edit::NoteDraft::sticky(0, page, [120., 260.], "#ffd400").unwrap();
+            draft.text = "Half-typed draft during wait".into();
+            viewer.restore_note_for_test(draft, cx);
+        });
+    });
+    gate_b.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        ready_b.get(),
+        Some(false),
+        "new note draft during reopen wait must hold restart so the app stays open"
+    );
+    assert_eq!(
+        cx.read(|cx| viewer_a.read(cx).note_draft(cx).map(|d| d.text)),
+        Some("Half-typed draft during wait".into()),
+        "draft opened during wait must stay preserved"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn w45_update_restart_holds_on_reopen_failure(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("w45-save-reopen-fail");
+    let gate_fail = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        let (_shared, seed) = seed_dirty_for_restart(&root, "reopen-fail.pdf", true, cx);
+        window::open(options, vec![seed], None, cx);
+        cx.global::<Session>().readers.push_open_gate()
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+
+    let ready_fail = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let ready = ready_fail.clone();
+        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.window(), "down enter");
+    cx.run_until_parked();
+    assert_eq!(ready_fail.get(), None);
+
+    gate_fail
+        .send(Err(crate::engine::Error::new(
+            "open-failed",
+            "simulated reopen failure",
+        )))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        ready_fail.get(),
+        Some(false),
+        "reopen failure must hold update restart instead of restarting"
+    );
+    assert!(cx.read(|cx| cx.global::<Session>().restarting.is_none()));
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn w45_update_restart_holds_on_reopen_timeout(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("w45-save-reopen-timeout");
+    let gate_hang = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        let (_shared, seed) = seed_dirty_for_restart(&root, "reopen-timeout.pdf", true, cx);
+        window::open(options, vec![seed], None, cx);
+        cx.global::<Session>().readers.push_open_gate()
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+
+    let ready_timeout = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let ready = ready_timeout.clone();
+        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.window(), "down enter");
+    cx.run_until_parked();
+    assert_eq!(ready_timeout.get(), None);
+
+    cx.background_executor
+        .advance_clock(UPDATE_RESTART_REOPEN_TIMEOUT);
+    cx.run_until_parked();
+    assert_eq!(
+        ready_timeout.get(),
+        Some(false),
+        "exceeding the bounded reopen wait must hold update restart"
+    );
+    assert!(cx.read(|cx| cx.global::<Session>().restarting.is_none()));
+
+    // Releasing the hung reopen later must not restart.
+    gate_hang.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(ready_timeout.get(), Some(false));
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn w45_update_restart_save_failure_cancels_restart_and_keeps_edits(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("w45-save-failure");
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        // fake_publish=false + store=None makes SaveTicket::run fail cleanly with "store" error.
+        let (shared, seed) = seed_dirty_for_restart(&root, "save-fail.pdf", false, cx);
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+
+    let ready = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let ready = ready.clone();
+        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+
+    cx.simulate_keystrokes(handle.window(), "down enter");
+    cx.run_until_parked();
+
+    assert_eq!(
+        ready.get(),
+        None,
+        "Save failure cancels update restart via cancel_update_restart instead of proceeding"
+    );
+    assert!(
+        cx.read(|cx| cx.global::<Session>().restarting.is_none()),
+        "Save failure must clear pending restart state"
+    );
+    assert!(
+        cx.read(|cx| shared.read(cx).dirty()),
+        "Save failure must keep the user's unsaved edits"
+    );
+    let has_error_toast = cx.read(|cx| {
+        viewer
+            .read(cx)
+            .collect_toasts("tab-1", &viewer, cx)
+            .iter()
+            .any(|t| t.tone == crate::ui::ToastTone::Error)
+    });
+    assert!(
+        has_error_toast,
+        "Save failure during UpdateRestart must surface a visible error toast"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn quit_and_close_window_save_succeed_even_while_reopen_is_gated(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("quit-close-window-save-reopen");
+    let (shared1, shared2, _gate1, _gate2) = cx.update(|cx| {
+        let options = test_session(cx);
+        let (shared1, seed1) = seed_dirty_for_restart(&root, "close-win.pdf", true, cx);
+        let (shared2, seed2) = seed_dirty_for_restart(&root, "quit-win.pdf", true, cx);
+        window::open(options.clone(), vec![seed1], None, cx);
+        window::open(options, vec![seed2], None, cx);
+        // Keep both reopen gates held to prove Close Window and Quit do not block on reopening().
+        let gate1 = cx.global::<Session>().readers.push_open_gate();
+        let gate2 = cx.global::<Session>().readers.push_open_gate();
+        (shared1, shared2, gate1, gate2)
+    });
+    cx.run_until_parked();
+    let handles = cx.read(workspaces);
+    assert_eq!(handles.len(), 2);
+    let (win1, win2) = (handles[0], handles[1]);
+
+    // 1. Close Window on Window 1 -> ConfirmClose -> Save changes -> closes cleanly.
+    win1.update(cx, |_, window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(win1.window(), "down enter");
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| shared1.read(cx).dirty()));
+    assert_eq!(
+        cx.read(workspaces).len(),
+        1,
+        "Close Window with Save changes must close Window 1 cleanly without blocking on reopening()"
+    );
+
+    // 2. Quit with Window 2 dirty -> ConfirmClose -> Save changes -> closes Window 2 and finishes quit.
+    cx.update(quit);
+    cx.run_until_parked();
+    cx.simulate_keystrokes(win2.window(), "down enter");
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| shared2.read(cx).dirty()));
+    assert_eq!(
+        cx.read(workspaces).len(),
+        0,
+        "Quit with Save changes must close remaining window cleanly without blocking on reopening()"
+    );
 
     std::fs::remove_dir_all(root).unwrap();
 }

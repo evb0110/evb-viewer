@@ -212,6 +212,9 @@ pub struct PilotEdit {
     untitled: Arc<str>,
     /// Author name stamped on newly created annotations (`authorName`, W25).
     author: Option<String>,
+    /// Test-only: completes `SaveTicket::run` in-process as published without spawning `evb-engine`.
+    #[cfg(test)]
+    fake_publish: bool,
 }
 
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
@@ -255,6 +258,8 @@ pub struct SaveTicket {
     repair: bool,
     /// W25 `optimizePdfOnSaveAs`: force lossless Save As rewrite when true.
     optimize_lossless: bool,
+    #[cfg(test)]
+    fake_publish: bool,
 }
 
 /// A saved annotation a Save deletes, found again in the bytes by `/NM`, else by its bound object.
@@ -507,7 +512,14 @@ impl PilotEdit {
             moved: None,
             untitled: Arc::from("Untitled Bookmark"),
             author: None,
+            #[cfg(test)]
+            fake_publish: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_fake_publish_for_test(&mut self) {
+        self.fake_publish = true;
     }
 
     /// Sets the author name stamped on annotations created through this snapshot (W25).
@@ -1500,6 +1512,8 @@ impl PilotEdit {
             pages,
             repair,
             optimize_lossless,
+            #[cfg(test)]
+            fake_publish: self.fake_publish,
         })
     }
 
@@ -1632,7 +1646,18 @@ impl SaveTicket {
             pages,
             repair,
             optimize_lossless,
+            #[cfg(test)]
+            fake_publish,
         } = self;
+        #[cfg(test)]
+        if fake_publish {
+            return SaveDone {
+                pending,
+                outcome: Outcome::Published(Vec::new()),
+                result: Ok(Saved::Done),
+                kept_originals: Vec::new(),
+            };
+        }
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
         let (outcome, result, kept_originals) =

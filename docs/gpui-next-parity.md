@@ -411,6 +411,7 @@ UI work from every track is checked against Stable with screenshot pairs. Track 
 | SB-T12, SB-T13, SB-T14 | No work | The report marks them present |
 | Physical-hardware rows (trackpad momentum, precision touchpad, pen, spoken screen-reader output) | State tests plus the owner's use of the Nightly | AS4: no such hardware on the lanes |
 | C2 nested Mutter (GNOME) frame smoke | Verified on Mutter 50.1 (BGK isolated headless session); Mutter Wayland stays CSD-only | Xwayland `drawn` (`_GTK_FRAME_EXTENTS=[20,20,20,20]`, 20 px CSD shadow alpha 1–38 -> 255, move, resize, double-click max/restore, caption buttons) and `system` (40 px Adwaita SSD, move, resize, double-click max/restore) passed; native Wayland `drawn`/`system` both reached `rest` cleanly (Mutter omits `xdg-decoration`). Temporary `mutter` packages purged afterwards |
+| Reader toolbar (Continuous Scroll button) | Restored inline in the toolbar centre group after Fit Height (folding before Fit Width/Fit Height at 36em) | Restored in both apps at the owner's request (Next #2959, Stable #2957) |
 
 ## 6. Row accounting
 
