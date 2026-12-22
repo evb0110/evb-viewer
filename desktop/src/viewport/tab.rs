@@ -705,7 +705,7 @@ impl Viewer {
                 .global::<crate::shell::settings::Settings>()
                 .active
                 .strings
-                .text("combinePdf.title")
+                .text("dialogs.combineFiles")
                 .to_owned();
         }
         match (self.shared(), &self.document, &self.tab.cold) {
