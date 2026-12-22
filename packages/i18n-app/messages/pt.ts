@@ -2615,6 +2615,7 @@ export default {
         rangePlaceholder: 'ex.: 1-3, 7, 10-12',
         invalidRange: 'Introduza um intervalo de páginas válido.',
         selectionTooLarge: 'Esta seleção parcial é demasiado grande. Reduza o intervalo de páginas e tente novamente.',
+        format: 'Formato de imagem',
         exportImagesAction: 'Exportar imagens',
         exportTiffAction: 'Exportar TIFF',
         dialogDescription: 'Escolha que páginas exportar e com que âmbito.',

@@ -336,6 +336,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                         .border_1()
                         .border_color(field_border)
                         .rounded(px(CONTROL_RADIUS))
+                        .text_size(px(tokens::FONT_SIZE_XS * scale))
+                        .when(!is_selected, |el| {
+                            el.bg(rgba(palette.bg_elevated)).text_color(theme.muted)
+                        })
                 })
                 .when(!item_disabled, |el| el.cursor_pointer())
                 .when(!is_selected && !item_disabled, |el| {

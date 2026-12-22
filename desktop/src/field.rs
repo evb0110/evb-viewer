@@ -28,6 +28,8 @@ actions!(
         NextMatch,
         PreviousMatch,
         CancelSearch,
+        CommitPassword,
+        CancelPassword,
         Backspace,
         Delete,
         Left,
@@ -112,6 +114,8 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("enter", CommitSearch, Some("SearchQuery")),
         KeyBinding::new("shift-enter", PreviousSearch, Some("SearchQuery")),
         KeyBinding::new("escape", CancelSearch, Some("SearchQuery")),
+        KeyBinding::new("enter", CommitPassword, Some("PasswordField")),
+        KeyBinding::new("escape", CancelPassword, Some("PasswordField")),
         KeyBinding::new(secondary!("a"), SelectAll, context),
         KeyBinding::new(secondary!("c"), Copy, context),
         KeyBinding::new(secondary!("x"), Cut, context),
@@ -168,6 +172,10 @@ enum Mode {
     Zoom,
     /// A single-line query: the sidebar's search (M14).
     Search,
+    /// A single-line masked password input (`DocumentPasswordDialog.vue`).
+    /// Never exposes plaintext to accessibility, logs, recovery, or the clipboard,
+    /// and zeroizes its buffers on clear or drop.
+    Password,
     Prefix,
     Draft,
     Pending,
@@ -207,7 +215,7 @@ pub fn focused_edit_state(window: &Window, cx: &App) -> Option<EditState> {
         return None;
     }
     let writable = !field.read_only && field.mode != Mode::Pending;
-    let has_selection = !field.selection().is_empty();
+    let has_selection = field.mode != Mode::Password && !field.selection().is_empty();
     Some(EditState {
         can_cut: writable && has_selection,
         can_copy: has_selection,
@@ -254,6 +262,15 @@ pub struct Field {
     font_family: Option<&'static str>,
     disabled: bool,
     read_only: bool,
+    password_too_long: bool,
+}
+
+impl Drop for Field {
+    fn drop(&mut self) {
+        if self.mode == Mode::Password {
+            self.wipe_secret();
+        }
+    }
 }
 
 impl Field {
@@ -391,37 +408,102 @@ impl Field {
         field
     }
 
-    /// A labelled single-line field, with the same selection and clipboard behavior as search.
-    pub fn range(label: String, cx: &mut Context<Self>) -> Self {
-        Self {
-            label: Some(label),
-            width: 220.,
-            ..Self::search("", cx)
+    /// A single-line masked password input styled for `ui::text_field`.
+    /// Masks every grapheme as a bullet (`•`), disables copy/cut, omits
+    /// accessibility values and text runs, and zeroizes all buffers on clear or drop.
+    pub fn password(label: String, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Password, 10_000.0)
+            .with_inline_style();
+        field.label = Some(label);
+        field.direction = BaseDirection::Ltr;
+        field
+    }
+
+    /// Number of characters currently held in a password field (never its text).
+    pub(crate) fn secret_chars(&self) -> usize {
+        self.text.chars().count()
+    }
+
+    pub(crate) fn password_too_long(&self) -> bool {
+        self.password_too_long
+    }
+
+    fn wipe_secret(&mut self) {
+        crate::pilot_edit::wipe_string(&mut self.text);
+        crate::pilot_edit::wipe_string(&mut self.laid_out);
+        for snap in &mut self.undo {
+            crate::pilot_edit::wipe_string(&mut snap.text);
+        }
+        self.undo.clear();
+        for snap in &mut self.redo {
+            crate::pilot_edit::wipe_string(&mut snap.text);
+        }
+        self.redo.clear();
+        if let Some(mut composition) = self.composition.take() {
+            crate::pilot_edit::wipe_string(&mut composition.before.text);
         }
     }
 
+    /// Zeroizes the password field and all its undo/composition buffers.
+    pub(crate) fn clear_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.wipe_secret();
+        self.password_too_long = false;
+        self.anchor = 0;
+        self.head = 0;
+        self.affinity = Affinity::Downstream;
+        self.goal_x = None;
+        self.typing = false;
+        self.layout = None;
+        self.drag = DragMode::None;
+        window.notify_text_input_changed(&self.focus_handle);
+        window.invalidate_character_coordinates();
+        cx.notify();
+    }
+
+    /// Moves the password out into a zeroizing `Secret`, wiping all buffers left in this field.
+    pub(crate) fn take_secret(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> crate::pilot_edit::Secret {
+        let owned = std::mem::take(&mut self.text);
+        let secret = crate::pilot_edit::Secret::from_owned(owned);
+        self.clear_secret(window, cx);
+        secret
+    }
+
+    /// Pastes from the system clipboard into this field, respecting mode rules.
+    pub(crate) fn paste_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste(&Paste, window, cx);
+    }
+
+    /// A labelled single-line field, with the same selection and clipboard behavior as search.
+    pub fn range(label: String, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::search("", cx);
+        field.label = Some(label);
+        field.width = 220.;
+        field
+    }
+
     pub fn prefix(label: String, cx: &mut Context<Self>) -> Self {
-        Self {
-            mode: Mode::Prefix,
-            ..Self::range(label, cx)
-        }
+        let mut field = Self::range(label, cx);
+        field.mode = Mode::Prefix;
+        field
     }
 
     /// A compact single-line `#rrggbb` field for [`crate::ui::ColorPicker`].
     pub(crate) fn hex(initial: &str, label: String, cx: &mut Context<Self>) -> Self {
-        Self {
-            label: Some(label),
-            width: 112.,
-            ..Self::search(initial, cx)
-        }
+        let mut field = Self::search(initial, cx);
+        field.label = Some(label);
+        field.width = 112.;
+        field
     }
 
     /// A search field that fits the sidebar: its 200 logical pixels less the padding and the field's frame.
     pub fn sidebar(text: &str, cx: &mut Context<Self>) -> Self {
-        Self {
-            width: 172.0,
-            ..Self::search(text, cx)
-        }
+        let mut field = Self::search(text, cx);
+        field.width = 172.0;
+        field
     }
 
     /// A paragraph of the text review, named `label` for assistive technology.
@@ -587,6 +669,9 @@ impl Field {
             return;
         }
         self.disabled = disabled;
+        if disabled {
+            self.drag = DragMode::None;
+        }
         self.focus_handle = self.focus_handle.clone().tab_stop(!disabled);
         if disabled
             && let Some(window) = window
@@ -606,6 +691,12 @@ impl Field {
         self.font_size = tokens::FONT_SIZE_SM;
         self.line_height = tokens::CONTROL_LINE_HEIGHT_SM;
         self.width = 10_000.0;
+        self
+    }
+
+    /// The 12 px text of Stable's `size="xs"` inputs.
+    pub fn compact(mut self) -> Self {
+        self.font_size = tokens::FONT_SIZE_XS;
         self
     }
 
@@ -697,13 +788,14 @@ impl Field {
             font_size: FONT_SIZE,
             line_height: LINE_HEIGHT,
             visible_lines: match mode {
-                Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix => 1,
+                Mode::Page | Mode::Zoom | Mode::Search | Mode::Password | Mode::Prefix => 1,
                 _ => VISIBLE_LINES,
             },
             align: TextAlign::Left,
             font_family: None,
             disabled: false,
             read_only: false,
+            password_too_long: false,
         }
     }
 
@@ -762,18 +854,21 @@ impl Field {
     }
 
     fn reset(&mut self) {
-        *self = Self {
-            label: self.label.take(),
-            bare: self.bare,
-            font_size: self.font_size,
-            line_height: self.line_height,
-            visible_lines: self.visible_lines,
-            ink: self.ink,
-            align: self.align,
-            font_family: self.font_family,
-            read_only: self.read_only,
-            ..Self::new(self.focus_handle.clone(), self.mode, self.width)
-        };
+        if self.mode == Mode::Password {
+            self.wipe_secret();
+        }
+        let mut next = Self::new(self.focus_handle.clone(), self.mode, self.width);
+        next.label = self.label.take();
+        next.bare = self.bare;
+        next.font_size = self.font_size;
+        next.line_height = self.line_height;
+        next.visible_lines = self.visible_lines;
+        next.ink = self.ink;
+        next.align = self.align;
+        next.font_family = self.font_family;
+        next.disabled = self.disabled;
+        next.read_only = self.read_only;
+        *self = next;
     }
 
     /// Discard the transaction, including composition and both undo stacks.
@@ -802,6 +897,12 @@ impl Field {
     }
 
     fn cancel_zoom(&mut self, _: &CancelZoom, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.cancel_composition(window, cx) {
+            cx.propagate();
+        }
+    }
+
+    fn cancel_password(&mut self, _: &CancelPassword, window: &mut Window, cx: &mut Context<Self>) {
         if !self.cancel_composition(window, cx) {
             cx.propagate();
         }
@@ -841,7 +942,15 @@ impl Field {
         cx.notify();
     }
 
-    fn accepts_replacement(&self, range: &Range<usize>, value: &str) -> bool {
+    fn accepts_replacement(
+        &mut self,
+        range: &Range<usize>,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.disabled {
+            return false;
+        }
         match self.mode {
             Mode::Prefix => {
                 !value.contains(['\n', '\r'])
@@ -849,6 +958,15 @@ impl Field {
                         + value.chars().count()
                         + self.text[range.end..].chars().count()
                         <= 64
+            }
+            Mode::Password => {
+                let too_long = self.text.len() - range.len() + value.len()
+                    > crate::pilot_edit::MAX_PASSWORD_BYTES;
+                if self.password_too_long != too_long {
+                    self.password_too_long = too_long;
+                    cx.notify();
+                }
+                !too_long && !value.contains(['\n', '\r'])
             }
             Mode::Page | Mode::Zoom => !value.contains(['\n', '\r']),
             _ => true,
@@ -867,7 +985,7 @@ impl Field {
         if self.read_only {
             return;
         }
-        if !self.accepts_replacement(&range, new_text) {
+        if !self.accepts_replacement(&range, new_text, cx) {
             self.cancel_composition(window, cx);
             return;
         }
@@ -1046,7 +1164,7 @@ impl Field {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
+        if self.disabled || self.read_only {
             return;
         }
         let mut range = self.selection();
@@ -1060,7 +1178,7 @@ impl Field {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
+        if self.disabled || self.read_only {
             return;
         }
         let mut range = self.selection();
@@ -1074,13 +1192,16 @@ impl Field {
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
+        if self.disabled || self.read_only || self.mode == Mode::Password {
             return;
         }
         self.edit(self.selection(), "\n", window, cx);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Password {
+            return;
+        }
         let range = self.selection();
         if !range.is_empty() {
             if self.mode == Mode::Probe {
@@ -1091,7 +1212,7 @@ impl Field {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
+        if self.disabled || self.read_only || self.mode == Mode::Password {
             return;
         }
         let range = self.selection();
@@ -1106,11 +1227,14 @@ impl Field {
     fn is_single_line(&self) -> bool {
         matches!(
             self.mode,
-            Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix
+            Mode::Page | Mode::Zoom | Mode::Search | Mode::Password | Mode::Prefix
         )
     }
 
     fn sanitize_paste(&self, text: &str) -> String {
+        if self.mode == Mode::Password {
+            return text.replace(['\r', '\n'], "");
+        }
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if self.is_single_line() {
             text.replace('\n', " ")
@@ -1121,7 +1245,7 @@ impl Field {
 
     #[cfg(target_os = "linux")]
     fn write_primary(&self, cx: &App) {
-        if self.composition.is_some() {
+        if self.mode == Mode::Password || self.composition.is_some() {
             return;
         }
         let range = self.selection();
@@ -1190,7 +1314,7 @@ impl Field {
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
+        if self.disabled || self.read_only {
             return;
         }
         if self.cancel_composition(window, cx) {
@@ -1207,7 +1331,7 @@ impl Field {
     }
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
+        if self.disabled || self.read_only {
             return;
         }
         if self.cancel_composition(window, cx) {
@@ -1443,6 +1567,16 @@ impl Field {
     }
 
     fn layout_at(&self, window: &mut Window, width: f32, font_size: f32) -> Layout<Piece> {
+        if self.mode == Mode::Password {
+            return lay_out_masked(
+                window.text_system(),
+                &self.text,
+                self.marked(),
+                self.ink,
+                font_size,
+                self.font_family,
+            );
+        }
         lay_out(
             window.text_system(),
             &self.text,
@@ -1550,6 +1684,9 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.mode == Mode::Password {
+            return None;
+        }
         let range = self.range_from_utf16(&range_utf16);
         actual.replace(self.range_utf16(&range));
         Some(self.text[range].to_string())
@@ -1650,7 +1787,7 @@ impl EntityInputHandler for Field {
         }
         // XIM sends an empty preedit on cancellation. Deleting it in
         // place would also delete the committed selection it replaced.
-        if new_text.is_empty() || !self.accepts_replacement(&range, new_text) {
+        if new_text.is_empty() || !self.accepts_replacement(&range, new_text, cx) {
             self.cancel_composition(window, cx);
             return;
         }
@@ -1786,6 +1923,11 @@ impl Render for Field {
             Mode::Page => ("page-field", "annotations.page", "TextField PageNumber"),
             Mode::Zoom => ("zoom-custom-field", "zoom.custom", "TextField ZoomLevel"),
             Mode::Search => ("search-field", "sidebar.search", "TextField SearchQuery"),
+            Mode::Password => (
+                "password-field",
+                "errors.file.passwordPromptLabel",
+                "TextField PasswordField",
+            ),
             Mode::Prefix => (
                 "label-prefix",
                 "pageNumbering.prefix",
@@ -1800,7 +1942,7 @@ impl Render for Field {
             own.clone()
         } else if matches!(
             self.mode,
-            Mode::Page | Mode::Zoom | Mode::Search | Mode::Composer
+            Mode::Page | Mode::Zoom | Mode::Search | Mode::Password | Mode::Composer
         ) {
             cx.global::<Settings>()
                 .active
@@ -1810,8 +1952,7 @@ impl Render for Field {
         } else {
             label.to_owned()
         };
-        let access = window
-            .is_a11y_active()
+        let access = (window.is_a11y_active() && self.mode != Mode::Password)
             .then(|| Rc::new(accessibility::Text::default()));
         let colors = colors(active_theme(cx));
         if !self.inline_label() {
@@ -1823,18 +1964,17 @@ impl Render for Field {
         }
         let el = div()
             .id(id)
-            .role(
-                if matches!(
-                    self.mode,
-                    Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix
-                ) {
-                    Role::TextInput
-                } else {
+            .role(match self.mode {
+                Mode::Password => Role::PasswordInput,
+                Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix => Role::TextInput,
+                Mode::Probe | Mode::Draft | Mode::Pending | Mode::Composer | Mode::Paragraph => {
                     Role::MultilineTextInput
-                },
-            )
+                }
+            })
             .aria_label(SharedString::from(label))
-            .aria_value(SharedString::from(self.text.clone()))
+            .when(self.mode != Mode::Password, |el| {
+                el.aria_value(SharedString::from(self.text.clone()))
+            })
             .when(self.disabled, |el| {
                 el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             })
@@ -1850,6 +1990,7 @@ impl Render for Field {
             .on_action(cx.listener(Self::cancel_note))
             .on_action(cx.listener(Self::cancel_page))
             .on_action(cx.listener(Self::cancel_zoom))
+            .on_action(cx.listener(Self::cancel_password))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -1974,6 +2115,93 @@ fn text_runs(
         }
     }
     runs
+}
+
+/// Lays out a password as a single LTR line of bullet (`•`) glyphs while keeping
+/// each cluster's logical UTF-8 byte range aligned to the real text for caret
+/// movement, selection, hit testing, and editing. Plaintext never enters the shaper.
+fn lay_out_masked(
+    text_system: &WindowTextSystem,
+    text: &str,
+    marked: Option<&Range<usize>>,
+    color: Hsla,
+    font_size: f32,
+    fallback_family: Option<&'static str>,
+) -> Layout<Piece> {
+    let graphemes: Vec<Range<usize>> = text
+        .grapheme_indices(true)
+        .map(|(offset, cluster)| offset..offset + cluster.len())
+        .collect();
+    if graphemes.is_empty() {
+        return Layout {
+            lines: vec![text_layout::Line {
+                range: 0..0,
+                rtl: false,
+                runs: Vec::new(),
+                clusters: Vec::new(),
+                empty_x: 0.0,
+            }],
+        };
+    }
+    let bullet = '•';
+    let bullet_len = bullet.len_utf8();
+    let masked = "•".repeat(graphemes.len());
+    let family = fallback_family.unwrap_or(tokens::FONT_UI[0]);
+    let mut runs: Vec<TextRun> = Vec::new();
+    for range in &graphemes {
+        let is_marked = marked.is_some_and(|m| m.contains(&range.start));
+        match runs.last_mut() {
+            Some(run) if run.underline.is_some() == is_marked => {
+                run.len += bullet_len;
+            }
+            _ => runs.push(TextRun {
+                len: bullet_len,
+                font: font(family),
+                color,
+                background_color: None,
+                underline: is_marked.then_some(UnderlineStyle {
+                    thickness: px(2.0),
+                    color: Some(color),
+                    wavy: false,
+                }),
+                strikethrough: None,
+            }),
+        }
+    }
+    let line = text_system.shape_line(masked.clone().into(), px(font_size), &runs, None);
+    let glyphs = piece_glyphs(&line);
+    let advances = text_layout::grapheme_advances(&masked, &glyphs, f32::from(line.width));
+    let mut clusters = Vec::with_capacity(graphemes.len());
+    let mut x = 0.0;
+    for (range, advance) in graphemes.into_iter().zip(advances) {
+        let right = x + advance;
+        clusters.push(text_layout::Cluster {
+            range,
+            left: x,
+            right,
+            rtl: false,
+        });
+        x = right;
+    }
+    let run = text_layout::Run {
+        x: 0.0,
+        payload: Piece {
+            parts: vec![Part {
+                x: 0.0,
+                start: 0,
+                line,
+            }],
+        },
+    };
+    Layout {
+        lines: vec![text_layout::Line {
+            range: 0..text.len(),
+            rtl: false,
+            runs: vec![run],
+            clusters,
+            empty_x: 0.0,
+        }],
+    }
 }
 
 /// Lays out `text` with GPUI shaping each directional run one face at a time.
@@ -2235,6 +2463,7 @@ impl Element for FieldElement {
     ) {
         let field = self.field.read(cx);
         let focus_handle = field.focus_handle.clone();
+        let disabled = field.disabled;
         let selection = field.selection();
         let line_height = field.line_height;
         let caret_color = if field.inline_label() {
@@ -2282,7 +2511,7 @@ impl Element for FieldElement {
                 }
             }
         }
-        if focus_handle.is_focused(window) && selection.is_empty() {
+        if focus_handle.is_focused(window) && !disabled && selection.is_empty() {
             window.paint_quad(fill(
                 Bounds::new(
                     point(
@@ -2679,6 +2908,39 @@ mod tests {
             scroll_x > 0.0,
             "a long query typed after clear_text must still scroll horizontally (got {scroll_x})"
         );
+    }
+
+    #[gpui::test]
+    fn password_field_shapes_only_bullets_and_maps_multibyte_clusters(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            install(cx);
+        });
+        let (field, cx) = cx.add_window_view(|_, cx| Field::password("Password".to_owned(), cx));
+        let secret = "aé🔒ж";
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                window.focus(&f.focus_handle, cx);
+                f.replace_text_in_range(None, secret, window, cx);
+                let layout = f.layout(window);
+                assert_eq!(layout.lines.len(), 1);
+                let line = &layout.lines[0];
+                assert_eq!(line.range, 0..secret.len());
+                assert_eq!(line.clusters.len(), 4);
+                assert_eq!(line.clusters[0].range, 0..1);
+                assert_eq!(line.clusters[1].range, 1..3);
+                assert_eq!(line.clusters[2].range, 3..7);
+                assert_eq!(line.clusters[3].range, 7..9);
+                let painted = &line.runs[0].payload.parts[0].line.text;
+                assert_eq!(painted.as_ref(), "••••");
+                assert!(!painted.contains('a') && !painted.contains('ж'));
+                let secret_out = f.take_secret(window, cx);
+                assert_eq!(secret_out.chars(), 4);
+                assert!(f.text().is_empty());
+                assert!(f.undo.is_empty());
+                assert!(f.redo.is_empty());
+            });
+        });
     }
 
     #[gpui::test]
