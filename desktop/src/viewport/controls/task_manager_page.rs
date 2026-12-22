@@ -199,8 +199,14 @@ fn all_workspaces(cx: &App) -> Vec<crate::workspace::window::WorkspaceHandle> {
 
 /// Collects lightweight descriptors + cache stats on the UI thread before dispatching
 /// OS process sampling to `background_executor()`.
+///
+/// Must be called from a top-level `cx.update(|cx| ...)` (outside `update_window`),
+/// where no `Workspace` root entity is mutably borrowed, so every open window's tabs
+/// are readable without re-entrancy.
 fn collect_sampling_inputs(
-    window: &Window,
+    screen_scale: f32,
+    gpu_device: Option<String>,
+    gpu_driver: Option<String>,
     cx: &App,
 ) -> (Vec<RowDescriptor>, CacheSummary, ReportContext) {
     let settings = &cx.global::<Settings>().active;
@@ -551,7 +557,6 @@ fn collect_sampling_inputs(
         logical_cpus,
     };
 
-    let (gpu_device, gpu_driver) = task_manager::gpu_info(window);
     let report_ctx = ReportContext {
         app_name: crate::version::product_name().to_owned(),
         app_version: crate::version::APP_VERSION.to_owned(),
@@ -559,7 +564,7 @@ fn collect_sampling_inputs(
             .unwrap_or("unknown")
             .to_owned(),
         engine_version: None,
-        screen_scale: window.scale_factor(),
+        screen_scale,
         ui_scale: settings.scale(),
         gpu_device,
         gpu_driver,
@@ -618,30 +623,30 @@ impl Viewer {
             .get_or_insert_with(|| Arc::new(Mutex::new(Sampler::new())))
             .clone();
         let needs_engine_probe = !page.engine_probed;
-        let (initial_descs, initial_caches, initial_ctx) = collect_sampling_inputs(window, cx);
         let window_handle = window.window_handle();
 
         page.sample_task = Some(cx.spawn(async move |this, cx| {
-            let mut first_inputs = Some((initial_descs, initial_caches, initial_ctx));
             let mut probe_engine = needs_engine_probe;
             loop {
-                let (descriptors, caches, mut report_ctx) = match first_inputs.take() {
-                    Some(inputs) => inputs,
-                    None => {
-                        let next = cx.update_window(window_handle, |_, window, cx| {
-                            let visible = this
-                                .read_with(cx, |v, _| {
-                                    v.pane_visible && v.controls.task_manager_page.is_some()
-                                })
-                                .unwrap_or(false);
-                            visible.then(|| collect_sampling_inputs(window, cx))
-                        });
-                        match next {
-                            Ok(Some(inputs)) => inputs,
-                            _ => return,
-                        }
-                    }
+                // Step 1: check visibility and read window-level scale/GPU metadata inside
+                // `update_window` without reading `Workspace` entities (which `update_window`
+                // borrows mutably for the current window).
+                let window_meta = cx.update_window(window_handle, |_, window, cx| {
+                    let visible = this
+                        .read_with(cx, |v, _| {
+                            v.pane_visible && v.controls.task_manager_page.is_some()
+                        })
+                        .unwrap_or(false);
+                    visible.then(|| (window.scale_factor(), task_manager::gpu_info(window)))
+                });
+                let (screen_scale, (gpu_device, gpu_driver)) = match window_meta {
+                    Ok(Some(meta)) => meta,
+                    _ => return,
                 };
+                // Step 2: once `update_window` releases the root `Workspace` borrow, read all
+                // open workspaces, document page readers, jobs, assistant processes, and caches.
+                let (descriptors, caches, mut report_ctx) = cx
+                    .update(|cx| collect_sampling_inputs(screen_scale, gpu_device, gpu_driver, cx));
                 let sampler_bg = sampler.clone();
                 let do_probe = probe_engine;
                 probe_engine = false;
@@ -749,6 +754,7 @@ impl Viewer {
     }
 
     fn execute_end_action(&mut self, action: EndAction, cx: &mut Context<Self>) {
+        let self_id = cx.entity_id();
         match action {
             EndAction::RestartReader { document_key } => {
                 let mut restarted_process = false;
@@ -761,6 +767,9 @@ impl Viewer {
                         .map(|(_, _, _, v)| v.clone())
                         .collect();
                     for viewer in viewers {
+                        if viewer.entity_id() == self_id {
+                            continue;
+                        }
                         let matches =
                             viewer
                                 .read(cx)
@@ -794,7 +803,8 @@ impl Viewer {
     }
 
     fn free_all_rebuildable_memory(&mut self, cx: &mut Context<Self>) {
-        let mut freed = 0u64;
+        let self_id = cx.entity_id();
+        let mut freed = self.free_rebuildable_caches(cx);
         for ws_handle in all_workspaces(cx) {
             let Ok(ws) = ws_handle.read(cx) else { continue };
             let viewers: Vec<_> = ws
@@ -804,6 +814,9 @@ impl Viewer {
                 .map(|(_, _, _, v)| v.clone())
                 .collect();
             for viewer in viewers {
+                if viewer.entity_id() == self_id {
+                    continue;
+                }
                 freed =
                     freed.saturating_add(viewer.update(cx, |v, cx| v.free_rebuildable_caches(cx)));
             }
@@ -1004,10 +1017,10 @@ impl Viewer {
         header = header.w_full();
 
         // Fixed numeric + action column widths so live values never shift layout.
-        let mem_col_w = s(if narrow { 98.0 } else { 118.0 });
-        let cpu_col_w = s(if narrow { 92.0 } else { 108.0 });
-        let act_col_w = s(172.0);
-        let end_col_w = s(if narrow { 96.0 } else { 112.0 });
+        let mem_col_w = s(if narrow { 90.0 } else { 112.0 });
+        let cpu_col_w = s(if narrow { 82.0 } else { 104.0 });
+        let act_col_w = s(168.0);
+        let end_col_w = s(if narrow { 78.0 } else { 96.0 });
 
         let sort_caret = |col: SortColumn| -> Option<&'static str> {
             (sort_col == col).then_some(if sort_desc {
@@ -1699,8 +1712,9 @@ impl Viewer {
             .debug_selector(|| "task-manager-page".into())
             .absolute()
             .inset_0()
-            .pt(px(top_inset))
-            .pb(px(bottom_inset))
+            .top(px(top_inset))
+            .bottom(px(bottom_inset))
+            .overflow_hidden()
             .bg(settings_page::start_bg(dark))
             .child(
                 div()

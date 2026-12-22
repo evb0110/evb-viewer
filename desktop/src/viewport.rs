@@ -2354,6 +2354,7 @@ impl Viewer {
                 && self.controls.dialog_kind().is_none()
                 && !self.is_settings_page()
                 && !self.is_combine_page()
+                && !self.is_task_manager_page()
                 && !modifiers.modified()
                 && !event.prefer_character_input
                 && self.controls.toolbar_focus.contains_focused(window, cx)
