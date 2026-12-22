@@ -521,6 +521,7 @@ pub(crate) enum AnnotationEdit<'a> {
 /// A Save frozen on the UI thread (S1); `run` does the writing on a worker. Edits made meanwhile, in this
 /// view or a linked one, get later revisions and stay unsaved when `finish_save` settles it.
 pub struct SaveTicket {
+    pub(crate) scan_preferences: Option<crate::scan::preferences::SaveInput>,
     source: PathBuf,
     revision: String,
     document: Arc<Slot>,
@@ -553,6 +554,7 @@ enum Outcome {
 }
 
 pub struct SaveDone {
+    pub(crate) scan_hashes: crate::scan::preferences::SaveHashes,
     pending: PendingSave,
     outcome: Outcome,
     result: Result<Saved, Error>,
@@ -2003,6 +2005,7 @@ impl PilotEdit {
             .metadata()
             .pending(pages.len() as u32, &self.untitled);
         Ok(SaveTicket {
+            scan_preferences: None,
             source: self.source.clone(),
             revision: revision.to_owned(),
             document: self.document.clone(),
@@ -2136,7 +2139,10 @@ impl SaveTicket {
     /// The engine writes the frozen edits onto the document's current bytes; the store commits them as
     /// the working revision (S2a) and publishes. Runs on a worker, holding the document's directory.
     pub fn run(self) -> SaveDone {
+        use crate::scan::preferences;
+
         let Self {
+            scan_preferences,
             source,
             revision,
             document,
@@ -2154,6 +2160,7 @@ impl SaveTicket {
         #[cfg(test)]
         if fake_publish {
             return SaveDone {
+                scan_hashes: Default::default(),
                 pending,
                 outcome: Outcome::Published(Vec::new()),
                 result: Ok(Saved::Done),
@@ -2162,6 +2169,22 @@ impl SaveTicket {
         }
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
+        let mut scan_hashes = preferences::SaveHashes::default();
+        let scan_choices = scan_preferences.is_some_and(|scan| {
+            let Ok(saved) = preferences::load(&scan.profile, preferences::now_ms()) else {
+                return false;
+            };
+            if scan.load_source && !saved.documents.is_empty() {
+                let path = slot
+                    .as_ref()
+                    .and_then(|directory| directory.state().destination)
+                    .map_or_else(|| source.clone(), PathBuf::from);
+                scan_hashes.source = preferences::sha256(&path)
+                    .ok()
+                    .filter(|hash| saved.documents.contains_key(hash));
+            }
+            scan_hashes.source.is_some() || saved.has_document_choices(&scan.options)
+        });
         let (outcome, result, kept_originals) =
             match ensure_directory(&mut slot, &document, &source, &revision) {
                 Ok(directory) => publish(
@@ -2190,7 +2213,16 @@ impl SaveTicket {
                 error
             }
         });
+        if result.is_ok()
+            && scan_choices
+            && let Some(path) = slot
+                .as_ref()
+                .and_then(|directory| directory.state().destination)
+        {
+            scan_hashes.published = preferences::sha256(Path::new(&path)).ok();
+        }
         SaveDone {
+            scan_hashes,
             pending,
             outcome,
             result,

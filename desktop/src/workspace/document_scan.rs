@@ -445,35 +445,40 @@ impl SharedDocument {
     /// finished is merged with the saved choices now, so it can be written.
     fn load_for_flush(&mut self, cx: &mut Context<Self>) {
         if self.scan.load_state == LoadState::Loaded
-            || (self.scan.pending_page_map.is_none()
-                && self.scan.prefs_dirty <= self.scan.prefs_saved)
+            || self.scan.prefs_dirty <= self.scan.prefs_saved
         {
             return;
         }
         let Some(profile) = session::profile(cx) else {
             return;
         };
-        let bytes = if self.scan.pending_page_map.is_some() {
-            self.destination()
-        } else {
-            self.view_path()
-        };
-        let sha256 = preferences::sha256(&bytes).ok();
+        let sha256 = preferences::sha256(&self.view_path()).ok();
         let saved = preferences::load(&profile, preferences::now_ms()).map(Some);
         self.finish_scan_load(sha256, saved, cx);
     }
 
-    pub(super) fn prepare_scan_preferences_for_save(&mut self, cx: &mut Context<Self>) {
-        if self.scan.pending_page_map.is_some() {
-            self.load_for_flush(cx);
+    pub(super) fn publish_scan_preferences(
+        &mut self,
+        hashes: preferences::SaveHashes,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scan.pending_page_map.is_none() {
+            return;
         }
-    }
-
-    pub(super) fn publish_scan_preferences(&mut self, cx: &mut Context<Self>) {
-        if self.scan.pending_page_map.take().is_some() && self.scan.load_state == LoadState::Loaded
-        {
-            self.scan.sha256 = preferences::sha256(&self.destination()).ok();
+        if self.scan.load_state != LoadState::Loaded {
+            let saved = session::profile(cx)
+                .map(|profile| preferences::load(&profile, preferences::now_ms()))
+                .transpose();
+            self.finish_scan_load(hashes.source, saved, cx);
+        }
+        self.scan.pending_page_map = None;
+        self.scan.sha256 = hashes.published;
+        if self.scan.sha256.is_some() {
             self.save_scan(cx);
+        } else if self.scan.load_state == LoadState::Loaded {
+            // The worker had no per-document preferences to carry forward. A later scan
+            // edit can load the new key through the normal preference path.
+            self.scan.load_state = LoadState::Unloaded;
         }
     }
 
@@ -642,7 +647,7 @@ impl SharedDocument {
             if let Some(queued) = &mut self.scan.queued_run {
                 queued.detection = self.scan.options.detection_signature();
             }
-            self.ensure_scan_detection(pages, cx);
+            self.open_scan(pages, cx);
             self.save_scan(cx);
             cx.notify();
         }
@@ -854,8 +859,14 @@ mod tests {
         let map = PageMap::move_pages(3, &[0], 3).unwrap();
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
+                doc.scan.acknowledged_size_pages.insert(1);
                 doc.commit_moved(map.clone(), cx);
-                doc.prepare_scan_preferences_for_save(cx);
+                assert!(doc.scan.acknowledged_size_pages.is_empty());
+                doc.finish_scan_load(
+                    Some(hash.clone()),
+                    preferences::load(&profile, preferences::now_ms()).map(Some),
+                    cx,
+                );
             });
         });
         cx.update(|cx| {
@@ -864,6 +875,7 @@ mod tests {
                 assert!(!doc.scan.options.page(1).excluded);
                 doc.commit_moved(map.invert(), cx);
                 assert!(doc.scan.options.page(1).excluded);
+                assert!(doc.scan.pending_page_map.is_none());
                 doc.commit_moved(map, cx);
                 assert!(doc.scan.options.page(3).excluded);
                 doc.edit_scan(

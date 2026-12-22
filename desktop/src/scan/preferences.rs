@@ -37,6 +37,19 @@ pub struct Saved {
     pub documents: BTreeMap<String, Map<String, Value>>,
 }
 
+/// Scan choices to carry from the saved page order into the PDF this Save publishes.
+pub(crate) struct SaveInput {
+    pub profile: PathBuf,
+    pub load_source: bool,
+    pub options: Options,
+}
+
+#[derive(Default)]
+pub(crate) struct SaveHashes {
+    pub source: Option<String>,
+    pub published: Option<String>,
+}
+
 fn choice<T: serde::de::DeserializeOwned>(value: &Value, fallback: T) -> T {
     serde_json::from_value(value.clone()).unwrap_or(fallback)
 }
@@ -351,6 +364,14 @@ impl Saved {
             .get("outputMode")
             .map_or(OutputMode::Auto, |v| choice(v, OutputMode::Auto));
         options
+    }
+
+    pub fn has_document_choices(&self, options: &Options) -> bool {
+        !options.page_overrides.is_empty()
+            || !options.page_override_defaults.is_default()
+            || options.margins_mm != self.preferences.margins_mm
+            || options.layout_mode != LayoutMode::Auto
+            || options.output_mode != OutputMode::Auto
     }
 
     /// Records `options`: its document-wide preferences for every document, and the document's own

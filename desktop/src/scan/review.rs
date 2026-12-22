@@ -323,10 +323,12 @@ impl Review {
     pub fn moved(&mut self, map: &PageMap) {
         Self::remap_options(&mut self.options, map);
         self.forget_history();
-        self.pending_page_map = Some(match self.pending_page_map.take() {
+        self.acknowledged_size_pages.clear();
+        let composed = match self.pending_page_map.take() {
             Some(previous) => previous.then(map),
             None => map.clone(),
-        });
+        };
+        self.pending_page_map = (!composed.is_identity()).then_some(composed);
     }
 
     fn remap_options(options: &mut Options, map: &PageMap) {
