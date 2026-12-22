@@ -93,18 +93,19 @@ fn nudge(page: PageBox, key: &str, shift: bool) -> Option<(f64, f64)> {
 }
 
 impl Document {
+    pub(super) fn label_scale(&self, note: &NoteDraft) -> Option<f32> {
+        Some(Placed::of(self, note.annotation())?.scale())
+    }
+
     pub(super) fn label_bounds(
         &self,
         note: &NoteDraft,
         rect: Rect,
-    ) -> Option<(gpui::Bounds<Pixels>, f32)> {
+    ) -> Option<gpui::Bounds<Pixels>> {
         let placed = Placed::of(self, note.annotation())?;
         let mut frame = Frame::of(note.annotation(), placed.page)?;
         frame.rect = rect;
-        Some((
-            placement::enclosing(frame_corners(&placed, frame)),
-            placed.scale(),
-        ))
+        Some(placement::enclosing(frame_corners(&placed, frame)))
     }
 
     /// The top right of the annotation as painted, including the view rotation.
