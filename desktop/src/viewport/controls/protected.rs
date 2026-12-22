@@ -208,7 +208,7 @@ impl Viewer {
                         dialog.checking = false;
                         let field = dialog.field.clone();
                         field.update(cx, |f, cx| {
-                            f.set_disabled(false, cx);
+                            f.set_disabled(false, None, cx);
                             f.clear_secret(window, cx);
                         });
                         Some(field)
@@ -392,7 +392,7 @@ impl Viewer {
                 *selected = CANCEL;
                 let secret = field.update(cx, |f, cx| {
                     let secret = f.take_secret(window, cx);
-                    f.set_disabled(true, cx);
+                    f.set_disabled(true, None, cx);
                     secret
                 });
                 window.focus(&dialog_focus, cx);

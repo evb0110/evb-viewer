@@ -378,14 +378,6 @@ impl Field {
         field
     }
 
-    pub(crate) fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
-        if self.disabled != disabled {
-            self.disabled = disabled;
-            self.selecting = false;
-            cx.notify();
-        }
-    }
-
     /// Number of characters currently held in a password field (never its text).
     pub(crate) fn secret_chars(&self) -> usize {
         self.text.chars().count()
@@ -499,12 +491,13 @@ impl Field {
         text: &str,
         label: String,
         centered: bool,
+        scale: f32,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut field = Self::search(text, cx).with_inline_style();
         field.label = Some(label);
-        field.font_size = tokens::TEXT_SIZE_BODY_SM;
-        field.line_height = tokens::CONTROL_LINE_HEIGHT_SM;
+        field.font_size = tokens::TEXT_SIZE_BODY_SM * scale;
+        field.line_height = tokens::CONTROL_LINE_HEIGHT_SM * scale;
         field.font_family = Some(tokens::FONT_MONO[0]);
         field.align = if centered {
             TextAlign::Center
@@ -512,6 +505,72 @@ impl Field {
             TextAlign::Left
         };
         field
+    }
+
+    /// Updates scale and text alignment of an inline numeric field in place.
+    pub(crate) fn set_inline_number_layout(
+        &mut self,
+        centered: bool,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let font_size = tokens::TEXT_SIZE_BODY_SM * scale;
+        let line_height = tokens::CONTROL_LINE_HEIGHT_SM * scale;
+        let align = if centered {
+            TextAlign::Center
+        } else {
+            TextAlign::Left
+        };
+        if (self.font_size - font_size).abs() > 1e-3
+            || (self.line_height - line_height).abs() > 1e-3
+            || self.align != align
+        {
+            self.font_size = font_size;
+            self.line_height = line_height;
+            self.align = align;
+            self.layout = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn needs_inline_number_layout(&self, centered: bool, scale: f32) -> bool {
+        let font_size = tokens::TEXT_SIZE_BODY_SM * scale;
+        let line_height = tokens::CONTROL_LINE_HEIGHT_SM * scale;
+        let align = if centered {
+            TextAlign::Center
+        } else {
+            TextAlign::Left
+        };
+        (self.font_size - font_size).abs() > 1e-3
+            || (self.line_height - line_height).abs() > 1e-3
+            || self.align != align
+    }
+
+    pub(crate) fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+
+    pub(crate) fn set_disabled(
+        &mut self,
+        disabled: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.disabled == disabled {
+            return;
+        }
+        self.disabled = disabled;
+        if disabled {
+            self.selecting = false;
+        }
+        self.focus_handle = self.focus_handle.clone().tab_stop(!disabled);
+        if disabled
+            && let Some(window) = window
+            && self.focus_handle.is_focused(window)
+        {
+            window.blur(cx);
+        }
+        cx.notify();
     }
 
     /// Switches an existing single-line field (such as `Field::range` or
@@ -1543,7 +1602,7 @@ impl Render for Field {
         if !self.inline_label() {
             self.ink = colors.text;
         }
-        let focused = self.focus_handle.is_focused(window);
+        let focused = !self.disabled && self.focus_handle.is_focused(window);
         div()
             .id(id)
             .role(match self.mode {
@@ -1555,8 +1614,12 @@ impl Render for Field {
             .when(self.mode != Mode::Password, |el| {
                 el.aria_value(SharedString::from(self.text.clone()))
             })
-            .key_context(context)
-            .track_focus(&self.focus_handle)
+            .when(self.disabled, |el| {
+                el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .when(!self.disabled, |el| {
+                el.key_context(context).track_focus(&self.focus_handle)
+            })
             .when_some(access.clone(), |input, access| access.attach(input, cx))
             .cursor(if self.disabled {
                 CursorStyle::Arrow
