@@ -134,12 +134,16 @@ impl Render for SharedToolbar {
         let cancel_page = viewer.clone();
         let commit_zoom = viewer.clone();
         let cancel_zoom = viewer.clone();
+        let key_viewer = viewer.clone();
         div()
             .id("shared-toolbar-host")
             .flex()
             .flex_col()
             .flex_none()
             .w_full()
+            .on_key_down(move |event, window, cx| {
+                key_viewer.update(cx, |v, cx| v.on_key(event, window, cx));
+            })
             .on_action(move |_: &field::CommitPage, window, cx| {
                 commit_page.update(cx, |v, cx| {
                     v.commit_page_editor(super::controls::FocusReturn::Page, window, cx)
