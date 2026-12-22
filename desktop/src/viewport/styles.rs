@@ -17,7 +17,7 @@ use gpui::{Context, Entity, Subscription, Window};
 use serde_json::{Value, json};
 
 mod entry;
-pub(super) use entry::{Property, StyleEntry};
+pub(super) use entry::{Property, StyleEntry, StyleNumberField};
 
 /// The property a tool's control writes in the shared settings. Selected objects use history instead.
 pub(super) type Setting = fn(&mut AnnotationStyles, f64);
@@ -104,7 +104,7 @@ const SELECTED_TEXT_SIZE: Stepper = Stepper {
 
 const OPACITY: Stepper = Stepper {
     field: "opacity",
-    label: "annotationProperties.opacity",
+    label: "annotations.opacity",
     hint: None,
     less: ("style-opacity-less", "annotations.decreaseOpacity"),
     more: ("style-opacity-more", "annotations.increaseOpacity"),
@@ -483,10 +483,24 @@ impl Viewer {
             self.restyle_label(field, value, cx);
             return;
         }
+        let ids = self.editor.selected.clone();
+        self.restyle_ids(&ids, field, value, cx);
+    }
+
+    fn restyle_ids(
+        &mut self,
+        ids: &[String],
+        field: &'static str,
+        value: Value,
+        cx: &mut Context<Self>,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
         let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
             return;
         };
-        match edits.change_selection(self.editor.selected.iter().map(|id| {
+        match edits.change_selection(ids.iter().map(|id| {
             (
                 id.as_str(),
                 crate::pilot_edit::AnnotationEdit::Style(field, &value),

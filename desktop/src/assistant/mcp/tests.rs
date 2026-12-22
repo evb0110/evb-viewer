@@ -260,8 +260,17 @@ fn external_callers_see_the_window_and_navigate_by_page() {
         "evb_search_document",
         json!({"tabId": "tab-a", "query": "PAGE 3", "pages": [3, 4]}),
     );
-    assert_eq!(found["structuredContent"]["totalMatches"], 1);
-    assert_eq!(found["structuredContent"]["results"][0]["page"], 3);
+    assert_eq!(found["structuredContent"]["returnedResults"], 1);
+    assert_eq!(found["structuredContent"]["totalAvailableResults"], 1);
+    assert_eq!(found["structuredContent"]["results"][0]["pageNumber"], 3);
+    assert_eq!(
+        found["structuredContent"]["results"][0]["excerpt"]["match"],
+        "page 3"
+    );
+    assert_eq!(
+        found["structuredContent"]["options"]["pages"],
+        json!([3, 4])
+    );
     let resource = call(
         &cx,
         "resources/read",
@@ -875,6 +884,82 @@ fn page_resource_refuses_pages_outside_the_document() {
 }
 
 #[test]
+fn search_uses_stable_hit_fields_regex_and_25_100_result_limits() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    let many_hits = (0..120)
+        .map(|i| format!("token-{i:03}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    fake.page_texts.lock().unwrap().insert(1, many_hits);
+    let cancel = Cancel::default();
+    let id = identity();
+    let cx = Context {
+        identity: &id,
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &cancel,
+    };
+
+    // Default limit is 25; regex is supported and returns structured hit fields.
+    let default_res = tool(
+        &cx,
+        "evb_search_document",
+        json!({"tabId": "tab-a", "query": r"token-\d{3}", "useRegex": true, "pages": [1]}),
+    );
+    let body = &default_res["structuredContent"];
+    assert_eq!(body["returnedResults"], 25);
+    assert_eq!(body["totalAvailableResults"], 120);
+    assert_eq!(body["truncated"], true);
+    assert_eq!(body["toolTruncated"], true);
+    assert_eq!(body["options"]["useRegex"], true);
+    let first = &body["results"][0];
+    assert_eq!(first["pageNumber"], 1);
+    assert_eq!(first["pageMatchIndex"], 0);
+    assert_eq!(first["matchIndex"], 0);
+    assert_eq!(first["startOffset"], 0);
+    assert_eq!(first["endOffset"], 9);
+    assert_eq!(first["excerpt"]["match"], "token-000");
+    assert_eq!(first["excerpt"]["prefix"], false);
+    assert_eq!(first["excerpt"]["suffix"], true);
+
+    // Cap is 100 even when caller asks for more.
+    let capped = tool(
+        &cx,
+        "evb_search_document",
+        json!({"tabId": "tab-a", "query": "token-", "maxResults": 100, "pages": [1]}),
+    );
+    assert_eq!(capped["structuredContent"]["returnedResults"], 100);
+    assert_eq!(capped["structuredContent"]["truncated"], true);
+
+    // Invalid and nested-repeat regexes are rejected cleanly.
+    let invalid = tool(
+        &cx,
+        "evb_search_document",
+        json!({"tabId": "tab-a", "query": "(unclosed", "useRegex": true}),
+    );
+    assert_eq!(invalid["isError"], true);
+    assert!(
+        invalid["structuredContent"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid regular expression")
+    );
+
+    let complex = tool(
+        &cx,
+        "evb_search_document",
+        json!({"tabId": "tab-a", "query": "(a+)+", "useRegex": true}),
+    );
+    assert_eq!(complex["isError"], true);
+    assert!(
+        complex["structuredContent"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("too complex")
+    );
+}
+
+#[test]
 fn read_pages_and_search_paginate_completely_with_offsets() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
     fake.page_texts
@@ -935,15 +1020,15 @@ fn read_pages_and_search_paginate_completely_with_offsets() {
             json!({"tabId": "tab-a", "pages": [2], "query": "hit", "maxResults": 2, "offset": offset}),
         );
         let body = &res["structuredContent"];
-        assert_eq!(body["totalMatches"], 5);
+        assert_eq!(body["totalAvailableResults"], 5);
         assert_eq!(body["offset"], offset);
         for item in body["results"].as_array().unwrap() {
-            collected.push(item["excerpt"].as_str().unwrap().to_owned());
+            collected.push(item["startOffset"].as_u64().unwrap());
         }
         next_offset = body["nextOffset"].as_u64();
         assert_eq!(body["truncated"], next_offset.is_some());
     }
-    assert_eq!(collected.len(), 5);
+    assert_eq!(collected, [0, 6, 12, 18, 24]);
 
     // Next-only schema additions also validate through evb_read_action capability dispatch.
     let via_read_action = tool(

@@ -76,6 +76,12 @@ pub trait FileRequestIo: Clone {
         None
     }
 
+    /// Only a desktop host opts in to validating and drawing larger pictures in bands.
+    #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+    fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {
+        evb_pdf_tile::ImageBudget::default()
+    }
+
     /// Expands what a host interned in a tile's slice options. Only preparing
     /// a page calls it, so the prepared-page key keeps the compact options.
     fn tile_slice<'a>(&self, options: &'a str) -> io::Result<std::borrow::Cow<'a, str>> {
@@ -300,6 +306,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 }
                 let len = self.source_len(0)?;
                 let options = tile.slice.get();
+                let images = self.host.tile_image_budget();
                 let prepare = || -> Result<SinglePageSlice> {
                     let options = self.host.tile_slice(options).map_err(io_domain_error)?;
                     let mut session = ViewerSourceSession::request(self.source(0), len)?;
@@ -309,7 +316,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                         options.as_bytes(),
                         0,
                     )?;
-                    Ok(SinglePageSlice::open(slice)?)
+                    Ok(SinglePageSlice::open_with_image_budget(
+                        slice,
+                        images.clone(),
+                    )?)
                 };
                 #[cfg(any(target_family = "wasm", target_os = "android"))]
                 let mut page = prepare()?;
@@ -334,11 +344,14 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     });
                     let cached = PREPARED_PAGE
                         .take()
-                        .filter(|(old, _)| Some(old) == key.as_ref());
+                        .filter(|(old, _)| Some(old) == key.as_ref())
+                        .and_then(|(_, mut page)| {
+                            page.reuse_with_image_budget(&images).then_some(page)
+                        });
                     (
                         key,
                         match cached {
-                            Some((_, raster)) => raster,
+                            Some(raster) => raster,
                             None => prepare()?,
                         },
                     )

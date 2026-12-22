@@ -85,6 +85,7 @@ actions!(
         RotatePagesClockwise,
         RotatePagesCounterclockwise,
         Crop,
+        EqualizePageSizes,
         NumberPages,
         ExtractPages,
         DeletePages,
@@ -177,6 +178,8 @@ pub enum Action {
     /// Moves the selected pages one place up or down (the page list's keyboard move).
     MovePagesUp,
     MovePagesDown,
+    /// Normalizes page sizes via vector transform only (D49, Next only).
+    EqualizePageSizes,
     /// Printed page labels for the selection, a range or every page (M18).
     NumberPages,
     /// Makes the current page the one the document opens on, or the default again (M18).
@@ -386,6 +389,11 @@ impl Action {
             Self::InsertPagesAfter => ("insert-pages-after", "pageOps.insertAfter", "ph:file-plus"),
             Self::MovePagesUp => ("move-pages-up", "pageOps.movePagesUp", "ph:arrow-up"),
             Self::MovePagesDown => ("move-pages-down", "pageOps.movePagesDown", "ph:arrow-down"),
+            Self::EqualizePageSizes => (
+                "equalize-page-sizes",
+                "menu.equalizePageSizes",
+                "ph:arrows-out-line-horizontal",
+            ),
             Self::NumberPages => ("number-pages", "pageNumbering.numberPages", "ph:hash"),
             Self::SetOpeningPage => ("set-opening-page", "pageOps.setOpeningPage", "ph:book-open"),
             Self::ResetOpeningPage => (
@@ -683,6 +691,7 @@ impl Action {
             ),
             // M18: a page operation joins the history and waits for a Save, OCR or another one.
             Reader(Crop)
+            | EqualizePageSizes
             | RotatePagesClockwise
             | RotatePagesCounterclockwise
             | DeletePages
@@ -823,6 +832,7 @@ impl Action {
             Self::ConvertDjvu => Box::new(ConvertDjvu),
             Self::InsertPagesBefore => Box::new(InsertPagesBefore),
             Self::InsertPagesAfter => Box::new(InsertPagesAfter),
+            Self::EqualizePageSizes => Box::new(EqualizePageSizes),
             Self::NumberPages => Box::new(NumberPages),
             Self::SetOpeningPage => Box::new(SetOpeningPage),
             Self::ResetOpeningPage => Box::new(ResetOpeningPage),
@@ -994,6 +1004,8 @@ impl Action {
             Some(Self::InsertPagesBefore)
         } else if any.is::<InsertPagesAfter>() {
             Some(Self::InsertPagesAfter)
+        } else if any.is::<EqualizePageSizes>() {
+            Some(Self::EqualizePageSizes)
         } else if any.is::<NumberPages>() {
             Some(Self::NumberPages)
         } else if any.is::<SetOpeningPage>() {
@@ -1107,6 +1119,43 @@ pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
         });
         rows.push((label, keys));
     }
+    // Stable's document-first shortcut order (`app/constants/shortcuts.ts`),
+    // followed by the remaining desktop shortcuts in binding order.
+    const SHORTCUT_ORDER: &[&str] = &[
+        "toolbar.openPdf",
+        "toolbar.save",
+        "toolbar.saveAs",
+        "menu.find",
+        "toolbar.navigateBack",
+        "toolbar.navigateForward",
+        "zoom.fitWidth",
+        "zoom.fitHeight",
+        "zoom.zoomIn",
+        "zoom.zoomOut",
+        "settings.actualSize",
+        "menu.cut",
+        "menu.copy",
+        "menu.paste",
+        "menu.selectAll",
+        "menu.maximizePane",
+        "annotations.penTabletMode",
+        "menu.newWhiteboard",
+        "toolbar.print",
+        "pageDropdown.goToPage",
+        "toolbar.undo",
+        "toolbar.redo",
+        "toolbar.exportDocx",
+        "annotations.createNotes",
+        "toolbar.toggleSidebar",
+        "search.nextMatch",
+        "search.previousMatch",
+    ];
+    rows.sort_by_key(|(label, _)| {
+        SHORTCUT_ORDER
+            .iter()
+            .position(|&candidate| candidate == *label)
+            .unwrap_or(usize::MAX)
+    });
     rows
 }
 
@@ -1859,6 +1908,7 @@ mod tests {
             InsertPagesAfter,
             MovePagesUp,
             MovePagesDown,
+            EqualizePageSizes,
             NumberPages,
             SetOpeningPage,
             ResetOpeningPage,
@@ -1926,6 +1976,7 @@ mod tests {
                 | InsertPagesAfter
                 | MovePagesUp
                 | MovePagesDown
+                | EqualizePageSizes
                 | NumberPages
                 | SetOpeningPage
                 | ResetOpeningPage

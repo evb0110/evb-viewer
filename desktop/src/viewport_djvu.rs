@@ -41,8 +41,8 @@ pub struct Djvu {
     turns: BTreeMap<u32, u16>,
     /// The zone read in flight: its generation and page.
     reading: Option<(u64, u32)>,
-    /// Normalized read-only outline entries from `{"op": "outline"}` (SB-B3).
-    pub outline: Arc<Vec<Value>>,
+    /// Normalized read-only outline entries from `{"op": "outline"}` (SB-B3); `None` when unavailable.
+    pub outline: Option<Arc<Vec<Value>>>,
     /// Representative source DPI of the opened DjVu pages (for DjVu Convert dialog).
     pub source_dpi: Option<u32>,
     /// Where this frame placed each page, for painting matches.
@@ -113,7 +113,7 @@ impl Djvu {
                 zones: BTreeMap::new(),
                 turns,
                 reading: None,
-                outline: Arc::default(),
+                outline: Some(Arc::default()),
                 source_dpi,
                 places: BTreeMap::new(),
             },

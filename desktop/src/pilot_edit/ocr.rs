@@ -19,7 +19,10 @@ use crate::{
         lease::ReadLease,
     },
 };
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// A committed OCR result: the revision it replaced (1 for the destination's own bytes) and its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,14 +84,19 @@ impl PilotEdit {
         let mut slot = self.document.directory.lock().unwrap();
         let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
         let state = document.state();
-        if state.current.as_ref().map(|current| current.id) != basis.expected {
+        // The run can have read the destination before its private copy became revision 1.
+        let expected = state.current.as_ref().map(|current| current.id);
+        if expected.unwrap_or(1) != basis.expected.unwrap_or(1) {
             return Err(changed());
         }
         if let Some(read) = &basis.file_revision {
             let destination = state
                 .destination
                 .map_or_else(|| self.source.clone(), PathBuf::from);
-            if engine::file_revision(&destination)? != *read {
+            // Text recognized in a file another program put there must not join these edits.
+            if engine::file_revision(&destination)? != *read
+                || self.document.destination(document)?.is_none()
+            {
                 return Err(changed());
             }
         }
@@ -117,10 +125,7 @@ impl PilotEdit {
             inherit_text_identity: false,
         };
         let before = basis.expected.unwrap_or(1);
-        match document
-            .mutate(basis.expected, mutation)
-            .map_err(store_error)?
-        {
+        match document.mutate(expected, mutation).map_err(store_error)? {
             MutationResult::Committed(revision) => {
                 // Undo needs both sides: keep them with every revision history already names.
                 let mut kept = self.history.file_revisions();
@@ -164,7 +169,7 @@ impl PilotEdit {
     /// The UI thread's record of an adopted OCR result: one undoable file entry, and the working
     /// bytes hold what the destination lacks, so the document is unsaved until a Save publishes them.
     pub fn ocr_adopted(&mut self, adopted: Adopted) {
-        self.history.record_file(adopted.before, adopted.after);
+        Arc::make_mut(&mut self.history).record_file(adopted.before, adopted.after);
         self.unpublished = true;
         self.generation += 1;
         self.bytes += 1;
@@ -205,7 +210,7 @@ impl PilotEdit {
                     restored = Some(document.snapshot().needs_publication());
                     // M18: the views follow the pages back, or forward again.
                     moved = checkpoint.pages.as_ref().map(|map| match direction {
-                        Direction::Undo => std::sync::Arc::new(map.invert()),
+                        Direction::Undo => Arc::new(map.invert()),
                         Direction::Redo => map.clone(),
                     });
                     Outcome::Done
@@ -214,7 +219,7 @@ impl PilotEdit {
                 Err(_) => Outcome::Failed,
             }
         };
-        let changed = self.history.step_with(direction, &mut file);
+        let changed = Arc::make_mut(&mut self.history).step_with(direction, &mut file);
         if let Some(unpublished) = restored {
             self.unpublished = unpublished;
             self.bytes += 1;

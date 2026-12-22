@@ -124,6 +124,39 @@ pub(crate) struct PanelStatus {
     pub(crate) percent: Option<u8>,
 }
 
+/// Footer action offered by `Panel::Updates`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DialogAction {
+    Command(Command),
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DialogButtonRole {
+    Primary,
+    Secondary,
+    Ghost,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DialogActionItem {
+    pub(crate) action: DialogAction,
+    pub(crate) role: DialogButtonRole,
+    pub(crate) label: String,
+    pub(crate) disabled: bool,
+}
+
+/// Complete modal presentation for `Panel::Updates` (Stable's `AppUpdatesDialog.vue`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DialogPresentation {
+    pub(crate) title: String,
+    pub(crate) description: String,
+    pub(crate) error: bool,
+    /// `None`: no bar; `Some(None)`: indeterminate; `Some(Some(0..=100))`: determinate.
+    pub(crate) progress: Option<Option<u8>>,
+    pub(crate) actions: Vec<DialogActionItem>,
+}
+
 /// One-time update notification routed exclusively to the toast stack.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UpdateToast {
@@ -508,6 +541,30 @@ pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
     )
 }
 
+pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
+    let strings = &cx.global::<Settings>().active.strings;
+    let Some(owner) = cx.try_global::<Owner>() else {
+        return project_dialog(
+            &StateSummary::Disabled,
+            false,
+            false,
+            false,
+            None,
+            None,
+            strings,
+        );
+    };
+    project_dialog(
+        &owner.summary(),
+        owner.changing,
+        owner.download_failed,
+        owner.download_progress_seen,
+        owner.last_up_to_date.as_ref(),
+        owner.toast.as_ref(),
+        strings,
+    )
+}
+
 pub(crate) fn toast(cx: &App) -> Option<UpdateToast> {
     cx.try_global::<Owner>()?.toast.clone()
 }
@@ -792,6 +849,222 @@ fn project_panel_status(
     }
 }
 
+fn project_dialog(
+    state: &StateSummary,
+    changing: bool,
+    download_failed: bool,
+    download_progress_seen: bool,
+    last_up_to_date: Option<&UpToDateStatus>,
+    toast: Option<&UpdateToast>,
+    strings: &Strings,
+) -> DialogPresentation {
+    let enabled = |cmd: Command| !changing && cmd.admitted_summary(state);
+    let cmd_item =
+        |cmd: Command, role: DialogButtonRole, label_key: &'static str| DialogActionItem {
+            action: DialogAction::Command(cmd),
+            role,
+            label: strings.text(label_key).to_owned(),
+            disabled: !enabled(cmd),
+        };
+    let close_item = || DialogActionItem {
+        action: DialogAction::Close,
+        role: DialogButtonRole::Secondary,
+        label: strings.text("settings.close").to_owned(),
+        disabled: false,
+    };
+
+    match state {
+        StateSummary::Checking => DialogPresentation {
+            title: strings.text("updates.checkingTitle").to_owned(),
+            description: strings.text("updates.checkingDescription").to_owned(),
+            error: false,
+            progress: Some(None),
+            actions: vec![
+                cmd_item(Command::Cancel, DialogButtonRole::Ghost, "common.cancel"),
+                close_item(),
+            ],
+        },
+        StateSummary::Available { version } => {
+            let (title, description, error, download_label) = if download_failed {
+                (
+                    strings.text("updates.errorTitle").to_owned(),
+                    strings.text("updates.downloadFailed").to_owned(),
+                    true,
+                    "updates.retryStatus",
+                )
+            } else {
+                (
+                    strings.text("updates.availableTitle").to_owned(),
+                    strings
+                        .text("updates.availableDescription")
+                        .replace("{version}", version),
+                    false,
+                    "updates.downloadAction",
+                )
+            };
+            DialogPresentation {
+                title,
+                description,
+                error,
+                progress: None,
+                actions: vec![
+                    cmd_item(
+                        Command::Defer,
+                        DialogButtonRole::Ghost,
+                        "updates.deferAction",
+                    ),
+                    cmd_item(Command::Skip, DialogButtonRole::Ghost, "updates.skipAction"),
+                    cmd_item(Command::Download, DialogButtonRole::Primary, download_label),
+                ],
+            }
+        }
+        StateSummary::Downloading { version, percent } => {
+            let (description, progress) = if !download_progress_seen && *percent == 0 {
+                (
+                    strings.text("updates.preparingStatus").to_owned(),
+                    Some(None),
+                )
+            } else {
+                let clamped = (*percent).min(100);
+                (
+                    strings
+                        .text("updates.downloadingDescription")
+                        .replace("{version}", version)
+                        .replace("{percent}", &clamped.to_string()),
+                    Some(Some(clamped)),
+                )
+            };
+            DialogPresentation {
+                title: strings.text("updates.downloadingTitle").to_owned(),
+                description,
+                error: false,
+                progress,
+                actions: vec![
+                    cmd_item(Command::Cancel, DialogButtonRole::Ghost, "common.cancel"),
+                    close_item(),
+                ],
+            }
+        }
+        StateSummary::Ready { version } => DialogPresentation {
+            title: strings.text("updates.readyTitle").to_owned(),
+            description: strings
+                .text("updates.readyDescription")
+                .replace("{version}", version),
+            error: false,
+            progress: None,
+            actions: vec![
+                cmd_item(
+                    Command::Defer,
+                    DialogButtonRole::Ghost,
+                    "updates.deferAction",
+                ),
+                cmd_item(Command::Skip, DialogButtonRole::Ghost, "updates.skipAction"),
+                cmd_item(
+                    Command::Install,
+                    DialogButtonRole::Primary,
+                    "updates.installAction",
+                ),
+            ],
+        },
+        StateSummary::Preserving { .. } | StateSummary::Rechecking { .. } => DialogPresentation {
+            title: strings.text("settings.updates").to_owned(),
+            description: strings.text("updates.restartingStatus").to_owned(),
+            error: false,
+            progress: Some(None),
+            actions: vec![
+                cmd_item(Command::Cancel, DialogButtonRole::Ghost, "common.cancel"),
+                close_item(),
+            ],
+        },
+        StateSummary::Held { .. } => DialogPresentation {
+            title: strings.text("updates.restartHeldTitle").to_owned(),
+            description: strings.text("updates.restartHeldDescription").to_owned(),
+            error: true,
+            progress: None,
+            actions: vec![cmd_item(
+                Command::Cancel,
+                DialogButtonRole::Secondary,
+                "common.cancel",
+            )],
+        },
+        StateSummary::Exiting { .. } => DialogPresentation {
+            title: strings.text("settings.updates").to_owned(),
+            description: strings.text("updates.restartingStatus").to_owned(),
+            error: false,
+            progress: None,
+            actions: vec![close_item()],
+        },
+        StateSummary::Idle | StateSummary::Suppressed => {
+            let (title, description, error) = if let Some(status) = last_up_to_date {
+                (
+                    format_up_to_date_title(status, strings),
+                    format_up_to_date_description(status, strings),
+                    false,
+                )
+            } else if let Some(UpdateToast {
+                kind: UpdateToastKind::Error { key, version, .. },
+                ..
+            }) = toast
+            {
+                (
+                    strings.text("updates.errorTitle").to_owned(),
+                    format_error_text(key, version.as_deref(), strings),
+                    true,
+                )
+            } else {
+                (
+                    strings.text("settings.updates").to_owned(),
+                    strings
+                        .text("about.version")
+                        .replace("{version}", APP_VERSION),
+                    false,
+                )
+            };
+            let mut actions = vec![close_item()];
+            if enabled(Command::Check) {
+                actions.push(cmd_item(
+                    Command::Check,
+                    DialogButtonRole::Primary,
+                    "settings.checkForUpdates",
+                ));
+            }
+            DialogPresentation {
+                title,
+                description,
+                error,
+                progress: None,
+                actions,
+            }
+        }
+        StateSummary::Disabled => {
+            let (title, description, error) = if let Some(UpdateToast {
+                kind: UpdateToastKind::Error { key, version, .. },
+                ..
+            }) = toast
+            {
+                (
+                    strings.text("updates.errorTitle").to_owned(),
+                    format_error_text(key, version.as_deref(), strings),
+                    true,
+                )
+            } else {
+                (
+                    strings.text("updates.unsupportedTitle").to_owned(),
+                    strings.text("updates.unsupportedDescription").to_owned(),
+                    false,
+                )
+            };
+            DialogPresentation {
+                title,
+                description,
+                error,
+                progress: None,
+                actions: vec![close_item()],
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EventResolution {
     Ignore,
@@ -842,15 +1115,11 @@ fn resolve_event(
             let toast = UpdateToastKind::ReadyToInstall {
                 version: version.clone(),
             };
-            if origin == Origin::Manual {
-                EventResolution::OpenModalOrToast(toast)
-            } else {
-                EventResolution::ShowToast {
-                    toast,
-                    close_modal: false,
-                    mark_download_failed: false,
-                    mark_up_to_date: None,
-                }
+            EventResolution::ShowToast {
+                toast,
+                close_modal: false,
+                mark_download_failed: false,
+                mark_up_to_date: None,
             }
         }
         _ if origin == Origin::Auto => EventResolution::Ignore,
@@ -993,6 +1262,7 @@ pub(crate) enum Command {
 impl Command {
     // Stable positions prevent a delayed click or Enter from consenting to
     // installation just as a download completes.
+    #[cfg(test)]
     pub(crate) const ALL: [Self; 6] = [
         Self::Check,
         Self::Download,
@@ -1021,18 +1291,6 @@ impl Command {
             Self::Skip => "updates.skipAction",
             Self::Install => "updates.installAction",
             Self::Cancel => "common.cancel",
-        }
-    }
-
-    pub(crate) fn value(self, cx: &App) -> String {
-        let owner = cx.global::<Owner>();
-        match (self, owner.summary()) {
-            (Self::Download | Self::Defer | Self::Skip, StateSummary::Available { version }) => {
-                version
-            }
-            (Self::Defer | Self::Skip | Self::Install, StateSummary::Ready { version }) => version,
-            (Self::Check, _) => APP_VERSION.to_owned(),
-            _ => String::new(),
         }
     }
 
@@ -1591,6 +1849,14 @@ mod tests {
                 "updates.stable",
                 "updates.nightly",
                 "updates.availableTitle",
+                "updates.availableDescription",
+                "updates.checkingTitle",
+                "updates.checkingDescription",
+                "updates.unsupportedTitle",
+                "updates.unsupportedDescription",
+                "settings.close",
+                "common.close",
+                "common.cancel",
                 "updates.downloadingTitle",
                 "updates.downloadingStatus",
                 "updates.toolbarAvailableTooltip",
@@ -1858,24 +2124,20 @@ mod tests {
                 version: "0.1.638".into(),
             })
         );
-        // Auto Ready shows ReadyToInstall toast; Manual Ready opens modal.
-        assert_eq!(
-            resolve_event(&Event::Ready, &ready, Origin::Auto, true, false, false),
-            EventResolution::ShowToast {
-                toast: UpdateToastKind::ReadyToInstall {
-                    version: "0.1.638".into(),
-                },
-                close_modal: false,
-                mark_download_failed: false,
-                mark_up_to_date: None,
-            }
-        );
-        assert_eq!(
-            resolve_event(&Event::Ready, &ready, Origin::Manual, true, false, false),
-            EventResolution::OpenModalOrToast(UpdateToastKind::ReadyToInstall {
-                version: "0.1.638".into(),
-            })
-        );
+        // Both Auto and Manual Ready show ReadyToInstall toast without popping open the modal over the document.
+        for origin in [Origin::Auto, Origin::Manual] {
+            assert_eq!(
+                resolve_event(&Event::Ready, &ready, origin, true, false, false),
+                EventResolution::ShowToast {
+                    toast: UpdateToastKind::ReadyToInstall {
+                        version: "0.1.638".into(),
+                    },
+                    close_modal: false,
+                    mark_download_failed: false,
+                    mark_up_to_date: None,
+                }
+            );
+        }
         // Auto UpToDate and errors stay silent.
         assert_eq!(
             resolve_event(
@@ -2183,5 +2445,222 @@ mod tests {
             );
             assert_eq!(toast(cx), None);
         });
+    }
+
+    #[test]
+    fn dialog_projection_matches_every_phase_and_action_set() {
+        let strings = Strings::new(0);
+
+        // Checking: indeterminate progress, Cancel + Close.
+        let checking = project_dialog(
+            &StateSummary::Checking,
+            false,
+            false,
+            false,
+            None,
+            None,
+            &strings,
+        );
+        assert_eq!(checking.title, strings.text("updates.checkingTitle"));
+        assert_eq!(checking.progress, Some(None));
+        assert_eq!(
+            checking
+                .actions
+                .iter()
+                .map(|a| (a.action, a.role))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    DialogAction::Command(Command::Cancel),
+                    DialogButtonRole::Ghost
+                ),
+                (DialogAction::Close, DialogButtonRole::Secondary),
+            ]
+        );
+
+        // Available: Defer (ghost), Skip (ghost), Download (primary).
+        let avail = project_dialog(
+            &StateSummary::Available {
+                version: "0.1.638".into(),
+            },
+            false,
+            false,
+            false,
+            None,
+            None,
+            &strings,
+        );
+        assert!(avail.description.contains("0.1.638"));
+        assert_eq!(avail.progress, None);
+        assert_eq!(
+            avail
+                .actions
+                .iter()
+                .map(|a| (a.action, a.role))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    DialogAction::Command(Command::Defer),
+                    DialogButtonRole::Ghost
+                ),
+                (
+                    DialogAction::Command(Command::Skip),
+                    DialogButtonRole::Ghost
+                ),
+                (
+                    DialogAction::Command(Command::Download),
+                    DialogButtonRole::Primary
+                ),
+            ]
+        );
+        assert_eq!(
+            avail.actions[2].label,
+            strings.text("updates.downloadAction")
+        );
+
+        // Available after download failure: retry label and error tone.
+        let retry = project_dialog(
+            &StateSummary::Available {
+                version: "0.1.638".into(),
+            },
+            false,
+            true,
+            false,
+            None,
+            None,
+            &strings,
+        );
+        assert!(retry.error);
+        assert_eq!(retry.actions[2].label, strings.text("updates.retryStatus"));
+
+        // Downloading: indeterminate before first byte, determinate once progress seen.
+        let dl_prep = project_dialog(
+            &StateSummary::Downloading {
+                version: "0.1.638".into(),
+                percent: 0,
+            },
+            false,
+            false,
+            false,
+            None,
+            None,
+            &strings,
+        );
+        assert_eq!(dl_prep.progress, Some(None));
+        let dl_half = project_dialog(
+            &StateSummary::Downloading {
+                version: "0.1.638".into(),
+                percent: 42,
+            },
+            false,
+            false,
+            true,
+            None,
+            None,
+            &strings,
+        );
+        assert_eq!(dl_half.progress, Some(Some(42)));
+        assert!(dl_half.description.contains("42"));
+        assert_eq!(
+            dl_half.actions.iter().map(|a| a.action).collect::<Vec<_>>(),
+            vec![DialogAction::Command(Command::Cancel), DialogAction::Close]
+        );
+
+        // Ready: Defer, Skip, Install.
+        let ready = project_dialog(
+            &StateSummary::Ready {
+                version: "0.1.638".into(),
+            },
+            false,
+            false,
+            false,
+            None,
+            None,
+            &strings,
+        );
+        assert!(ready.description.contains("0.1.638"));
+        assert_eq!(ready.progress, None);
+        assert_eq!(
+            ready
+                .actions
+                .iter()
+                .map(|a| (a.action, a.role))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    DialogAction::Command(Command::Defer),
+                    DialogButtonRole::Ghost
+                ),
+                (
+                    DialogAction::Command(Command::Skip),
+                    DialogButtonRole::Ghost
+                ),
+                (
+                    DialogAction::Command(Command::Install),
+                    DialogButtonRole::Primary
+                ),
+            ]
+        );
+
+        // Held: Cancel only, error tone.
+        let held = project_dialog(
+            &StateSummary::Held {
+                version: "0.1.638".into(),
+            },
+            false,
+            false,
+            false,
+            None,
+            None,
+            &strings,
+        );
+        assert!(held.error);
+        assert_eq!(
+            held.actions.iter().map(|a| a.action).collect::<Vec<_>>(),
+            vec![DialogAction::Command(Command::Cancel)]
+        );
+
+        // Idle: Close (secondary) + Check for Updates (primary).
+        let idle = project_dialog(
+            &StateSummary::Idle,
+            false,
+            false,
+            false,
+            None,
+            None,
+            &strings,
+        );
+        assert_eq!(
+            idle.actions
+                .iter()
+                .map(|a| (a.action, a.role))
+                .collect::<Vec<_>>(),
+            vec![
+                (DialogAction::Close, DialogButtonRole::Secondary),
+                (
+                    DialogAction::Command(Command::Check),
+                    DialogButtonRole::Primary
+                ),
+            ]
+        );
+
+        // Disabled: Close only.
+        let disabled = project_dialog(
+            &StateSummary::Disabled,
+            false,
+            false,
+            false,
+            None,
+            None,
+            &strings,
+        );
+        assert_eq!(
+            disabled
+                .actions
+                .iter()
+                .map(|a| a.action)
+                .collect::<Vec<_>>(),
+            vec![DialogAction::Close]
+        );
     }
 }

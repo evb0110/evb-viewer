@@ -125,14 +125,15 @@ extension Viewer {
         }
       }
     }
-    // Wait briefly for the AppKit popup menu window owned by this process.
-    let popupFound = (try? await ready("native menu popup", seconds: 3) {
+    // Require the AppKit popup menu window owned by this process to actually open.
+    let popupFound = try await ready("native menu popup for \(name)", seconds: 3) {
       let content = try await SCShareableContent.excludingDesktopWindows(
         true, onScreenWindowsOnly: true)
       return content.windows.contains {
         $0.owningApplication?.processID == self.pid && $0.windowLayer > 0
       } ? true : nil
-    }) ?? false
+    }
+    try require(popupFound, "native menu popup did not open for \(name)")
     try await pause(150)
 
     let content = try await SCShareableContent.excludingDesktopWindows(

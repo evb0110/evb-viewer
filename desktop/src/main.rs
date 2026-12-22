@@ -62,6 +62,7 @@ mod search;
 pub mod selection;
 mod session;
 mod shell;
+mod stable_import;
 mod store;
 mod text_layout;
 mod tiles;

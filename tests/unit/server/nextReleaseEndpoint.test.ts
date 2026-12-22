@@ -177,10 +177,10 @@ describe('GET /api/releases/next', () => {
         await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
     });
 
-    it('answers 503 when GitHub fails without a cached catalog', async () => {
+    it('answers 502 when GitHub fails without a cached catalog', async () => {
         const { handler, github } = await nextHandler([]);
         github.mockRejectedValue(Object.assign(new Error('Not Found'), { statusCode: 404 }));
-        await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+        await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 502 });
     });
 
     it('reads a second page when a full first page has no complete Next prerelease', async () => {

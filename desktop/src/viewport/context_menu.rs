@@ -183,36 +183,22 @@ fn annotation_copy_text(entity: &Entity) -> String {
 }
 
 fn annotation_color(entity: &Entity) -> Option<String> {
-    let key = if entity.kind == Kind::Shape {
-        "strokeColor"
+    let raw = if entity.kind == Kind::Shape {
+        entity
+            .fields
+            .get("strokeColor")
+            .or_else(|| entity.fields.get("color"))
     } else {
-        "color"
+        entity.fields.get("color")
     };
-    entity
-        .fields
-        .get(key)
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_lowercase())
+    match crate::history::semantic::color(raw) {
+        Value::String(s) if !s.is_empty() => Some(s),
+        _ => None,
+    }
 }
 
 fn annotation_supports_color(entity: &Entity) -> bool {
     matches!(entity.kind, Kind::TextMarkup | Kind::Note | Kind::Shape)
-}
-
-fn collapse_paragraphs(text: &str) -> String {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    normalized
-        .split("\n\n")
-        .map(|para| {
-            para.lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .filter(|para| !para.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
 }
 
 fn push_separator(entries: &mut Vec<ui::MenuEntry<Choice>>) {
@@ -303,10 +289,19 @@ impl Viewer {
                 .and_then(|edits| edits.get(&annot_id))
                 .cloned()
         {
+            // Match Stable: right-clicking an unselected annotation selects it
+            // so the Annotations sidebar and Style Inspector reflect it at once.
+            if !self.editor.selected.contains(&annot_id) {
+                self.editor.select(Some(annot_id.clone()));
+                if let Some(doc) = &mut self.document {
+                    doc.text.clear();
+                }
+            }
             push_separator(&mut entries);
-            entries.push(ui::MenuEntry::Label(
-                strings.text(annotation_kind_key(&entity)).to_owned().into(),
-            ));
+            entries.push(ui::MenuEntry::LabelWithDot {
+                label: strings.text(annotation_kind_key(&entity)).to_owned().into(),
+                color: annotation_color(&entity).map(Into::into),
+            });
             let is_image = entity.kind == Kind::PlacedImage;
             let read_only = entity.fields.get("readOnly") == Some(&Value::Bool(true));
             if !is_image && NoteDraft::editing(&entity).is_some() {
@@ -341,25 +336,21 @@ impl Viewer {
                 let swatches = ANNOTATION_COLOR_SWATCHES
                     .iter()
                     .map(|&hex| {
-                        let mut item = ui::MenuItem::new(
+                        ui::MenuColorSwatch::new(
                             Choice::Canvas(CanvasChoice::SetAnnotationColor {
                                 id: annot_id.clone(),
                                 color: hex,
                                 generation,
                             }),
                             hex,
-                        );
-                        if current.as_deref() == Some(hex) {
-                            item = item.checked(true);
-                        }
-                        item.into()
+                            Some(hex),
+                        )
+                        .selected(current.as_deref() == Some(hex))
                     })
                     .collect();
-                entries.push(ui::MenuEntry::Submenu {
+                entries.push(ui::MenuEntry::ColorSwatches {
                     label: strings.text("annotationProperties.color").to_owned().into(),
-                    icon: Some("ph:palette"),
-                    disabled: false,
-                    entries: swatches,
+                    swatches,
                 });
             }
             if read_only {
@@ -585,13 +576,7 @@ impl Viewer {
                 self.dispatch(Action::Copy, Origin::Menu, target, window, cx);
             }
             CanvasChoice::CopySelectionParagraphs => {
-                if let Some(doc) = &self.document {
-                    let selected = doc.text.copy_text();
-                    let formatted = collapse_paragraphs(&selected);
-                    if !formatted.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(formatted));
-                    }
-                }
+                self.copy_selection(true, cx);
             }
             CanvasChoice::MarkupSelection(action) => {
                 self.mark_selection(action, cx);
@@ -659,10 +644,11 @@ impl Viewer {
         {
             return;
         }
-        let Some((bold, italic, color, editable)) = self.bookmark_menu_state(&path) else {
+        let Some(state) = self.bookmark_menu_state(&path) else {
             return;
         };
-        if !editable {
+        let (bold, italic, color) = (state.bold, state.italic, state.color);
+        if !state.editable {
             return;
         }
         let Some(target) = self.bookmark_identity(&path) else {
@@ -670,33 +656,63 @@ impl Viewer {
         };
         let item_choice = |choice| Choice::Bookmark(target.clone(), choice);
         let strings = cx.global::<Settings>().active.strings.clone();
-        let color_entries: Vec<ui::MenuEntry<Choice>> = std::iter::once({
-            let mut item = ui::MenuItem::new(
+        let toggles = vec![
+            ui::MenuStyleToggle::new(
+                item_choice(BookmarkChoice::ToggleBold),
+                strings.text(if bold {
+                    "bookmarks.disableBold"
+                } else {
+                    "bookmarks.enableBold"
+                }),
+                "ph:text-b",
+                if bold {
+                    ui::MenuStyleFlagState::On
+                } else {
+                    ui::MenuStyleFlagState::Off
+                },
+            ),
+            ui::MenuStyleToggle::new(
+                item_choice(BookmarkChoice::ToggleItalic),
+                strings.text(if italic {
+                    "bookmarks.disableItalic"
+                } else {
+                    "bookmarks.enableItalic"
+                }),
+                "ph:text-italic",
+                if italic {
+                    ui::MenuStyleFlagState::On
+                } else {
+                    ui::MenuStyleFlagState::Off
+                },
+            ),
+        ];
+        let swatches: Vec<ui::MenuColorSwatch<Choice>> = std::iter::once(
+            ui::MenuColorSwatch::new(
                 item_choice(BookmarkChoice::SetColor(None)),
                 strings.text("bookmarks.defaultColor"),
-            );
-            if color.is_none() {
-                item = item.checked(true);
-            }
-            item.into()
-        })
+                None,
+            )
+            .selected(color.is_none() && !state.color_mixed),
+        )
         .chain(BOOKMARK_COLOR_PRESETS.iter().map(|&preset| {
             let label = strings
                 .text("bookmarks.setColor")
                 .replace("{color}", preset);
-            let mut item =
-                ui::MenuItem::new(item_choice(BookmarkChoice::SetColor(Some(preset))), label);
-            if color
-                .as_deref()
-                .is_some_and(|c| c.eq_ignore_ascii_case(preset))
-            {
-                item = item.checked(true);
-            }
-            item.into()
+            ui::MenuColorSwatch::new(
+                item_choice(BookmarkChoice::SetColor(Some(preset))),
+                label,
+                Some(preset),
+            )
+            .selected(
+                !state.color_mixed
+                    && color
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(preset)),
+            )
         }))
         .collect();
 
-        let entries = vec![
+        let mut entries = vec![
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::Edit),
                 strings.text("bookmarks.editBookmark"),
@@ -722,44 +738,34 @@ impl Viewer {
             .icon("ph:plus")
             .into(),
             ui::MenuEntry::Separator,
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::ToggleBold),
-                strings.text(if bold {
-                    "bookmarks.disableBold"
-                } else {
-                    "bookmarks.enableBold"
-                }),
-            )
-            .icon("ph:text-b")
-            .checked(bold)
-            .into(),
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::ToggleItalic),
-                strings.text(if italic {
-                    "bookmarks.disableItalic"
-                } else {
-                    "bookmarks.enableItalic"
-                }),
-            )
-            .icon("ph:text-italic")
-            .checked(italic)
-            .into(),
-            ui::MenuEntry::Submenu {
-                label: strings.text("annotationProperties.color").to_owned().into(),
-                icon: Some("ph:palette"),
-                disabled: false,
-                entries: color_entries,
+            ui::MenuEntry::BookmarkStyle {
+                scope: None,
+                toggles,
+                swatches,
             },
             ui::MenuEntry::Separator,
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::Remove),
-                strings.text("bookmarks.removeBookmark"),
+                if state.removed > 1 {
+                    strings.count("bookmarks.removeSelectedBookmarks", state.removed)
+                } else {
+                    strings.text("bookmarks.removeBookmark").to_owned()
+                },
             )
             .icon("ph:trash")
             .danger()
             .into(),
         ];
 
+        if state.styled > 1 {
+            // Above the style rows, as Stable's scope line.
+            let at = entries
+                .iter()
+                .position(|entry| matches!(entry, ui::MenuEntry::Separator))
+                .map_or(0, |separator| separator + 1);
+            let scope = strings.count("bookmarks.styleSelectedBookmarks", state.styled);
+            entries.insert(at, ui::MenuEntry::Label(scope.into()));
+        }
         self.record(json!({"event": "bookmark-context-menu"}));
         self.open_menu(
             strings.text("contextMenu.outlineMenu").to_owned(),
@@ -1027,12 +1033,11 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                let (bold, italic, color, editable) =
-                    viewer.bookmark_menu_state(&[0]).expect("bookmark [0]");
-                assert!(editable);
-                assert!(bold);
-                assert!(!italic);
-                assert_eq!(color.as_deref(), Some("#1d4ed8"));
+                let state = viewer.bookmark_menu_state(&[0]).expect("bookmark [0]");
+                assert!(state.editable);
+                assert!(state.bold);
+                assert!(!state.italic);
+                assert_eq!(state.color.as_deref(), Some("#1d4ed8"));
                 assert!(
                     viewer.bookmark_menu_state(&[0, 0]).is_some(),
                     "child bookmark must exist at [0, 0]"

@@ -7,7 +7,7 @@ use crate::{Document, Error, Result};
 use evb_native_support::job::Host;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs::File,
     io::{BufWriter, Seek, Write},
 };
@@ -45,7 +45,12 @@ impl Default for ConversionOptions {
             subsample: 1,
             preserve_bookmarks: true,
             report_source_text: true,
-            max_output_bytes: i32::MAX as u64,
+            // The PDF xref writes offsets with 10 digits.
+            max_output_bytes: if cfg!(target_arch = "wasm32") {
+                i32::MAX as u64
+            } else {
+                9_999_999_999
+            },
             resumable: true,
         }
     }
@@ -134,16 +139,19 @@ pub fn convert_job(
     options: &ConversionOptions,
     components: &[String],
 ) -> Result<ConversionResult<()>> {
+    let mut inputs = HashMap::new();
+    for (index, id) in components.iter().enumerate() {
+        inputs.entry(id.as_str()).or_insert(index + 1);
+    }
     let mut writer: Box<dyn Write + '_> = Box::new(std::io::sink());
     run(
         &host.input(0)?,
         options,
         |id| {
-            let index = components
-                .iter()
-                .position(|value| value == id)
+            let &index = inputs
+                .get(id)
                 .ok_or_else(|| Error::Missing(id.to_owned()))?;
-            Ok(host.input(index + 1)?)
+            Ok(host.input(index)?)
         },
         |done, total| host.progress(done, total).is_ok(),
         &mut writer,

@@ -67,8 +67,8 @@ impl Viewer {
         if changed {
             self.commit_edits(edits, cx);
             if let Some(sidebar) = self.tab.sidebar.as_mut() {
-                // Paths shift with an edit: no stale selection or opened branch stays.
-                sidebar.outline.selected = None;
+                // Paths shift with an edit: no opened branch stays. The selection follows
+                // its bookmarks when the panel next reads the outline.
                 sidebar.outline.forget_opened();
             }
             self.record(json!({"event": "agent-metadata-edited", "edit": name}));

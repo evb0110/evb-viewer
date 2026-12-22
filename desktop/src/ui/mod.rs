@@ -1,13 +1,18 @@
 //! The component layer (D32): Stable's design tokens, the theme built on
 //! them and the only code that calls `gpui-component`. Feature code reads
 //! colours through `shell::theme::Theme` and never names the library.
+pub mod checkbox;
 pub mod choice;
 pub mod chrome;
 pub mod color_picker;
 pub mod dialog;
+pub mod disclosure;
 pub mod icon_button;
 pub mod markdown;
 pub mod menu;
+pub mod number_field;
+pub mod popover;
+pub mod progress_bar;
 pub mod search_field;
 pub mod segmented;
 pub mod select;
@@ -17,21 +22,41 @@ pub mod toast;
 pub mod tokens;
 pub mod tooltip;
 
-pub use choice::{ChoiceRow, RadioGroup};
+#[allow(unused_imports)]
+pub use checkbox::{Checkbox, CheckboxColor, CheckboxSize, CheckboxState, CheckboxVariant};
+#[allow(unused_imports)]
+pub use choice::{
+    Badge, BadgeSize, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup,
+    RadioCardVariant, RadioGroup, RadioIndicator, RadioOrientation,
+};
 pub use color_picker::{
     ColorCancelled, ColorChanged, ColorCommitted, ColorPicker, ColorPickerLabels, color_picker,
 };
 pub use dialog::{Dialog, DialogButton};
 #[allow(unused_imports)]
+pub use disclosure::{CaretSide, Disclosure};
+#[allow(unused_imports)]
 pub use icon_button::IconButton;
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
-pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuIconButton, MenuItem, menu_layer};
+pub use menu::{
+    Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuIconButton, MenuItem,
+    MenuStyleFlagState, MenuStyleToggle, menu_layer,
+};
+#[allow(unused_imports)]
+pub use number_field::{
+    NumberChanged, NumberCommitted, NumberDensity, NumberField, NumberFieldConfig,
+    NumberFieldElement, format_localized_number, number_field, parse_localized_number,
+};
+#[allow(unused_imports)]
+pub use popover::{Popover, PopoverAlign, PopoverClosed, PopoverElement, PopoverSide, popover};
+#[allow(unused_imports)]
+pub use progress_bar::{ProgressBar, ProgressBarVariant};
 #[allow(unused_imports)]
 pub use search_field::{
     FieldFrame, SearchChanged, SearchCleared, SearchField, search_field, text_field,
 };
 #[allow(unused_imports)]
-pub use segmented::{SegmentOption, SegmentedControl};
+pub use segmented::{SegmentOption, SegmentedControl, SegmentedVariant};
 #[allow(unused_imports)]
 pub use select::{Select, SelectChanged, SelectElement, SelectIcon, SelectOption, select};
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
@@ -232,6 +257,20 @@ fn sync(cx: &mut App) {
     });
 }
 
+/// The accessibility nodes of the drawn window: each has `aria.role`, `aria.label` and so on.
+/// The test must call `simulate_accessibility_activation` before it draws.
+#[cfg(test)]
+pub(crate) fn a11y_nodes(window: &gpui::Window) -> serde_json::Map<String, serde_json::Value> {
+    let tree = window
+        .debug_a11y_tree_json()
+        .expect("accessibility is active");
+    let mut tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    match tree["nodes"].take() {
+        serde_json::Value::Object(nodes) => nodes,
+        other => panic!("no nodes: {other}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +352,56 @@ mod tests {
             let svg = Assets.load(&name).unwrap();
             assert!(svg.is_some_and(|svg| svg.starts_with(b"<svg")), "{name}");
         }
+    }
+
+    /// accesskit offers no Invoke for a button with a selected state, so Narrator and Voice
+    /// Access cannot press it. Use `aria_toggled`, `aria_expanded`, the active descendant, or
+    /// a choice role.
+    #[test]
+    fn no_button_has_a_selected_state() {
+        // Open pull requests rewrite these; remove each entry as its file is fixed.
+        const PENDING: &[&str] = &[
+            "ui/menu.rs",
+            "viewport/annotations_panel.rs",
+            "viewport/controls/output.rs",
+            "viewport/controls/protected.rs",
+            "viewport/controls/settings_page.rs",
+            "viewport/controls/view.rs",
+            "viewport/review.rs",
+            "viewport/scan.rs",
+        ];
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut pending = vec![root.clone()];
+        let mut found = Vec::new();
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                let name = path
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if !name.ends_with(".rs") || PENDING.contains(&name.as_str()) {
+                    continue;
+                }
+                // The last role written before a selected state is its element's.
+                let mut button = false;
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (line, text) in source.lines().enumerate() {
+                    if let Some((_, role)) = text.split_once(".role(") {
+                        button = role.contains("::Button)");
+                    }
+                    if button && text.contains(".aria_selected(") {
+                        found.push(format!("{name}:{}", line + 1));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "buttons with a selected state: {found:?}");
     }
 
     /// Stable's family resolves to its own face in each weight Next uses, on

@@ -205,7 +205,7 @@ pub fn normalize_annotation_color(raw: &str) -> String {
     }
 }
 
-fn normalize_hex_color_opt(raw: &str) -> Option<String> {
+pub(crate) fn normalize_hex_color_opt(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let bytes = trimmed.as_bytes();
     (bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit))
@@ -503,9 +503,11 @@ pub struct Preferences {
     /// `assistantWidth`: persisted assistant panel width in logical pixels (240..=560, default 384, W34).
     pub assistant_width: f64,
     scale: usize,
+    #[cfg(test)]
+    scale_override: Option<f32>,
 }
 
-fn os_username() -> String {
+pub(crate) fn os_username() -> String {
     let raw = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .or_else(|_| std::env::var("LOGNAME"))
@@ -604,11 +606,22 @@ impl Preferences {
                 .iter()
                 .position(|(id, _, _)| data["uiScale"] == *id)
                 .unwrap_or(0),
+            #[cfg(test)]
+            scale_override: None,
         }
     }
 
     pub fn scale(&self) -> f32 {
+        #[cfg(test)]
+        if let Some(scale) = self.scale_override {
+            return scale;
+        }
         SCALES[self.scale].2
+    }
+
+    #[cfg(test)]
+    pub fn set_scale_override_for_test(&mut self, scale: Option<f32>) {
+        self.scale_override = scale;
     }
 
     #[allow(
@@ -760,6 +773,7 @@ pub struct Settings {
     pub active: Preferences,
     pub error: Option<&'static str>,
     startup_notice: Option<StartupNotice>,
+    profile: Option<PathBuf>,
     path: Option<PathBuf>,
     data: Value,
     saved: Option<Vec<u8>>,
@@ -823,16 +837,18 @@ fn quarantine_corrupt_file(path: &Path) -> io::Result<PathBuf> {
 
 impl Settings {
     pub fn load(profile: Option<&Path>) -> Self {
-        let path = profile.map(|dir| dir.join("settings.json"));
+        let profile = profile.map(Path::to_path_buf);
+        let path = profile.as_deref().map(|dir| dir.join("settings.json"));
         let Some(file) = path.as_deref() else {
-            return Self::from_state(None, json!({}), None, None, None, true);
+            return Self::from_state(profile, None, json!({}), None, None, None, true);
         };
         let bytes = match read(file) {
             Ok(Some(bytes)) => bytes,
-            Ok(None) => return Self::from_state(path, json!({}), None, None, None, true),
+            Ok(None) => return Self::from_state(profile, path, json!({}), None, None, None, true),
             Err(_) => {
                 // Leave the file untouched on transient I/O or permission errors (W24).
                 return Self::from_state(
+                    profile,
                     path,
                     json!({}),
                     None,
@@ -848,7 +864,7 @@ impl Settings {
                 && data["version"].as_u64().is_none_or(|v| v <= VERSION)
         });
         if let Some(data) = parsed {
-            return Self::from_state(path, data, Some(bytes), None, None, true);
+            return Self::from_state(profile, path, data, Some(bytes), None, None, true);
         }
         // Corrupt or newer-version file: quarantine it aside, write writable defaults, and tell
         // the user at startup (W24; D29 keeps Next's profile separate from Electron's).
@@ -861,6 +877,7 @@ impl Settings {
                     Err(_) => (None, Some("errors.settings.save")),
                 };
                 Self::from_state(
+                    profile,
                     path,
                     data,
                     saved,
@@ -870,6 +887,7 @@ impl Settings {
                 )
             }
             Err(_) => Self::from_state(
+                profile,
                 path,
                 json!({}),
                 Some(bytes),
@@ -880,7 +898,35 @@ impl Settings {
         }
     }
 
+    /// Re-runs `Settings::load` against the profile directory used at startup,
+    /// replacing the global `Settings` and notifying observers and windows.
+    pub fn reload(cx: &mut App) {
+        let (profile, prev_language, waiters) = {
+            let store = cx.global_mut::<Self>();
+            if store.saving {
+                return;
+            }
+            (
+                store.profile.clone(),
+                store.active.strings.language,
+                std::mem::take(&mut store.waiters),
+            )
+        };
+        let reloaded = Self::load(profile.as_deref());
+        let ok = reloaded.error.is_none();
+        let language_changed = reloaded.active.strings.language != prev_language;
+        for waiter in waiters {
+            let _ = waiter.send(ok);
+        }
+        cx.set_global(reloaded);
+        if language_changed {
+            super::menus(cx);
+        }
+        cx.refresh_windows();
+    }
+
     fn from_state(
+        profile: Option<PathBuf>,
         path: Option<PathBuf>,
         data: Value,
         saved: Option<Vec<u8>>,
@@ -890,6 +936,7 @@ impl Settings {
     ) -> Self {
         Self {
             active: Preferences::from_json(&data),
+            profile,
             path,
             data,
             error,
@@ -1699,6 +1746,55 @@ mod tests {
             store.error = None;
             Settings::set_preference(PreferenceEdit::Dark(true), cx);
             assert_eq!(cx.global::<Settings>().error, Some("errors.settings.save"));
+        });
+    }
+
+    #[gpui::test]
+    fn reload_recovers_from_failed_load_and_notifies_observers(cx: &mut gpui::TestAppContext) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        // Simulate an unreadable settings location (directory at settings.json).
+        fs::create_dir(&file).unwrap();
+        let initial = Settings::load(Some(dir.path()));
+        assert!(!initial.writable);
+        assert_eq!(initial.error, Some("errors.settings.storageUnavailable"));
+
+        let notifications = Arc::new(AtomicUsize::new(0));
+        let notifications_clone = notifications.clone();
+        let _observer = cx.update(|cx| {
+            cx.set_global(initial);
+            cx.observe_global::<Settings>(move |_| {
+                notifications_clone.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+
+        // Fix the underlying storage and reload.
+        fs::remove_dir(&file).unwrap();
+        fs::write(
+            &file,
+            br#"{"version":2,"theme":"dark","locale":"fr","authorName":"Ada","defaultZoomPreset":"125"}"#,
+        )
+        .unwrap();
+
+        cx.update(Settings::reload);
+
+        assert!(
+            notifications.load(Ordering::SeqCst) >= 1,
+            "Settings::reload must notify global Settings observers"
+        );
+        cx.read(|cx| {
+            let store = cx.global::<Settings>();
+            assert!(store.writable);
+            assert_eq!(store.error, None);
+            assert!(store.active.dark);
+            assert_eq!(store.active.author_name, "Ada");
+            assert_eq!(store.active.default_zoom_preset(), "125");
+            assert_eq!(LANGUAGES[store.active.strings.language].0, "fr");
         });
     }
 }

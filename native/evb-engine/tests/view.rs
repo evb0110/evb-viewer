@@ -238,6 +238,80 @@ fn view_tiles_are_identical_to_run_tiles() {
 }
 
 #[test]
+fn saved_24mp_png_reopens_with_its_opacity_on_both_desktop_tile_paths() {
+    use std::io::Write as _;
+
+    let scratch = Scratch::new("placed-photo");
+    let original = scratch.0.join("before.pdf");
+    let saved = scratch.0.join("saved.pdf");
+    fs::write(&original, freetext_pdf()).unwrap();
+
+    // Its 72,000,000 RGB bytes alone exceed the ordinary stream limit.
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, 6000, 4000);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_compression(png::Compression::Fast);
+        enc.set_filter(png::Filter::NoFilter);
+        let mut writer = enc.write_header().unwrap();
+        let mut stream = writer.stream_writer().unwrap();
+        let row = [255, 0, 0, 128].repeat(6000);
+        for _ in 0..4000 {
+            stream.write_all(&row).unwrap();
+        }
+        stream.finish().unwrap();
+        writer.finish().unwrap();
+    }
+    let (_, output) = run_job(
+        &scratch.0,
+        &[&original],
+        json!({
+            "operation": "saveMutations",
+            "payload": {
+                "modifiedAt": "D:20260101000000Z",
+                "placedImages": [{
+                    "pageIndex": 0, "stableKey": "photo", "rotationDegrees": 0,
+                    "x": 0.125, "y": 0.25, "width": 0.75, "height": 0.5,
+                    "mimeType": "image/png", "byteLength": png.len(),
+                    "bytesBase64": base64(&png), "sha256": hex(&Sha256::digest(&png))
+                }]
+            }
+        }),
+    );
+    fs::write(&saved, output.unwrap()).unwrap();
+    let slice = r#"{"intent":"display"}"#;
+    let replies = view(&[
+        open(&saved, "saved"),
+        render(1, 1, (128, 128), 1.0, slice),
+        render(2, 1, (128, 128), 1.0, slice),
+    ]);
+    assert_eq!(replies[1].header["type"], "tile", "{}", replies[1].header);
+    let pixels = &replies[1].payload;
+    assert_eq!(replies[2].header["reused"], true);
+    assert_eq!(&replies[2].payload, pixels);
+    let pixel = |x: usize, y: usize| {
+        let i = (y * 128 + x) * 4;
+        &pixels[i..i + 4]
+    };
+    assert_eq!(pixel(12, 72), [0, 0, 255, 255]); // Outside the photo.
+    assert_eq!(pixel(40, 72), [128, 0, 127, 255]); // Over blue.
+    assert_eq!(pixel(90, 72), [255, 127, 127, 255]); // Over paper.
+
+    let (_, job) = run_job(
+        &scratch.0,
+        &[&saved],
+        json!({
+            "operation": "renderPageTile", "pages": [1],
+            "payload": {
+                "width": 128, "height": 128, "opaque": true,
+                "matrix": [1, 0, 0, -1, 0, 128], "slice": {"intent": "display"}
+            }
+        }),
+    );
+    assert_eq!(job.as_ref(), Some(pixels));
+}
+
+#[test]
 fn live_edits_change_the_tile_without_touching_the_file() {
     let scratch = Scratch::new("live-edit");
     let pdf = scratch.0.join("freetext.pdf");

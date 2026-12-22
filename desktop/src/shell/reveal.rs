@@ -4,7 +4,7 @@
 //! (Finder `activateFileViewerSelectingURLs`, Explorer `SHOpenFolderAndSelectItems`,
 //! Linux FileManager1 / portal) so empty, relative, or missing paths fail cleanly
 //! instead of opening an arbitrary directory.
-use crate::workspace::session;
+use crate::{shell::settings::Settings, workspace::session};
 use gpui::App;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -40,7 +40,7 @@ pub fn open_saved_file(path: &Path, cx: &mut App) -> Result<(), RevealError> {
     Ok(())
 }
 
-/// Reveals `path` in the OS file manager when it is a valid on-disk file.
+/// Reveals `path` in the OS file manager when it is a valid on-disk file, or tells the reader it could not.
 pub fn reveal_in_folder(path: &Path, cx: &mut App) -> Result<(), RevealError> {
     let has_session = cx.has_global::<session::Session>();
     match validate(path) {
@@ -67,6 +67,14 @@ pub fn reveal_in_folder(path: &Path, cx: &mut App) -> Result<(), RevealError> {
                     }),
                     cx,
                 );
+                let text = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .text("errors.workspace.revealInFolderFailed")
+                    .to_owned();
+                // The tab menu calls from inside the window that shows the notice.
+                cx.defer(|cx| session::add_notice(text, cx));
             }
             Err(error)
         }

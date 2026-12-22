@@ -18,6 +18,8 @@ use std::{
 };
 
 pub const LIMIT: usize = 10;
+/// Retain reading positions for up to 200 files while showing at most `LIMIT` in Recent Files.
+pub const RETAIN_LIMIT: usize = 200;
 const FILE: &str = "recentFiles.json";
 const MAX_BYTES: u64 = 4 << 20;
 
@@ -268,7 +270,7 @@ impl Recent {
                 extra: previous.map(|entry| entry.extra).unwrap_or_default(),
             },
         );
-        self.entries.truncate(LIMIT);
+        self.entries.truncate(RETAIN_LIMIT);
         if let Err(error) = self.save() {
             self.entries = saved_entries;
             return Err(error);
@@ -315,9 +317,10 @@ impl Recent {
     }
 
     /// A stale availability hint is never a reason to forget a document.
-    /// A protected file, an I/O error or a directory is not a missing file.
+    /// A protected file, an I/O error or a directory is not a missing file, nor is one whose disk is away.
     pub fn remove_missing(&mut self, path: &Path) -> io::Result<bool> {
-        if !fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) {
+        if !fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) || !volume_mounted(path)
+        {
             return Ok(false);
         }
         let before = self.entries.len();
@@ -402,6 +405,43 @@ pub fn current_time_ms() -> i64 {
     now_ms()
 }
 
+/// The root of the removable or network volume `path` lives on (`getVolumeRoot`): a Windows drive or
+/// share, or a macOS /Volumes, Linux /media, /run/media or /mnt mount point above it.
+fn volume_root(path: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return path.ancestors().last().map(Path::to_path_buf);
+    }
+    let depth = ["/run/media", "/media", "/Volumes", "/mnt"]
+        .iter()
+        .zip([5, 4, 3, 3])
+        .find_map(|(top, depth)| path.starts_with(top).then_some(depth))?;
+    let parts = path.components();
+    (parts.clone().count() > depth).then(|| parts.take(depth).collect())
+}
+
+/// `isVolumeMounted`: an empty mount point is on its parent's device, a mounted volume on its own.
+fn volume_mounted(path: &Path) -> bool {
+    let Some(root) = volume_root(path) else {
+        return true;
+    };
+    let Ok(mounted) = fs::metadata(&root) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        root.parent()
+            .and_then(|parent| fs::metadata(parent).ok())
+            .is_some_and(|parent| parent.dev() != mounted.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        // A Windows drive or share answers only while it is there.
+        let _ = mounted;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,6 +493,45 @@ mod tests {
     }
 
     #[test]
+    fn a_file_on_an_absent_volume_stays_in_the_list() {
+        #[cfg(windows)]
+        let root = PathBuf::from(
+            ('D'..='Z')
+                .map(|drive| format!(r"{drive}:\"))
+                .find(|root| fs::metadata(root).is_err())
+                .unwrap(),
+        );
+        #[cfg(not(windows))]
+        let root = PathBuf::from("/Volumes/evb-absent-disk");
+        let path = root.join("Books").join("book.pdf");
+        assert_eq!(volume_root(&path).as_ref(), Some(&root));
+        let dir = tempfile::tempdir().unwrap();
+        let stored = serde_json::json!({"version": 1, "files": [{
+            "originalPath": &path, "fileName": "book.pdf", "timestamp": 1, "fileSize": 9,
+        }]});
+        fs::write(dir.path().join(FILE), stored.to_string()).unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
+        assert!(!recent.remove_missing(&path).unwrap());
+        assert_eq!(recent.entries().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn volume_roots_are_the_mount_points_stable_checks() {
+        for (path, root) in [
+            ("/Volumes/Disk/a.pdf", Some("/Volumes/Disk")),
+            ("/mnt/disk/books/a.pdf", Some("/mnt/disk")),
+            ("/media/user/disk/a.pdf", Some("/media/user/disk")),
+            ("/run/media/user/disk/a.pdf", Some("/run/media/user/disk")),
+            ("/Volumes/a.pdf", None),
+            ("/media/user/a.pdf", None),
+            ("/home/user/a.pdf", None),
+        ] {
+            assert_eq!(volume_root(Path::new(path)).as_deref(), root.map(Path::new));
+        }
+    }
+
+    #[test]
     fn fractional_millisecond_witness_survives_json() {
         // Electron compares Number(mtimeNs) / 1_000_000 exactly. A one-ulp
         // change on reload would drop a valid position for an unchanged file.
@@ -485,11 +564,15 @@ mod tests {
         for file in &files {
             recent.opened(file).unwrap();
         }
-        assert_eq!(recent.entries().len(), LIMIT);
+        assert_eq!(recent.entries().len(), 12);
         assert_eq!(recent.entries()[0].file_name, "book 11.pdf");
-        assert!(
-            !recent.remember(&files[0], view(3)).unwrap(),
-            "not in the list"
+        // Reading position is still remembered past the 10-item visible Recent Files cap.
+        assert!(recent.remember(&files[0], view(3)).unwrap());
+        assert_eq!(
+            Recent::view(recent.entries(), &files[0])
+                .unwrap()
+                .current_page,
+            3
         );
         assert!(recent.remember(&files[5], view(17)).unwrap());
         assert!(!recent.remember(&files[5], view(17)).unwrap());
@@ -502,6 +585,16 @@ mod tests {
                 .current_page,
             17
         );
+        // Opening more than RETAIN_LIMIT evicts the oldest stored view.
+        let mut overflow = reloaded;
+        for i in 12..=RETAIN_LIMIT {
+            let path = dir.join(format!("book {i}.pdf"));
+            fs::write(&path, format!("bytes {i}")).unwrap();
+            overflow.opened(&path).unwrap();
+        }
+        assert_eq!(overflow.entries().len(), RETAIN_LIMIT);
+        assert!(Recent::view(overflow.entries(), &files[0]).is_none());
+        let reloaded = overflow;
         assert_eq!(reloaded.data["other"]["kept"], true);
         // Other bytes: the position no longer applies.
         fs::write(&files[5], "changed bytes, longer").unwrap();

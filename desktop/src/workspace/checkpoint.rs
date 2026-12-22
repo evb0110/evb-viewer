@@ -247,21 +247,31 @@ impl Checkpoints {
         ))
     }
 
-    /// M18: the open's own decrypted or repaired copies nobody edited that a crash left behind. They
-    /// hold nothing to restore, and a decrypted one must not outlive its session: they go before a start
-    /// restores anything, while no view holds a document.
-    pub fn remove_unedited_prepared(&self) {
-        let dir = self.store.root().join(DOCUMENTS_DIR);
-        for id in fsio::list(&dir).unwrap_or_default() {
-            if !manifest::is_store_id(&id) {
+    /// The document directories a crash left behind that hold nothing to restore: private copies whose
+    /// edits were saved or undone, and M18's own decrypted or repaired copies nobody edited, which must
+    /// not outlive their session. They go before a start restores anything, while no view holds a
+    /// document. A directory without a manifest goes only when every checkpoint was read and none names
+    /// it, as in the old app.
+    pub fn remove_leftovers(&self) {
+        let root = self.store.root();
+        let named = self.read_all().ok().and_then(|found| {
+            let mut named = BTreeSet::new();
+            for (_, stored) in found {
+                named.extend(stored.ok()??.directories.into_values());
+            }
+            Some(named)
+        });
+        for id in fsio::list(&root.join(DOCUMENTS_DIR)).unwrap_or_default() {
+            if !manifest::is_store_id(&id) || holds_unsaved_work(root, &id) {
                 continue;
             }
-            let unedited = fs::read(dir.join(&id).join(MANIFEST_NAME)).is_ok_and(|bytes| {
-                manifest::decode_bytes(&bytes)
-                    .is_ok_and(|manifest| manifest.is_unedited_prepared_open())
-            });
-            if unedited && let Ok(document) = DocumentDirectory::open(&self.store, &id) {
-                let _ = document.remove();
+            let has_manifest = root
+                .join(DOCUMENTS_DIR)
+                .join(&id)
+                .join(MANIFEST_NAME)
+                .exists();
+            if has_manifest || named.as_ref().is_some_and(|named| !named.contains(&id)) {
+                let _ = DocumentDirectory::remove_leftover(&self.store, &id);
             }
         }
     }
@@ -291,7 +301,7 @@ impl Checkpoints {
                     continue;
                 }
             };
-            // M18: an open's own copy nobody edited is not offered; `remove_unedited_prepared` takes it.
+            // M18: an open's own copy nobody edited is not offered; `remove_leftovers` takes it.
             if !manifest.is_dirty() || manifest.is_unedited_prepared_open() || manifest.ext != "pdf"
             {
                 continue;
@@ -815,12 +825,76 @@ mod tests {
             .map(|recovered| recovered.directory)
             .collect();
         assert_eq!(offered, ids[1..].iter().cloned().collect());
-        checkpoints.remove_unedited_prepared();
+        checkpoints.remove_leftovers();
         let left: BTreeSet<String> = fsio::list(&root.join(DOCUMENTS_DIR))
             .unwrap()
             .into_iter()
             .collect();
         assert_eq!(left, ids[1..].iter().cloned().collect());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A crash after a Save or an undo leaves a private copy with nothing unsaved, one during the copy
+    /// leaves bytes without a manifest. The next start removes both and keeps everything it cannot judge.
+    #[test]
+    fn a_start_removes_leftover_private_copies_and_keeps_unsaved_work() {
+        use crate::store::directory::{DocumentDirectory, DraftGuard, Init, Name};
+        let root = crate::store::testing::scratch("workspace-leftovers");
+        let store = Store::open(&root).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+        let source = root.join("book.pdf");
+        fs::write(&source, b"%PDF-1.7 source").unwrap();
+        let make = |drafted: bool| {
+            let mut doc = DocumentDirectory::create(
+                &store,
+                Name::File("book.pdf"),
+                None,
+                Init::Destination(&source),
+            )
+            .unwrap();
+            if drafted {
+                doc.set_drafts(None, Some(json!({"version": 1})), DraftGuard::default())
+                    .unwrap();
+            }
+            doc.id().to_owned()
+        };
+        let clean = make(false);
+        let edited = make(true);
+        let documents = root.join(DOCUMENTS_DIR);
+        for id in ["cut-short", "named", "unreadable"] {
+            fs::create_dir_all(documents.join(id)).unwrap();
+            fs::write(documents.join(id).join("r1.pdf"), b"%PDF-1.7 part").unwrap();
+        }
+        fs::write(documents.join("unreadable").join(MANIFEST_NAME), b"{").unwrap();
+        let stored = window(
+            1,
+            &[
+                ("tab-c", Some(&clean), None),
+                ("tab-e", Some(&edited), None),
+                ("tab-n", Some("named"), None),
+            ],
+        );
+        checkpoints.write("w-1", &stored).unwrap();
+        let left = || {
+            fsio::list(&documents)
+                .unwrap()
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        };
+        let kept = |ids: &[&str]| {
+            ids.iter()
+                .map(|id| (*id).to_owned())
+                .collect::<BTreeSet<_>>()
+        };
+        // An unreadable checkpoint may name the directory without a manifest.
+        let torn = root.join(WORKSPACES_DIR).join("w-2.json");
+        fs::write(&torn, b"{").unwrap();
+        checkpoints.remove_leftovers();
+        assert_eq!(left(), kept(&[&edited, "cut-short", "named", "unreadable"]));
+        fs::remove_file(torn).unwrap();
+        checkpoints.remove_leftovers();
+        assert_eq!(left(), kept(&[&edited, "named", "unreadable"]));
+        assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 source");
         fs::remove_dir_all(root).unwrap();
     }
 

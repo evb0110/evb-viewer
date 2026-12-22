@@ -4,7 +4,7 @@
 //! Settings, flat hairline-divided sections with serif display headings, two-column label/control
 //! rows, and Stable's shared `ui::` controls (`SearchField`, `SegmentedControl`, `Select`,
 //! `Switch`, `text_field`) persisting through the single `Settings` writer.
-use super::{super::editor::SWATCHES, Viewer, status_bar::settings_page_vertical_insets};
+use super::{super::editor::SWATCHES, Viewer};
 use crate::{
     application::update,
     assistant,
@@ -59,9 +59,20 @@ const START_RAIL_COLLAPSE_WIDTH: f32 = 880.0;
 const SETTINGS_TWO_COL_MIN_WIDTH: f32 = 544.0;
 
 // The destinations of Stable's `about.vue`.
-const SENTRY_URL: &str = "https://sentry.io/for/open-source/";
 const LICENSE_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/LICENSE";
 const NOTICES_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/THIRD_PARTY_NOTICES.md";
+
+fn is_nightly_version(version: &str) -> bool {
+    evb_updater::ReleaseTag::parse_version(version)
+        .is_some_and(|tag| tag.channel() == evb_updater::Channel::Nightly)
+        || version.contains("-nightly")
+}
+
+fn is_nightly_build() -> bool {
+    evb_updater::ReleaseTag::this_build()
+        .is_some_and(|tag| tag.channel() == evb_updater::Channel::Nightly)
+        || is_nightly_version(evb_updater::APP_VERSION)
+}
 
 /// Where `scripts/package.mjs` puts the generated notices beside this executable.
 fn packaged_notices(executable: &Path) -> Option<PathBuf> {
@@ -242,8 +253,12 @@ pub(super) struct SettingsPage {
     /// One focus handle per annotation colour, for the radio group's arrow keys.
     swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
+    pub(super) shortcuts_open: bool,
+    pub(super) about_open: bool,
     synced_language: usize,
     last_author: String,
+    #[cfg(test)]
+    pub(super) nightly_override: Option<bool>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -347,7 +362,9 @@ impl SettingsPage {
             cx.notify();
         }));
 
-        window.focus(&search.focus_handle(cx), cx);
+        if cx.global::<Settings>().error.is_none() {
+            window.focus(&search.focus_handle(cx), cx);
+        }
         Self {
             search,
             author,
@@ -360,9 +377,23 @@ impl SettingsPage {
             performance_mode,
             swatches: std::array::from_fn(|_| cx.focus_handle()),
             scroll: ScrollHandle::new(),
+            shortcuts_open: false,
+            about_open: false,
             synced_language: lang_idx,
             last_author: author_text,
+            #[cfg(test)]
+            nightly_override: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Syncs the author text field from `Settings` after a profile reload.
+    fn sync_author_from_settings(&mut self, window: &mut Window, cx: &mut Context<Viewer>) {
+        let author_text = cx.global::<Settings>().active.author_name.clone();
+        if author_text != self.last_author {
+            self.last_author = author_text.clone();
+            self.author
+                .update(cx, |field, cx| field.set_text(&author_text, window, cx));
         }
     }
 
@@ -444,6 +475,90 @@ fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
+/// Builds the shortcuts body (`SettingsShortcutsPanel.vue`) with hairline row
+/// dividers and monospace `AppKbd`-styled keycaps. Kept self-contained so
+/// Track H's `ui::Disclosure` can wrap the heading and this content directly.
+fn shortcuts_content(
+    keys_desc: String,
+    matched_shortcuts: Vec<(&'static str, String, Vec<String>)>,
+    theme: Theme,
+    palette: tokens::Palette,
+    scale: f32,
+) -> AnyElement {
+    let list =
+        div()
+            .id("settings-shortcut-list")
+            .flex()
+            .flex_col()
+            .children(matched_shortcuts.into_iter().enumerate().map(
+                |(index, (key, label, keys))| {
+                    div()
+                        .id(SharedString::from(format!("settings-shortcut-{key}")))
+                        .role(Role::Group)
+                        .aria_label(format!("{label}: {}", keys.join(" ")))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_y(px(tokens::SPACE_SM * scale))
+                        .gap_x(px(tokens::SPACE_9XL * scale))
+                        .py(px(tokens::SPACE_LG * scale))
+                        .when(index > 0, |row| {
+                            row.border_t_1().border_color(theme.border.opacity(0.55))
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                .text_color(theme.text)
+                                .whitespace_normal()
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(tokens::SPACE_2XS * scale))
+                                .children(keys.into_iter().map(|part| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .h(px(tokens::CONTROL_ICON_SM * scale))
+                                        .min_w(px(tokens::KBD_MIN_WIDTH_SM * scale))
+                                        .px(px(tokens::SPACE_SM * scale))
+                                        .rounded(px(tokens::RADIUS_XS))
+                                        .bg(rgba(palette.bg))
+                                        .border_1()
+                                        .border_color(theme.strong_border)
+                                        .font_family(tokens::FONT_MONO[0])
+                                        .text_size(px(tokens::FONT_SIZE_2XS * scale))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .whitespace_nowrap()
+                                        .child(part)
+                                })),
+                        )
+                },
+            ));
+    div()
+        .id("settings-shortcuts-content")
+        .debug_selector(|| "settings-shortcuts-content".into())
+        .flex()
+        .flex_col()
+        .gap(px(tokens::SPACE_6XL * scale))
+        .child(
+            div()
+                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                .text_color(theme.muted)
+                .whitespace_normal()
+                .child(keys_desc),
+        )
+        .child(list)
+        .into_any_element()
+}
+
 impl Viewer {
     pub(crate) fn is_settings_page(&self) -> bool {
         self.controls.settings_page.is_some()
@@ -466,7 +581,8 @@ impl Viewer {
 
     /// Brings the open Settings page to About, its last section.
     pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = &self.controls.settings_page {
+        if let Some(page) = &mut self.controls.settings_page {
+            page.about_open = false;
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.scroll.scroll_to_bottom();
             cx.notify();
@@ -521,7 +637,15 @@ impl Viewer {
         let scale = settings.scale();
         let viewport_width = self.effective_pane_width(window);
         let layout = start_layout(viewport_width, scale);
-        let (top_inset, bottom_inset) = settings_page_vertical_insets(scale);
+        // Narrow Combine scrolls as one page, rail included, and stacks the rail
+        // below Stable's 28rem (`PdfEmptyState.vue`). The other sections keep theirs.
+        let page_scrolls = active == StartRailSection::Combine && !layout.side_rail;
+        let stacked = page_scrolls && viewport_width <= 448.0 * scale;
+        let pane_py = if page_scrolls {
+            0.0
+        } else {
+            START_PANE_PADDING.0
+        };
         let recent_count = session::recent_entries(cx).len();
 
         let recent_label = text(cx, "emptyState.recentFiles");
@@ -549,7 +673,7 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .gap(px(tokens::SPACE_8XL * scale))
-                .when(layout.side_rail, |d| d.w_full())
+                .when(layout.side_rail || stacked, |d| d.w_full())
                 .h(px(START_RAIL_ITEM_HEIGHT * scale))
                 .px(px(tokens::SPACE_5XL * scale))
                 .rounded(px(tokens::CONTROL_RADIUS))
@@ -663,10 +787,13 @@ impl Viewer {
                     .flex_wrap()
                     .items_center()
                     .gap(px(tokens::SPACE_XL * scale))
-                    .pb(px(tokens::SPACE_3XL * scale))
+            })
+            .when(!layout.side_rail && !page_scrolls, |d| {
+                d.pb(px(tokens::SPACE_3XL * scale))
                     .border_b_1()
                     .border_color(theme.border)
             })
+            .when(stacked, |d| d.flex_col().flex_nowrap().items_stretch())
             .child(recent_btn)
             .child(combine_btn)
             .child(settings_btn);
@@ -686,29 +813,33 @@ impl Viewer {
             .h_full()
             .min_h_0()
             .mx_auto()
-            .pt(px(tokens::SPACE_10XL * scale))
-            .pb(px(tokens::SPACE_12XL * scale))
+            .pt(px(
+                (START_PANE_PADDING.0 - pane_py + tokens::SPACE_10XL) * scale
+            ))
+            .pb(px(
+                (START_PANE_PADDING.0 - pane_py + tokens::SPACE_12XL) * scale
+            ))
+            .when(page_scrolls, |d| d.overflow_y_scroll())
             .child(rail)
             .child(
                 div()
                     .id("start-main")
                     .flex()
                     .flex_col()
-                    .flex_1()
                     .min_w_0()
-                    .min_h_0()
-                    .h_full()
+                    .when(page_scrolls, |d| d.flex_none())
+                    .when(!page_scrolls, |d| d.flex_1().min_h_0())
+                    .when(layout.side_rail, |d| d.h_full())
                     .child(main_content),
             );
 
         div()
             .id(root_id)
+            .debug_selector(move || root_id.to_owned())
             .absolute()
             .inset_0()
-            .top(px(top_inset))
-            .bottom(px(bottom_inset))
             .overflow_hidden()
-            .py(px(START_PANE_PADDING.0 * scale))
+            .py(px(pane_py * scale))
             .px(px(START_PANE_PADDING.1 * scale))
             .bg(start_bg(dark))
             .child(shell)
@@ -725,9 +856,290 @@ impl Viewer {
     ) -> AnyElement {
         let settings = cx.global::<Settings>();
         let active = &settings.active;
+        let palette = if active.dark {
+            tokens::DARK
+        } else {
+            tokens::LIGHT
+        };
+        let t = |key: &'static str| text(cx, key);
+
+        if let Some(error_key) = settings.error {
+            let error_message = t(error_key);
+            let retry_label = t("common.retry");
+            let main = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
+                    viewer.close_settings_page(window, cx);
+                    cx.stop_propagation();
+                }))
+                .child(
+                    div()
+                        .id("settings-page-error")
+                        .debug_selector(|| "settings-page-error".into())
+                        .role(Role::Alert)
+                        .aria_label(error_message.clone())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .flex_1()
+                        .w_full()
+                        .gap(px(tokens::SPACE_3XL * scale))
+                        .pb(px(tokens::SPACE_12XL * scale))
+                        .child(
+                            svg()
+                                .path("ph:warning-circle")
+                                .size(px(tokens::SPACE_16XL * scale))
+                                .flex_none()
+                                .text_color(theme.dimmed),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(tokens::CONTENT_WIDTH_SM * scale))
+                                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                                .text_color(theme.muted)
+                                .whitespace_normal()
+                                .text_center()
+                                .child(error_message),
+                        )
+                        .child(
+                            div()
+                                .id("settings-page-retry")
+                                .debug_selector(|| "settings-page-retry".into())
+                                .role(Role::Button)
+                                .aria_label(retry_label.clone())
+                                .keyboard_control(theme)
+                                .px(px(tokens::SPACE_6XL * scale))
+                                .py(px(tokens::SPACE_LG * scale))
+                                .rounded(px(tokens::CONTROL_RADIUS))
+                                .bg(rgba(palette.bg))
+                                .border_1()
+                                .border_color(theme.strong_border)
+                                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.hover))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                    Settings::reload(cx);
+                                    if let Some(page) = viewer.controls.settings_page.as_mut() {
+                                        page.sync_author_from_settings(window, cx);
+                                        if cx.global::<Settings>().error.is_none() {
+                                            window.focus(&page.search.focus_handle(cx), cx);
+                                        }
+                                    }
+                                }))
+                                .child(retry_label),
+                        ),
+                )
+                .into_any_element();
+            return self.start_shell(StartRailSection::Settings, main, window, cx);
+        }
+
+        let is_nightly = {
+            #[cfg(test)]
+            {
+                page.nightly_override.unwrap_or_else(is_nightly_build)
+            }
+            #[cfg(not(test))]
+            {
+                is_nightly_build()
+            }
+        };
+
+        // Dedicated About & Acknowledgements view matching Stable's `/about` page
+        // (`app/pages/about.vue`), omitting Sentry and Privacy Policy because Next
+        // sends no telemetry or diagnostics.
+        if page.about_open {
+            let display_font = ui::display_font(cx);
+            let primary_hover: Hsla = rgba(palette.primary_hover).into();
+            let nightly_label = t("updates.nightly");
+            let link = |id: &'static str, label: String| {
+                div()
+                    .id(id)
+                    .debug_selector(move || id.to_owned())
+                    .role(Role::Link)
+                    .aria_label(label.clone())
+                    .keyboard_control(theme)
+                    .rounded(px(tokens::RADIUS_XS))
+                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                    .text_color(theme.primary)
+                    .underline()
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(primary_hover))
+                    .child(label)
+            };
+            let version_row = div()
+                .id("settings-about-version")
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens::SPACE_SM * scale))
+                .child(
+                    div()
+                        .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.muted)
+                        .child(t("about.version").replace("{version}", evb_updater::APP_VERSION)),
+                )
+                .when(is_nightly, |row| {
+                    row.child(
+                        div()
+                            .id("settings-about-nightly-badge")
+                            .debug_selector(|| "settings-about-nightly-badge".into())
+                            .child(
+                                ui::Badge::new(nightly_label)
+                                    .tone(ui::BadgeTone::Primary)
+                                    .variant(ui::BadgeVariant::Subtle)
+                                    .size(ui::BadgeSize::Xs),
+                            ),
+                    )
+                });
+            let back_label = t("about.backToViewer");
+            let main = div()
+                .id("settings-about-page")
+                .debug_selector(|| "settings-about-page".into())
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scroll()
+                .on_action(cx.listener(|viewer, _: &field::CancelSearch, _, cx| {
+                    if let Some(page) = viewer.controls.settings_page.as_mut() {
+                        page.about_open = false;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(tokens::SPACE_12XL * scale))
+                        .w_full()
+                        .max_w(px(tokens::CONTENT_WIDTH_LG * scale))
+                        .pb(px(tokens::SPACE_15XL * scale))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(tokens::SPACE_MD * scale))
+                                .pb(px(tokens::SPACE_12XL * scale))
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .child(
+                                    div()
+                                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.muted)
+                                        .child(t("about.eyebrow")),
+                                )
+                                .child(
+                                    div()
+                                        .id("settings-about-title")
+                                        .role(Role::Heading)
+                                        .font_family(display_font)
+                                        .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(theme.strong)
+                                        .child(t("about.title")),
+                                )
+                                .child(version_row),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(tokens::SPACE_MD * scale))
+                                .child(
+                                    div()
+                                        .id("settings-about-legal-heading")
+                                        .role(Role::Heading)
+                                        .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.strong)
+                                        .child(t("about.legalHeading")),
+                                )
+                                .child(
+                                    div().flex().child(
+                                        link("settings-about-license", t("about.licenseLinkLabel"))
+                                            .on_click(|_, _, cx| cx.open_url(LICENSE_URL)),
+                                    ),
+                                )
+                                .child(
+                                    div().flex().child(
+                                        link(
+                                            "settings-about-notices",
+                                            t("about.thirdPartyNoticesLinkLabel"),
+                                        )
+                                        .on_click(|_, _, cx| open_third_party_notices(cx)),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .pt(px(tokens::SPACE_9XL * scale))
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .child(
+                                    div()
+                                        .id("settings-about-back")
+                                        .debug_selector(|| "settings-about-back".into())
+                                        .role(Role::Button)
+                                        .aria_label(back_label.clone())
+                                        .keyboard_control(theme)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(tokens::SPACE_MD * scale))
+                                        .px(px(tokens::SPACE_9XL * scale))
+                                        .py(px(tokens::SPACE_MD * scale))
+                                        .rounded(px(tokens::CONTROL_RADIUS))
+                                        .bg(rgba(palette.bg))
+                                        .border_1()
+                                        .border_color(theme.strong_border)
+                                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(theme.hover))
+                                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                                            window.prevent_default()
+                                        })
+                                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                            if let Some(page) =
+                                                viewer.controls.settings_page.as_mut()
+                                            {
+                                                page.about_open = false;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path("ph:arrow-left")
+                                                .size(px(tokens::CONTROL_ICON_SM * scale))
+                                                .flex_none()
+                                                .text_color(theme.text),
+                                        )
+                                        .child(back_label),
+                                ),
+                        ),
+                )
+                .into_any_element();
+            return self.start_shell(StartRailSection::Settings, main, window, cx);
+        }
+
         let query = page.search.read(cx).text(cx).trim().to_owned();
         let editable = can_edit_settings(cx);
-        let t = |key: &'static str| text(cx, key);
         let layout = start_layout(self.effective_pane_width(window), scale);
         let two_col = layout.two_column_rows;
         let display_font = ui::display_font(cx);
@@ -1273,62 +1685,56 @@ impl Viewer {
             ));
         }
 
-        // Keyboard Shortcuts (Stable's `SettingsShortcutsPanel.vue`)
+        // Keyboard Shortcuts (Stable's `SettingsShortcutsPanel.vue`): collapsed
+        // by default behind Track H's `ui::Disclosure`, auto-expanded when the
+        // user filters Settings by query.
         let keys_title = t("settings.shortcuts");
         let keys_desc = t("settings.shortcutsDescription");
-        let mut key_rows: Vec<AnyElement> = shortcut_reference(cx)
+        let matched_shortcuts: Vec<(&'static str, String, Vec<String>)> = shortcut_reference(cx)
             .into_iter()
             .filter_map(|(key, keys)| {
                 let label = t(key);
                 let mut haystacks = vec![keys_title.as_str(), &keys_desc, &label];
                 haystacks.extend(keys.iter().map(String::as_str));
-                if !matches_query(&query, &haystacks) {
-                    return None;
-                }
-                let row = div()
-                    .id(SharedString::from(format!("settings-shortcut-{key}")))
-                    .role(Role::Group)
-                    .aria_label(format!("{label}: {}", keys.join(" ")))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(tokens::SPACE_9XL * scale))
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                    .text_color(theme.text)
-                    .child(div().min_w_0().whitespace_normal().child(label))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .gap(px(tokens::SPACE_SM * scale))
-                            .children(keys.into_iter().map(|part| {
-                                div()
-                                    .px(px(tokens::SPACE_MD * scale))
-                                    .rounded(px(tokens::CONTROL_RADIUS))
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .text_color(theme.muted)
-                                    .child(part)
-                            })),
-                    );
-                Some(row.into_any_element())
+                matches_query(&query, &haystacks).then_some((key, label, keys))
             })
             .collect();
-        if !key_rows.is_empty() {
-            key_rows.insert(
-                0,
+        if !matched_shortcuts.is_empty() {
+            let expanded = page.shortcuts_open || !query.is_empty();
+            let viewer_handle = cx.entity();
+            let disclosure = ui::Disclosure::new(
+                "settings-shortcuts-disclosure",
+                keys_title,
+                expanded,
+                move |next, _, cx| {
+                    viewer_handle.update(cx, |viewer, cx| {
+                        if let Some(page) = viewer.controls.settings_page.as_mut() {
+                            page.shortcuts_open = next;
+                            cx.notify();
+                        }
+                    });
+                },
+            )
+            .full_width(false)
+            .label_font(display_font)
+            .child(shortcuts_content(
+                keys_desc,
+                matched_shortcuts,
+                theme,
+                palette,
+                scale,
+            ));
+            sections.push(
                 div()
-                    .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                    .text_color(theme.muted)
-                    .whitespace_normal()
-                    .child(keys_desc)
+                    .id("settings-section-shortcuts")
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .max_w(px(tokens::CONTENT_WIDTH_LG * scale))
+                    .py(px(tokens::SPACE_15XL * scale))
+                    .child(disclosure)
                     .into_any_element(),
             );
-            sections.push(section_band(
-                "settings-section-shortcuts",
-                keys_title,
-                key_rows,
-            ));
         }
 
         // 6. Updates (direct distribution builds only; matches SettingsUpdatesPanel.vue)
@@ -1435,22 +1841,14 @@ impl Viewer {
                 .items_center()
                 .gap(px(tokens::SPACE_MD * scale));
             if downloading {
-                let fill = match update::progress(cx).flatten() {
-                    Some(p) => gpui::relative((f32::from(p) / 100.0).clamp(0.0, 1.0)),
-                    None => gpui::relative(0.35),
-                };
+                let fraction = update::progress(cx)
+                    .flatten()
+                    .map(|p| (f32::from(p) / 100.0).clamp(0.0, 1.0));
                 actions = actions.child(
-                    div()
-                        .id("settings-updates-progress")
-                        .role(Role::Status)
-                        .aria_label(updates_title.clone())
-                        .w_full()
-                        .max_w(px(320. * scale))
-                        .h(px(6. * scale))
-                        .rounded_full()
-                        .bg(theme.border)
-                        .overflow_hidden()
-                        .child(div().h_full().w(fill).bg(theme.primary)),
+                    div().w_full().max_w(px(320. * scale)).child(
+                        ui::ProgressBar::new("settings-updates-progress", updates_title.clone())
+                            .value(fraction),
+                    ),
                 );
                 if update::Command::Cancel.enabled(cx) {
                     actions = actions.child(action_btn(
@@ -1610,48 +2008,91 @@ impl Viewer {
             ));
         }
 
-        // 8. About
+        // 8. About (Stable `SettingsContent.vue`: version + Nightly badge +
+        // description and "Open About and Acknowledgements →" button).
         let about_title = t("settings.aboutTitle");
         let about_desc = t("settings.aboutDescription");
-        let ack_title = t("about.acknowledgementsHeading");
-        let ack_text = t("about.sentryAcknowledgement.message");
-        let ack_link = t("about.sentryAcknowledgement.linkLabel");
+        let open_about_label = t("settings.openAbout");
+        let nightly_label = t("updates.nightly");
         let legal_title = t("about.legalHeading");
         let license_label = t("about.licenseLinkLabel");
         let notices_label = t("about.thirdPartyNoticesLinkLabel");
-        if matches_query(
-            &query,
-            &[
-                &about_title,
-                &about_desc,
-                &ack_title,
-                &ack_text,
-                &ack_link,
-                &legal_title,
-                &license_label,
-                &notices_label,
-            ],
-        ) {
-            let link = |id: &'static str, label: String| {
-                div()
-                    .id(id)
-                    .role(Role::Link)
-                    .aria_label(label.clone())
-                    .keyboard_control(theme)
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                    .text_color(theme.primary)
-                    .underline()
-                    .cursor_pointer()
-                    .child(label)
-            };
-            let heading = |title: String| {
-                div()
-                    .pt(px(tokens::SPACE_9XL * scale))
-                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.strong)
-                    .child(title)
-            };
+        let mut about_haystacks = vec![
+            about_title.as_str(),
+            &about_desc,
+            &open_about_label,
+            evb_updater::APP_VERSION,
+            &legal_title,
+            &license_label,
+            &notices_label,
+        ];
+        if is_nightly {
+            about_haystacks.push(&nightly_label);
+        }
+        if matches_query(&query, &about_haystacks) {
+            let version_row = div()
+                .id("settings-about-version")
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens::SPACE_SM * scale))
+                .child(
+                    div()
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .child(t("about.version").replace("{version}", evb_updater::APP_VERSION)),
+                )
+                .when(is_nightly, |row| {
+                    row.child(
+                        div()
+                            .id("settings-about-nightly-badge")
+                            .debug_selector(|| "settings-about-nightly-badge".into())
+                            .child(
+                                ui::Badge::new(nightly_label)
+                                    .tone(ui::BadgeTone::Primary)
+                                    .variant(ui::BadgeVariant::Subtle)
+                                    .size(ui::BadgeSize::Xs),
+                            ),
+                    )
+                });
+            let open_about_btn = div()
+                .id("settings-open-about")
+                .debug_selector(|| "settings-open-about".into())
+                .role(Role::Button)
+                .aria_label(open_about_label.clone())
+                .keyboard_control(theme)
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_MD * scale))
+                .px(px(tokens::SPACE_9XL * scale))
+                .py(px(tokens::SPACE_MD * scale))
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .bg(rgba(palette.bg))
+                .border_1()
+                .border_color(theme.strong_border)
+                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text)
+                .cursor_pointer()
+                .hover(move |s| s.bg(theme.hover))
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.prevent_default()
+                })
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    if let Some(page) = viewer.controls.settings_page.as_mut() {
+                        page.about_open = true;
+                        cx.notify();
+                    }
+                }))
+                .child(open_about_label)
+                .child(
+                    svg()
+                        .path("ph:arrow-right")
+                        .size(px(tokens::CONTROL_ICON_SM * scale))
+                        .flex_none()
+                        .text_color(theme.text),
+                );
             sections.push(section_band(
                 "settings-section-about",
                 about_title,
@@ -1659,75 +2100,30 @@ impl Viewer {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(tokens::SPACE_SM * scale))
+                        .gap(px(tokens::SPACE_9XL * scale))
+                        .child(version_row)
                         .child(
                             div()
                                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .child(
-                                    t("about.version")
-                                        .replace("{version}", evb_updater::APP_VERSION),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                 .text_color(theme.muted)
-                                .whitespace_normal()
                                 .child(about_desc),
                         )
-                        .child(heading(ack_title))
-                        .child(
-                            div()
-                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                                .text_color(theme.text)
-                                .whitespace_normal()
-                                .child(ack_text),
-                        )
-                        .child(
-                            div().flex().child(
-                                link("settings-about-sentry", ack_link)
-                                    .on_click(|_, _, cx| cx.open_url(SENTRY_URL)),
-                            ),
-                        )
-                        .child(heading(legal_title))
-                        .child(
-                            div().flex().child(
-                                link("settings-about-license", license_label)
-                                    .on_click(|_, _, cx| cx.open_url(LICENSE_URL)),
-                            ),
-                        )
-                        .child(
-                            div().flex().child(
-                                link("settings-about-notices", notices_label)
-                                    .on_click(|_, _, cx| open_third_party_notices(cx)),
-                            ),
-                        )
+                        .child(div().flex().child(open_about_btn))
                         .into_any_element(),
                 ],
             ));
         }
 
-        let error_banner = settings.error.map(|key| {
-            div()
-                .id("settings-page-error")
-                .role(Role::Alert)
-                .p_3()
-                .mt(px(tokens::SPACE_9XL * scale))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .border_1()
-                .border_color(theme.error)
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                .text_color(theme.error)
-                .child(t(key))
-        });
-
         let search_band = div()
             .id("settings-filter")
+            .debug_selector(|| "settings-filter".into())
+            .flex()
+            .flex_col()
             .flex_none()
             .w_full()
+            .pt(px(tokens::SPACE_SM * scale))
             .pb(px(tokens::SPACE_9XL * scale))
+            .bg(start_bg(active.dark))
             .border_b_1()
             .border_color(theme.border)
             .child(
@@ -1745,14 +2141,15 @@ impl Viewer {
 
         let mut bands = div()
             .id("settings-grid")
+            .debug_selector(|| "settings-grid".into())
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .overflow_hidden()
             .overflow_y_scroll()
-            .track_scroll(&page.scroll)
-            .children(error_banner);
+            .track_scroll(&page.scroll);
 
         if sections.is_empty() {
             bands = bands.child(
@@ -1781,7 +2178,7 @@ impl Viewer {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .h_full()
+            .overflow_hidden()
             .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
                 let had_text = viewer
                     .controls
@@ -1861,6 +2258,17 @@ mod tests {
             labels.sort_unstable();
             labels.dedup();
             assert_eq!(labels.len(), rows.len(), "one row per command");
+            let order: Vec<&str> = rows.iter().take(4).map(|(label, _)| *label).collect();
+            assert_eq!(
+                order,
+                vec![
+                    "toolbar.openPdf",
+                    "toolbar.save",
+                    "toolbar.saveAs",
+                    "menu.find",
+                ],
+                "shortcuts must start in Stable's document-first order"
+            );
         });
     }
 
@@ -2022,7 +2430,7 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1024.), px(684.)));
         open_on_empty_tab(&view, cx);
         let rail = cx.debug_bounds("start-rail").unwrap();
-        let (top, _) = settings_page_vertical_insets(1.0);
+        let top = tokens::TOOLBAR_ROW_HEIGHT.round();
         // `.empty-state` adds 32px 16px, then `.start-shell` pads by 2vw.
         assert!(
             (f32::from(rail.left()) - (16. + 20.48)).abs() < 1.,
@@ -2071,6 +2479,206 @@ mod tests {
             window.focus_next(cx);
             assert!(!handles.iter().any(|handle| handle.is_focused(window)));
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nightly_version_detection_handles_release_tags_and_fallback() {
+        assert!(is_nightly_version("0.1.637-nightly.20261221.6"));
+        assert!(is_nightly_version("0.1.637-nightly"));
+        assert!(!is_nightly_version("0.1.637"));
+        assert!(!is_nightly_version("0.1.0"));
+    }
+
+    #[gpui::test]
+    fn settings_load_failure_shows_centered_retry_and_recovers_ui(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("settings-retry-ui", cx);
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join("settings.json");
+        std::fs::create_dir(&file).unwrap();
+        cx.update(|_, cx| cx.set_global(Settings::load(Some(profile.path()))));
+        cx.simulate_resize(gpui::size(px(1024.), px(900.)));
+        open_on_empty_tab(&view, cx);
+
+        assert!(
+            cx.debug_bounds("settings-page-error").is_some(),
+            "load failure must render the in-place error state"
+        );
+        let retry_bounds = cx
+            .debug_bounds("settings-page-retry")
+            .expect("load failure must render the Retry button");
+        assert!(
+            cx.debug_bounds("settings-filter").is_none(),
+            "search filter and disabled sections stay hidden while settings failed to load"
+        );
+
+        // Repair the profile directory and click Retry.
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(
+            &file,
+            br#"{"version":2,"theme":"dark","authorName":"Grace","defaultZoomPreset":"150"}"#,
+        )
+        .unwrap();
+        cx.simulate_click(retry_bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        assert!(
+            cx.debug_bounds("settings-page-error").is_none(),
+            "successful reload clears the error state"
+        );
+        assert!(
+            cx.debug_bounds("settings-filter").is_some(),
+            "successful reload renders the Settings page controls"
+        );
+        cx.update(|_, cx| {
+            let store = cx.global::<Settings>();
+            assert_eq!(store.error, None);
+            assert!(store.active.dark);
+            assert_eq!(store.active.author_name, "Grace");
+            let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+            assert_eq!(page.author.read(cx).text(), "Grace");
+            assert_eq!(page.zoom.read(cx).selected(), Some(&4));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn about_section_shows_nightly_badge_and_omits_sentry(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("about-nightly", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(900.)));
+        open_on_empty_tab(&view, cx);
+
+        // Scroll to About and verify stable build shows Open About button and omits Nightly badge/Sentry.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                if let Some(page) = viewer.controls.settings_page.as_mut() {
+                    page.nightly_override = Some(false);
+                }
+                viewer.show_about(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let open_about = cx
+            .debug_bounds("settings-open-about")
+            .expect("About section must show Open About and Acknowledgements button");
+        assert!(cx.debug_bounds("settings-about-nightly-badge").is_none());
+        assert!(cx.debug_bounds("settings-about-sentry").is_none());
+
+        // Clicking Open About opens the truthful About sub-view with License and Third-party notices.
+        cx.simulate_click(open_about.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-about-page").is_some());
+        assert!(cx.debug_bounds("settings-about-license").is_some());
+        assert!(cx.debug_bounds("settings-about-notices").is_some());
+        assert!(cx.debug_bounds("settings-about-sentry").is_none());
+        let back = cx
+            .debug_bounds("settings-about-back")
+            .expect("About view must render Back to Viewer button");
+        cx.simulate_click(back.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-about-page").is_none());
+        assert!(cx.debug_bounds("settings-open-about").is_some());
+
+        // Nightly build shows the subtle Nightly pill badge beside the version line.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                if let Some(page) = viewer.controls.settings_page.as_mut() {
+                    page.nightly_override = Some(true);
+                }
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("settings-about-nightly-badge").is_some(),
+            "nightly builds must show the Nightly badge beside the version line"
+        );
+        assert!(cx.debug_bounds("settings-about-sentry").is_none());
+
+        // Verify narrow 680x760 layout keeps the search header strictly above the scroll grid.
+        cx.simulate_resize(gpui::size(px(680.), px(760.)));
+        cx.run_until_parked();
+        let filter_bounds = cx
+            .debug_bounds("settings-filter")
+            .expect("settings-filter bounds");
+        let grid_bounds = cx
+            .debug_bounds("settings-grid")
+            .expect("settings-grid bounds");
+        assert!(
+            grid_bounds.top() >= filter_bounds.bottom(),
+            "settings scroll grid ({:?}) must sit below search header ({:?})",
+            grid_bounds.top(),
+            filter_bounds.bottom()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn shortcuts_disclosure_starts_collapsed_toggles_and_expands_on_search(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("shortcuts-disclosure", cx);
+        cx.update(|_, cx| {
+            crate::field::install(cx);
+            crate::shell::commands::bind_keys(cx);
+        });
+        cx.simulate_resize(gpui::size(px(1024.), px(900.)));
+        open_on_empty_tab(&view, cx);
+
+        // Scroll near bottom so Keyboard Shortcuts is in view.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                if let Some(page) = viewer.controls.settings_page.as_ref() {
+                    page.scroll.scroll_to_bottom();
+                }
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        // Collapsed by default: trigger exists, body is hidden.
+        assert!(
+            cx.debug_bounds("settings-shortcuts-disclosure-trigger")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("settings-shortcuts-content").is_none());
+
+        // Clicking the disclosure trigger expands the shortcut list.
+        let trigger = cx
+            .debug_bounds("settings-shortcuts-disclosure-trigger")
+            .unwrap();
+        cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("settings-shortcuts-content").is_some(),
+            "clicking Keyboard Shortcuts disclosure must reveal the shortcut list"
+        );
+
+        // Clicking again collapses it.
+        let trigger = cx
+            .debug_bounds("settings-shortcuts-disclosure-trigger")
+            .unwrap();
+        cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-shortcuts-content").is_none());
+
+        // Filtering Settings by a shortcut label auto-expands the disclosure.
+        cx.update(|window, cx| {
+            let search = view
+                .read(cx)
+                .controls
+                .settings_page
+                .as_ref()
+                .unwrap()
+                .search
+                .clone();
+            search.update(cx, |s, cx| s.set_text("Zoom", window, cx));
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("settings-shortcuts-content").is_some(),
+            "searching Settings must expand matching keyboard shortcuts"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2133,16 +2741,24 @@ mod tests {
             "settings.agentMcpSetupGuide",
             "settings.updates",
             "settings.checkForUpdates",
+            "updates.nightly",
             "settings.aboutTitle",
+            "settings.openAbout",
             "settings.aboutDescription",
             "settings.shortcuts",
             "settings.shortcutsDescription",
-            "about.acknowledgementsHeading",
-            "about.sentryAcknowledgement.message",
-            "about.sentryAcknowledgement.linkLabel",
+            "about.eyebrow",
+            "about.title",
+            "about.backToViewer",
             "about.legalHeading",
             "about.licenseLinkLabel",
             "about.thirdPartyNoticesLinkLabel",
+            "errors.settings.load",
+            "errors.settings.storageUnavailable",
+            "errors.settings.save",
+            "djvu.bannerHint",
+            "djvu.convertToPdf",
+            "common.close",
             "menu.cut",
             "menu.copy",
             "menu.paste",

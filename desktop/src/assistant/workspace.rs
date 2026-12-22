@@ -291,6 +291,12 @@ pub struct Outcome {
     pub successor: Option<Guard>,
 }
 
+pub struct SearchWindow {
+    pub results: Vec<crate::search::Hit>,
+    pub total_available: usize,
+    pub truncated: bool,
+}
+
 pub trait Workspace: Send + Sync {
     /// The window an external caller means: the given one or the front one.
     fn view(&self, window: Option<u64>, cancel: &Cancel) -> Result<WorkspaceView, String>;
@@ -310,6 +316,15 @@ pub trait Workspace: Send + Sync {
     ) -> Result<Vec<(u64, String)>, String>;
     /// The engine's text-layer reply for one one-based page, at the tab's revision.
     fn read_page_data(&self, tab: &TabView, page: u64, cancel: &Cancel) -> Result<Value, String>;
+    /// Searches the tab's PDF using `crate::search` at its revision.
+    fn search(
+        &self,
+        tab: &TabView,
+        query: crate::search::Query,
+        pages: Option<&[u32]>,
+        range: std::ops::Range<usize>,
+        cancel: &Cancel,
+    ) -> Result<SearchWindow, String>;
 }
 
 #[cfg(test)]
@@ -487,6 +502,83 @@ pub mod double {
                 .unwrap()
                 .clone()
                 .ok_or_else(|| format!("Page {page} has no readable text."))
+        }
+
+        fn search(
+            &self,
+            tab: &TabView,
+            query: crate::search::Query,
+            pages: Option<&[u32]>,
+            range: std::ops::Range<usize>,
+            cancel: &Cancel,
+        ) -> Result<SearchWindow, String> {
+            if cancel.is_cancelled() {
+                return Err("MCP request cancelled.".into());
+            }
+            let total_pages = tab.total_pages.unwrap_or(0) as u32;
+            let scope: Vec<u32> = match pages {
+                Some(list) if !list.is_empty() => list.to_vec(),
+                _ => (1..=total_pages).collect(),
+            };
+            let pattern = if query.use_regex {
+                query.text.clone()
+            } else {
+                regex::escape(&query.text)
+            };
+            let pattern = if query.whole_word {
+                format!(r"\b(?:{pattern})\b")
+            } else {
+                pattern
+            };
+            let re = regex::RegexBuilder::new(&pattern)
+                .case_insensitive(!query.match_case)
+                .build()
+                .map_err(|e| e.to_string())?;
+            let overrides = self.page_texts.lock().unwrap();
+            let mut results = Vec::new();
+            let mut match_index = 0usize;
+            for page in scope {
+                let text = overrides.get(&u64::from(page)).cloned().unwrap_or_else(|| {
+                    format!(
+                        "{} page {page} at {}",
+                        tab.tab_id,
+                        tab.revision.clone().unwrap_or_default()
+                    )
+                });
+                for (page_match_index, m) in re.find_iter(&text).enumerate() {
+                    let start_offset = text[..m.start()].encode_utf16().count();
+                    let end_offset = text[..m.end()].encode_utf16().count();
+                    let before_start = text[..m.start()]
+                        .char_indices()
+                        .rev()
+                        .nth(55)
+                        .map_or(0, |(i, _)| i);
+                    let after_end = text[m.end()..]
+                        .char_indices()
+                        .nth(56)
+                        .map_or(text.len(), |(i, _)| m.end() + i);
+                    results.push(crate::search::Hit {
+                        page_number: page,
+                        page_match_index,
+                        match_index,
+                        start_offset,
+                        end_offset,
+                        excerpt: crate::search::Excerpt {
+                            prefix: before_start > 0,
+                            suffix: after_end < text.len(),
+                            before: text[before_start..m.start()].to_owned(),
+                            matched: m.as_str().to_owned(),
+                            after: text[m.end()..after_end].to_owned(),
+                        },
+                    });
+                    match_index += 1;
+                }
+            }
+            Ok(SearchWindow {
+                results: results.into_iter().skip(range.start).collect(),
+                total_available: match_index,
+                truncated: false,
+            })
         }
     }
 }
