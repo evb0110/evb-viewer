@@ -2221,7 +2221,7 @@ mod tests {
         };
         let spread = [make_half(Half::Left), make_half(Half::Right)];
         let spread_stage = Bounds::new(point(px(0.), px(0.)), size(px(750.), px(500.)));
-        let (_, zoomed_halves) = preview::fit_cleaned_spread(
+        let (_, _, zoomed_halves) = preview::fit_cleaned_spread(
             spread_stage,
             &[(375.0, 500.0), (375.0, 500.0)],
             4.0,
@@ -3137,7 +3137,7 @@ mod tests {
     fn cleaned_spread_has_separate_sheets_and_divider_stays_within_sheet_and_stage() {
         let stage = Bounds::new(point(px(20.), px(40.)), size(px(800.), px(600.)));
         let sizes = [(500.0_f32, 700.0_f32), (500.0_f32, 700.0_f32)];
-        let (union, halves) = preview::fit_cleaned_spread(stage, &sizes, 1.0, (0.0, 0.0));
+        let (_, union, halves) = preview::fit_cleaned_spread(stage, &sizes, 1.0, (0.0, 0.0));
         assert_eq!(halves.len(), 2);
         let (left, right) = (halves[0], halves[1]);
         assert!(
@@ -3163,7 +3163,7 @@ mod tests {
         assert!(!line.hit_test(stage, point(line.x, line.bottom + px(1.0))));
 
         // Zoomed in past stage edges: clipped_to keeps the divider strictly inside the stage.
-        let (_, zoomed_halves) = preview::fit_cleaned_spread(stage, &sizes, 2.0, (0.0, 0.0));
+        let (_, _, zoomed_halves) = preview::fit_cleaned_spread(stage, &sizes, 2.0, (0.0, 0.0));
         let zoomed_line =
             overlays::CutterLine::for_cleaned_spread(zoomed_halves[0], zoomed_halves[1], None)
                 .unwrap();
@@ -3362,6 +3362,126 @@ mod tests {
             &needed,
         );
         assert_eq!(req_bw["outputMode"], "bw");
+    }
+
+    #[gpui::test]
+    fn trackpad_zoom_uses_real_delta_and_letterboxed_pan_tracks_pointer_1_to_1(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{ScrollDelta, ScrollEvent, TouchPhase};
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-zoom-pan-ratio", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+
+                // A2: twelve 1-pixel trackpad packets with platform modifier must zoom modestly
+                // (~105%), never slamming straight to 400%.
+                let packet = ScrollEvent {
+                    position: point(px(300.), px(300.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(1.0))),
+                    modifiers: Modifiers {
+                        platform: true,
+                        ..Default::default()
+                    },
+                    touch_phase: TouchPhase::Moved,
+                    ..Default::default()
+                };
+                for _ in 0..12 {
+                    viewer.scan_scroll(&packet, cx);
+                }
+                assert!(
+                    viewer.scan.zoom > 1.03 && viewer.scan.zoom < 1.08,
+                    "12x 1px packets should zoom gently, got {}",
+                    viewer.scan.zoom
+                );
+
+                // A3 / R2.7: letterboxed 200x600 fitted sheet inside a 600x600 stage at 2x zoom:
+                // dragging 50 px horizontally must shift the drawn sheet by 50 px (1:1).
+                let stage = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(600.)));
+                let fitted = preview::fit(stage, 200.0, 600.0);
+                assert!((f32::from(fitted.size.width) - 200.0).abs() < 0.01);
+                viewer.scan_set_zoom(2.0, cx);
+                viewer.scan.preview_ui.stage_bounds = Some(stage);
+                viewer.scan.preview_ui.fitted_size =
+                    Some((f32::from(fitted.size.width), f32::from(fitted.size.height)));
+
+                let before = zoomed_bounds(fitted, viewer.scan.zoom, viewer.scan.pan);
+                viewer.scan_start_pan(point(px(300.), px(300.)), cx);
+                assert!(viewer.scan_move_pan(point(px(350.), px(300.)), cx));
+                let after = zoomed_bounds(fitted, viewer.scan.zoom, viewer.scan.pan);
+                let moved_x = f32::from(after.origin.x - before.origin.x);
+                assert!(
+                    (moved_x - 50.0).abs() < 0.5,
+                    "expected 50px pointer drag to move sheet 50px, moved {moved_x}px"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn widening_scan_page_rail_keeps_visible_pages_in_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-rail-width-anchor", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                // Give the document 20 portrait pages so the rail overflows.
+                if let Some(doc) = viewer.document.as_mut() {
+                    doc.pages = vec![
+                        crate::layout::PageBox {
+                            view_box: [0., 0., 595., 842.],
+                            rotation: 0,
+                            user_unit: 1.0,
+                        };
+                        20
+                    ];
+                }
+                viewer.toggle_scan(window, cx);
+                let narrow = Bounds::new(point(px(0.), px(0.)), size(px(180.), px(500.)));
+                viewer.prepare_scan_rail(narrow, 1.0, cx);
+
+                // Scroll to page 12 at the top of the rail (away from current page 1).
+                let (_, page12_top, _) = viewer
+                    .scan
+                    .rail
+                    .tops
+                    .iter()
+                    .copied()
+                    .find(|&(p, _, _)| p == 12)
+                    .unwrap();
+                viewer.scan.rail.scroll = page12_top as f32;
+                viewer.prepare_scan_rail(narrow, 1.0, cx);
+                assert_eq!(
+                    viewer
+                        .scan
+                        .rail
+                        .items
+                        .iter()
+                        .find(|it| it.visible)
+                        .map(|it| it.page),
+                    Some(12)
+                );
+
+                // Widen the rail: page 12 must stay anchored at the top instead of jumping back.
+                let wide = Bounds::new(point(px(0.), px(0.)), size(px(360.), px(500.)));
+                viewer.prepare_scan_rail(wide, 1.0, cx);
+                let first_visible = viewer
+                    .scan
+                    .rail
+                    .items
+                    .iter()
+                    .find(|it| it.visible)
+                    .map(|it| it.page);
+                assert_eq!(
+                    first_visible,
+                    Some(12),
+                    "widening rail jumped away from page 12 to {first_visible:?}"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

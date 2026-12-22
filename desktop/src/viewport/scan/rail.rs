@@ -98,6 +98,10 @@ pub(super) struct ScanRail {
     pub(super) tops: Vec<(u32, f64, f64)>,
     pub(super) content_height: f64,
     pub(super) thumb_drag: Option<f64>,
+    /// Last laid-out inner width in quarter-pixels, for width-only scroll anchoring (A4/Q97).
+    pub(super) inner_quarter_px: u32,
+    /// Displayed page sequence for the last layout, so width-only anchoring only runs when unchanged.
+    pub(super) displayed_pages: Vec<u32>,
 }
 
 impl ScanRail {
@@ -343,6 +347,42 @@ impl Viewer {
             self.scan.rail.needs_review_only = false;
         }
 
+        let visible = f64::from(f32::from(bounds.size.height));
+        let inner_quarter_px = (inner * 4.0).round().max(1.0) as u32;
+        // Width-only relayout keeps the current page in view, or the first visible row without it
+        // (same anchor rule as the reader's Page List in Q97).
+        let scroll_anchor = (self.scan.rail.inner_quarter_px != 0
+            && self.scan.rail.inner_quarter_px != inner_quarter_px
+            && self.scan.rail.displayed_pages == displayed
+            && !self.scan.rail.tops.is_empty()
+            && self.scan.rail.followed_page == self.scan.page)
+            .then(|| {
+                let scroll = f64::from(self.scan.rail.scroll);
+                if let Some(&(page, top, thumb_h)) = self
+                    .scan
+                    .rail
+                    .tops
+                    .iter()
+                    .find(|&&(p, _, _)| p == self.scan.page)
+                {
+                    let row_h = ScanRail::row_total_height(thumb_h);
+                    let rel_top = top - scroll;
+                    if rel_top < visible && rel_top + row_h > 0.0 {
+                        return Some((page, rel_top, row_h));
+                    }
+                }
+                self.scan
+                    .rail
+                    .tops
+                    .iter()
+                    .find(|&&(_, top, thumb_h)| top + ScanRail::row_total_height(thumb_h) > scroll)
+                    .or_else(|| self.scan.rail.tops.last())
+                    .map(|&(page, top, thumb_h)| {
+                        (page, top - scroll, ScanRail::row_total_height(thumb_h))
+                    })
+            })
+            .flatten();
+
         let mut y = f64::from(SCAN_RAIL_TOP);
         let mut tops = Vec::with_capacity(displayed.len());
         for &page in &displayed {
@@ -366,9 +406,29 @@ impl Viewer {
             top + ScanRail::row_total_height(height) + f64::from(SCAN_RAIL_TOP)
         });
         self.scan.rail.tops = tops;
+        self.scan.rail.inner_quarter_px = inner_quarter_px;
+        self.scan.rail.displayed_pages = displayed;
+
+        if let Some((anchor_page, rel_top, old_row_h)) = scroll_anchor
+            && let Some(&(_, new_top, new_thumb_h)) = self
+                .scan
+                .rail
+                .tops
+                .iter()
+                .find(|&&(p, _, _)| p == anchor_page)
+        {
+            let new_row_h = ScanRail::row_total_height(new_thumb_h);
+            let adjusted_top = if rel_top < 0.0 {
+                rel_top * new_row_h / old_row_h.max(1.0)
+            } else if rel_top + old_row_h <= visible {
+                rel_top.min((visible - new_row_h).max(0.0))
+            } else {
+                rel_top
+            };
+            self.scan.rail.scroll = (new_top - adjusted_top) as f32;
+        }
 
         let content = self.scan.rail.content_height;
-        let visible = f64::from(f32::from(bounds.size.height));
         if self.scan.rail.followed_page != self.scan.page {
             if let Some(&(_, top, height)) = self
                 .scan
