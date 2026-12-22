@@ -4712,6 +4712,7 @@ impl Viewer {
         let selected = self.scan.row.min(rows.len().saturating_sub(1));
         let mut bar = div()
             .id("scan-toolbar")
+            .debug_selector(|| "scan-toolbar".to_owned())
             .role(Role::Toolbar)
             .aria_label(SharedString::from(text(cx, "scanCleanup.workspaceTitle")))
             .flex()
@@ -5331,6 +5332,20 @@ impl Viewer {
         Some(item)
     }
 
+    pub(super) fn scan_toolbar_element(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::new(cx.global::<Settings>().active.dark);
+        let rows = self.scan_rows(cx);
+        if self.scan.row >= rows.len() {
+            self.scan.row = rows.len().saturating_sub(1);
+        }
+        let focused = self.scan_focused(window);
+        self.scan_toolbar(&rows, focused, &theme, cx)
+    }
+
     pub(super) fn scan_element(
         &mut self,
         window: &Window,
@@ -5347,7 +5362,6 @@ impl Viewer {
             self.scan.row = rows.len().saturating_sub(1);
         }
         let focused = self.scan_focused(window);
-        let toolbar = self.scan_toolbar(&rows, focused, &theme, cx);
         let rail = self.scan_rail(rows, focused, &theme, cx);
         let pages = self.scan_page_list(&theme, cx);
         let preview = self.scan_preview(&theme, cx);
@@ -5407,7 +5421,6 @@ impl Viewer {
             .flex_col()
             .size_full()
             .overflow_y_scroll()
-            .child(toolbar)
             .child(body);
         Some(
             div()

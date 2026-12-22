@@ -4,7 +4,7 @@
 //! Settings, flat hairline-divided sections with serif display headings, two-column label/control
 //! rows, and Stable's shared `ui::` controls (`SearchField`, `SegmentedControl`, `Select`,
 //! `Switch`, `text_field`) persisting through the single `Settings` writer.
-use super::{super::editor::SWATCHES, Viewer, status_bar::settings_page_vertical_insets};
+use super::{super::editor::SWATCHES, Viewer};
 use crate::{
     application::update,
     assistant,
@@ -521,7 +521,6 @@ impl Viewer {
         let scale = settings.scale();
         let viewport_width = self.effective_pane_width(window);
         let layout = start_layout(viewport_width, scale);
-        let (top_inset, bottom_inset) = settings_page_vertical_insets(scale);
         let recent_count = session::recent_entries(cx).len();
 
         let recent_label = text(cx, "emptyState.recentFiles");
@@ -703,10 +702,9 @@ impl Viewer {
 
         div()
             .id(root_id)
+            .debug_selector(move || root_id.to_owned())
             .absolute()
             .inset_0()
-            .top(px(top_inset))
-            .bottom(px(bottom_inset))
             .overflow_hidden()
             .py(px(START_PANE_PADDING.0 * scale))
             .px(px(START_PANE_PADDING.1 * scale))
@@ -2022,7 +2020,7 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1024.), px(684.)));
         open_on_empty_tab(&view, cx);
         let rail = cx.debug_bounds("start-rail").unwrap();
-        let (top, _) = settings_page_vertical_insets(1.0);
+        let top = tokens::TOOLBAR_ROW_HEIGHT.round();
         // `.empty-state` adds 32px 16px, then `.start-shell` pads by 2vw.
         assert!(
             (f32::from(rail.left()) - (16. + 20.48)).abs() < 1.,
