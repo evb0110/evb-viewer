@@ -10,6 +10,7 @@ use evb_updater::{Channel, ReleaseTag};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -80,7 +81,10 @@ fn resolve(profile: &Path, state: &Path) -> io::Result<PathBuf> {
     Ok(root)
 }
 
-pub(super) fn prepare(profile: &Path) -> io::Result<(PathBuf, Option<Activation>)> {
+/// The store root, the documents this session must not open, and the activation still to record.
+type Prepared = (PathBuf, BTreeSet<String>, Option<Activation>);
+
+pub(super) fn prepare(profile: &Path) -> io::Result<Prepared> {
     let state = guard::installed_state(&guard::Environment::current())
         .ok_or_else(|| fsio::invalid("no local application state folder"))?;
     let build = ReleaseTag::this_build()
@@ -123,14 +127,14 @@ impl Activation {
 }
 
 /// The store format is already shared. Do not copy back, rename or run
-/// recovery on anything until the entire candidate has passed inspection.
+/// recovery on anything until the entire candidate has been inspected.
 /// A crash can leave a pending receipt, never authority to skip inspection.
 fn prepare_in(
     profile: &Path,
     state: &Path,
     build: &ReleaseTag,
     free: fn(&Path) -> io::Result<u64>,
-) -> io::Result<(PathBuf, Option<Activation>)> {
+) -> io::Result<Prepared> {
     let root = resolve(profile, state)?;
     let namespace = root.parent().expect("namespace contains document-store");
     let path = profile
@@ -208,7 +212,7 @@ fn prepare_in(
         .restored_documents
         .is_none()
         .then_some(Activation { path, receipt });
-    Ok((root, activation))
+    Ok((root, checked.refused, activation))
 }
 
 #[cfg(test)]
