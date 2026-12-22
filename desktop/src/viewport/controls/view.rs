@@ -3062,16 +3062,27 @@ impl Viewer {
                 };
                 let mut modal = crate::ui::Dialog::new(&dialog.focus, title)
                     .keyboard(false)
-                    .description(description)
-                    .selected(Some(dialog.selected))
+                    .selected(
+                        (clear || window.last_input_was_keyboard()).then_some(dialog.selected),
+                    )
                     .on_dismiss(text(cx, "common.close"), dismiss)
                     .on_bounds(track_bounds);
+                modal = if clear {
+                    modal.description(description)
+                } else {
+                    modal.body_description(description).close_ring(false)
+                };
                 for (index, label) in rows.into_iter().enumerate() {
                     let button = match (clear, index) {
-                        (_, 0) => crate::ui::DialogButton::secondary(label, row(index)),
-                        (true, _) | (false, 2) => {
-                            crate::ui::DialogButton::danger(label, row(index))
-                        }
+                        (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
+                        (true, _) => crate::ui::DialogButton::danger(label, row(index)),
+                        (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
+                        (false, 2) => crate::ui::DialogButton::new(
+                            crate::ui::dialog::ButtonKind::DangerGhost,
+                            label,
+                            row(index),
+                        )
+                        .leading(),
                         _ => crate::ui::DialogButton::primary(label, row(index)),
                     };
                     modal = modal.button(button);
@@ -3814,6 +3825,66 @@ mod tests {
             assert!(viewer.controls.zoom_popover_field().is_none());
             assert!(viewer.controls.zoom_button_focus.is_focused(window));
         });
+    }
+
+    #[gpui::test]
+    fn confirm_close_places_discard_first_visually_but_cancel_has_initial_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("confirm-close-actions", cx);
+        let answer = std::rc::Rc::new(std::cell::Cell::new(None));
+        let _subscription = cx.update(|_, cx| {
+            let answer = answer.clone();
+            cx.subscribe(
+                &view,
+                move |_, event: &crate::viewport::TabEvent, _| match event {
+                    crate::viewport::TabEvent::Cancelled(scope) => {
+                        answer.set(Some((*scope, false)))
+                    }
+                    crate::viewport::TabEvent::Discarded { scope, .. } => {
+                        answer.set(Some((*scope, true)))
+                    }
+                    _ => {}
+                },
+            )
+        });
+        for scope in [
+            crate::workspace::close::Scope::Tab,
+            crate::workspace::close::Scope::Window,
+        ] {
+            let open = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.show_panel(
+                            Panel::ConfirmClose {
+                                target: viewer.next_document,
+                                scope,
+                                changes: Default::default(),
+                            },
+                            window,
+                            cx,
+                        );
+                    });
+                    window.draw(cx).clear(cx);
+                });
+            };
+            open(cx);
+            let cancel = cx.debug_bounds("dialog-button-0").unwrap();
+            let save = cx.debug_bounds("dialog-button-1").unwrap();
+            let discard = cx.debug_bounds("dialog-button-2").unwrap();
+            assert!(discard.right() < cancel.left() && cancel.right() < save.left());
+            assert!(cx.debug_bounds("dialog-body").is_some());
+            cx.simulate_keystrokes("enter");
+            assert!(cx.read(|cx| view.read(cx).controls.dialog.is_none()));
+
+            assert_eq!(answer.get(), Some((scope, false)));
+
+            open(cx);
+            cx.simulate_keystrokes("shift-tab enter");
+            assert_eq!(answer.get(), Some((scope, true)));
+            assert!(cx.read(|cx| view.read(cx).controls.dialog.is_none()));
+        }
     }
 
     #[gpui::test]

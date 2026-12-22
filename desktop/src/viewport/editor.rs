@@ -199,6 +199,7 @@ pub(super) struct Editor {
     /// A worker shapes FreeText previews the history lacks.
     shaping: bool,
     pub(super) tool: Option<Tool>,
+    pub(super) annotation_select: bool,
     /// The device that started the current annotation gesture.
     pub(super) pointer: evb_pointer::Source,
     pub(super) pen_hover: Option<(Point<Pixels>, evb_pointer::Source)>,
@@ -274,6 +275,7 @@ impl Editor {
     pub(super) fn disarm(&mut self) {
         if !self.blocked() {
             self.tool = None;
+            self.annotation_select = false;
             self.message.clear();
             self.notice = None;
         }
@@ -574,6 +576,7 @@ impl Viewer {
             && !self.keep_tool_active(tool, cx)
         {
             self.editor.disarm();
+            self.editor.annotation_select = true;
         }
     }
 
@@ -672,6 +675,7 @@ impl Viewer {
         self.area_armed = false;
         let toggle_off = self.editor.tool == Some(tool);
         self.editor.disarm();
+        self.editor.annotation_select = toggle_off;
         if !toggle_off {
             self.editor.tool = Some(tool);
             self.editor.select(None);
@@ -879,6 +883,7 @@ impl Viewer {
             && !self.keep_tool_active(tool, cx)
         {
             self.editor.tool = None;
+            self.editor.annotation_select = true;
         }
         let note = match placed {
             Ok(note) => note.authored(Settings::author_name(cx)),

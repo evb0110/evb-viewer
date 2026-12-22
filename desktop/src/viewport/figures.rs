@@ -273,6 +273,7 @@ impl Viewer {
                     self.editor.select(None);
                 } else {
                     self.editor.tool = None;
+                    self.editor.annotation_select = true;
                     self.editor.select(Some(id));
                 }
                 self.record(json!({"event":"shape-added","tool":sketch.figure.tool(),
@@ -308,6 +309,7 @@ impl Viewer {
         let image = PilotEdit::image_draft_from_prepared(page_index, page, prepared, at);
         doc.text.clear();
         self.editor.tool = None;
+        self.editor.annotation_select = false;
         self.editor.select(None);
         self.editor.image = Some(image);
         self.record(json!({"event":"image-draft","page":page_index+1}));
