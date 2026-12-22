@@ -990,7 +990,7 @@ impl Viewer {
             title,
             entries,
             anchor,
-            ui::tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+            ui::menu::MenuLayout::Toolbar(ui::tokens::TAB_CONTEXT_MENU_MIN_WIDTH),
             window,
             cx,
         );
@@ -1180,7 +1180,7 @@ impl Viewer {
         label: String,
         entries: Vec<ui::MenuEntry<Choice>>,
         anchor: ui::MenuAnchor,
-        min_width: f32,
+        layout: impl Into<ui::menu::MenuLayout>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1214,7 +1214,7 @@ impl Viewer {
             }
         };
         menu.update(cx, |menu, cx| {
-            menu.open(label, entries, anchor, min_width, window, cx)
+            menu.open(label, entries, anchor, layout, window, cx)
         });
         cx.notify();
     }
@@ -1771,7 +1771,9 @@ impl Viewer {
     ) {
         let focus = self.focus_state(window, cx);
         let entries = self.command_entries(candidates, focus, cx);
+        let save = trigger == "save";
         let anchor = match self.buttons.iter().find(|(id, _)| *id == trigger) {
+            Some((_, bounds)) if !save => ui::MenuAnchor::BelowEnd(*bounds),
             Some((_, bounds)) => ui::MenuAnchor::Below(*bounds),
             None => ui::MenuAnchor::Point(window.mouse_position()),
         };
@@ -1779,7 +1781,11 @@ impl Viewer {
             text(cx, label),
             entries,
             anchor,
-            ui::tokens::TOOLBAR_SAVE_MENU_MIN_WIDTH,
+            ui::menu::MenuLayout::Toolbar(if save {
+                ui::tokens::TOOLBAR_SAVE_MENU_MIN_WIDTH
+            } else {
+                ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH
+            }),
             window,
             cx,
         );

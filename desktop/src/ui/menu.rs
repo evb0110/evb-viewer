@@ -21,8 +21,8 @@ use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement as _, PathBuilder, Pixels, Point, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window, anchored, canvas,
-    deferred, div, point, prelude::FluentBuilder as _, px, rgba, svg,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window,
+    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, rgba, svg,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Side, Sizable as _, Size,
@@ -274,6 +274,17 @@ pub enum MenuAnchor {
     Below(Bounds<Pixels>),
     /// Under a control, aligned with its end edge (`align: 'end'`).
     BelowEnd(Bounds<Pixels>),
+}
+
+pub(crate) enum MenuLayout {
+    Default(f32),
+    Toolbar(f32),
+}
+
+impl From<f32> for MenuLayout {
+    fn from(min_width: f32) -> Self {
+        Self::Default(min_width)
+    }
 }
 
 /// A row was chosen. Emitted before [`MenuClosed`].
@@ -774,6 +785,7 @@ struct RichMenuPanel<T: 'static> {
     label: SharedString,
     entries: Vec<MenuEntry<T>>,
     min_width: f32,
+    toolbar_scroll: Option<ScrollHandle>,
     highlighted: Option<RichFocus>,
     focus: FocusHandle,
     owner: gpui::WeakEntity<Menu<T>>,
@@ -884,6 +896,9 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
             self.submenu = None;
         }
         self.highlighted = Some(next);
+        if let (Some(scroll), RichFocus::Row(index)) = (&self.toolbar_scroll, next) {
+            scroll.scroll_to_item(index);
+        }
         cx.notify();
     }
 
@@ -1111,12 +1126,39 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             _ => false,
         });
 
-        let mut body = div().flex().flex_col().p(s(SPACE_SM)).gap(px(1.));
+        let toolbar = self.toolbar_scroll.is_some();
+        let item_icon_size = if toolbar {
+            tokens::TOOLBAR_ICON_SIZE
+        } else {
+            ICON_SIZE
+        };
+        let mut body = div()
+            .id("menu-rich-body")
+            .flex()
+            .flex_col()
+            .when_some(self.toolbar_scroll.as_ref(), |body, scroll| {
+                // Stable pads the panel and group by 4px each, with
+                // balanced 15px classic scrollbar gutters on either side.
+                body.py(s(2. * SPACE_SM))
+                    .px(s(
+                        2. * SPACE_SM + if cfg!(target_os = "macos") { 0. } else { 15. }
+                    ))
+                    .max_h(menu_max_height(window))
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+            })
+            .when(!toolbar, |body| body.p(s(SPACE_SM)).gap(px(1.)));
 
         for (ix, entry) in self.entries.iter().enumerate() {
             match entry {
                 MenuEntry::Separator => {
-                    body = body.child(div().h(px(1.)).my(s(SPACE_SM)).bg(colors.border));
+                    body = body.child(
+                        div()
+                            .when(toolbar, |separator| separator.flex_none())
+                            .h(px(1.))
+                            .my(s(SPACE_SM))
+                            .bg(colors.border),
+                    );
                 }
                 MenuEntry::Label(text) => {
                     body = body.child(
@@ -1461,9 +1503,10 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         .when(highlighted && !disabled, |el| el.aria_active_descendant())
                         .flex()
                         .items_center()
-                        .gap(s(SPACE_3XL))
+                        .gap(s(if toolbar { SPACE_9XL } else { SPACE_3XL }))
                         .h(s(ROW_HEIGHT))
-                        .px(s(SPACE_3XL))
+                        .when(toolbar, |row| row.flex_none())
+                        .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
                         .rounded(s(CONTROL_RADIUS - 1.))
                         .text_size(s(FONT_SIZE_SM))
                         .text_color(text_color)
@@ -1501,12 +1544,12 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         row = row.child(
                             svg()
                                 .path(icon)
-                                .size(s(ICON_SIZE))
+                                .size(s(item_icon_size))
                                 .flex_none()
                                 .text_color(icon_color),
                         );
                     } else if iconic {
-                        row = row.child(div().size(s(ICON_SIZE)).flex_none());
+                        row = row.child(div().size(s(item_icon_size)).flex_none());
                     }
                     row = row
                         .when_some(item.checked, |r, c| {
@@ -1536,7 +1579,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             r.child(
                                 svg()
                                     .path("ph:check")
-                                    .size(s(ICON_SIZE))
+                                    .size(s(item_icon_size))
                                     .flex_none()
                                     .text_color(icon_color),
                             )
@@ -1756,12 +1799,12 @@ impl<T: Clone + 'static> Menu<T> {
     /// width), replacing an open menu. `label` names the menu for assistive
     /// technology. The first arrow key selects its first row. Focus returns to
     /// the element that had it when the menu closes.
-    pub fn open(
+    pub(crate) fn open(
         &mut self,
         label: impl Into<SharedString>,
         mut entries: Vec<MenuEntry<T>>,
         anchor: MenuAnchor,
-        min_width: f32,
+        layout: impl Into<MenuLayout>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1773,6 +1816,10 @@ impl<T: Clone + 'static> Menu<T> {
         collect(&entries, &mut self.values);
         let this = cx.entity().downgrade();
         let label = label.into();
+        let (min_width, toolbar) = match layout.into() {
+            MenuLayout::Default(width) => (width, false),
+            MenuLayout::Toolbar(width) => (width, true),
+        };
 
         if let Some(MenuEntry::IconBar { .. }) = entries.first() {
             let MenuEntry::IconBar {
@@ -1805,7 +1852,7 @@ impl<T: Clone + 'static> Menu<T> {
             return;
         }
 
-        if entries.iter().any(is_rich_entry) {
+        if toolbar || entries.iter().any(is_rich_entry) {
             let focus = cx.focus_handle();
             focus.focus(window, cx);
             let panel_focus = focus.clone();
@@ -1823,6 +1870,7 @@ impl<T: Clone + 'static> Menu<T> {
                     label,
                     entries,
                     min_width,
+                    toolbar_scroll: toolbar.then(ScrollHandle::new),
                     highlighted: None,
                     focus: panel_focus,
                     owner: this,

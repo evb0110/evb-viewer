@@ -490,6 +490,7 @@ fn text(cx: &App, key: &'static str) -> String {
 fn shortcuts_content(
     keys_desc: String,
     matched_shortcuts: Vec<(&'static str, String, Vec<String>)>,
+    mono_font: &'static str,
     theme: Theme,
     palette: tokens::Palette,
     scale: f32,
@@ -519,6 +520,7 @@ fn shortcuts_content(
                             div()
                                 .min_w_0()
                                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                .line_height(relative(tokens::LINE_HEIGHT_BASE))
                                 .text_color(theme.text)
                                 .whitespace_normal()
                                 .child(label),
@@ -541,7 +543,7 @@ fn shortcuts_content(
                                         .bg(rgba(palette.bg))
                                         .border_1()
                                         .border_color(theme.strong_border)
-                                        .font_family(tokens::FONT_MONO[0])
+                                        .font_family(mono_font)
                                         .text_size(px(tokens::FONT_SIZE_2XS * scale))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text)
@@ -1726,10 +1728,11 @@ impl Viewer {
                 },
             )
             .full_width(false)
-            .label_font(display_font)
+            .heading_font(display_font)
             .child(shortcuts_content(
                 keys_desc,
                 matched_shortcuts,
+                ui::mono_font(cx),
                 theme,
                 palette,
                 scale,
@@ -2218,7 +2221,7 @@ mod tests {
                     "toolbar.openPdf",
                     "toolbar.save",
                     "toolbar.saveAs",
-                    "menu.find",
+                    "documentSourceSidebar.searchPlaceholder",
                 ],
                 "shortcuts must start in Stable's document-first order"
             );

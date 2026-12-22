@@ -1057,6 +1057,38 @@ impl Action {
     }
 }
 
+// Stable's document-first shortcut order (`app/constants/shortcuts.ts`),
+// followed by the remaining desktop shortcuts in binding order.
+const SHORTCUT_ORDER: &[&str] = &[
+    "toolbar.openPdf",
+    "toolbar.save",
+    "toolbar.saveAs",
+    "documentSourceSidebar.searchPlaceholder",
+    "toolbar.navigateBack",
+    "toolbar.navigateForward",
+    "zoom.fitWidth",
+    "zoom.fitHeight",
+    "zoom.zoomIn",
+    "zoom.zoomOut",
+    "zoom.actualSize",
+    "menu.cut",
+    "menu.copy",
+    "menu.paste",
+    "menu.selectAll",
+    "menu.maximizePane",
+    "annotations.penTabletMode",
+    "menu.newWhiteboard",
+    "toolbar.print",
+    "menu.goToPage",
+    "toolbar.undo",
+    "toolbar.redo",
+    "toolbar.exportDocx",
+    "annotations.createNotes",
+    "toolbar.toggleSidebar",
+    "search.nextMatch",
+    "search.previousMatch",
+];
+
 /// Settings' shortcut reference, read from the live keymap so it cannot drift
 /// from what the keys do: each command's label key and its primary keys, in
 /// binding order, deduplicated by command rather than by label.
@@ -1084,6 +1116,8 @@ pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
             "menu.paste"
         } else if action.is::<field::SelectAll>() {
             "menu.selectAll"
+        } else if action.is::<Find>() {
+            "documentSourceSidebar.searchPlaceholder"
         } else if action.is::<field::NextMatch>() {
             "search.nextMatch"
         } else if action.is::<field::PreviousMatch>() {
@@ -1126,37 +1160,6 @@ pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
         });
         rows.push((label, keys));
     }
-    // Stable's document-first shortcut order (`app/constants/shortcuts.ts`),
-    // followed by the remaining desktop shortcuts in binding order.
-    const SHORTCUT_ORDER: &[&str] = &[
-        "toolbar.openPdf",
-        "toolbar.save",
-        "toolbar.saveAs",
-        "menu.find",
-        "toolbar.navigateBack",
-        "toolbar.navigateForward",
-        "zoom.fitWidth",
-        "zoom.fitHeight",
-        "zoom.zoomIn",
-        "zoom.zoomOut",
-        "settings.actualSize",
-        "menu.cut",
-        "menu.copy",
-        "menu.paste",
-        "menu.selectAll",
-        "menu.maximizePane",
-        "annotations.penTabletMode",
-        "menu.newWhiteboard",
-        "toolbar.print",
-        "pageDropdown.goToPage",
-        "toolbar.undo",
-        "toolbar.redo",
-        "toolbar.exportDocx",
-        "annotations.createNotes",
-        "toolbar.toggleSidebar",
-        "search.nextMatch",
-        "search.previousMatch",
-    ];
     rows.sort_by_key(|(label, _)| {
         SHORTCUT_ORDER
             .iter()
@@ -2067,6 +2070,14 @@ mod tests {
             crate::field::install(cx);
             bind_keys(cx);
             let rows = shortcut_reference(cx);
+            assert_eq!(
+                rows.iter()
+                    .take(SHORTCUT_ORDER.len())
+                    .map(|(label, _)| *label)
+                    .collect::<Vec<_>>(),
+                SHORTCUT_ORDER,
+                "each ordered shortcut must appear, in order",
+            );
 
             // Count distinct bound app commands (excluding macOS OS hide items and NoAction).
             let mut expected_commands: HashSet<TypeId> = HashSet::new();
@@ -2121,7 +2132,11 @@ mod tests {
                 Some(format!("{ctrl}+{shift}+{tab}"))
             );
             assert_eq!(find_keys("menu.closeTab"), Some(format!("{primary}+W")));
-            assert_eq!(find_keys("menu.find"), Some(format!("{primary}+F")));
+            assert_eq!(
+                find_keys("documentSourceSidebar.searchPlaceholder"),
+                Some(format!("{primary}+F"))
+            );
+            assert_eq!(find_keys("zoom.actualSize"), Some(format!("{primary}+0")));
             assert_eq!(find_keys("menu.goToPage"), Some(format!("{primary}+G")));
             assert_eq!(find_keys("search.nextMatch"), Some("F3".to_owned()));
             assert_eq!(
