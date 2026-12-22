@@ -1181,7 +1181,7 @@ fn clean_protected_save_as_requires_confirmation_before_the_picker(cx: &mut gpui
             viewer.run_action(Action::Reader(Command::SaveAs), Origin::Menu, window, cx);
             assert_eq!(
                 viewer.unprotected_rows(),
-                ["dont-show:false", "cancel", "continue"]
+                ["dont-show:false", "cancel", "continue", "close"]
             );
             viewer.activate_row(choice, 1, window, cx);
         });
