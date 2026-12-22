@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 
 /// The narrowest share a split gives either side (`LEGACY_MIN_SPLIT_RATIO`).
 pub const MIN_RATIO: f64 = 0.15;
+/// Stable's minimum usable editor pane size (`EDITOR_PANE_MIN_SIZE_PX`, R15.5).
+pub const EDITOR_PANE_MIN_SIZE_PX: f64 = 320.0;
+/// Stable's keyboard step for resizing editor panes (`PANE_SPLIT_KEYBOARD_STEP_RATIO`, R15.5).
+pub const KEYBOARD_STEP_RATIO: f64 = 0.02;
 /// The width of the divider between two panes.
 pub const SASH: f32 = 4.;
 /// Checkpoints hold at most this many panes (`workspaceCheckpoint.ts`).
@@ -218,12 +222,60 @@ impl Node {
     }
 
     /// The share the first side shows: a restored ratio is clamped as a drag would.
+    #[cfg(test)]
     pub fn shown_ratio(ratio: f64) -> f32 {
+        Self::clamp_ratio_for_size(ratio, 0.0) as f32
+    }
+
+    /// Stable's `resolveEditorPaneSplitBounds(availableSize)`: keeps at least
+    /// `EDITOR_PANE_MIN_SIZE_PX` (320 px) on each side when possible, and locks
+    /// the split to equal halves (`0.5..=0.5`) when `available_size < 640 px`.
+    pub fn split_ratio_bounds(available_size: f64) -> (f64, f64) {
+        if !available_size.is_finite() || available_size <= 0.0 {
+            return (MIN_RATIO, 1.0 - MIN_RATIO);
+        }
+        if available_size < EDITOR_PANE_MIN_SIZE_PX * 2.0 {
+            return (0.5, 0.5);
+        }
+        let min_ratio = (EDITOR_PANE_MIN_SIZE_PX / available_size).clamp(MIN_RATIO, 0.5);
+        (min_ratio, 1.0 - min_ratio)
+    }
+
+    /// Clamps a split ratio to `split_ratio_bounds(available_size)` without
+    /// mutating the stored preference until the user resizes.
+    pub fn clamp_ratio_for_size(ratio: f64, available_size: f64) -> f64 {
+        let (min_ratio, max_ratio) = Self::split_ratio_bounds(available_size);
         if ratio.is_finite() {
-            ratio.clamp(MIN_RATIO, 1.0 - MIN_RATIO) as f32
+            ratio.clamp(min_ratio, max_ratio)
         } else {
             0.5
         }
+    }
+
+    /// Keyboard resize handler matching Stable's `EditorPanesGrid.vue`:
+    /// declines Alt/Ctrl/Cmd-modified strokes, steps by `KEYBOARD_STEP_RATIO`
+    /// (0.02, unmodified or Shift), maps `Home`/`End` to the resolved min/max
+    /// bounds, and clamps to `split_ratio_bounds(available_size)`.
+    pub fn step_ratio_for_key(
+        ratio: f64,
+        available_size: f64,
+        horizontal: bool,
+        key: &str,
+        alt_ctrl_or_meta: bool,
+    ) -> Option<f64> {
+        if alt_ctrl_or_meta {
+            return None;
+        }
+        let (min_ratio, max_ratio) = Self::split_ratio_bounds(available_size);
+        let current = Self::clamp_ratio_for_size(ratio, available_size);
+        let next = match (horizontal, key) {
+            (true, "left") | (false, "up") => current - KEYBOARD_STEP_RATIO,
+            (true, "right") | (false, "down") => current + KEYBOARD_STEP_RATIO,
+            (_, "home") => min_ratio,
+            (_, "end") => max_ratio,
+            _ => return None,
+        };
+        Some(next.clamp(min_ratio, max_ratio))
     }
 }
 
@@ -231,6 +283,55 @@ impl Node {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn split_bounds_and_keyboard_steps_match_stable_r15_5() {
+        let approx = |a: f64, b: f64| (a - b).abs() < 1e-4;
+        // 600 px (< 640 px): locked to equal halves 0.50 / 0.50.
+        assert!(approx(
+            Node::step_ratio_for_key(0.5, 600.0, true, "home", false).unwrap(),
+            0.50
+        ));
+        assert!(approx(
+            Node::step_ratio_for_key(0.5, 600.0, true, "end", false).unwrap(),
+            0.50
+        ));
+        assert!(approx(
+            Node::step_ratio_for_key(0.5, 600.0, true, "right", false).unwrap(),
+            0.50
+        ));
+        // 800 px: min = 320/800 = 0.40, max = 0.60; step = 0.02 (Shift does not change step).
+        assert!(approx(
+            Node::step_ratio_for_key(0.5, 800.0, true, "home", false).unwrap(),
+            0.40
+        ));
+        assert!(approx(
+            Node::step_ratio_for_key(0.5, 800.0, true, "end", false).unwrap(),
+            0.60
+        ));
+        assert!(approx(
+            Node::step_ratio_for_key(0.5, 800.0, true, "right", false).unwrap(),
+            0.52
+        ));
+        assert!(approx(
+            Node::step_ratio_for_key(0.5, 800.0, false, "up", false).unwrap(),
+            0.48
+        ));
+        // 1,200 px: min = 320/1200 = 0.2667, max = 0.7333.
+        assert!(approx(
+            Node::step_ratio_for_key(0.5, 1200.0, true, "home", false).unwrap(),
+            320.0 / 1200.0
+        ));
+        assert!(approx(
+            Node::step_ratio_for_key(0.5, 1200.0, true, "end", false).unwrap(),
+            1.0 - 320.0 / 1200.0
+        ));
+        // Alt/Ctrl/Cmd modifiers are declined without changing ratio.
+        assert_eq!(
+            Node::step_ratio_for_key(0.5, 800.0, true, "right", true),
+            None
+        );
+    }
 
     #[test]
     fn splits_keep_reading_order_and_closing_a_pane_collapses_its_split() {
