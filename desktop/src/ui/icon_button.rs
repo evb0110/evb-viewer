@@ -512,7 +512,7 @@ mod tests {
             "viewport/bookmarks.rs",
             "viewport/thumbnails.rs",
             "viewport/controls/view.rs",
-            "assistant/panel.rs",
+            "assistant/panel/header.rs",
         ] {
             let source = std::fs::read_to_string(root.join(rel)).unwrap();
             assert!(
