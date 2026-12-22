@@ -349,6 +349,50 @@ pub fn focus_tooltip_overlay(
     )
 }
 
+/// Renders Stable's `PdfNoteTooltip` anchored 8 px below `marker_bounds`,
+/// wrapped and clamped inside the window, respecting per-App tooltip dismissal
+/// and open menus.
+pub fn note_tooltip_overlay(
+    label: SharedString,
+    marker_bounds: Bounds<Pixels>,
+    window_width: Pixels,
+    cx: &App,
+) -> Option<AnyElement> {
+    if super::menu::any_open(cx) || is_dismissed(cx) {
+        return None;
+    }
+    let theme = cx.theme();
+    let max_width = (window_width - px(16.)).clamp(px(80.), px(MAX_WIDTH));
+    let position = point(marker_bounds.left(), marker_bounds.bottom() + px(8.));
+    Some(
+        deferred(
+            anchored()
+                .position(position)
+                .snap_to_window_with_margin(Edges::all(px(8.)))
+                .child(
+                    div()
+                        .id("note-marker-tooltip")
+                        .debug_selector(|| "note-marker-tooltip".into())
+                        .role(gpui::Role::Tooltip)
+                        .aria_label(label.clone())
+                        .max_w(max_width)
+                        .px_2p5()
+                        .py_1()
+                        .rounded(px(super::tokens::RADIUS_MD))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.popover)
+                        .text_color(theme.popover_foreground)
+                        .text_xs()
+                        .shadow_md()
+                        .child(div().min_w_0().whitespace_normal().child(label)),
+                ),
+        )
+        .with_priority(FOCUS_TOOLTIP_PRIORITY)
+        .into_any_element(),
+    )
+}
+
 /// Nothing: a tooltip under an open menu or dismissed by Escape.
 struct Hidden;
 

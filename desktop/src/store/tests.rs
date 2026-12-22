@@ -1213,3 +1213,45 @@ fn interrupted_publish_recovery_returns_kept_original_path() {
         b"%PDF-1.4 externally modified before crash\n"
     );
 }
+
+/// Save, Save As and the settling of an interrupted publish under the longest names the volume takes.
+#[test]
+fn long_names_are_saved_and_an_interrupted_save_finds_its_backup() {
+    // The last length whose backup fits beside it, the first that does not, and the longest.
+    for length in [241, 242, 255] {
+        let name = format!("{}.pdf", "a".repeat(length - 4));
+        let fixture = Fixture::new("long-names");
+        let pdf = fixture.file(&name, ORIGINAL);
+        let displaced = super::publication::displaced_path(&pdf);
+        if length == 241 {
+            assert_eq!(
+                displaced.file_name().unwrap().to_string_lossy(),
+                format!(".{name}.evb-replaced")
+            );
+        }
+        let mut doc = fixture.open_from(&pdf);
+        append(&mut doc, EDIT_A);
+        assert_saved(&save(&mut doc));
+        assert_eq!(fs::read(&pdf).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+        assert_eq!(fixture.beside(), [name.as_str()]);
+
+        // A crash moved another program's version aside and left the publish pending.
+        fs::write(&displaced, EXTERNAL).unwrap();
+        let path = fixture.doc_dir().join(manifest::MANIFEST_NAME);
+        let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        stored["pendingPublish"] = json!({ "destination": resolved(&pdf), "witness": "size:999" });
+        fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        drop(doc);
+        let mut doc = fixture.reopen();
+        let kept = doc.take_kept_originals();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read(&kept[0].1).unwrap(), EXTERNAL);
+        assert!(!displaced.exists());
+
+        let target = fixture
+            .files
+            .join(format!("{}.pdf", "b".repeat(length - 4)));
+        assert_saved(&save_as(&mut doc, &target).unwrap());
+        assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    }
+}

@@ -142,6 +142,63 @@ fn mouse_sample() -> PointerSample {
     PointerSample::new(mouse_source(source.deviceType))
 }
 
+/// `SPI_GETWHEELSCROLLLINES` and `SPI_GETWHEELSCROLLCHARS` value for one screen per notch.
+const WHEEL_PAGESCROLL: u32 = u32::MAX;
+
+/// The scroll of `notches` wheel notches under the system's lines or characters per notch.
+fn wheel_delta(
+    notches: f32,
+    amount: u32,
+    window: Size<Pixels>,
+    horizontal: bool,
+    control: bool,
+) -> ScrollDelta {
+    // "One screen at a time" is a sentinel, not a count. Control-wheel zooms, so it keeps
+    // the default of three whatever the scroll setting says.
+    let page = amount == WHEEL_PAGESCROLL;
+    if page && !control {
+        let distance = |length: Pixels| length * notches;
+        return ScrollDelta::Pixels(if horizontal {
+            point(distance(window.width), px(0.0))
+        } else {
+            point(px(0.0), distance(window.height))
+        });
+    }
+    let distance = notches * if page { 3.0 } else { amount as f32 };
+    ScrollDelta::Lines(if horizontal {
+        point(distance, 0.0)
+    } else {
+        point(0.0, distance)
+    })
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn a_page_per_notch_scrolls_the_window_not_billions_of_lines() {
+        let window = size(px(800.0), px(600.0));
+        let delta = |amount, horizontal, control| {
+            wheel_delta(-1.0, amount, window, horizontal, control).pixel_delta(px(20.0))
+        };
+        assert_eq!(
+            delta(WHEEL_PAGESCROLL, false, false),
+            point(px(0.0), px(-600.0))
+        );
+        assert_eq!(
+            delta(WHEEL_PAGESCROLL, true, false),
+            point(px(-800.0), px(0.0))
+        );
+        assert_eq!(
+            delta(WHEEL_PAGESCROLL, false, true),
+            point(px(0.0), px(-60.0))
+        );
+        assert_eq!(delta(5, false, false), point(px(0.0), px(-100.0)));
+    }
+}
+
 #[cfg(test)]
 mod pen_tests {
     use super::*;
@@ -786,8 +843,7 @@ impl WindowsWindowInner {
                 .get(),
         };
 
-        let wheel_distance =
-            (wparam.signed_hiword() as f32 / WHEEL_DELTA as f32) * wheel_scroll_amount as f32;
+        let notches = wparam.signed_hiword() as f32 / WHEEL_DELTA as f32;
         let mut cursor_point = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
@@ -795,16 +851,13 @@ impl WindowsWindowInner {
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
         let input = PlatformInput::Scroll(ScrollEvent {
             position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
-            delta: ScrollDelta::Lines(match modifiers.shift {
-                true => Point {
-                    x: wheel_distance,
-                    y: 0.0,
-                },
-                false => Point {
-                    y: wheel_distance,
-                    x: 0.0,
-                },
-            }),
+            delta: wheel_delta(
+                notches,
+                wheel_scroll_amount,
+                self.state.logical_size.get(),
+                modifiers.shift,
+                modifiers.control,
+            ),
             modifiers,
             touch_phase: TouchPhase::Moved,
             source: ScrollSource::Pointer,
@@ -831,8 +884,7 @@ impl WindowsWindowInner {
             .wheel_scroll_chars
             .get();
 
-        let wheel_distance =
-            (-wparam.signed_hiword() as f32 / WHEEL_DELTA as f32) * wheel_scroll_chars as f32;
+        let notches = -wparam.signed_hiword() as f32 / WHEEL_DELTA as f32;
         let mut cursor_point = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
@@ -840,10 +892,13 @@ impl WindowsWindowInner {
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
         let event = PlatformInput::Scroll(ScrollEvent {
             position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
-            delta: ScrollDelta::Lines(Point {
-                x: wheel_distance,
-                y: 0.0,
-            }),
+            delta: wheel_delta(
+                notches,
+                wheel_scroll_chars,
+                self.state.logical_size.get(),
+                true,
+                current_modifiers().control,
+            ),
             modifiers: current_modifiers(),
             touch_phase: TouchPhase::Moved,
             source: ScrollSource::Pointer,

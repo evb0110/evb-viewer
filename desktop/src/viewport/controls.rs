@@ -514,6 +514,31 @@ impl Viewer {
         }
     }
 
+    /// True whenever a Save, Save As picker, file picker, or text-label commit
+    /// is running (used by the 300 ms visual grace gate).
+    pub(super) fn raw_busy_or_saving(&self, cx: &App) -> bool {
+        self.editor.busy()
+            || self.controls.picker
+            || self.shared().is_some_and(|shared| shared.read(cx).saving)
+    }
+
+    /// True only once `busy` or `saving` has lasted at least 300 ms (`LOADING_REVEAL_DELAY`),
+    /// so short saves, label commits, and pickers never blink grey buttons, spinners, or status text.
+    pub(super) fn visual_busy_shown(&self, cx: &App) -> bool {
+        self.raw_busy_or_saving(cx) && self.busy_loading.is_shown()
+    }
+
+    /// Painted chrome focus state: hides transient `busy` / `saving` states for the
+    /// first 300 ms while `focus_state` still refuses conflicting commands immediately.
+    pub(super) fn visual_focus_state(&self, window: &Window, cx: &App) -> Focus {
+        let mut focus = self.focus_state(window, cx);
+        if !self.visual_busy_shown(cx) {
+            focus.saving = false;
+            focus.busy = matches!(self.status, Status::Opening);
+        }
+        focus
+    }
+
     pub(super) fn focus_state(&self, window: &Window, cx: &App) -> Focus {
         let document = self.document.as_ref();
         let edits = document.and_then(|doc| doc.edits.as_ref());
@@ -541,7 +566,7 @@ impl Viewer {
             opening: edits.and_then(|edits| edits.metadata().opening.map(|opening| opening.0)),
             here: self.page.saturating_sub(1) as u32,
             labels: edits.is_some_and(|edits| edits.metadata().labels.is_some()),
-            busy: self.editor.busy()
+            busy: self.editor.busy_non_save()
                 || self.controls.picker
                 || matches!(self.status, Status::Opening),
             modal: self.controls.dialog.is_some() || self.converting(),
@@ -588,13 +613,18 @@ impl Viewer {
     }
 
     pub(crate) fn menu_focus(&self, window: &Window, cx: &App) -> (Focus, bool, bool) {
-        let focus = self.focus_state(window, cx);
+        let focus = self.visual_focus_state(window, cx);
         let (scan_undo, scan_redo) = if self.scan_focused(window) {
             self.scan_history_available(cx)
         } else {
             (false, false)
         };
         (focus, scan_undo, scan_redo)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_busy_elapsed_for_test(&mut self, elapsed: std::time::Duration) {
+        self.busy_loading.force_elapsed_for_test(elapsed);
     }
 
     /// Whether this view may close now. `survives`: another view keeps its document. Otherwise unsaved
@@ -785,8 +815,15 @@ impl Viewer {
         self.controls.menu_open(cx)
     }
 
+    fn select_first_menu_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((menu, _)) = &self.controls.menu {
+            menu.update(cx, |menu, cx| menu.select_first(window, cx));
+        }
+    }
+
     /// Toggles the `≡` application menu from keyboard (`F10` / bare `Alt`),
-    /// closing and restoring focus if already open.
+    /// closing and restoring focus if already open. Marks the first row so
+    /// `Right` / `Enter` work immediately without pressing `Down` first.
     pub(crate) fn toggle_app_menu_from(
         &mut self,
         button: gpui::Bounds<gpui::Pixels>,
@@ -797,6 +834,7 @@ impl Viewer {
             self.close_menu(window, cx);
         } else {
             self.app_menu_from(button, window, cx);
+            self.select_first_menu_row(window, cx);
         }
     }
 
@@ -843,6 +881,7 @@ impl Viewer {
             window,
             cx,
         );
+        self.select_first_menu_row(window, cx);
         true
     }
 
@@ -1866,7 +1905,7 @@ impl Viewer {
             ExtractPages => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.extract_pages(targets, cx);
+                    self.extract_pages(targets, None, cx);
                 }
             }
             InsertPagesBefore => {

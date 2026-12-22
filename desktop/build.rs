@@ -10,6 +10,8 @@ fn main() {
         "../packages/i18n-core",
         "../packages/contracts/readerCommands.ts",
         "../packages/contracts/ocrLanguages.ts",
+        "../packages/contracts/nativePdfMutationAdmission.ts",
+        "../packages/contracts/nativePdfIdentityBindings.ts",
     ] {
         println!("cargo:rerun-if-changed={input}");
     }

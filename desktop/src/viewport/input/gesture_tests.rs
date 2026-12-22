@@ -271,7 +271,7 @@ fn group(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> [Point<Pixels>; 2
         cx.notify();
     }));
     cx.run_until_parked();
-    [at(view, cx, 0.2, 0.2), at(view, cx, 0.6, 0.2)]
+    [at(view, cx, 0.1, 0.2), at(view, cx, 0.6, 0.2)]
 }
 
 #[gpui::test]
@@ -432,7 +432,7 @@ fn saved_square(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> Point<Pixe
         })
     });
     cx.run_until_parked();
-    at(view, cx, 0.2, 0.2)
+    at(view, cx, 0.1, 0.2)
 }
 
 fn at(view: &Entity<Viewer>, cx: &VisualTestContext, x: f32, y: f32) -> Point<Pixels> {
@@ -542,7 +542,8 @@ fn tablet_eraser_keeps_a_hollow_centre_and_escape_restores_the_preview(
 ) {
     use evb_pointer::{PointerSample, Source};
     let (dir, view, cx) = editable_tab("tablet-cancel", cx);
-    let centre = saved_square(&view, cx);
+    saved_square(&view, cx);
+    let centre = at(&view, cx, 0.2, 0.2);
     tablet_mode(&view, cx, Tool::Draw);
     let eraser = || PointerSample::new(Source::Eraser);
     eraser().dispatch(|| cx.simulate_click(centre, Modifiers::none()));
@@ -628,7 +629,7 @@ fn tablet_mouse_moves_a_shape_without_using_or_disarming_the_pen_tool(
         Tool::Text,
     ] {
         let (dir, view, cx) = editable_tab("tablet-mouse", cx);
-        saved_square(&view, cx);
+        let p = saved_square(&view, cx);
         tablet_mode(&view, cx, tool);
         let delta = point(px(50.), px(20.));
         let blank = at(&view, cx, 0.45, 0.2);
@@ -636,7 +637,6 @@ fn tablet_mouse_moves_a_shape_without_using_or_disarming_the_pen_tool(
         cx.simulate_mouse_move(blank + delta, Left, Modifiers::none());
         cx.simulate_mouse_up(blank + delta, Left, Modifiers::none());
         clean(&view, cx);
-        let p = at(&view, cx, 0.2, 0.2);
         cx.simulate_mouse_down(p, Left, Modifiers::none());
         cx.simulate_mouse_move(p + delta, Left, Modifiers::none());
         cx.simulate_mouse_up(p + delta, Left, Modifiers::none());
@@ -1681,5 +1681,223 @@ fn annotation_parity_whiteboard_draws_on_the_first_drag_and_keeps_tools(
     cx.simulate_click(at(&view, cx, 0.3, 0.2), Modifiers::none());
     cx.simulate_keystrokes("escape");
     cx.read(|cx| assert_eq!(view.read(cx).editor.tool, Some(Tool::Note)));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn unselected_unfilled_shapes_and_diagonal_lines_hit_and_hover_only_on_stroke_while_filled_keep_area(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::history::annotations::Kind;
+    use gpui::CursorStyle;
+    let (dir, view, cx) = editable_tab("shape-hollow-hit", cx);
+    let (hollow_rect, hollow_circle, diag_line, filled_rect, filled_circle) = cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.hand = false;
+            v.editor.tool = None;
+            let (_, mut edits) = v.edit_snapshot().unwrap();
+            let hr = edits
+                .create(
+                    Kind::Shape,
+                    0,
+                    json!({
+                        "tool": "rectangle",
+                        "rect": {"left": 0.1, "top": 0.08, "width": 0.22, "height": 0.14},
+                        "strokeColor": "#ef4444", "strokeWidth": 2.0, "fill": null, "opacity": 1.0
+                    }),
+                )
+                .unwrap();
+            let hc = edits
+                .create(
+                    Kind::Shape,
+                    0,
+                    json!({
+                        "tool": "circle",
+                        "rect": {"left": 0.4, "top": 0.08, "width": 0.22, "height": 0.14},
+                        "strokeColor": "#2563eb", "strokeWidth": 2.0, "fill": null, "opacity": 1.0
+                    }),
+                )
+                .unwrap();
+            let dl = edits
+                .create(
+                    Kind::Shape,
+                    0,
+                    json!({
+                        "tool": "line",
+                        "rect": {"left": 0.68, "top": 0.08, "width": 0.22, "height": 0.14},
+                        "points": [{"x": 0.68, "y": 0.08}, {"x": 0.9, "y": 0.22}],
+                        "strokeColor": "#16a34a", "strokeWidth": 2.0, "fill": null, "opacity": 1.0
+                    }),
+                )
+                .unwrap();
+            let fr = edits
+                .create(
+                    Kind::Shape,
+                    0,
+                    json!({
+                        "tool": "rectangle",
+                        "rect": {"left": 0.1, "top": 0.28, "width": 0.22, "height": 0.14},
+                        "strokeColor": "#ef4444", "strokeWidth": 2.0, "fill": "#fde047", "opacity": 1.0
+                    }),
+                )
+                .unwrap();
+            let fc = edits
+                .create(
+                    Kind::Shape,
+                    0,
+                    json!({
+                        "tool": "circle",
+                        "rect": {"left": 0.4, "top": 0.28, "width": 0.22, "height": 0.14},
+                        "strokeColor": "#2563eb", "strokeWidth": 2.0, "fill": "#93c5fd", "opacity": 1.0
+                    }),
+                )
+                .unwrap();
+            v.commit_edits(edits, cx);
+            v.editor.select(None);
+            (hr, hc, dl, fr, fc)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // 1. Unselected hollow rectangle: empty interior misses hit/hover and does not drag shape.
+    let hr_center = at(&view, cx, 0.21, 0.15);
+    let hr_edge = at(&view, cx, 0.1, 0.15);
+    let hr_before = cx.read(|cx| {
+        view.read(cx)
+            .document
+            .as_ref()
+            .unwrap()
+            .edits
+            .as_ref()
+            .unwrap()
+            .get(&hollow_rect)
+            .unwrap()
+            .fields["rect"]
+            .clone()
+    });
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_ne!(
+            v.page_cursor_at(hr_center),
+            CursorStyle::PointingHand,
+            "hover inside unselected unfilled rectangle must not show shape pointer"
+        );
+        assert!(
+            v.point_hit(hr_center).and_then(|h| h.annotation).is_none(),
+            "hit inside unselected unfilled rectangle must pass through"
+        );
+        assert_eq!(
+            v.page_cursor_at(hr_edge),
+            CursorStyle::PointingHand,
+            "hover on unfilled rectangle stroke must show shape pointer"
+        );
+    });
+    cx.simulate_mouse_down(hr_center, Left, Modifiers::none());
+    cx.simulate_mouse_move(hr_center + point(px(30.), px(10.)), Left, Modifiers::none());
+    cx.simulate_mouse_up(hr_center + point(px(30.), px(10.)), Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert!(
+            v.editor.selected.is_empty(),
+            "dragging inside unselected unfilled rectangle must not select it"
+        );
+        let after = &v
+            .document
+            .as_ref()
+            .unwrap()
+            .edits
+            .as_ref()
+            .unwrap()
+            .get(&hollow_rect)
+            .unwrap()
+            .fields["rect"];
+        assert_eq!(after, &hr_before, "dragging inside must not move rectangle");
+    });
+
+    // Clicking the stroke selects the rectangle; once selected, its interior hovers & drags.
+    cx.simulate_click(hr_edge, Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_eq!(v.editor.selected, vec![hollow_rect.clone()]);
+        assert_eq!(
+            v.page_cursor_at(hr_center),
+            CursorStyle::PointingHand,
+            "selected rectangle interior must show shape pointer"
+        );
+    });
+    cx.simulate_mouse_down(hr_center, Left, Modifiers::none());
+    cx.simulate_mouse_move(hr_center + point(px(24.), px(0.)), Left, Modifiers::none());
+    cx.simulate_mouse_up(hr_center + point(px(24.), px(0.)), Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let after = &view
+            .read(cx)
+            .document
+            .as_ref()
+            .unwrap()
+            .edits
+            .as_ref()
+            .unwrap()
+            .get(&hollow_rect)
+            .unwrap()
+            .fields["rect"];
+        assert_ne!(after, &hr_before, "selected rectangle drags from interior");
+    });
+
+    // Clear selection for remaining unselected checks.
+    cx.update(|_, cx| view.update(cx, |v, _| v.editor.select(None)));
+
+    // 2. Unselected unfilled circle: interior passes through, stroke hits & hovers.
+    let hc_center = at(&view, cx, 0.51, 0.15);
+    let hc_edge = at(&view, cx, 0.51, 0.08);
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_ne!(v.page_cursor_at(hc_center), CursorStyle::PointingHand);
+        assert_eq!(v.page_cursor_at(hc_edge), CursorStyle::PointingHand);
+    });
+    cx.simulate_click(hc_center, Modifiers::none());
+    cx.read(|cx| assert!(view.read(cx).editor.selected.is_empty()));
+    cx.simulate_click(hc_edge, Modifiers::none());
+    cx.read(|cx| assert_eq!(view.read(cx).editor.selected, vec![hollow_circle.clone()]));
+    cx.update(|_, cx| view.update(cx, |v, _| v.editor.select(None)));
+
+    // 3. Diagonal line: off-line corner misses both unselected AND selected; line midpoint hits.
+    let dl_off = at(&view, cx, 0.68, 0.22);
+    let dl_mid = at(&view, cx, 0.79, 0.15);
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_ne!(v.page_cursor_at(dl_off), CursorStyle::PointingHand);
+        assert_eq!(v.page_cursor_at(dl_mid), CursorStyle::PointingHand);
+    });
+    cx.simulate_click(dl_off, Modifiers::none());
+    cx.read(|cx| assert!(view.read(cx).editor.selected.is_empty()));
+    cx.simulate_click(dl_mid, Modifiers::none());
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_eq!(v.editor.selected, vec![diag_line.clone()]);
+        assert_ne!(
+            v.page_cursor_at(dl_off),
+            CursorStyle::PointingHand,
+            "off-line corner of diagonal line stays pass-through even when selected"
+        );
+    });
+    cx.update(|_, cx| view.update(cx, |v, _| v.editor.select(None)));
+
+    // 4. Filled rectangle & filled circle: whole interior hits & hovers while unselected.
+    let fr_center = at(&view, cx, 0.21, 0.35);
+    let fc_center = at(&view, cx, 0.51, 0.35);
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_eq!(v.page_cursor_at(fr_center), CursorStyle::PointingHand);
+        assert_eq!(v.page_cursor_at(fc_center), CursorStyle::PointingHand);
+    });
+    cx.simulate_click(fr_center, Modifiers::none());
+    cx.read(|cx| assert_eq!(view.read(cx).editor.selected, vec![filled_rect.clone()]));
+    cx.simulate_click(fc_center, Modifiers::none());
+    cx.read(|cx| assert_eq!(view.read(cx).editor.selected, vec![filled_circle.clone()]));
+
     let _ = fs::remove_dir_all(dir);
 }
