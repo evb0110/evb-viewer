@@ -615,6 +615,20 @@ impl SplitResult {
 
     /// No automatic cut certifies: the sheet stays whole and unresolved, and a
     /// page in a spread cohort names the conflict.
+    pub(crate) fn fallback_keep_half_to_middle(&mut self, width: usize, height: usize) {
+        let mut fallback = split_at(
+            width,
+            height,
+            width as f64 * 0.5,
+            FoldBand::unmeasured(FoldBandUnmeasuredReason::NoFoldEvidence),
+            LayoutClassification::PageWithOffcut,
+            1.0,
+            SplitDiagnostics::default(),
+        );
+        fallback.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+        *self = fallback;
+    }
+
     pub(crate) fn withdraw_uncertified_cut(
         &mut self,
         width: usize,
@@ -950,11 +964,7 @@ fn detect_split_impl(
         if let Some(mut result) = facing_pair_decision(gray, &analysis) {
             if keep_half {
                 let cutter = result.cutter_x.unwrap_or(gray.width() as f64 * 0.5);
-                return keep_half_result(
-                    cutter,
-                    FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable),
-                    result.diagnostics,
-                );
+                return keep_half_result(cutter, result.diagnostics.fold_band, result.diagnostics);
             }
             if forced_two_page {
                 result.confidence = 1.0;
@@ -1021,11 +1031,7 @@ fn detect_split_impl(
         ) {
             if keep_half {
                 let cutter = result.cutter_x.unwrap_or(gray.width() as f64 * 0.5);
-                return keep_half_result(
-                    cutter,
-                    FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable),
-                    result.diagnostics,
-                );
+                return keep_half_result(cutter, result.diagnostics.fold_band, result.diagnostics);
             }
             if forced_two_page {
                 result.confidence = 1.0;
@@ -1033,6 +1039,13 @@ fn detect_split_impl(
             }
             return result;
         }
+    }
+    if keep_half {
+        return keep_half_result(
+            gray.width() as f64 * 0.5,
+            FoldBand::unmeasured(FoldBandUnmeasuredReason::NoFoldEvidence),
+            SplitDiagnostics::default(),
+        );
     }
     if forced_two_page {
         return forced_two_page::forced_two_page_fallback(
@@ -1050,22 +1063,7 @@ fn detect_split_impl(
         physical_spine,
         &mut diagnostics,
     ) {
-        if keep_half {
-            let cutter = result.cutter_x.unwrap_or(gray.width() as f64 * 0.5);
-            return keep_half_result(
-                cutter,
-                FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable),
-                result.diagnostics,
-            );
-        }
         return result;
-    }
-    if keep_half {
-        return keep_half_result(
-            gray.width() as f64 * 0.5,
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::NoFoldEvidence),
-            SplitDiagnostics::default(),
-        );
     }
 
     diagnostics.abstained = whitespace.is_some() || offcut_whitespace.is_some() || fold.is_some();
