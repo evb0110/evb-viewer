@@ -167,6 +167,16 @@ impl Trace {
     }
 }
 
+const CLOSED_TABS_LIMIT: usize = 20;
+
+/// One closed document tab kept in LIFO order for Reopen Closed Tab (`Ctrl/Cmd+Shift+T`).
+#[derive(Clone)]
+pub struct ClosedTab {
+    pub path: PathBuf,
+    pub title: String,
+    pub view: crate::viewport::ViewState,
+}
+
 type RestartReady = Box<dyn FnOnce(bool, &mut App)>;
 
 /// Maximum time update-restart waits for post-save tab reopens to settle before
@@ -236,6 +246,7 @@ pub struct Session {
     pub(crate) viewer_log: Option<Rc<Trace>>,
     quitting: Option<Confirmations>,
     restarting: Option<Restarting>,
+    closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
     /// One-time Stable-to-Next profile import state from startup.
@@ -286,12 +297,40 @@ pub fn install(
         viewer_log,
         quitting: None,
         restarting: None,
+        closed_tabs: Vec::new(),
         front: None,
         stable_import: None,
         options,
         size,
     });
     super::actions::install(cx);
+}
+
+/// Records a closed document tab for `ReopenClosedTab` (`Ctrl/Cmd+Shift+T`).
+pub fn push_closed_tab(entry: ClosedTab, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let stack = &mut cx.global_mut::<Session>().closed_tabs;
+    stack.push(entry);
+    if stack.len() > CLOSED_TABS_LIMIT {
+        let excess = stack.len() - CLOSED_TABS_LIMIT;
+        stack.drain(..excess);
+    }
+}
+
+/// Pops the most recently closed document tab (LIFO).
+pub fn pop_closed_tab(cx: &mut App) -> Option<ClosedTab> {
+    if !cx.has_global::<Session>() {
+        return None;
+    }
+    cx.global_mut::<Session>().closed_tabs.pop()
+}
+
+/// Whether at least one closed document tab is available to reopen.
+pub fn has_closed_tabs(cx: &App) -> bool {
+    cx.try_global::<Session>()
+        .is_some_and(|session| !session.closed_tabs.is_empty())
 }
 
 /// Records the synchronous Stable-to-Next profile import outcome for startup notice delivery.

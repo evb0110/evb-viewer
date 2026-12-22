@@ -6,7 +6,7 @@ use gpui::{Action, App, MenuItem};
 
 pub use crate::shell::commands::{
     ClearRecent, MergeWindows, MoveTabToNewWindow, NewPaneDown, NewPaneRight, NewTab, NextTab,
-    PreviousTab, Quit, SplitDown, SplitRight,
+    PreviousTab, Quit, ReopenClosedTab, SplitDown, SplitRight,
 };
 
 #[derive(Clone, PartialEq, Action)]
@@ -89,10 +89,11 @@ pub fn context(cx: &App, label: impl Fn(&'static str) -> String) -> MenuContext 
             })
             .collect()
     };
-    let snapshot = front_handle
+    let mut snapshot = front_handle
         .and_then(|handle| handle.read(cx).ok())
         .map(|workspace| workspace.menu_snapshot())
         .unwrap_or_default();
+    snapshot.focus.can_reopen_closed_tab = session::has_closed_tabs(cx);
     MenuContext {
         is_mac: cfg!(target_os = "macos"),
         has_window: front_handle.is_some(),

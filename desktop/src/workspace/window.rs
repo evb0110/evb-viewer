@@ -1015,6 +1015,11 @@ impl WorkspaceWindow {
         self.shortened_tabs.contains(tab)
     }
 
+    #[cfg(test)]
+    pub(super) fn notice_texts_for_test(&self) -> Vec<String> {
+        self.notices.iter().map(|n| n.text.clone()).collect()
+    }
+
     /// Opens `tab`'s menu on its pane's shown view, at the pointer `at`, else under the tab (Shift+F10).
     /// Nothing changes until a command is chosen.
     pub(super) fn tab_menu(
@@ -1051,6 +1056,8 @@ impl WorkspaceWindow {
                 .map(|(command, label)| {
                     let row = ChoiceRow {
                         label,
+                        disabled: command == TabCommand::ReopenClosedTab
+                            && !session::has_closed_tabs(cx),
                         icon: command.icon(),
                         section: command.section(),
                     };
@@ -1150,6 +1157,8 @@ impl WorkspaceWindow {
         let any = action.as_any();
         if any.is::<commands::NewTab>() {
             self.run_guarded(Action::NewTab, window, cx);
+        } else if any.is::<commands::ReopenClosedTab>() {
+            self.run_guarded(Action::ReopenClosedTab, window, cx);
         } else if any.is::<commands::Close>() {
             if let Some(tab) = self.model.active_tab().cloned() {
                 self.close_tab(&tab, window, cx);
@@ -2048,6 +2057,9 @@ impl WorkspaceWindow {
                 let id = self.add(Seed::blank(), false, window, cx);
                 self.activate(&id, window, cx);
             }
+            Action::ReopenClosedTab => {
+                self.reopen_closed_tab(window, cx);
+            }
             Action::NewWhiteboard => {
                 let root = session::profile(cx).unwrap_or_else(std::env::temp_dir);
                 match crate::whiteboard::create_whiteboard_file(&root) {
@@ -2666,7 +2678,55 @@ impl WorkspaceWindow {
         Some(pane)
     }
 
-    fn close_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut missing = Vec::new();
+        let mut reopened = None;
+        while let Some(entry) = session::pop_closed_tab(cx) {
+            if entry.path.is_file() {
+                reopened = Some(entry);
+                break;
+            }
+            missing.push(entry.title);
+        }
+        if !missing.is_empty() {
+            let strings = &cx.global::<Settings>().active.strings;
+            let notice = if missing.len() == 1 {
+                strings
+                    .text("tabs.reopenMissingFile")
+                    .replace("{name}", &missing[0])
+            } else {
+                strings
+                    .text("tabs.reopenMissingFiles")
+                    .replace("{names}", &missing.join(", "))
+            };
+            self.add_notices(vec![notice], cx);
+        }
+        if let Some(entry) = reopened {
+            let reopen_path = entry.path.clone();
+            let reuse_vacant = self.active_viewer().is_some_and(|v| v.read(cx).vacant());
+            if reuse_vacant && let Some(viewer) = self.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| {
+                    viewer.open_path_with_view(entry.path, entry.view, cx);
+                });
+            } else {
+                let seed = Seed::of(TabSeed {
+                    path: Some(entry.path),
+                    view: Some(entry.view),
+                    ..TabSeed::default()
+                });
+                let id = self.add(seed, false, window, cx);
+                self.activate(&id, window, cx);
+            }
+            session::log(
+                json!({"event": "tab-reopened", "path": reopen_path.to_string_lossy()}),
+                cx,
+            );
+        }
+        self.sync_menus(window, cx);
+        crate::shell::menus(cx);
+    }
+
+    pub(super) fn close_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.try_close_tab(tab, &Confirmations::default(), window, cx);
     }
 
@@ -2696,7 +2756,12 @@ impl WorkspaceWindow {
             viewer.may_close(Scope::Tab, survives, answers, window, cx)
         });
         match decision {
-            Decision::Ready => self.remove_tab(tab, window, cx),
+            Decision::Ready => {
+                if let Some(closed) = viewer.read(cx).closed_tab_record(cx) {
+                    session::push_closed_tab(closed, cx);
+                }
+                self.remove_tab(tab, window, cx);
+            }
             Decision::Prompted => {
                 self.model.activate(tab);
                 self.sync_chrome(window, cx);
@@ -4608,6 +4673,9 @@ impl Render for WorkspaceWindow {
         .on_action(
             cx.listener(|w, _: &NewTab, window, cx| w.run_guarded(Action::NewTab, window, cx)),
         )
+        .on_action(cx.listener(|w, _: &ReopenClosedTab, window, cx| {
+            w.run_guarded(Action::ReopenClosedTab, window, cx)
+        }))
         .on_action(
             cx.listener(|w, _: &NextTab, window, cx| w.run_guarded(Action::NextTab, window, cx)),
         )

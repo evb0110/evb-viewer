@@ -113,6 +113,7 @@ impl std::fmt::Debug for Dispatch {
 /// A row of a list the window shows on a view's menu (W17).
 pub(crate) struct ChoiceRow {
     pub label: String,
+    pub disabled: bool,
     /// A `ph:` icon name, or empty.
     pub icon: &'static str,
     /// Rows of one section sit between separators.
@@ -732,6 +733,7 @@ impl Viewer {
             has_next_page: next.is_some(),
             zoom_area: self.area_armed,
             tabs: self.tab.context.tabs,
+            can_reopen_closed_tab: crate::workspace::session::has_closed_tabs(cx),
             other_windows: crate::workspace::session::workspaces(cx)
                 .into_iter()
                 .filter(|other| other.window_id() != window.window_handle().window_id())
@@ -976,6 +978,7 @@ impl Viewer {
             }
             entries.push(
                 ui::MenuItem::new(Choice::Row(index), row.label)
+                    .disabled(row.disabled)
                     .icon(row.icon)
                     .into(),
             );
@@ -1847,7 +1850,7 @@ impl Viewer {
         if self.converting() {
             return matches!(
                 action,
-                Action::NewTab | Action::NextTab | Action::PreviousTab
+                Action::NewTab | Action::ReopenClosedTab | Action::NextTab | Action::PreviousTab
             );
         }
         action.state(self.focus_state(window, cx)).enabled
@@ -1947,6 +1950,7 @@ impl Viewer {
         let workspace_only = matches!(
             action,
             NewTab
+                | ReopenClosedTab
                 | NewWhiteboard
                 | NextTab
                 | PreviousTab
@@ -2226,9 +2230,9 @@ impl Viewer {
                 }
             }
             ResetOpeningPage => self.set_opening_page(None, cx),
-            NewTab | NewWhiteboard | NextTab | PreviousTab | NewPaneRight | NewPaneDown
-            | SplitRight | SplitDown | MoveTabToNewWindow | MergeWindows | ToggleAssistant
-            | MaximizePane | CloseWindow | Quit => {
+            NewTab | ReopenClosedTab | NewWhiteboard | NextTab | PreviousTab | NewPaneRight
+            | NewPaneDown | SplitRight | SplitDown | MoveTabToNewWindow | MergeWindows
+            | ToggleAssistant | MaximizePane | CloseWindow | Quit => {
                 cx.emit(super::TabEvent::Workspace(action));
             }
             Menu => {

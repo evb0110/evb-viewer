@@ -135,6 +135,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action(label("menu.newTab"), commands::NewTab)
             .disabled(ctx.has_window && !enabled(Action::NewTab)),
+        MenuItem::action(label("menu.reopenClosedTab"), commands::ReopenClosedTab)
+            .disabled(!ctx.focus.can_reopen_closed_tab),
         MenuItem::action(label("menu.closeTab"), commands::Close)
             .disabled(!ctx.has_window || !enabled(Action::Close)),
     ]);

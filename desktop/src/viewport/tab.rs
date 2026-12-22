@@ -821,6 +821,70 @@ impl Viewer {
         })
     }
 
+    /// Captures the file path and view state needed to reopen this tab after closing it,
+    /// or `None` for blank Start tabs and unsaved untitled documents.
+    pub fn closed_tab_record(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<crate::workspace::session::ClosedTab> {
+        let shared = self.shared().map(|shared| shared.read(cx));
+        if shared.is_some_and(|s| s.requires_save_as) {
+            return None;
+        }
+        let (path, view) = if let Some(document) = &self.document {
+            let path =
+                shared.map_or_else(|| document.grant.path.clone(), SharedDocument::destination);
+            (path, self.capture_view(false))
+        } else if let Some(cold) = &self.tab.cold {
+            let path = shared.map_or_else(|| cold.path.clone(), SharedDocument::destination);
+            (path, cold.view.clone())
+        } else if let Some(restoring) = &self.tab.restoring {
+            if restoring.requires_save_as_on_first_save == Some(true) {
+                return None;
+            }
+            let path = PathBuf::from(restoring.source_ref.as_deref()?);
+            (path, ViewState::from_checkpoint(restoring))
+        } else {
+            return None;
+        };
+        if !path.is_absolute() {
+            return None;
+        }
+        let title = {
+            let shown = self.title(cx);
+            if shown.is_empty() {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned())
+            } else {
+                shown
+            }
+        };
+        Some(crate::workspace::session::ClosedTab { path, title, view })
+    }
+
+    /// Opens `path` in this view while restoring a captured `ViewState` (page, zoom, anchor).
+    pub(crate) fn open_path_with_view(
+        &mut self,
+        path: PathBuf,
+        view: ViewState,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab.pending_view = Some(view);
+        self.open_path(path, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_view_for_test(&mut self, page: usize, zoom: Zoom) {
+        self.page = page;
+        self.zoom = zoom;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_view_for_test(&self) -> Option<(usize, Zoom)> {
+        self.tab.pending_view.as_ref().map(|v| (v.page, v.zoom))
+    }
+
     /// A second view of this document for a split (`linkDocumentView`).
     pub fn linked_seed(&self, _: &gpui::App) -> Option<TabSeed> {
         let shared = self.shared()?.clone();
