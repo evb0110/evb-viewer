@@ -222,6 +222,7 @@ pub struct Field {
     visible_lines: usize,
     align: TextAlign,
     font_family: Option<&'static str>,
+    read_only: bool,
 }
 
 impl Field {
@@ -439,6 +440,29 @@ impl Field {
         self.bare
     }
 
+    pub(crate) fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only == read_only {
+            return;
+        }
+        self.read_only = read_only;
+        if read_only {
+            if let Some(composition) = self.composition.take() {
+                self.text = composition.before.text;
+                self.anchor = composition.before.anchor;
+                self.head = composition.before.head;
+                self.affinity = composition.before.affinity;
+                self.goal_x = None;
+            }
+            self.typing = false;
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     fn new(focus_handle: FocusHandle, mode: Mode, width: f32) -> Self {
         Self {
             mode,
@@ -472,6 +496,7 @@ impl Field {
             },
             align: TextAlign::Left,
             font_family: None,
+            read_only: false,
         }
     }
 
@@ -505,7 +530,7 @@ impl Field {
 
     /// Empties a field and its undo history, keeping its kind and focus.
     pub fn clear_text(&mut self, cx: &mut Context<Self>) {
-        if self.text.is_empty() || self.mode == Mode::Pending {
+        if self.text.is_empty() || self.mode == Mode::Pending || self.read_only {
             return;
         }
         self.reset();
@@ -522,6 +547,7 @@ impl Field {
             ink: self.ink,
             align: self.align,
             font_family: self.font_family,
+            read_only: self.read_only,
             ..Self::new(self.focus_handle.clone(), self.mode, self.width)
         };
     }
@@ -614,6 +640,9 @@ impl Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         if !self.accepts_replacement(&range, new_text) {
             self.cancel_composition(window, cx);
             return;
@@ -786,6 +815,9 @@ impl Field {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let mut range = self.selection();
         if range.is_empty() {
             range.start = self.previous_boundary(range.start);
@@ -797,6 +829,9 @@ impl Field {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let mut range = self.selection();
         if range.is_empty() {
             range.end = self.next_boundary(range.end);
@@ -808,6 +843,9 @@ impl Field {
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         self.edit(self.selection(), "\n", window, cx);
     }
 
@@ -822,6 +860,9 @@ impl Field {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let range = self.selection();
         if !range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
@@ -839,6 +880,9 @@ impl Field {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
             let text = if self.is_single_line() {
@@ -853,6 +897,9 @@ impl Field {
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if self.cancel_composition(window, cx) {
             return;
         }
@@ -867,6 +914,9 @@ impl Field {
     }
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if self.cancel_composition(window, cx) {
             return;
         }
@@ -1186,7 +1236,7 @@ impl Field {
 
 impl EntityInputHandler for Field {
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.mode != Mode::Pending
+        self.mode != Mode::Pending && !self.read_only
     }
 
     fn text_for_range(
@@ -1236,6 +1286,9 @@ impl EntityInputHandler for Field {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Pending || self.read_only {
+            return;
+        }
         if self.mode == Mode::Probe {
             log::info!(target: "probe", "ime unmark marked={:?}", self.marked().map(|m| self.range_utf16(m)));
         }
@@ -1252,7 +1305,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mode == Mode::Pending {
+        if self.mode == Mode::Pending || self.read_only {
             return;
         }
         let range = range_utf16
@@ -1280,7 +1333,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mode == Mode::Pending {
+        if self.mode == Mode::Pending || self.read_only {
             return;
         }
         let range = range_utf16
