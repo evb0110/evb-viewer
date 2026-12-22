@@ -1235,6 +1235,7 @@ impl Viewer {
             .px(px(8.0 * scale))
             .rounded(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .text_color(ink)
+            .font_weight(gpui::FontWeight::MEDIUM)
             .when(active_state, |item| item.bg(theme.selected))
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
