@@ -79,6 +79,14 @@ impl Strings {
             .replace("{count}", &count.to_string())
     }
 
+    /// The locale's decimal separator (`"."` for English, `","` for the other eight languages).
+    #[allow(dead_code)]
+    pub fn decimal_separator(&self) -> &'static str {
+        NUMBER_FORMATS
+            .get(self.language)
+            .map_or(".", |fmt| fmt.decimal)
+    }
+
     /// Formats a byte count using Stable's `formatBytes` rules
     /// (`app/utils/formatters.ts`): localized units (`common.unit*`), localized
     /// decimal separator, and `Intl.NumberFormat`-matching thousands grouping.
