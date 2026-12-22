@@ -142,6 +142,11 @@ impl Render for SharedToolbar {
             .flex_none()
             .w_full()
             .on_key_down(move |event, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "tab" => crate::ui::arm_tooltips(cx),
+                    "escape" => window.refresh(),
+                    _ => {}
+                }
                 key_viewer.update(cx, |v, cx| v.on_key(event, window, cx));
             })
             .on_action(move |_: &field::CommitPage, window, cx| {

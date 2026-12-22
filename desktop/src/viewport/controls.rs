@@ -175,8 +175,10 @@ struct PageEditor {
 
 struct ZoomPopover {
     field: Entity<Field>,
+    focus: FocusHandle,
     synced_percent: String,
     _focus: Subscription,
+    _blur: Subscription,
 }
 
 /// Where keyboard focus goes when an inline toolbar editor or popover closes.
@@ -1511,10 +1513,16 @@ impl Viewer {
         let on_focus = cx.on_focus(&focus, window, move |_, window, cx| {
             select_field.update(cx, |field, cx| field.select_all_text(window, cx));
         });
+        let popover_focus = cx.focus_handle();
+        let blur = cx.on_focus_out(&popover_focus, window, |viewer, _, window, cx| {
+            viewer.close_zoom_popover(FocusReturn::None, window, cx);
+        });
         self.controls.zoom_popover = Some(ZoomPopover {
             field,
+            focus: popover_focus,
             synced_percent: percent,
             _focus: on_focus,
+            _blur: blur,
         });
         window.focus(&focus, cx);
         cx.notify();
@@ -2752,13 +2760,15 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
         let note = control("annotations.createNotes");
         assert_eq!(note["description"], text(cx, "annotations.placeHint"));
         assert_eq!(note["toggled"], "True");
-        for button in ["zoom.handTool", "zoom.textSelect", "mobile.annotate"] {
+        assert!(note["selected"].is_null());
+        for button in ["zoom.handTool", "zoom.textSelect"] {
             let state = control(button);
-            assert!(
-                state["toggled"] == "False" || state["selected"] == false,
-                "{button} must be off: {state}"
-            );
+            assert_eq!(state["toggled"], "False", "{button} must be off");
+            assert!(state["selected"].is_null());
         }
+        let annotate = control("mobile.annotate");
+        assert_eq!(annotate["toggled"], "False");
+        assert!(annotate["selected"].is_null());
     });
     let _ = std::fs::remove_dir_all(dir);
 }
