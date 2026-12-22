@@ -73,7 +73,8 @@ impl SharedDocument {
         }
         let edits = self.edits.clone().ok_or("scanCleanup.noDocument")?;
         let supervisor = jobs::app().map_err(|_| "scanCleanup.errors.toolsUnavailable")?;
-        let Some(records) = self.scan.current(self.generation).cloned() else {
+        let options = self.scan.options.clone();
+        let Some(records) = self.scan.records_for(self.generation, &options).cloned() else {
             drop(lease);
             if self.scan.ended(self.generation).is_some() {
                 self.scan.retry();
@@ -82,7 +83,7 @@ impl SharedDocument {
                 pages: pages.clone(),
                 source,
                 generation: self.generation,
-                detection: self.scan.options.detection_signature(),
+                options,
                 page_boxes,
             });
             self.ensure_scan_detection(total_pages, cx);
@@ -98,8 +99,27 @@ impl SharedDocument {
             cx.notify();
             return Ok(());
         };
+        self.launch_scan_run(
+            pages, page_boxes, source, options, basis, lease, edits, records, supervisor, cx,
+        );
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch_scan_run(
+        &mut self,
+        pages: Option<Vec<u32>>,
+        page_boxes: std::sync::Arc<[crate::layout::PageBox]>,
+        source: gpui::WeakEntity<crate::viewport::Viewer>,
+        options: Options,
+        basis: Basis,
+        lease: OcrBasis,
+        edits: PilotEdit,
+        records: std::sync::Arc<job::Records>,
+        supervisor: jobs::Supervisor,
+        cx: &mut Context<Self>,
+    ) {
         let output_edits = edits.output_edits(page_boxes);
-        let options = self.scan.options.clone();
         let page_count = records.pages.len() as u32;
         let run_pages: Vec<u32> = match &pages {
             Some(subset) => subset
@@ -113,7 +133,7 @@ impl SharedDocument {
         };
         let total = run_pages.len() as u32;
         let name = output::path(&self.destination(), pages.is_some());
-        let running = self.scan.begin_run(run_pages);
+        let running = self.scan.begin_run(run_pages, options.clone());
         let (serial, stop) = (running.serial, running.stop.clone());
         let owner = self.key;
         session::log(
@@ -176,7 +196,6 @@ impl SharedDocument {
         })
         .detach();
         cx.notify();
-        Ok(())
     }
 
     fn end_scan_run(
@@ -260,7 +279,7 @@ impl SharedDocument {
         let Ok(supervisor) = jobs::app() else {
             return;
         };
-        let options = self.scan.options.clone();
+        let options = self.scan.detection_options(self.generation).clone();
         let detecting = self.scan.begin(basis.clone(), pages);
         let (serial, stop) = (detecting.serial, detecting.stop.clone());
         let owner = self.key;
@@ -290,59 +309,7 @@ impl SharedDocument {
                     let changed = match event {
                         Event::Progress(done, total) => document.scan.progress(serial, done, total),
                         Event::Done(result) => {
-                            enum DetectionOutcome {
-                                Ready,
-                                Stopped,
-                                Failed,
-                            }
-                            let (outcome_label, outcome_kind) = match &result {
-                                Ok(_) => ("ready".to_owned(), DetectionOutcome::Ready),
-                                Err(Ended::Stopped) => {
-                                    ("stopped".to_owned(), DetectionOutcome::Stopped)
-                                }
-                                Err(Ended::Failed(code)) => {
-                                    (format!("failed:{code}"), DetectionOutcome::Failed)
-                                }
-                            };
-                            let settled = document.scan.settle(serial, result.map(|r| *r));
-                            session::log(
-                                json!({"event": "scan-detect-finished", "outcome": outcome_label,
-                                    "current": settled}),
-                                cx,
-                            );
-                            if settled && let Some(queued) = document.scan.queued_run.take() {
-                                if queued.generation != document.generation
-                                    || queued.detection
-                                        != document.scan.options.detection_signature()
-                                {
-                                    document.scan.ran = Some(RunEnd::Failed(
-                                        "scanCleanup.documentChangedBeforeRun",
-                                    ));
-                                } else {
-                                    match outcome_kind {
-                                        DetectionOutcome::Ready => {
-                                            if let Err(key) = document.start_scan_run(
-                                                queued.pages,
-                                                queued.page_boxes,
-                                                queued.source,
-                                                None,
-                                                cx,
-                                            ) {
-                                                document.scan.ran = Some(RunEnd::Failed(key));
-                                            }
-                                        }
-                                        DetectionOutcome::Stopped => {
-                                            document.scan.ran = Some(RunEnd::Stopped);
-                                        }
-                                        DetectionOutcome::Failed => {
-                                            document.scan.ran = Some(RunEnd::Failed(
-                                                "scanCleanup.detectAll.failed",
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                            settled
+                            document.finish_scan_detection(serial, result.map(|r| *r), cx)
                         }
                     };
                     if changed {
@@ -356,6 +323,82 @@ impl SharedDocument {
         })
         .detach();
         cx.notify();
+    }
+
+    fn finish_scan_detection(
+        &mut self,
+        serial: u64,
+        result: Result<job::Records, Ended>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        enum DetectionOutcome {
+            Ready,
+            Stopped,
+            Failed,
+        }
+        let (outcome_label, outcome_kind) = match &result {
+            Ok(_) => ("ready".to_owned(), DetectionOutcome::Ready),
+            Err(Ended::Stopped) => ("stopped".to_owned(), DetectionOutcome::Stopped),
+            Err(Ended::Failed(code)) => (format!("failed:{code}"), DetectionOutcome::Failed),
+        };
+        let settled = self.scan.settle(serial, result);
+        session::log(
+            json!({"event": "scan-detect-finished", "outcome": outcome_label,
+                "current": settled}),
+            cx,
+        );
+        if settled && let Some(queued) = self.scan.queued_run.take() {
+            if queued.generation != self.generation {
+                self.scan.ran = Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"));
+            } else {
+                match outcome_kind {
+                    DetectionOutcome::Ready => {
+                        let page_count = queued.page_boxes.len() as u32;
+                        let launched = (|| -> Result<(), &'static str> {
+                            let (basis, lease) =
+                                self.scan_basis().ok_or("scanCleanup.noDocument")?;
+                            if basis.generation != queued.generation {
+                                return Err("scanCleanup.documentChangedBeforeRun");
+                            }
+                            let edits = self.edits.clone().ok_or("scanCleanup.noDocument")?;
+                            let supervisor =
+                                jobs::app().map_err(|_| "scanCleanup.errors.toolsUnavailable")?;
+                            let records = self
+                                .scan
+                                .records_for(queued.generation, &queued.options)
+                                .cloned()
+                                .ok_or("scanCleanup.detectAll.evidenceMissing")?;
+                            self.launch_scan_run(
+                                queued.pages,
+                                queued.page_boxes,
+                                queued.source,
+                                queued.options,
+                                basis,
+                                lease,
+                                edits,
+                                records,
+                                supervisor,
+                                cx,
+                            );
+                            Ok(())
+                        })();
+                        if let Err(key) = launched {
+                            self.scan.ran = Some(RunEnd::Failed(key));
+                        }
+                        if page_count > 0 {
+                            self.ensure_scan_detection(page_count, cx);
+                        }
+                    }
+                    DetectionOutcome::Stopped => {
+                        self.scan.ran = Some(RunEnd::Stopped);
+                    }
+                    DetectionOutcome::Failed => {
+                        self.scan.ran = Some(RunEnd::Failed("scanCleanup.detectAll.failed"));
+                    }
+                }
+            }
+        }
+        settled
     }
 
     pub fn stop_scan_detection(&mut self, cx: &mut Context<Self>) {
@@ -589,9 +632,6 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) {
         if self.scan.edit(edit) {
-            if let Some(queued) = &mut self.scan.queued_run {
-                queued.detection = self.scan.options.detection_signature();
-            }
             self.open_scan(pages, cx);
             self.save_scan(cx);
             cx.notify();
@@ -605,9 +645,6 @@ impl SharedDocument {
             self.scan.undo()
         };
         if stepped {
-            if let Some(queued) = &mut self.scan.queued_run {
-                queued.detection = self.scan.options.detection_signature();
-            }
             self.ensure_scan_detection(pages, cx);
             self.save_scan(cx);
             cx.notify();
@@ -996,7 +1033,7 @@ mod tests {
                     pages: None,
                     source: weak.clone(),
                     generation: doc.generation,
-                    detection: doc.scan.options.detection_signature(),
+                    options: doc.scan.options.clone(),
                     page_boxes: [].into(),
                 });
                 assert!(doc.scan.has_queued_run());
@@ -1009,6 +1046,105 @@ mod tests {
                 doc.stop_scan_run(cx);
                 assert!(!doc.scan.has_queued_run());
                 assert_eq!(doc.scan.ran, Some(RunEnd::Stopped));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn queued_run_freezes_settings_across_edits_while_waiting(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            layout::PageBox,
+            scan::{
+                job::{Layout, PageRecord, Records},
+                settings::Margins,
+            },
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("queued-freeze.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let page = PageBox {
+            view_box: [0., 0., 595., 842.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let document = cx.update(|cx| {
+            install_test_session(dir.path().into(), cx);
+            let edits = PilotEdit::new(pdf.clone(), None);
+            cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
+        });
+
+        let sample_record = |p: u32| PageRecord {
+            page: p,
+            layout: Layout::Single,
+            confidence: 0.95,
+            recommended: None,
+            reason: None,
+            rotation: 0,
+            content: Default::default(),
+            cut: None,
+            conflict: false,
+            cohort_conflict: None,
+            decision_basis: None,
+            text_axis_sideways: false,
+            suggested_keep_half: None,
+        };
+
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.scan.load_state = LoadState::Loaded;
+                doc.scan.options.margins_mm = Margins::all(8.0);
+                let frozen_options = doc.scan.options.clone();
+                let (basis, _) = doc.scan_basis().unwrap();
+                let detecting = doc.scan.begin(basis.clone(), 2);
+                let detect_serial = detecting.serial;
+                let detect_stop = detecting.stop.clone();
+
+                doc.start_scan_run(
+                    None,
+                    [page, page].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    Some(&revision),
+                    cx,
+                )
+                .unwrap();
+                assert!(doc.scan.has_queued_run());
+
+                // Edit margins, exclusion, and layout while the run waits in the queue.
+                doc.edit_scan(
+                    2,
+                    |o| {
+                        o.margins_mm = Margins::all(15.0);
+                        o.edit_page(2, |p| p.excluded = true);
+                        o.layout_mode = LayoutMode::ForceSingle;
+                    },
+                    cx,
+                );
+
+                // The queued run's detection must stay alive for the started settings.
+                assert!(!detect_stop.stopped());
+                assert_eq!(
+                    doc.scan.queued_run.as_ref().unwrap().options,
+                    frozen_options
+                );
+
+                // Settling detection starts the queued run with the frozen settings and page list.
+                let records = Records::for_test(
+                    dir.path(),
+                    basis,
+                    frozen_options.detection_signature(),
+                    vec![sample_record(1), sample_record(2)],
+                );
+                assert!(doc.finish_scan_detection(detect_serial, Ok(records), cx));
+                let run = doc.scan.run.as_ref().expect("queued run launched");
+                assert_eq!(run.options, frozen_options);
+                assert_eq!(run.pages, vec![1, 2]);
+                // Live panel choices remain what the user edited.
+                assert_eq!(doc.scan.options.margins_mm, Margins::all(15.0));
+                assert!(doc.scan.options.page(2).excluded);
+                doc.stop_scan_run(cx);
+                doc.stop_scan_detection(cx);
             });
         });
     }

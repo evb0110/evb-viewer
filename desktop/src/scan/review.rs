@@ -55,6 +55,9 @@ pub struct Running {
     pub total: u32,
     /// Ordered 1-based source pages participating in this cleanup run (PR-S14).
     pub pages: Vec<u32>,
+    /// Frozen settings snapshot captured when this cleanup run was requested.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub options: Options,
 }
 
 /// Per-page status shown in the scan-cleanup thumbnail rail (PR-S14).
@@ -81,7 +84,8 @@ pub struct QueuedRun {
     pub pages: Option<Vec<u32>>,
     pub source: gpui::WeakEntity<crate::viewport::Viewer>,
     pub generation: u64,
-    pub detection: String,
+    /// Frozen settings snapshot captured when Run was requested.
+    pub options: Options,
     pub page_boxes: Arc<[crate::layout::PageBox]>,
 }
 
@@ -338,12 +342,26 @@ impl Review {
         }
     }
 
+    /// The records measured on the document's bytes of `generation` for `options`, if any.
+    pub fn records_for(&self, generation: u64, options: &Options) -> Option<&Arc<Records>> {
+        let signature = options.detection_signature();
+        self.records.as_ref().filter(|records| {
+            records.basis.generation == generation && records.detection == signature
+        })
+    }
+
     /// The records measured on the document's bytes of `generation` for the current choices, if any.
     pub fn current(&self, generation: u64) -> Option<&Arc<Records>> {
-        self.records.as_ref().filter(|records| {
-            records.basis.generation == generation
-                && records.detection == self.options.detection_signature()
-        })
+        self.records_for(generation, &self.options)
+    }
+
+    /// The options detection should measure for `generation`: a queued run's frozen settings while
+    /// one is waiting, otherwise the live review options.
+    pub fn detection_options(&self, generation: u64) -> &Options {
+        self.queued_run
+            .as_ref()
+            .filter(|queued| queued.generation == generation)
+            .map_or(&self.options, |queued| &queued.options)
     }
 
     /// How detection for `generation` and the current choices ended without records, if it did.
@@ -359,24 +377,31 @@ impl Review {
     /// Whether detection should start for `generation`: no records fit, none runs for it, and it did
     /// not end for it already. A detection for anything else is stopped by `begin`.
     pub fn wants_detection(&self, generation: u64) -> bool {
-        let signature = self.options.detection_signature();
-        self.current(generation).is_none()
-            && self.ended(generation).is_none()
+        let signature = self.detection_options(generation).detection_signature();
+        self.records.as_ref().is_none_or(|records| {
+            records.basis.generation != generation || records.detection != signature
+        }) && self
+            .ended
+            .as_ref()
+            .is_none_or(|(basis, sig, _)| basis.generation != generation || *sig != signature)
             && !self
                 .detecting
                 .as_ref()
                 .is_some_and(|d| d.basis.generation == generation && d.detection == signature)
     }
 
-    /// Starts tracking a detection of `basis` for the current choices; a running one is stopped.
+    /// Starts tracking a detection of `basis` for the target choices; a running one is stopped.
     pub fn begin(&mut self, basis: Basis, total: u32) -> &Detecting {
         self.stop();
         self.serial += 1;
         self.ended = None;
+        let detection = self
+            .detection_options(basis.generation)
+            .detection_signature();
         self.detecting.insert(Detecting {
             serial: self.serial,
             basis,
-            detection: self.options.detection_signature(),
+            detection,
             stop: Stop::default(),
             done: 0,
             total,
@@ -440,8 +465,8 @@ impl Review {
         self.stop_run();
     }
 
-    /// Starts tracking a cleanup of `pages`; it needs the records of the current choices.
-    pub fn begin_run(&mut self, pages: Vec<u32>) -> &Running {
+    /// Starts tracking a cleanup of `pages` with its frozen `options`.
+    pub fn begin_run(&mut self, pages: Vec<u32>, options: Options) -> &Running {
         self.serial += 1;
         self.queued_run = None;
         self.ran = None;
@@ -453,6 +478,7 @@ impl Review {
             done: 0,
             total,
             pages,
+            options,
         })
     }
 
@@ -644,7 +670,7 @@ mod tests {
         assert_eq!(review.page_run_state(3, true), PageRunState::Idle);
 
         // Cleanup of a subset of pages [2, 4].
-        let run_serial = review.begin_run(vec![2, 4]).serial;
+        let run_serial = review.begin_run(vec![2, 4], Options::default()).serial;
         assert_eq!(review.page_run_state(2, false), PageRunState::Processing);
         assert_eq!(review.page_run_state(4, false), PageRunState::Idle);
         assert!(review.run_progress(run_serial, 1, 2));
