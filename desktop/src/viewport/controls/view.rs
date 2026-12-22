@@ -2425,7 +2425,8 @@ impl Viewer {
             let loc_width = (main_width * 0.28).clamp(112.0 * scale, 260.0 * scale);
             let time_width = tokens::START_TABLE_TIME_WIDTH * scale;
             let actions_width = (tokens::ACTION_SIZE_SM + tokens::SPACE_8XL) * scale;
-            let row_pl = tokens::SPACE_13XL * scale;
+            let table_inset = 15.0 * scale;
+            let row_pl = table_inset + tokens::SPACE_13XL * scale;
             let col_gap = tokens::SPACE_12XL * scale;
 
             let divider = theme.border.opacity(0.6);
@@ -2445,11 +2446,13 @@ impl Viewer {
             if !compact_table {
                 let col_head = div()
                     .id("recent-table-head")
+                    .debug_selector(|| "recent-table-head".into())
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(px(col_gap))
                     .pl(px(row_pl))
+                    .pr(px(table_inset))
                     .py(px(tokens::SPACE_2XL * scale))
                     .bg(theme.elevated)
                     .border_b_1()
@@ -2460,6 +2463,7 @@ impl Viewer {
                     .child(
                         div()
                             .id("recent-col-head-name")
+                            .debug_selector(|| "recent-col-head-name".into())
                             .flex_1()
                             .min_w(px(140. * scale))
                             .whitespace_nowrap()
@@ -2564,6 +2568,7 @@ impl Viewer {
                 }
 
                 let name_cell = div()
+                    .debug_selector(|| format!("recent-name-{index}"))
                     .flex()
                     .items_center()
                     .gap(px(tokens::START_RECENT_HEADER_GAP * scale))
@@ -2605,6 +2610,7 @@ impl Viewer {
 
                 let mut row = div()
                     .id(SharedString::from(format!("recent-file:{tip}")))
+                    .debug_selector(|| format!("recent-row-{index}"))
                     .role(Role::Button)
                     .keyboard_control(theme)
                     .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
@@ -2619,6 +2625,7 @@ impl Viewer {
                         col_gap
                     }))
                     .pl(px(row_pl))
+                    .pr(px(table_inset))
                     .py(px(tokens::SPACE_8XL * scale))
                     .border_b_1()
                     .border_color(if index + 1 == filtered.len() {
@@ -2727,6 +2734,7 @@ impl Viewer {
                 .when(!page_scrolls, |d| d.flex_1().min_h_0())
                 .child({
                     let frame = div()
+                        .debug_selector(|| "recent-table-frame".into())
                         .relative()
                         .flex()
                         .flex_col()
@@ -2734,7 +2742,6 @@ impl Viewer {
                         .when(!page_scrolls, |d| d.flex_1().min_h_0().overflow_hidden())
                         .border_t_1()
                         .border_color(divider)
-                        .px(px(15.0 * scale))
                         .child(list);
                     if page_scrolls {
                         frame.into_any_element()
@@ -3211,6 +3218,55 @@ fn recent_reveal_presentation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn recent_rows_span_the_divider_and_keep_the_name_inset(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
+        use crate::workspace::recent::Recent;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.pdf");
+        std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+        let mut recent = Recent::load(None, false).unwrap();
+        assert!(recent.opened(&file).unwrap());
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+            application::install_test_workspace(cx);
+            session::install(None, None, recent, test_options(), (1280., 800.), cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let viewer = cx.new(|cx| Viewer::new(test_options(), "start".into(), window, cx));
+            ChromeViewerHost::new(viewer, window, cx)
+        });
+        let handle = cx.update(|window, _| window.window_handle());
+        let scale = cx.read(|cx| cx.global::<Settings>().active.scale());
+        for (width, compact) in [(1920., false), (900., false), (600., true)] {
+            cx.simulate_window_resize(handle, gpui::size(px(width), px(800.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let frame = cx.debug_bounds("recent-table-frame").unwrap();
+            let row = cx.debug_bounds("recent-row-0").unwrap();
+            let inset = px((15. + tokens::SPACE_13XL) * scale);
+            assert_eq!((row.left(), row.right()), (frame.left(), frame.right()));
+            assert_eq!(
+                cx.debug_bounds("recent-name-0").unwrap().left(),
+                frame.left() + inset
+            );
+            let header = cx.debug_bounds("recent-table-head");
+            assert_eq!(header.is_none(), compact);
+            if let Some(header) = header {
+                assert_eq!(
+                    (header.left(), header.right()),
+                    (frame.left(), frame.right())
+                );
+                assert_eq!(
+                    cx.debug_bounds("recent-col-head-name").unwrap().left(),
+                    frame.left() + inset
+                );
+            }
+        }
+    }
 
     #[gpui::test]
     fn djvu_task_menus_open_with_no_actions_available(cx: &mut gpui::TestAppContext) {
