@@ -149,8 +149,8 @@ extension Viewer {
     let stickyUndone = try await event("undo", after: afterSticky.end)
     let readyForTextBox = try await event("rest", after: stickyUndone.end)
 
-    // The application menu keeps all the tools when the toolbar folds.
-    try await pressButton("Menu")
+    // More tools keeps Annotate available when the toolbar folds.
+    try await pressButton("More tools")
     try await pressButton("Annotate", role: "AXMenuItem")
     try await pressButton("Text", role: "AXMenuItem")
     let textTool = try await event("tool", after: readyForTextBox.end)
