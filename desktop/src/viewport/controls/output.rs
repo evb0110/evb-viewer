@@ -1560,7 +1560,7 @@ impl Viewer {
                         .or_else(|| base_dpi.map(|dpi| djvu_convert::resulting_dpi(dpi, sub)));
                     let title_line = match out_dpi {
                         Some(dpi) => format!(
-                            "{} · {} {}",
+                            "{} {} {}",
                             s.text(preset.label()),
                             s.format_uint(u64::from(dpi)),
                             s.text("common.unitDpi")
@@ -2318,6 +2318,12 @@ mod tests {
         assert_eq!(info_calls.load(Ordering::SeqCst), 1);
         assert_eq!(est_calls.load(Ordering::SeqCst), 0);
         assert!(cx.debug_bounds("djvu-convert-info-error").is_some());
+        let body_open = cx.debug_bounds("dialog-body").expect("dialog body");
+        let meta_open = cx.debug_bounds("djvu-convert-meta").expect("djvu meta");
+        assert!(
+            meta_open.top() >= body_open.top(),
+            "DjVu Convert must open scrolled to the top"
+        );
         let retry = cx
             .debug_bounds("djvu-convert-info-retry")
             .expect("Retry button on DjVu metadata error");
@@ -2417,8 +2423,23 @@ mod tests {
             assert!(out.rows().contains(&Row::Range));
         });
 
-        // Header and footer remain inside viewport on narrow (480x640) at 125% UI scale
-        // across all 9 locales.
+        // Header and footer remain inside viewport on low (960x460) and narrow (480x640 at 125%)
+        // windows across all 9 locales, never cut off by the lower edge.
+        cx.simulate_resize(size(px(960.), px(460.)));
+        cx.run_until_parked();
+        let low_header = cx.debug_bounds("dialog-header").expect("low header");
+        let low_cancel = cx.debug_bounds("dialog-button-0").expect("low cancel");
+        let low_apply = cx.debug_bounds("dialog-button-1").expect("low apply");
+        assert!(low_header.top() >= px(32.), "low window header top margin");
+        assert!(
+            low_cancel.bottom() <= px(460. - 32.),
+            "low window cancel must stay inside window with gutter"
+        );
+        assert!(
+            low_apply.bottom() <= px(460. - 32.),
+            "low window apply must stay inside window with gutter"
+        );
+
         cx.update(|_, cx| {
             cx.set_global(Settings::load(Some(&dir)));
             Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(4), cx);
@@ -2440,12 +2461,12 @@ mod tests {
                 .debug_bounds("dialog-button-1")
                 .expect("footer convert visible on narrow 125%");
             assert!(
-                footer_cancel.bottom() <= px(640.),
-                "locale {locale_idx}: footer cancel clipped below 640px"
+                footer_cancel.bottom() <= px(640. - 16.),
+                "locale {locale_idx}: footer cancel clipped near 640px"
             );
             assert!(
-                footer_apply.bottom() <= px(640.),
-                "locale {locale_idx}: footer convert clipped below 640px"
+                footer_apply.bottom() <= px(640. - 16.),
+                "locale {locale_idx}: footer convert clipped near 640px"
             );
         }
 

@@ -335,6 +335,7 @@ impl RenderOnce for Dialog {
         let mut header = div()
             .debug_selector(|| "dialog-header".into())
             .flex()
+            .flex_none()
             .items_start()
             .gap(pad(tokens::SPACE_LG))
             .min_h(pad(tokens::OVERLAY_HEADER_HEIGHT))
@@ -588,7 +589,8 @@ impl RenderOnce for Dialog {
             .flex_col()
             .overflow_hidden()
             .w(px(width))
-            .max_h(px((f32::from(viewport.height) - gutter).max(0.)))
+            .max_w_full()
+            .max_h_full()
             .rounded(pad(tokens::RADIUS_3XL))
             .bg(theme.overlay)
             .text_color(theme.text)
@@ -635,9 +637,13 @@ impl RenderOnce for Dialog {
         }
         let dismiss = self.on_dismiss;
         let on_bounds = self.on_bounds;
+        let v_gutter = if wide { gutter } else { gutter * 0.5 };
         div()
             .absolute()
             .inset_0()
+            .overflow_hidden()
+            .px(px(gutter * 0.5))
+            .py(px(v_gutter))
             .occlude()
             .flex()
             .items_center()
@@ -887,5 +893,94 @@ mod tests {
         press(cx, "tab enter");
         let seen = cx.read(|cx| host.read(cx).seen.clone());
         assert_eq!(*seen.borrow(), ["remove"]);
+    }
+
+    /// A dialog mounted inside a pane below a tab bar (or in a low window) must fit
+    /// inside its container with visible top/bottom margin, keep header and footer
+    /// inside bounds, scroll only the body, and open scrolled to the top.
+    #[gpui::test]
+    fn tall_dialog_inside_inset_container_keeps_header_and_footer_inside_bounds(
+        cx: &mut TestAppContext,
+    ) {
+        struct InsetTallHost {
+            focus: FocusHandle,
+        }
+        impl gpui::Focusable for InsetTallHost {
+            fn focus_handle(&self, _: &App) -> FocusHandle {
+                self.focus.clone()
+            }
+        }
+        impl Render for InsetTallHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let dialog = Dialog::new(&self.focus, "Convert DjVu to PDF")
+                    .on_dismiss("Close", |_, _| {})
+                    .button(DialogButton::ghost("Cancel", |_, _| {}))
+                    .button(DialogButton::primary("Convert", |_, _| {}))
+                    .child(
+                        div()
+                            .debug_selector(|| "tall-top".into())
+                            .flex_none()
+                            .h(px(40.))
+                            .child("Top content"),
+                    )
+                    .child(div().flex_none().h(px(1200.)).child("Tall middle body"));
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_none().h(px(40.)).child("Tab bar"))
+                    .child(
+                        div()
+                            .debug_selector(|| "pane-container".into())
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(dialog),
+                    )
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| InsetTallHost {
+            focus: cx.focus_handle(),
+        });
+
+        for (w, h, min_v_margin) in [(1120., 820., 32.), (960., 460., 32.), (540., 460., 16.)] {
+            cx.simulate_resize(gpui::size(px(w), px(h)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let pane = cx.debug_bounds("pane-container").unwrap();
+            let header = cx.debug_bounds("dialog-header").unwrap();
+            let body = cx.debug_bounds("dialog-body").unwrap();
+            let top = cx.debug_bounds("tall-top").unwrap();
+            let cancel = cx.debug_bounds("dialog-button-0").unwrap();
+            let apply = cx.debug_bounds("dialog-button-1").unwrap();
+            assert!(
+                header.top() >= pane.top() + px(min_v_margin),
+                "{w}x{h}: header top {:?} encroached pane top {:?}",
+                header.top(),
+                pane.top()
+            );
+            assert!(
+                cancel.bottom() <= pane.bottom() - px(min_v_margin),
+                "{w}x{h}: footer cancel bottom {:?} clipped near pane bottom {:?}",
+                cancel.bottom(),
+                pane.bottom()
+            );
+            assert!(
+                apply.bottom() <= pane.bottom() - px(min_v_margin),
+                "{w}x{h}: footer apply bottom {:?} clipped near pane bottom {:?}",
+                apply.bottom(),
+                pane.bottom()
+            );
+            assert!(
+                top.top() >= body.top() && top.bottom() <= body.bottom(),
+                "{w}x{h}: dialog must open at top of body (top={:?}, body={:?})",
+                top,
+                body
+            );
+        }
     }
 }
