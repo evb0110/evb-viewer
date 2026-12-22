@@ -3,17 +3,23 @@
 //! disabled reasons.
 //!
 //! Hover tooltips use Stable's 400 ms delay (`TOOLTIP_DELAY`), suppress
-//! themselves while any menu is open or dismissed by Escape, and work on
-//! disabled controls too. Keyboard-focused controls can additionally render
-//! `focus_tooltip_overlay` so tooltips appear on keyboard focus as well.
+//! themselves while any menu is open or dismissed by Escape, cancel on click,
+//! and close automatically when their owning element disappears or changes its
+//! tooltip content (for example, a closed tab, a removed recent-files row
+//! whose slot another row shifts into, or a renamed status-bar path).
+//! Keyboard-focused controls can additionally render `focus_tooltip_overlay` so
+//! tooltips appear on keyboard focus as well.
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Bounds, Edges, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, anchored, deferred, div,
+    AnyElement, AnyView, App, AppContext as _, Bounds, DispatchPhase, Edges, ElementId,
+    InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement, Pixels, Render,
+    SharedString, StatefulInteractiveElement, Styled as _, Window, anchored, canvas, deferred, div,
     point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{ActiveTheme as _, tooltip::Tooltip};
 use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -45,6 +51,58 @@ pub fn arm_tooltips() {
 #[allow(dead_code)]
 pub fn is_dismissed() -> bool {
     DISMISSED.load(Ordering::Relaxed)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct TooltipSpec {
+    label: SharedString,
+    shortcut: SharedString,
+    detail: SharedString,
+}
+
+#[derive(Default)]
+struct TooltipLive {
+    spec: Option<TooltipSpec>,
+    generation: u64,
+    dismissed: bool,
+    pointer_inside: bool,
+    shown: bool,
+}
+
+#[derive(Default)]
+struct TooltipAnchor {
+    /// Held strongly only inside GPUI's per-element state (`element_states`),
+    /// which is preserved across cached `reuse_prepaint` subtrees and dropped
+    /// automatically on the first frame the element is absent.
+    live: Rc<RefCell<TooltipLive>>,
+}
+
+struct AppTooltipView {
+    live: Weak<RefCell<TooltipLive>>,
+    generation: u64,
+    spec: TooltipSpec,
+    inner: AnyView,
+}
+
+impl Render for AppTooltipView {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        if super::menu::any_open() || is_dismissed() {
+            return div().into_any_element();
+        }
+        let Some(live) = self.live.upgrade() else {
+            return div().into_any_element();
+        };
+        let mut live = live.borrow_mut();
+        if live.dismissed
+            || live.generation != self.generation
+            || live.spec.as_ref() != Some(&self.spec)
+        {
+            live.shown = false;
+            return div().into_any_element();
+        }
+        live.shown = true;
+        div().child(self.inner.clone()).into_any_element()
+    }
 }
 
 pub(crate) fn tooltip_body(
@@ -87,34 +145,164 @@ pub(crate) fn tooltip_body(
         .into_any_element()
 }
 
-/// The tooltip builder for `label` and its `shortcut` (empty for none), both
-/// as the user reads them.
-pub fn tooltip(
-    label: impl Into<SharedString>,
-    shortcut: impl Into<SharedString>,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    tooltip_with_detail(label, shortcut, "")
-}
+/// Attaches a lifecycle-managed hover tooltip to any stateful GPUI element.
+///
+/// The tooltip closes automatically when its owning element disappears from
+/// the tree, when another row shifts into an index-keyed slot, when the
+/// tooltip content changes, when the element is pressed (left, middle or
+/// right button), when any menu opens, or when Escape dismisses tooltips.
+pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
+    /// Attaches a hover tooltip with `label`, optional `shortcut`, and
+    /// Stable's 400 ms delay (`TOOLTIP_DELAY`).
+    fn app_tooltip(
+        self,
+        label: impl Into<SharedString>,
+        shortcut: impl Into<SharedString>,
+    ) -> Self {
+        self.app_tooltip_with(label, shortcut, "", TOOLTIP_DELAY)
+    }
 
-/// The tooltip builder for `label`, optional `shortcut`, and optional muted
-/// `detail` (for example, a disabled reason).
-pub fn tooltip_with_detail(
-    label: impl Into<SharedString>,
-    shortcut: impl Into<SharedString>,
-    detail: impl Into<SharedString>,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let (label, shortcut, detail) = (label.into(), shortcut.into(), detail.into());
-    move |window, cx| {
-        if super::menu::any_open() || is_dismissed() {
-            return cx.new(|_| Hidden).into();
-        }
-        let (label, shortcut, detail) = (label.clone(), shortcut.clone(), detail.clone());
-        Tooltip::element(move |_, cx| {
-            tooltip_body(label.clone(), shortcut.clone(), detail.clone(), cx)
+    /// Attaches a hover tooltip with `label`, optional `shortcut`, optional
+    /// muted `detail` (for example, a disabled reason), and a custom show delay.
+    fn app_tooltip_with(
+        self,
+        label: impl Into<SharedString>,
+        shortcut: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+        delay: Duration,
+    ) -> Self {
+        let spec = TooltipSpec {
+            label: label.into(),
+            shortcut: shortcut.into(),
+            detail: detail.into(),
+        };
+        let live_slot: Rc<RefCell<Option<Weak<RefCell<TooltipLive>>>>> =
+            Rc::new(RefCell::new(None));
+
+        let prepaint_slot = live_slot.clone();
+        let prepaint_spec = spec.clone();
+        let press_slot = live_slot.clone();
+        let build_slot = live_slot;
+        let build_spec = spec;
+
+        self.child(
+            canvas(
+                move |_, window, _| {
+                    let weak = window.with_global_id(
+                        ElementId::Name("app-tooltip-anchor".into()),
+                        |id, window| {
+                            window.with_element_state(id, |state: Option<TooltipAnchor>, _| {
+                                let state = state.unwrap_or_default();
+                                {
+                                    let mut live = state.live.borrow_mut();
+                                    if live.spec.as_ref() != Some(&prepaint_spec) {
+                                        live.spec = Some(prepaint_spec.clone());
+                                        live.generation = live.generation.wrapping_add(1);
+                                    }
+                                }
+                                (Rc::downgrade(&state.live), state)
+                            })
+                        },
+                    );
+                    *prepaint_slot.borrow_mut() = Some(weak.clone());
+                    weak
+                },
+                move |bounds, weak, window, _| {
+                    // Only attach a mouse-move listener when this element was
+                    // clicked (waiting for pointer leave to re-arm) or Escape
+                    // globally dismissed tooltips. Idle and scrolling lists of
+                    // hundreds of elements add zero extra mouse listeners.
+                    let needs_rearm = is_dismissed()
+                        || weak.upgrade().is_some_and(|live| live.borrow().dismissed);
+                    if !needs_rearm {
+                        return;
+                    }
+                    let visible = bounds.intersect(&window.content_mask().bounds);
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        let Some(live) = weak.upgrade() else {
+                            return;
+                        };
+                        let mut live = live.borrow_mut();
+                        if visible.contains(&event.position) {
+                            if is_dismissed() && !live.pointer_inside {
+                                live.pointer_inside = true;
+                                arm_tooltips();
+                                window.refresh();
+                            }
+                        } else {
+                            live.pointer_inside = false;
+                            if live.dismissed {
+                                live.dismissed = false;
+                                window.refresh();
+                            }
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .capture_any_mouse_down(move |_, window, _| {
+            let Some(live) = press_slot.borrow().as_ref().and_then(Weak::upgrade) else {
+                return;
+            };
+            let mut live = live.borrow_mut();
+            let was_dismissed = live.dismissed;
+            live.dismissed = true;
+            live.pointer_inside = true;
+            live.generation = live.generation.wrapping_add(1);
+            if live.shown || !was_dismissed {
+                live.shown = false;
+                window.refresh();
+            }
         })
-        .build(window, cx)
+        .tooltip_show_delay(delay)
+        .tooltip(move |window, cx| {
+            if super::menu::any_open() || is_dismissed() {
+                return cx.new(|_| Hidden).into();
+            }
+            let Some(weak) = build_slot.borrow().clone() else {
+                return cx.new(|_| Hidden).into();
+            };
+            let Some(live) = weak.upgrade() else {
+                return cx.new(|_| Hidden).into();
+            };
+            let generation = {
+                let live = live.borrow();
+                if live.dismissed || live.spec.as_ref() != Some(&build_spec) {
+                    return cx.new(|_| Hidden).into();
+                }
+                live.generation
+            };
+            let inner = Tooltip::element({
+                let spec = build_spec.clone();
+                move |_, cx| {
+                    tooltip_body(
+                        spec.label.clone(),
+                        spec.shortcut.clone(),
+                        spec.detail.clone(),
+                        cx,
+                    )
+                }
+            })
+            .build(window, cx);
+            cx.new(|_| AppTooltipView {
+                live: weak,
+                generation,
+                spec: build_spec.clone(),
+                inner,
+            })
+            .into()
+        })
     }
 }
+
+impl<E: StatefulInteractiveElement + ParentElement + Sized> TooltipExt for E {}
 
 /// Renders a keyboard-focus tooltip anchored cleanly beneath `bounds`, clamped
 /// inside the window, suppressed while any menu is open or dismissed.
@@ -162,5 +350,234 @@ struct Hidden;
 impl Render for Hidden {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         div()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, ElementId, MouseButton, TestAppContext, VisualTestContext};
+
+    struct RowListProbe {
+        rows: Vec<&'static str>,
+        unique_ids: bool,
+    }
+
+    impl Render for RowListProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut root = div().size_full().flex().flex_col();
+            for (index, label) in self.rows.iter().enumerate() {
+                let id = if self.unique_ids {
+                    ElementId::from(SharedString::from(*label))
+                } else {
+                    ElementId::from(("row", index))
+                };
+                let tip = *label;
+                root = root.child(
+                    div()
+                        .id(id)
+                        .w(px(200.))
+                        .h(px(30.))
+                        .app_tooltip(tip, "")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if index < this.rows.len() {
+                                this.rows.remove(index);
+                                cx.notify();
+                            }
+                        }))
+                        .child(*label),
+                );
+            }
+            root
+        }
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+    }
+
+    fn tooltip_quads_painted(cx: &mut VisualTestContext) -> usize {
+        draw(cx);
+        cx.update(|window, cx| {
+            let popover: gpui::Background = cx.theme().tokens.popover.into();
+            window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.background == popover)
+                .count()
+        })
+    }
+
+    fn open_probe(
+        cx: &mut TestAppContext,
+        rows: Vec<&'static str>,
+        unique_ids: bool,
+    ) -> (VisualTestContext, gpui::Entity<RowListProbe>) {
+        arm_tooltips();
+        cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let probe = cx.new(|_| RowListProbe { rows, unique_ids });
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), {
+                let probe = probe.clone();
+                move |window, cx| cx.new(|cx| crate::ui::Root::new(probe.clone(), window, cx))
+            })
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        draw(&mut cx);
+        (cx, probe)
+    }
+
+    #[gpui::test]
+    fn tooltip_closes_when_index_keyed_row_is_removed(cx: &mut TestAppContext) {
+        let (mut cx, probe) = open_probe(cx, vec!["Missing.pdf", "Keep.pdf"], false);
+        let row0 = point(px(50.), px(15.));
+        cx.simulate_mouse_move(row0, None, Default::default());
+        cx.executor()
+            .advance_clock(TOOLTIP_DELAY + Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(
+            tooltip_quads_painted(&mut cx) > 0,
+            "hovered row should show its tooltip"
+        );
+
+        cx.update(|_, cx| {
+            probe.update(cx, |this, cx| {
+                this.rows.remove(0);
+                cx.notify();
+            });
+        });
+        assert_eq!(
+            tooltip_quads_painted(&mut cx),
+            0,
+            "removed row's tooltip must close immediately even when the next row shifts into its index"
+        );
+    }
+
+    #[gpui::test]
+    fn tooltip_closes_when_unique_element_is_removed(cx: &mut TestAppContext) {
+        let (mut cx, probe) = open_probe(cx, vec!["ClosedTab.pdf", "KeepTab.pdf"], true);
+        let row0 = point(px(50.), px(15.));
+        cx.simulate_mouse_move(row0, None, Default::default());
+        cx.executor()
+            .advance_clock(TOOLTIP_DELAY + Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(
+            tooltip_quads_painted(&mut cx) > 0,
+            "hovered tab should show its tooltip"
+        );
+
+        cx.update(|_, cx| {
+            probe.update(cx, |this, cx| {
+                this.rows.remove(0);
+                cx.notify();
+            });
+        });
+        assert_eq!(
+            tooltip_quads_painted(&mut cx),
+            0,
+            "closed tab's tooltip must close immediately when the tab disappears"
+        );
+    }
+
+    #[gpui::test]
+    fn tooltip_closes_when_label_changes_while_hovered(cx: &mut TestAppContext) {
+        let (mut cx, probe) = open_probe(cx, vec!["OldName.pdf"], false);
+        let row0 = point(px(50.), px(15.));
+        cx.simulate_mouse_move(row0, None, Default::default());
+        cx.executor()
+            .advance_clock(TOOLTIP_DELAY + Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(
+            tooltip_quads_painted(&mut cx) > 0,
+            "hovered element should show its tooltip"
+        );
+
+        cx.update(|_, cx| {
+            probe.update(cx, |this, cx| {
+                this.rows[0] = "NewName.pdf";
+                cx.notify();
+            });
+        });
+        assert_eq!(
+            tooltip_quads_painted(&mut cx),
+            0,
+            "changing the element's tooltip label while hovered must close the stale tooltip"
+        );
+    }
+
+    #[gpui::test]
+    fn pending_tooltip_does_not_appear_after_click_removes_row(cx: &mut TestAppContext) {
+        let (mut cx, _) = open_probe(cx, vec!["Missing.pdf", "Keep.pdf"], false);
+        let row0 = point(px(50.), px(15.));
+        cx.simulate_mouse_move(row0, None, Default::default());
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        cx.simulate_click(row0, Default::default());
+        cx.executor().advance_clock(TOOLTIP_DELAY);
+        cx.run_until_parked();
+        assert_eq!(
+            tooltip_quads_painted(&mut cx),
+            0,
+            "a click that removes the hovered row must cancel its pending tooltip"
+        );
+    }
+
+    #[gpui::test]
+    fn visible_tooltip_hides_immediately_when_dismissed(cx: &mut TestAppContext) {
+        let (mut cx, _) = open_probe(cx, vec!["Doc.pdf"], true);
+        let row0 = point(px(50.), px(15.));
+        cx.simulate_mouse_move(row0, None, Default::default());
+        cx.executor()
+            .advance_clock(TOOLTIP_DELAY + Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(
+            tooltip_quads_painted(&mut cx) > 0,
+            "hovered row should show its tooltip"
+        );
+
+        dismiss_active_tooltips();
+        assert_eq!(
+            tooltip_quads_painted(&mut cx),
+            0,
+            "an already-visible tooltip must hide immediately on dismiss"
+        );
+        arm_tooltips();
+    }
+
+    #[gpui::test]
+    fn click_cancels_pending_tooltip_and_rehover_rearms_it(cx: &mut TestAppContext) {
+        let (mut cx, _) = open_probe(cx, vec!["Doc.pdf"], true);
+        let row0 = point(px(50.), px(15.));
+        cx.simulate_mouse_move(row0, None, Default::default());
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        // Press without removing the element (middle click doesn't trigger on_click).
+        cx.simulate_mouse_down(row0, MouseButton::Middle, Default::default());
+        cx.simulate_mouse_up(row0, MouseButton::Middle, Default::default());
+        cx.executor().advance_clock(TOOLTIP_DELAY);
+        cx.run_until_parked();
+        assert_eq!(
+            tooltip_quads_painted(&mut cx),
+            0,
+            "pressing an element must cancel a pending tooltip"
+        );
+
+        // Move off and back on: tooltip must show again.
+        cx.simulate_mouse_move(point(px(50.), px(200.)), None, Default::default());
+        draw(&mut cx);
+        cx.simulate_mouse_move(row0, None, Default::default());
+        cx.executor()
+            .advance_clock(TOOLTIP_DELAY + Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(
+            tooltip_quads_painted(&mut cx) > 0,
+            "leaving and re-entering should re-arm the tooltip"
+        );
     }
 }

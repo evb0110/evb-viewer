@@ -18,7 +18,7 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, SwitchSize, ToastItem, ToastLifetime, ToastTone, tokens},
+    ui::{self, SwitchSize, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens},
     workspace::{document, session},
 };
 use gpui::{
@@ -1053,7 +1053,7 @@ impl Viewer {
                             .size(px(26.0 * scale))
                             .rounded(px(tokens::RADIUS_SM))
                             .children(icon_svg(icon, 13.5 * scale, theme.muted))
-                            .tooltip(ui::tooltip(label, ""));
+                            .app_tooltip(label, "");
                         if enabled {
                             b = b
                                 .keyboard_control(theme)
@@ -1129,7 +1129,7 @@ impl Viewer {
                     .size(px(22.0 * scale))
                     .when(!locked, |d| d.cursor_grab())
                     .children(icon_svg("ph:dots-six-vertical", 14.0 * scale, theme.muted))
-                    .tooltip(ui::tooltip(drag_tip.clone(), ""))
+                    .app_tooltip(drag_tip.clone(), "")
                     .when(!locked, |d| {
                         d.on_mouse_down(
                             MouseButton::Left,

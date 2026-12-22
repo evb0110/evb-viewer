@@ -14,7 +14,7 @@ use crate::{
     },
     ui::{
         tokens,
-        tooltip::{TOOLTIP_DELAY, arm_tooltips, dismiss_active_tooltips, tooltip_with_detail},
+        tooltip::{TOOLTIP_DELAY, TooltipExt as _, arm_tooltips, dismiss_active_tooltips},
     },
 };
 use gpui::{
@@ -338,12 +338,12 @@ impl RenderOnce for IconButton {
                     dismiss_active_tooltips();
                 }
             })
-            .tooltip_show_delay(TOOLTIP_DELAY)
-            .tooltip(tooltip_with_detail(
+            .app_tooltip_with(
                 tip_text.clone(),
                 shortcut.clone(),
                 detail.clone(),
-            ));
+                TOOLTIP_DELAY,
+            );
 
         button = match self.round_corners {
             Some((true, false)) => button.rounded_l(radius),
@@ -362,12 +362,10 @@ impl RenderOnce for IconButton {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
-                    dismiss_active_tooltips();
                     window.prevent_default();
                 });
             if let Some(handler) = self.on_click {
                 button = button.on_click(move |event, window, cx| {
-                    dismiss_active_tooltips();
                     handler(event, window, cx);
                 });
             }

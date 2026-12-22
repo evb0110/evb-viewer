@@ -6,7 +6,7 @@
 //! button, and makes the free strip space move the window. On Linux, the
 //! outer `gpui_component::Root` already owns the client-decorated frame
 //! (`window_border()`), its shadow inset and its resize hit zones.
-use super::tokens;
+use super::{tokens, tooltip::TooltipExt as _};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     AnyElement, App, Decorations, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -316,7 +316,7 @@ pub fn window_menu_button(
             .relative()
             .role(Role::Button)
             .aria_label(labels.menu.clone())
-            .tooltip(super::tooltip::tooltip(labels.menu.clone(), "F10"))
+            .app_tooltip(labels.menu.clone(), "F10")
             .occlude()
             .flex()
             .items_center()

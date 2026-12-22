@@ -19,7 +19,7 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, tokens},
+    ui::{self, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
@@ -380,10 +380,7 @@ impl Viewer {
             } else {
                 accesskit::Toggled::False
             })
-            .when_some(tooltip_text, |el, tip| {
-                el.tooltip_show_delay(ui::TOOLTIP_DELAY)
-                    .tooltip(ui::tooltip(tip, ""))
-            })
+            .when_some(tooltip_text, |el, tip| el.app_tooltip(tip, ""))
             .flex()
             .items_center()
             .gap(px(tokens::SPACE_XL * scale))
@@ -664,8 +661,7 @@ impl Viewer {
                     .keyboard_swatch(theme)
                     .aria_label(swatch_label.clone())
                     .aria_selected(picked)
-                    .tooltip_show_delay(ui::TOOLTIP_DELAY)
-                    .tooltip(ui::tooltip(swatch_label, ""))
+                    .app_tooltip(swatch_label, "")
                     .flex_none()
                     .size(px(swatch_size))
                     .cursor_pointer()
@@ -714,8 +710,7 @@ impl Viewer {
                 .keyboard_swatch(theme)
                 .aria_label(custom_label.clone())
                 .aria_selected(custom_rgb.is_some())
-                .tooltip_show_delay(ui::TOOLTIP_DELAY)
-                .tooltip(ui::tooltip(custom_label, ""))
+                .app_tooltip(custom_label, "")
                 .flex_none()
                 .size(px(swatch_size))
                 .cursor_pointer()
@@ -1018,15 +1013,14 @@ impl Viewer {
                 .role(Role::Button)
                 .keyboard_swatch(theme)
                 .aria_label(fill_label.clone())
-                .tooltip_show_delay(ui::TOOLTIP_DELAY)
-                .tooltip(ui::tooltip(
+                .app_tooltip(
                     if well_tip.is_empty() {
                         fill_label.clone()
                     } else {
                         format!("{fill_label}: {well_tip}")
                     },
                     "",
-                ))
+                )
                 .size(step_size)
                 .p(px(tokens::SPACE_3XS * scale))
                 .rounded(step_radius)

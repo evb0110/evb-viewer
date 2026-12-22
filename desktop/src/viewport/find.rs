@@ -17,6 +17,7 @@ use crate::{
     search::{self, Event, Hit, Offset, Query, Request, Search},
     selection::layer::Mark,
     shell::{settings::Settings, theme::Theme},
+    ui::TooltipExt as _,
 };
 use futures::StreamExt;
 use gpui::{
@@ -1666,8 +1667,7 @@ impl Viewer {
                 .role(Role::Button)
                 .aria_label(label.clone())
                 .when(has_matches, |el| el.track_focus(&handle))
-                .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
-                .tooltip(crate::ui::tooltip(label, ""))
+                .app_tooltip(label, "")
                 .flex_none()
                 .flex()
                 .items_center()
@@ -1762,8 +1762,7 @@ impl Viewer {
                         accesskit::Toggled::False
                     })
                     .track_focus(&focuses.options[index])
-                    .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
-                    .tooltip(crate::ui::tooltip(label, ""))
+                    .app_tooltip(label, "")
                     .flex_none()
                     .flex()
                     .items_center()
@@ -1796,8 +1795,7 @@ impl Viewer {
             .id("search-run")
             .role(Role::Button)
             .aria_label(run_label.clone())
-            .tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
-            .tooltip(crate::ui::tooltip(run_hint, ""))
+            .app_tooltip(run_hint, "")
             .flex_none()
             .flex()
             .items_center()

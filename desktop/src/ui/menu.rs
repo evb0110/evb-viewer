@@ -7,6 +7,7 @@
 //! for the row chosen and [`MenuClosed`] for every close. A row's value is
 //! whatever it acts on, captured when the menu opened.
 
+use super::tooltip::TooltipExt as _;
 use crate::{
     shell::{settings::Settings, theme::Theme as Colors},
     ui::tokens::{
@@ -369,8 +370,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         };
                         el.cursor_pointer().hover(move |s| s.bg(hover_bg))
                     })
-                    .tooltip_show_delay(super::tooltip::TOOLTIP_DELAY)
-                    .tooltip(super::tooltip::tooltip(btn.label.clone(), ""))
+                    .app_tooltip(btn.label.clone(), "")
                     .child(
                         svg()
                             .path(btn.icon)
