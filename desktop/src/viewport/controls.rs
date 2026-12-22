@@ -13,7 +13,7 @@ use crate::{
     shell::{
         self,
         catalog::Command,
-        commands::{Action, Focus, Origin},
+        commands::{Action, Composition, Focus, Origin},
         settings::{Settings, ZOOMS},
     },
     ui,
@@ -496,10 +496,14 @@ impl Viewer {
             has_path: self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
-            dirty: self.shared().is_some_and(|s| s.read(cx).dirty()),
+            dirty: self.unsaved(cx),
             undo: edits.is_some_and(PilotEdit::can_undo),
             redo: edits.is_some_and(PilotEdit::can_redo),
-            composing: self.editor.composing() || self.review_typing(window, cx),
+            composition: if self.review_typing(window, cx) {
+                Some(Composition::Review)
+            } else {
+                self.editor.composing().then_some(Composition::Note)
+            },
             review: self.review_open(),
             scan: self.scan_open(),
             exporting: self.exporting() || matches!(self.capture, super::capture::Capture::Copying),
@@ -1575,6 +1579,14 @@ impl Viewer {
         }
         let state = action.state(focus);
         if !state.enabled || state.target != target {
+            return;
+        }
+        if self.editor.composing() && action.finishes_note() {
+            // The action keeps its original target. Recheck availability on
+            // completion, before recording or running it.
+            self.after_note(window, cx, move |viewer, window, cx| {
+                viewer.dispatch_on(action, source, target, pages, window, cx);
+            });
             return;
         }
         let detail = json!({"id": action.descriptor().0, "source": format!("{source:?}")});

@@ -212,6 +212,12 @@ pub enum Origin {
     Agent,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Composition {
+    Note,
+    Review,
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Focus {
     pub document: Option<u64>,
@@ -228,7 +234,7 @@ pub struct Focus {
     pub dirty: bool,
     pub undo: bool,
     pub redo: bool,
-    pub composing: bool,
+    pub composition: Option<Composition>,
     pub busy: bool,
     pub modal: bool,
     pub fullscreen: bool,
@@ -569,12 +575,51 @@ impl Action {
         )
     }
 
+    /// Commands that first accept the note in this tab. Text editing (including
+    /// Undo and Redo) stays with the field, and zoom keeps the note open.
+    pub fn finishes_note(self) -> bool {
+        use Action::*;
+        use Command::*;
+        matches!(
+            self,
+            Reader(
+                Save | QuickNote
+                    | PageNavigation
+                    | DragMode
+                    | TextSelect
+                    | NavigateBack
+                    | NavigateForward
+                    | Print
+                    | PrintCurrentPage
+            ) | PreviousPage
+                | NextPage
+                | Find
+                | ZoomToArea
+                | Highlight
+                | Underline
+                | StrikeOut
+                | Squiggly
+                | TextBox
+                | Draw
+                | Rectangle
+                | Circle
+                | Line
+                | Arrow
+                | Image
+        )
+    }
+
     pub fn state(self, focus: Focus) -> State {
         use Action::*;
         use Command::*;
         let open = focus.document.is_some();
-        let editing = focus.editable && !focus.composing;
-        let annotating = (focus.editable || focus.can_annotate) && !focus.composing;
+        let composing = match focus.composition {
+            Some(Composition::Note) => !self.finishes_note(),
+            Some(Composition::Review) => true,
+            None => false,
+        };
+        let editing = focus.editable && !composing;
+        let annotating = (focus.editable || focus.can_annotate) && !composing;
         let selected = match self {
             Reader(Fullscreen) => focus.fullscreen,
             Reader(ContinuousScroll) => focus.continuous,
@@ -606,8 +651,8 @@ impl Action {
             // As in Stable, only a document enters it, and anything leaves it.
             Reader(Fullscreen) => (true, open || focus.fullscreen),
             Close | CloseWindow | ClearRecent => (true, true),
-            PreviousPage => (open, focus.has_previous_page && !focus.composing),
-            NextPage => (open, focus.has_next_page && !focus.composing),
+            PreviousPage => (open, focus.has_previous_page && !composing),
+            NextPage => (open, focus.has_next_page && !composing),
             // Zoom changes the view without ending the note or editing its text.
             Reader(Zoom | ActualSize | FitWidth | FitHeight) | ZoomOut | EqualizePageWidths => {
                 (open, true)
@@ -618,16 +663,16 @@ impl Action {
             | ViewModeFacingFirstSingle
             | ZoomToArea
             | RotateLeft
-            | RotateRight => (open, !focus.composing),
+            | RotateRight => (open, !composing),
             Reader(QuickNote) | Edit | Highlight | Underline | StrikeOut | Squiggly | TextBox
             | Draw | Rectangle | Circle | Line | Arrow | Image | PasteImage => {
                 (focus.pdf, annotating)
             }
             DeleteAnnotation => (focus.pdf, annotating && focus.annotation),
-            Copy => (open, !focus.composing && focus.has_selection),
+            Copy => (open, !composing && focus.has_selection),
             CopyPath => (open && focus.has_path, !focus.moving),
-            SelectAll => (focus.pdf, !focus.composing),
-            Find => (open, !focus.composing),
+            SelectAll => (focus.pdf, !composing),
+            Find => (open, !composing),
             Reader(Undo) => (focus.pdf, annotating && focus.undo),
             Reader(Redo) => (focus.pdf, annotating && focus.redo),
             // An unsaved output can be published even when the reader's first open failed.
@@ -664,33 +709,30 @@ impl Action {
             CombineFiles => (true, true),
             // A14: the copy is made from the saved bytes, after a Save of any edits.
             Reader(OptimizePdfForInteraction) => (focus.pdf, editing && !focus.saving),
-            Reader(NavigateBack) => (open, focus.back && !focus.composing),
-            Reader(NavigateForward) => (open, focus.forward && !focus.composing),
+            Reader(NavigateBack) => (open, focus.back && !composing),
+            Reader(NavigateForward) => (open, focus.forward && !composing),
             Reader(ToggleSidebar) => (open, true),
             // A12 (M20): the result joins the document's history, so it needs an editable PDF.
             Reader(Ocr) => (focus.pdf, editing),
-            Reader(ToggleTextReview) => (focus.pdf, !focus.composing || focus.review),
-            Reader(CaptureRegion) => (
-                focus.pdf,
-                !focus.composing && !focus.saving && !focus.exporting,
-            ),
+            Reader(ToggleTextReview) => (focus.pdf, !composing || focus.review),
+            Reader(CaptureRegion) => (focus.pdf, !composing && !focus.saving && !focus.exporting),
             Reader(ExportDocx) => (
                 focus.pdf,
-                !focus.composing && (!focus.exporting || focus.exporting_docx),
+                !composing && (!focus.exporting || focus.exporting_docx),
             ),
             Reader(Print | PrintCurrentPage) | ExportImages | ExportTiff | ConvertDjvu => (
                 open && (self != ConvertDjvu || !focus.pdf),
-                !focus.composing && !focus.exporting && !focus.saving,
+                !composing && !focus.exporting && !focus.saving,
             ),
             // A22 (M21): its output is a new document; the source stays as it is.
-            Reader(ScanCleanup) => (focus.pdf, !focus.composing || focus.scan),
+            Reader(ScanCleanup) => (focus.pdf, !composing || focus.scan),
             NewTab | Quit | PenTabletMode | NewWhiteboard => (true, true),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
             SplitRight | SplitDown => (focus.pdf, focus.can_split),
             ToggleAssistant => (
                 focus.assistant_enabled,
-                focus.assistant_enabled && !focus.composing,
+                focus.assistant_enabled && !composing,
             ),
             MaximizePane => (true, focus.can_maximize_pane || focus.pane_maximized),
             // Move needs another tab to leave behind (`canMoveActiveTabToNewWindow`).
@@ -1220,7 +1262,7 @@ mod tests {
             assert!(
                 !allowed
                     .state(Focus {
-                        composing: true,
+                        composition: Some(Composition::Review),
                         ..edge
                     })
                     .enabled
@@ -1261,7 +1303,7 @@ mod tests {
         for state in [
             Focus { busy: true, ..pdf },
             Focus {
-                composing: true,
+                composition: Some(Composition::Review),
                 ..pdf
             },
             Focus { modal: true, ..pdf },
@@ -1288,7 +1330,7 @@ mod tests {
         use Command::*;
         let draft = Focus {
             document: Some(3),
-            composing: true,
+            composition: Some(Composition::Note),
             ..Focus::default()
         };
         let modal = Focus {

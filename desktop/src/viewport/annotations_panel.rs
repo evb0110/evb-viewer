@@ -189,7 +189,8 @@ impl Viewer {
         let inner_width = (sidebar_width - 2.0 * tokens::SIDEBAR_CONTENT_PADDING * scale).max(0.0);
         // Stable `@container (max-width: 12rem)` switches 6 columns -> 4 columns.
         let cols: usize = if inner_width <= 192.0 * scale { 4 } else { 6 };
-        let can_annotate = self.can_annotate() && !self.editor.blocked();
+        let can_annotate =
+            self.can_annotate() && !self.editor.busy() && self.editor.image.is_none();
         let can_edit = self.editable() && !self.editor.blocked();
         let current_tool = self.editor.tool;
         // Measured from `PdfAnnotationToolbar.vue`: width 100% of column, height --app-control-height-md (36 px),
@@ -218,18 +219,20 @@ impl Viewer {
                     .disabled(disabled)
                     .on_click(move |_, window, cx| {
                         entity.update(cx, |viewer, cx| {
-                            if let Some(t) = tool {
-                                viewer.arm(t, cx);
-                            } else {
-                                viewer.hand = false;
-                                viewer.drag = None;
-                                viewer.area_armed = false;
-                                viewer.editor.disarm();
-                                viewer.record(json!({"event": "tool", "tool": "None"}));
-                                cx.notify();
-                            }
-                            let target = viewer.focus_handle(cx);
-                            window.focus(&target, cx);
+                            viewer.after_note(window, cx, move |viewer, window, cx| {
+                                if let Some(t) = tool {
+                                    viewer.arm(t, cx);
+                                } else {
+                                    viewer.hand = false;
+                                    viewer.drag = None;
+                                    viewer.area_armed = false;
+                                    viewer.editor.disarm();
+                                    viewer.record(json!({"event": "tool", "tool": "None"}));
+                                    cx.notify();
+                                }
+                                let target = viewer.focus_handle(cx);
+                                window.focus(&target, cx);
+                            });
                         });
                     });
                 let btn_slot = div()
