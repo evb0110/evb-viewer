@@ -194,8 +194,8 @@ struct Document {
     preview_cached_jpeg_bytes: usize,
     /// 1-based pages currently being read/decoded from `preview_cache`.
     preview_loading_pages: std::collections::HashSet<u32>,
-    /// Active idle background preview render `(generation, page, width, height)`.
-    idle_preview_in_flight: Option<(u64, u32, u32, u32)>,
+    /// Active idle background preview render, outside the visible tile ledger.
+    idle_preview_in_flight: Option<(u64, TileKey)>,
     /// Background initialization (SHA-256 hash + directory scan + pruning).
     _preview_init_task: Option<Task<()>>,
     /// Low-priority idle preview warmer; cancelled immediately on user input.
@@ -213,6 +213,21 @@ impl Document {
         self.changed_pages
             .get(&page)
             .map_or(self.appearance, |(_, digest)| *digest)
+    }
+
+    fn idle_preview_key(&self, page: u32) -> Option<TileKey> {
+        let (width, height, scale, rotation) =
+            idle_preview_raster(*self.pages.get(page as usize - 1)?)?;
+        Some(TileKey {
+            document: self.id,
+            revision: self.revision.clone(),
+            appearance: self.appearance,
+            page,
+            rotation,
+            scale: scale.to_bits(),
+            raster: (width, height),
+            rect: [0, 0, width, height],
+        })
     }
 
     fn set_edits(&mut self, edits: PilotEdit) {
@@ -474,6 +489,7 @@ struct Frame {
     /// Faint page labels for unloaded page shells (`PageReveal::Shell`, D44)
     /// so a page waiting on tiles is never mistaken for a blank book page.
     shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
+    refused: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
     /// The zoom-to-area rectangle being dragged.
     area: Option<Bounds<Pixels>>,
@@ -1329,9 +1345,11 @@ impl Viewer {
             Ok(Reply::Tile(tile))
                 if document
                     .idle_preview_in_flight
-                    .is_some_and(|(gen_id, _, _, _)| gen_id == tile.generation) =>
+                    .as_ref()
+                    .is_some_and(|(gen_id, _)| *gen_id == tile.generation) =>
             {
-                let (_, page, _, _) = document.idle_preview_in_flight.take().expect("matched");
+                let (_, key) = document.idle_preview_in_flight.take().expect("matched");
+                let page = key.page;
                 if let Some(cache) = document.preview_cache.clone() {
                     let width = tile.width;
                     let height = tile.height;
@@ -1371,12 +1389,17 @@ impl Viewer {
             }
             Ok(Reply::Failed {
                 generation: Some(gen_id),
-                ..
+                error,
             }) if document
                 .idle_preview_in_flight
-                .is_some_and(|(idle_gen, _, _, _)| idle_gen == *gen_id) =>
+                .as_ref()
+                .is_some_and(|(idle_gen, _)| idle_gen == gen_id) =>
             {
-                document.idle_preview_in_flight = None;
+                let (_, key) = document.idle_preview_in_flight.take().expect("matched");
+                if health::permanent_refusal(&error.code) {
+                    document.tiles.refuse(key);
+                    cx.notify();
+                }
                 if self.can_schedule_preview_warm() {
                     self.schedule_preview_warm(Duration::from_millis(250), cx);
                 }
@@ -1450,6 +1473,7 @@ impl Viewer {
             }
             Ok(Reply::Failed { generation, error }) => {
                 let mut replan = false;
+                let mut delay = false;
                 // P0: a tile the reader cancelled after a jump can fail while a
                 // page-text read is owed (read-ahead tiles run beside it).
                 // Handing the tile's failure to the text layer kept its
@@ -1468,16 +1492,21 @@ impl Viewer {
                 {
                     view.receive_zones(generation, None);
                 } else if let Some(generation) = generation {
-                    if error.code != "cancelled"
-                        && let Source::Djvu(view) = &mut document.source
-                        && let Some(key) = document.tiles.pending(generation)
-                    {
-                        // Replan without a refused component instead of
-                        // retrying its tiles on every frame.
-                        view.refuse(key.page);
-                        replan = true;
+                    if let Some(key) = document.tiles.pending(generation) {
+                        match &mut document.source {
+                            Source::Djvu(view) if error.code != "cancelled" => {
+                                view.refuse(key.page);
+                                replan = true;
+                            }
+                            Source::Pdf(_) if health::permanent_refusal(&error.code) => {
+                                document.tiles.refuse(key.clone());
+                                replan = true;
+                            }
+                            Source::Pdf(_) => delay = document.tiles.still_wanted(key),
+                            _ => {}
+                        }
                     }
-                    if error.code == "cancelled" {
+                    if replan || matches!(error.code.as_str(), "cancelled" | "out-of-budget") {
                         document.tiles.cancelled(generation, &mut self.ledger);
                     } else {
                         document
@@ -1487,7 +1516,12 @@ impl Viewer {
                 }
                 if error.code != "cancelled" {
                     self.record(json!({"event": "engine-error", "error": error.to_string()}));
-                    self.note_tile_error(error.to_string());
+                    if delay {
+                        self.note_tile_error(error.to_string());
+                    }
+                }
+                if delay {
+                    self.delay_retry(cx);
                 }
                 if replan {
                     cx.notify();
@@ -1546,6 +1580,7 @@ impl Viewer {
             self.record(json!({"event": "session-failed", "error": why}));
         } else {
             self.restart(why);
+            self.delay_retry(cx);
         }
     }
 
@@ -1557,6 +1592,7 @@ impl Viewer {
         };
         document.text.lost_in_flight();
         document.tiles.lost_in_flight(&mut self.ledger);
+        document.idle_preview_in_flight = None;
         // The document reader replaces a failed process before reporting
         // its lost request. Other views keep their queued work.
         let restarted = document.session.process_id() != 0;
@@ -2818,7 +2854,7 @@ impl Viewer {
         let retry = self.document.as_ref().is_some_and(|document| {
             // Retired tiles gave their bytes back, or another window joined
             // and this one must shed down to its share.
-            document.tiles.missing() > 0 || self.ledger.over_share()
+            document.tiles.needs_plan() || document.tiles.missing() > 0 || self.ledger.over_share()
         });
         if changed || retry || ahead != self.ahead || rail_overscan != self.rail_overscan {
             self.ahead = ahead.clone();
@@ -2827,7 +2863,7 @@ impl Viewer {
                 // Always preempt stale read-ahead when any visible tile is still
                 // needed; once visible tiles are ready, keep still-wanted ahead
                 // and rail overscan tiles.
-                let keep = if document.tiles.all_ready(&viewport_wanted) {
+                let mut keep = if document.tiles.all_ready(&viewport_wanted) {
                     let mut all =
                         Vec::with_capacity(wanted.len() + rail_overscan.len() + ahead.len());
                     all.extend(wanted.iter().cloned());
@@ -2837,6 +2873,7 @@ impl Viewer {
                 } else {
                     wanted.clone()
                 };
+                keep.retain(|key| !document.tiles.refused(key));
                 document.session.plan(&keep);
                 document.tiles.set_two_neighbour_ahead(!self.continuous);
                 document.tiles.plan_with_rail(
@@ -3089,6 +3126,9 @@ impl Viewer {
     }
 
     fn send_requests(&mut self, cx: &mut Context<Self>) {
+        if self.retry_delayed() {
+            return;
+        }
         let generation = self.generation;
         let fast_motion = self.fast_motion();
         let Some(document) = self.document.as_mut() else {
@@ -3096,7 +3136,8 @@ impl Viewer {
         };
         // Do not advance the session generation past a read still owed.
         // Its page is held by the document, and its reply retires the slot.
-        if document.text.reading()
+        if document.tiles.needs_plan()
+            || document.text.reading()
             || matches!(&document.source, Source::Djvu(view) if view.reading())
         {
             return;
@@ -3373,29 +3414,27 @@ impl Viewer {
             anchor,
             document.pages.len(),
             &document.preview_cached_pages,
+            |page| {
+                document
+                    .idle_preview_key(page)
+                    .is_none_or(|key| document.tiles.refused(&key))
+            },
         ) else {
             return;
         };
-        let Some(page_box) = document.pages.get(page as usize - 1) else {
-            return;
-        };
-        let Some((width, height, scale, rotation)) = idle_preview_raster(*page_box) else {
-            document.preview_cached_pages.insert(page);
-            return;
-        };
-        let (matrix, _, _) = page_transform(page_box.view_box, page_box.user_unit, scale, rotation);
+        let key = document
+            .idle_preview_key(page)
+            .expect("selected a drawable preview");
+        let page_box = document.pages[page as usize - 1];
+        let (width, height) = key.raster;
+        let (matrix, _, _) = page_transform(
+            page_box.view_box,
+            page_box.user_unit,
+            f64::from_bits(key.scale),
+            key.rotation,
+        );
         let next_id = self.tile_request_id.wrapping_add(1);
         self.tile_request_id = next_id;
-        let key = TileKey {
-            document: document.id,
-            revision: document.revision.clone(),
-            appearance: 0,
-            page,
-            rotation: page_box.rotation % 360,
-            scale: scale.to_bits(),
-            raster: (width, height),
-            rect: [0, 0, width, height],
-        };
         let request = TileRequest {
             generation: next_id,
             page,
@@ -3404,8 +3443,12 @@ impl Viewer {
             height,
             slice: slice.clone(),
         };
-        if document.session.render(key, request, Vec::new()).is_ok() {
-            document.idle_preview_in_flight = Some((next_id, page, width, height));
+        if document
+            .session
+            .render(key.clone(), request, Vec::new())
+            .is_ok()
+        {
+            document.idle_preview_in_flight = Some((next_id, key));
         }
     }
 
@@ -3523,6 +3566,10 @@ impl Viewer {
             let Some(probe) = probe else {
                 continue;
             };
+            if document.tiles.refused(&probe) {
+                frame.refused.push((probe.page, page_bounds));
+                continue;
+            }
             // D33 complete reveal: paint a visible page's sharp raster only as
             // a complete set; otherwise keep its stretched/rotated stand-ins
             // (including a cached rail thumbnail during fast motion, D44) or
@@ -3625,6 +3672,7 @@ impl Viewer {
     fn painted(
         &mut self,
         mut keys: Vec<TileKey>,
+        refused: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<Arc<RenderImage>> {
@@ -3652,7 +3700,7 @@ impl Viewer {
             self.advance_script(cx);
         }
         self.released = !dropped.is_empty();
-        self.check_rest(window, cx);
+        self.check_rest(refused, window, cx);
         if self.rested {
             self.healthy();
         }
@@ -3681,7 +3729,7 @@ impl Viewer {
             "pool": [pool.totals().0, pool.totals().1], "poolPeak": [pool.peak().0, pool.peak().1]})
     }
 
-    fn check_rest(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn check_rest(&mut self, refused: bool, window: &Window, cx: &mut Context<Self>) {
         if self.rested || self.zoom_settles.is_some() {
             return;
         }
@@ -3691,7 +3739,7 @@ impl Viewer {
         if !document.tiles.at_rest() {
             return;
         }
-        if document.source.unavailable(self.page) {
+        if refused || document.source.unavailable(self.page) {
             self.rested = true;
             self.record(json!({"event": "unavailable", "page": self.page}));
             self.advance_script(cx);
@@ -4213,11 +4261,12 @@ impl Render for Viewer {
                                             .unwrap_or_default(),
                                     )));
                                 }
-                                frame
+                                let notices = viewer.page_notices(&frame, bounds, window, cx);
+                                (frame, notices)
                             })
                         }
                     },
-                    move |_area, frame: Frame, window, cx| {
+                    move |_area, (frame, notices), window, cx| {
                         // The paper shadow of the Electron reader, offset and
                         // blur scaled with the page (#2516).
                         let shadow = [BoxShadow {
@@ -4270,6 +4319,10 @@ impl Render for Viewer {
                                 }
                             }
                         }
+                        for mut notice in notices {
+                            notice.paint(window, cx);
+                        }
+                        let viewer = entity.read(cx);
                         if viewer.document.is_some() && !viewer.capture.active() {
                             viewer.paint_scrollbar(_area, theme, window);
                         }
@@ -4301,7 +4354,11 @@ impl Render for Viewer {
                             entity.read(cx).observe_paint(&keys, _area, window, cx);
                         }
                         let dropped = entity.update(cx, |viewer, cx| {
-                            let dropped = viewer.painted(keys, window, cx);
+                            let refused = frame
+                                .refused
+                                .iter()
+                                .any(|(page, _)| *page as usize == viewer.page);
+                            let dropped = viewer.painted(keys, refused, window, cx);
                             viewer.note_paint(failures, cx);
                             dropped
                         });
@@ -5323,7 +5380,7 @@ mod tests {
                 .filter_map(|(_, _, k)| k.clone())
                 .collect();
             assert!(!keys.is_empty());
-            source.painted(keys, window, cx);
+            source.painted(keys, false, window, cx);
 
             // Split Down (same width -> exact tile hit on Frame 1) AND Split Right (half width -> stand-ins on Frame 1).
             let split_seed = source.linked_seed(cx).expect("linked seed");
@@ -5527,6 +5584,105 @@ mod tests {
                     .thumbnail_stand_in_pages
                     .contains(&5)
             );
+        });
+    }
+
+    #[gpui::test]
+    fn cancelled_visible_tile_retries_after_a_pause(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("cancelled-tile", cx);
+        let key = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let key = viewer
+                    .document
+                    .as_mut()
+                    .unwrap()
+                    .tiles
+                    .next_visible_request(101, &viewer.ledger)
+                    .unwrap();
+                viewer.reply(
+                    key.document,
+                    None,
+                    Ok(Reply::Failed {
+                        generation: Some(101),
+                        error: Error::new("cancelled", "interrupted"),
+                    }),
+                    None,
+                    cx,
+                );
+                key
+            })
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).retry_delayed()));
+        cx.executor().advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                assert!(!viewer.retry_delayed());
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                assert_eq!(tiles.next_visible_request(102, &viewer.ledger), Some(key));
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn refused_pdf_stops_requesting_sibling_tiles_and_the_next_page_still_renders(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            viewer.continuous = false;
+            viewer.zoom = Zoom::Manual(2.4);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(viewer.planned.iter().filter(|k| k.page == 1).count() > 1);
+            let next = |v: &mut Viewer, generation| {
+                v.document
+                    .as_mut()
+                    .unwrap()
+                    .tiles
+                    .next_visible_request(generation, &v.ledger)
+            };
+            let key = next(viewer, 101).unwrap();
+            assert_eq!(key.page, 1);
+            viewer.reply(
+                key.document,
+                None,
+                Ok(Reply::Failed {
+                    generation: Some(101),
+                    error: Error::new("too-large", "scan"),
+                }),
+                None,
+                cx,
+            );
+            for _ in 0..3 {
+                let frame = viewer.prepare(bounds, 1.0, false, cx);
+                assert_eq!(next(viewer, 102), None, "one refusal covers the raster");
+                assert_eq!(frame.refused.len(), 1);
+                assert_eq!(frame.refused[0].0, 1);
+                assert!(viewer.document.as_ref().unwrap().tiles.at_rest());
+            }
+            viewer.jump(2);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(next(viewer, 103).unwrap().page, 2);
+            viewer.jump(1);
+            viewer.prepare(bounds, 1.0, false, cx);
+            viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .tiles
+                .cancelled(103, &mut viewer.ledger);
+            assert_eq!(
+                next(viewer, 104),
+                None,
+                "returning must not restart the loop"
+            );
+            viewer.zoom = Zoom::Manual(1.5);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(next(viewer, 105).unwrap().page, 1, "a new zoom can draw");
         });
     }
 

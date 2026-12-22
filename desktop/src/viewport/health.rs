@@ -13,8 +13,15 @@
 //! its tiles). A view whose tiles the budget refuses asks every window to
 //! render; a view holding tiles that did not render in that round is not on
 //! screen, and gives them all back at once.
-use super::Viewer;
-use gpui::{App, Context, Global, Task};
+use super::{Frame, Viewer, visible_shell_rect};
+use crate::shell::{
+    settings::Settings,
+    theme::{KeyboardControl, Theme},
+};
+use gpui::{
+    AnyElement, App, AvailableSpace, Bounds, ClickEvent, Context, Global, MouseButton,
+    MouseDownEvent, Pixels, Role, Task, Window, div, prelude::*, size,
+};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -30,6 +37,21 @@ const STARVED_AFTER: Duration = Duration::from_millis(150);
 const PROBE_SETTLES: Duration = Duration::from_millis(200);
 /// Minimum interval between consecutive visibility probes.
 const PROBE_COOLDOWN: Duration = Duration::from_secs(1);
+
+/// The view protocol reports errors for both reads and renders. Only a
+/// render of the same page, appearance and scale can reuse these answers.
+pub(super) fn permanent_refusal(code: &str) -> bool {
+    matches!(
+        code,
+        "too-large"
+            | "unsupported-filter"
+            | "corrupt-xref"
+            | "invalid-request"
+            | "no-pages"
+            | "encrypted"
+            | "needs-password"
+    )
+}
 
 /// When a starved view last asked every window to render.
 #[derive(Default)]
@@ -88,9 +110,101 @@ pub(super) struct Health {
     pub problem: Option<Problem>,
     paint_error: Option<String>,
     tile_error: Option<String>,
+    retry: Option<(u64, Task<()>)>,
 }
 
 impl Viewer {
+    /// Briefly defer a failed plan, never a new page or zoom. A cancelled
+    /// request the view already withdrew does not start this timer.
+    pub(super) fn retry_delayed(&self) -> bool {
+        self.health
+            .retry
+            .as_ref()
+            .is_some_and(|(plan, _)| *plan == self.generation)
+    }
+
+    pub(super) fn delay_retry(&mut self, cx: &mut Context<Self>) {
+        if !self.retry_delayed() {
+            self.health.retry = Some((
+                self.generation,
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(250))
+                        .await;
+                    let _ = this.update(cx, |viewer, cx| {
+                        viewer.health.retry = None;
+                        cx.notify();
+                    });
+                }),
+            ));
+        }
+    }
+
+    /// Centre each error in the visible part of its page, even at high zoom
+    /// or when two different pages failed in the same spread.
+    pub(super) fn page_notices(
+        &self,
+        frame: &Frame,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut notices = Vec::new();
+        for &(page, paper) in &frame.refused {
+            let Some(visible) = visible_shell_rect(paper, bounds) else {
+                continue;
+            };
+            let settings = &cx.global::<Settings>().active;
+            let theme = Theme::new(settings.dark);
+            let message = settings.strings.text("common.pageRenderFailed").to_owned();
+            let retry = settings.strings.text("common.retry").to_owned();
+            let mut notice = div()
+                .id(("retry-page", page as usize))
+                .role(Role::Button)
+                .aria_label(format!("{message}. {retry}"))
+                .keyboard_control(theme)
+                .max_w(visible.size.width)
+                .max_h(visible.size.height)
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .rounded_lg()
+                .p_3()
+                .bg(theme.elevated)
+                .border_1()
+                .border_color(theme.border)
+                .text_sm()
+                .text_color(theme.strong)
+                .cursor_pointer()
+                .child(message)
+                .child(div().text_color(theme.primary).child(retry))
+                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation()
+                })
+                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(doc) = viewer.document.as_mut() {
+                        doc.tiles.retry_page(page);
+                        viewer.rested = false;
+                        window.focus(&viewer.focus, cx);
+                        cx.notify();
+                    }
+                }))
+                .into_any_element();
+            let max = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+            let measured = notice.layout_as_root(max, window, cx);
+            notice.prepaint_at(
+                Bounds::centered_at(visible.center(), measured).origin,
+                window,
+                cx,
+            );
+            notices.push(notice);
+        }
+        notices
+    }
+
     /// Observes visibility probes so hidden tabs shed tiles right after
     /// `PROBE_SETTLES` without idle polling.
     pub(super) fn watch_visibility_probe(&mut self, cx: &mut Context<Self>) {
@@ -293,6 +407,8 @@ impl Viewer {
         }
         let (reason, detail) = if let Some(error) = &self.health.paint_error {
             ("paint-failed", error.clone())
+        } else if let Some(error) = &self.health.tile_error {
+            ("engine-failed", error.clone())
         } else if tiles.missing() > 0 {
             (
                 "memory-refused",
@@ -308,8 +424,6 @@ impl Viewer {
                 "engine-silent",
                 "the document engine has not answered".into(),
             )
-        } else if let Some(error) = &self.health.tile_error {
-            ("engine-failed", error.clone())
         } else {
             ("not-at-rest", "the page did not finish rendering".into())
         };
@@ -359,6 +473,28 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transient_engine_failures_do_not_refuse_a_page() {
+        for code in [
+            "cancelled",
+            "io",
+            "timeout",
+            "ended",
+            "out-of-budget",
+            "native-failure",
+        ] {
+            assert!(!permanent_refusal(code), "{code}");
+        }
+        for code in [
+            "too-large",
+            "unsupported-filter",
+            "corrupt-xref",
+            "invalid-request",
+        ] {
+            assert!(permanent_refusal(code), "{code}");
+        }
+    }
 
     #[test]
     fn starved_probe_delay_skips_unstarved_and_respects_starved_and_cooldown_windows() {
