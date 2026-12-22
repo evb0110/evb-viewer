@@ -319,6 +319,34 @@ mod tests {
     }
 
     #[test]
+    fn settling_a_checkpoint_never_removes_a_new_claim() {
+        let root = root("race");
+        let store = DirCheckpoints::new(&root);
+        let id = identity(&"d".repeat(64), "engine");
+        let start = std::sync::Barrier::new(2);
+        for attempt in 0..512 {
+            let first = store.claim(&id, attempt * 2).unwrap().unwrap();
+            let next = std::thread::scope(|s| {
+                s.spawn(|| {
+                    start.wait();
+                    store.settle(first, false);
+                });
+                start.wait();
+                store.claim(&id, attempt * 2 + 1)
+            });
+            // Busy or removed during claim means the job uses fresh scratch.
+            // A successful claim must still be writable and exclusive.
+            if let Ok(Some(slot)) = next {
+                assert!(slot.dir.join(RECORD_FILE).is_file());
+                fs::write(slot.dir.join("page.json"), b"done").unwrap();
+                assert!(store.claim(&id, 1024).unwrap().is_none());
+                store.settle(slot, false);
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_slot_resumes_only_for_the_same_key_and_engine() {
         let root = root("resume");
         let store = DirCheckpoints::new(&root);

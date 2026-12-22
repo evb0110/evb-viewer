@@ -166,6 +166,40 @@ mod tests {
     }
 
     #[test]
+    fn startup_sweep_never_takes_scratch_being_created() {
+        const ROUNDS: usize = 512;
+        let root = root("race");
+        fs::create_dir_all(&root).unwrap();
+        let phase = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            let swept = s.spawn(|| {
+                let mut removed = 0;
+                for _ in 0..ROUNDS {
+                    phase.wait();
+                    removed += sweep(&root);
+                    phase.wait();
+                }
+                removed
+            });
+            let mut writable = 0;
+            for _ in 0..ROUNDS {
+                phase.wait();
+                let scratch = OwnedScratch::create(&root);
+                phase.wait();
+                if let Ok(live) = scratch
+                    && live.path().join(OWNER_FILE).is_file()
+                    && fs::write(live.path().join("page.bin"), b"x").is_ok()
+                {
+                    writable += 1;
+                }
+            }
+            assert_eq!(swept.join().unwrap(), 0);
+            assert_eq!(writable, ROUNDS);
+        });
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn drop_removes_and_retain_keeps_the_directory_locked() {
         let root = root("drop");
         let dropped = OwnedScratch::create(&root).unwrap();
