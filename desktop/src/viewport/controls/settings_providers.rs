@@ -224,6 +224,7 @@ pub(super) struct AssistantSettingsState {
     pub(super) modal: Option<Modal>,
     /// The scroll of the whole page: the list stays in view beside a long form.
     pub(super) page_scroll: ScrollHandle,
+    pub(super) guide_focus: FocusHandle,
     pub(super) split: Rc<Cell<Split>>,
     next_row: usize,
     _subscriptions: Vec<Subscription>,
@@ -306,6 +307,7 @@ impl AssistantSettingsState {
                 accent_popover,
                 modal: None,
                 page_scroll,
+                guide_focus: cx.focus_handle(),
                 split: Rc::default(),
                 next_row: 0,
                 _subscriptions: subscriptions,

@@ -110,7 +110,7 @@ pub struct Assistant {
     /// An External MCP change the user made in Settings, awaiting confirmation.
     pub pending: Option<Pending>,
     /// Windows that show the External MCP setup guide.
-    pub guides: std::collections::HashSet<u64>,
+    pub(crate) guides: HashMap<u64, super::panel::OpenGuide>,
     pub guide: Guide,
     shell: Arc<ShellEnvironment>,
 }
@@ -154,9 +154,6 @@ pub struct Guide {
     pub busy: bool,
     pub error: Option<String>,
     pub copied: Option<&'static str>,
-    /// The confirmation's default button, focused when it appears as
-    /// Electron's dialog focuses its Allow button.
-    pub allow: Option<gpui::FocusHandle>,
 }
 
 impl Global for Assistant {}
@@ -280,7 +277,6 @@ pub fn install_with(
     })
     .detach();
     super::panel::bind(cx);
-    let allow = cx.focus_handle();
     let stored_prefs = profile
         .as_deref()
         .map(models::Preferences::load)
@@ -312,10 +308,7 @@ pub fn install_with(
         started: false,
         pending: None,
         guides: Default::default(),
-        guide: Guide {
-            allow: Some(allow),
-            ..Guide::default()
-        },
+        guide: Guide::default(),
         shell: Arc::new(ShellEnvironment::new(env)),
     });
     apply(cx);
@@ -432,16 +425,10 @@ fn discover_codex(change: Option<bool>, cx: &mut App) {
                         return;
                     }
                 });
-                let allow = assistant.guide.allow.clone();
                 if cx.has_global::<crate::workspace::session::Session>()
                     && let Some(front) = crate::workspace::session::front(cx)
                 {
-                    cx.global_mut::<Assistant>()
-                        .guides
-                        .insert(front.window_id().as_u64());
-                    if let Some(allow) = allow {
-                        let _ = front.update(cx, |_, window, cx| window.focus(&allow, cx));
-                    }
+                    let _ = front.update(cx, |_, window, cx| super::panel::show_guide(window, cx));
                 }
             } else {
                 cx.global_mut::<Assistant>().guide.busy = false;

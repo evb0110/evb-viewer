@@ -28,8 +28,9 @@ use crate::{
     ui::{self, IconButton, Switch, SwitchSize, mono_font, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    Role, SharedString, Toggled, Window, canvas, div, prelude::*, px, relative, rgba, svg,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent,
+    MouseButton, Role, SharedString, Toggled, Window, canvas, div, prelude::*, px, relative, rgba,
+    svg,
 };
 use std::{rc::Rc, time::Instant};
 
@@ -640,7 +641,7 @@ fn action_button(
     spec: ActionButtonSpec,
     layout: AssistantSectionLayout,
     on_activate: impl Fn(&mut Window, &mut App) + Clone + 'static,
-) -> AnyElement {
+) -> gpui::Stateful<gpui::Div> {
     let theme = layout.theme;
     let scale = layout.scale;
     let palette = if spec.dark {
@@ -710,7 +711,7 @@ fn action_button(
                 }
             });
     }
-    btn.into_any_element()
+    btn
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -805,7 +806,7 @@ pub(super) fn render_sections(
         sections.push(render_assistant_band(state, layout, cx));
     }
     if matches_mcp_query(query, cx) {
-        sections.push(render_mcp_band(layout, cx));
+        sections.push(render_mcp_band(&state.read(cx).guide_focus, layout, cx));
     }
     sections
 }
@@ -2822,7 +2823,11 @@ fn render_add_form(
         .into_any_element()
 }
 
-fn render_mcp_band(layout: AssistantSectionLayout, cx: &App) -> AnyElement {
+fn render_mcp_band(
+    guide_focus: &FocusHandle,
+    layout: AssistantSectionLayout,
+    cx: &App,
+) -> AnyElement {
     let active = &cx.global::<Settings>().active;
     let dark = active.dark;
     let strings = &active.strings;
@@ -2880,6 +2885,7 @@ fn render_mcp_band(layout: AssistantSectionLayout, cx: &App) -> AnyElement {
         },
     );
 
+    let opener = guide_focus.clone();
     let guide_btn = action_button(
         "settings-mcp-guide",
         ActionButtonSpec {
@@ -2893,10 +2899,12 @@ fn render_mcp_band(layout: AssistantSectionLayout, cx: &App) -> AnyElement {
         layout,
         move |window, cx| {
             if cx.has_global::<Assistant>() {
+                window.focus(&opener, cx);
                 assistant::panel::open_guide(window, cx);
             }
         },
-    );
+    )
+    .track_focus(guide_focus);
 
     let refresh_btn = IconButton::new(
         "settings-mcp-refresh",
@@ -3452,7 +3460,40 @@ mod tests {
                 .bg(theme.chrome)
                 .child(page)
                 .children(modal)
+                .children(assistant::panel::guide_dialog(window, cx))
         }
+    }
+
+    #[gpui::test]
+    fn external_mcp_guide_opens_from_settings_and_restores_focus(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        cx.simulate_resize(size(px(900.), px(1600.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        let page = rig
+            .state(&cx)
+            .read_with(&cx, |state, _| state.page_scroll.clone());
+        page.scroll_to_bottom();
+        draw(&mut cx);
+        let trigger = cx.debug_bounds("settings-mcp-guide").unwrap();
+        cx.simulate_click(trigger.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("mcp-guide-copy-codex").is_some());
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("mcp-guide-copy-codex").is_none());
+
+        // Enter can reopen the guide only when focus returns to Setup guide.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("mcp-guide-copy-codex").is_some());
+
+        cx.simulate_click(gpui::point(px(5.), px(5.)), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("mcp-guide-copy-codex").is_none());
     }
 
     const FILE: &str = r#"{
