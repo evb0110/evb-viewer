@@ -405,6 +405,7 @@ impl Render for DetailBars {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.0.update(cx, |viewer, cx| {
             viewer.sidebar_bounds.clear();
+            viewer.set_pane(window.viewport_size());
             let sidebar = viewer.tab.sidebar.as_mut().unwrap();
             sidebar.open = true;
             sidebar.panel = self.1;
@@ -423,7 +424,6 @@ impl Render for DetailBars {
                 .font_family(crate::ui::FONT)
                 .child(sidebar)
                 .when(self.1 == Panel::Annotations, |root| {
-                    viewer.sync_review_pane_width(f32::from(window.viewport_size().width), cx);
                     root.children(viewer.review_element(window, cx))
                 })
         })
