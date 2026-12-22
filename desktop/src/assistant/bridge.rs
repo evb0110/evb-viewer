@@ -688,6 +688,7 @@ fn run_search(
         results,
         truncated: search_truncated,
         page_count,
+        coverage: None,
     })
 }
 
