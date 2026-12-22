@@ -1893,7 +1893,7 @@ fn live_menu_bar_rebuilds_on_document_open_load_tab_switch_restore_and_activatio
         std::mem::forget(_keep_b);
         win_a
             .update(cx, |workspace, window, cx| {
-                workspace.open_prepared(pdf_b.clone(), window, cx);
+                workspace.open_prepared(pdf_b.clone(), false, window, cx);
             })
             .unwrap();
     });
@@ -2684,7 +2684,7 @@ fn only_a_shortened_tab_title_offers_its_full_name(cx: &mut gpui::TestAppContext
     handle
         .update(&mut view, |w, window, cx| {
             let path = root.join(&long);
-            w.open_prepared(path, window, cx)
+            w.open_prepared(path, false, window, cx)
         })
         .unwrap();
     for _ in 0..3 {
@@ -2696,10 +2696,45 @@ fn only_a_shortened_tab_title_offers_its_full_name(cx: &mut gpui::TestAppContext
 }
 
 #[gpui::test]
+fn a_recent_file_that_cannot_open_leaves_no_empty_tab(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("recent-new-tab-fails", &[], cx);
+    cx.executor().allow_parking();
+    let unsupported = root.join("notes.txt");
+    std::fs::write(&unsupported, b"not a document").unwrap();
+    view.update(|_, cx| crate::application::present_for_test(cx));
+    for path in [root.join("missing.pdf"), unsupported] {
+        view.update(|_, cx| crate::application::submit_in_new_tab(path.clone(), cx));
+        // The probe runs on its own thread.
+        let mut waits = 0;
+        while view.update(|_, cx| crate::application::pending(cx)) > 0 {
+            waits += 1;
+            assert!(waits < 500, "{path:?} was never presented");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            view.run_until_parked();
+        }
+        view.run_until_parked();
+        let (tabs, error) = handle
+            .update(&mut view, |w, _, cx| {
+                let tabs = w.agent_tabs().1;
+                (tabs.len(), tabs[0].3.read(cx).error_for_test())
+            })
+            .unwrap();
+        assert_eq!(tabs, 1, "{path:?} must not leave a tab");
+        assert!(error.is_some(), "{path:?} reports where the user is");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn opening_in_a_new_tab_keeps_the_view_it_came_from(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("new-tab-open", &["one.pdf"], cx);
     let viewer = handle
         .update(&mut view, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    view.dispatch_action(crate::shell::commands::NewTab);
+    view.run_until_parked();
+    let start = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[1].0.clone())
         .unwrap();
     // A second view of this document.
     view.update(|_, cx| {
@@ -2713,13 +2748,34 @@ fn opening_in_a_new_tab_keeps_the_view_it_came_from(cx: &mut gpui::TestAppContex
         })
     });
     view.run_until_parked();
-    // A recent file that is not open: a new tab takes it.
-    view.update(|_, cx| {
-        viewer.update(cx, |_, cx| {
-            cx.emit(crate::viewport::TabEvent::OpenInNewTab(
-                root.join("two.pdf"),
-            ));
+    // A document asked into a new tab leaves an empty tab in front as it is, whether it opens
+    // directly or through a working copy (a password question, a repair).
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&start, window, cx)
         })
+        .unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    gpui::TestAppContext::update(&view, |cx| {
+        let path = root.join("two.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let opened = cx.global::<Session>().readers.inert_pdf(path, page);
+        crate::workspace::session::present(opened, true, cx);
+    });
+    view.run_until_parked();
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&start, window, cx)
+        })
+        .unwrap();
+    gpui::TestAppContext::update(&view, |cx| {
+        let path = root.join("locked.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        crate::workspace::session::open_prepared(path, true, cx);
     });
     view.run_until_parked();
     let panes: Vec<String> = handle
@@ -2727,7 +2783,7 @@ fn opening_in_a_new_tab_keeps_the_view_it_came_from(cx: &mut gpui::TestAppContex
             w.agent_tabs().1.iter().map(|tab| tab.1.clone()).collect()
         })
         .unwrap();
-    assert_eq!(panes.len(), 3);
+    assert_eq!(panes.len(), 5);
     assert!(panes.iter().all(|pane| *pane == panes[0]));
     std::fs::remove_dir_all(root).unwrap();
 }

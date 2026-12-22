@@ -415,6 +415,11 @@ impl Viewer {
         self.opened(self.next_document, Ok(opened), cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn error_for_test(&self) -> Option<&'static str> {
+        self.controls.error.as_ref().map(|error| error.0)
+    }
+
     pub(crate) fn open_error(
         &mut self,
         key: &'static str,
