@@ -345,7 +345,6 @@ pub fn mount(
     let conversation = key
         .as_ref()
         .and_then(|(key, _)| assistant.chats.as_ref().and_then(|c| c.get(key)));
-    let busy = conversation.is_some_and(|c| c.busy());
     let instance_id = runtime::selected_for(&owner, cx).unwrap_or_default();
     let has_messages = conversation.is_some_and(|c| {
         !c.messages.is_empty() || !c.work_items.is_empty() || !c.queued().is_empty() || c.busy()
