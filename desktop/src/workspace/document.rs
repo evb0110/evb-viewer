@@ -647,6 +647,7 @@ impl SharedDocument {
             });
             self.failed_save = None;
             self.drafts.reset();
+            self.prepare_scan_preferences_for_save(cx);
         }
         cx.notify();
         Some(ticket)
@@ -682,6 +683,7 @@ impl SharedDocument {
         self.requires_save_as = edits.needs_save_as();
         if result.is_ok() {
             self.grant = None;
+            self.publish_scan_preferences(cx);
             if save_as {
                 session::opened_file(&self.destination, cx);
             }

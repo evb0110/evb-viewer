@@ -29,6 +29,7 @@ impl SharedDocument {
     /// Keeps the page map of the change that made the current generation, if it moved pages.
     pub(super) fn moved(&mut self, map: Option<Arc<PageMap>>) {
         if let Some(map) = map {
+            self.scan.moved(&map);
             self.moves.push((self.generation, map));
             if self.moves.len() > KEPT_MOVES {
                 self.forgotten = self.moves.remove(0).0;

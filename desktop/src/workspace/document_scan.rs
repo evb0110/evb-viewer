@@ -374,7 +374,7 @@ impl SharedDocument {
             }
         }
         let profile = session::profile(cx);
-        let bytes = self.view_path();
+        let bytes = self.destination();
         let read = cx.background_executor().spawn(async move {
             let sha256 = preferences::sha256(&bytes).ok();
             let saved = profile
@@ -433,16 +433,31 @@ impl SharedDocument {
     /// finished is merged with the saved choices now, so it can be written.
     fn load_for_flush(&mut self, cx: &mut Context<Self>) {
         if self.scan.load_state == LoadState::Loaded
-            || self.scan.prefs_dirty <= self.scan.prefs_saved
+            || (self.scan.pending_page_map.is_none()
+                && self.scan.prefs_dirty <= self.scan.prefs_saved)
         {
             return;
         }
         let Some(profile) = session::profile(cx) else {
             return;
         };
-        let sha256 = preferences::sha256(&self.view_path()).ok();
+        let sha256 = preferences::sha256(&self.destination()).ok();
         let saved = preferences::load(&profile, preferences::now_ms()).map(Some);
         self.finish_scan_load(sha256, saved, cx);
+    }
+
+    pub(super) fn prepare_scan_preferences_for_save(&mut self, cx: &mut Context<Self>) {
+        if self.scan.pending_page_map.is_some() {
+            self.load_for_flush(cx);
+        }
+    }
+
+    pub(super) fn publish_scan_preferences(&mut self, cx: &mut Context<Self>) {
+        if self.scan.pending_page_map.take().is_some() && self.scan.load_state == LoadState::Loaded
+        {
+            self.scan.sha256 = preferences::sha256(&self.destination()).ok();
+            self.save_scan(cx);
+        }
     }
 
     /// Marks the choices dirty and writes them once edits rest, so a run of steps writes once.
@@ -547,6 +562,10 @@ impl SharedDocument {
     /// Cancels any debounce timer and writes pending scan preferences immediately.
     pub fn flush_scan_preferences(&mut self, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
         let (tx, rx) = oneshot::channel();
+        if self.scan.pending_page_map.is_some() {
+            let _ = tx.send(true);
+            return rx;
+        }
         self.load_for_flush(cx);
         self.scan.saves += 1;
         // Unreadable saved choices are left alone, and the edit stays unwritten.
@@ -570,6 +589,9 @@ impl SharedDocument {
     /// Synchronous flush when the document's last view detaches so closing within the 300 ms
     /// debounce never drops edits (PR-S03).
     pub fn flush_scan_preferences_sync(&mut self, cx: &mut Context<Self>) {
+        if self.scan.pending_page_map.is_some() {
+            return;
+        }
         self.load_for_flush(cx);
         self.scan.saves += 1;
         if !self.scan.has_pending_prefs() {
@@ -788,6 +810,82 @@ mod tests {
             assert_eq!(saved.binarization, Binarization::Wolf, "sync {sync}");
             cx.run_until_parked();
         }
+    }
+
+    #[gpui::test]
+    fn moved_choices_follow_undo_and_redo_and_publish_only_with_save(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{engine, history::pages::PageMap, store::Store};
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        let saved_as = dir.path().join("saved.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        let revision = engine::file_revision(&pdf).unwrap();
+        let hash = preferences::sha256(&pdf).unwrap();
+        let mut options = Options::default();
+        options.edit_page(1, |page| page.excluded = true);
+        preferences::update(&profile, &options, Some(&hash), preferences::now_ms()).unwrap();
+
+        let document = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            let mut edits = PilotEdit::new(
+                pdf.clone(),
+                Some(Store::open(&dir.path().join("store")).unwrap()),
+            );
+            edits.import(vec![], &revision).unwrap();
+            cx.new(|cx| SharedDocument::new(pdf, revision.clone(), Some(edits), cx))
+        });
+        let map = PageMap::move_pages(3, &[0], 3).unwrap();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.open_scan(3, cx);
+                doc.commit_moved(map.clone(), cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                assert!(doc.scan.options.page(3).excluded);
+                assert!(!doc.scan.options.page(1).excluded);
+                doc.commit_moved(map.invert(), cx);
+                assert!(doc.scan.options.page(1).excluded);
+                doc.commit_moved(map, cx);
+                assert!(doc.scan.options.page(3).excluded);
+                doc.edit_scan(
+                    3,
+                    |options| options.edit_page(2, |page| page.excluded = true),
+                    cx,
+                );
+                doc.flush_scan_preferences_sync(cx);
+            })
+        });
+        let stored = |hash: &str| {
+            preferences::load(&profile, preferences::now_ms())
+                .unwrap()
+                .options_for(Some(hash))
+        };
+        assert!(stored(&hash).page(1).excluded);
+        assert!(!stored(&hash).page(2).excluded);
+        assert!(!stored(&hash).page(3).excluded);
+
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                let ticket = doc
+                    .begin_save(Some(&saved_as), &revision, [].into(), false, cx)
+                    .unwrap()
+                    .unwrap();
+                doc.finish_save(ticket.run(), cx).unwrap();
+                doc.flush_scan_preferences_sync(cx);
+            })
+        });
+        let published = stored(&preferences::sha256(&saved_as).unwrap());
+        assert!(!published.page(1).excluded);
+        assert!(published.page(2).excluded);
+        assert!(published.page(3).excluded);
     }
 
     #[gpui::test]

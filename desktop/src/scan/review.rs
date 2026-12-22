@@ -16,7 +16,10 @@ use super::{
     preferences,
     settings::{Options, PageOverride},
 };
-use crate::jobs::Stop;
+use crate::{
+    history::pages::{PageMap, Slot},
+    jobs::Stop,
+};
 use futures::channel::oneshot;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -230,6 +233,8 @@ pub struct Review {
     pub load_state: LoadState,
     /// The key of this document's saved choices: the SHA-256 of the bytes they were read for.
     pub sha256: Option<String>,
+    /// Saved page numbers to working page numbers, until the document is published.
+    pub pending_page_map: Option<PageMap>,
     /// Bumped by each edit; only the newest schedules a debounced write of the saved choices.
     pub saves: u64,
     /// Monotonic edit generation awaiting persistence; compared with `prefs_saved`.
@@ -315,9 +320,32 @@ impl Review {
         self.redo.clear();
     }
 
+    pub fn moved(&mut self, map: &PageMap) {
+        Self::remap_options(&mut self.options, map);
+        self.forget_history();
+        self.pending_page_map = Some(match self.pending_page_map.take() {
+            Some(previous) => previous.then(map),
+            None => map.clone(),
+        });
+    }
+
+    fn remap_options(options: &mut Options, map: &PageMap) {
+        let mut previous = std::mem::take(&mut options.page_overrides);
+        options.page_overrides = (1..)
+            .zip(map.slots())
+            .filter_map(|(page, slot)| match slot {
+                Slot::From(old) => previous.remove(&(old + 1)).map(|choice| (page, choice)),
+                Slot::Inserted => None,
+            })
+            .collect();
+    }
+
     /// Merges the stored choices that finished loading with any edits made meanwhile, and rebases
     /// the in-memory undo/redo deltas so Undo returns to the loaded choices instead of defaults.
-    pub fn apply_loaded(&mut self, loaded: Options) {
+    pub fn apply_loaded(&mut self, mut loaded: Options) {
+        if let Some(map) = &self.pending_page_map {
+            Self::remap_options(&mut loaded, map);
+        }
         self.options = preferences::merge_edits(&loaded, &self.options);
         for delta in &mut self.undo {
             delta.rebase_on_loaded(&loaded);
@@ -329,7 +357,9 @@ impl Review {
 
     /// Whether there are edits that have not reached disk yet and the store loaded cleanly.
     pub fn has_pending_prefs(&self) -> bool {
-        self.load_state == LoadState::Loaded && self.prefs_dirty > self.prefs_saved
+        self.pending_page_map.is_none()
+            && self.load_state == LoadState::Loaded
+            && self.prefs_dirty > self.prefs_saved
     }
 
     pub fn settle_prefs_flushes(&mut self, written: bool) {
