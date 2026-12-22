@@ -1272,7 +1272,7 @@ fn original_quality_cleanup_includes_unsaved_annotations() {
         .unwrap();
     let options = Options {
         preserve_original_quality: true,
-        layout_mode: LayoutMode::Single,
+        layout_mode: LayoutMode::ForceSingle,
         ..Default::default()
     };
     let records = detect(&basis, &options);
