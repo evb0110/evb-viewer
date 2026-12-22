@@ -30,6 +30,8 @@ use gpui_component::{Icon, Sizable as _, Size, scroll::ScrollableElement as _, s
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
+pub(super) const COMBINE_NARROW_WIDTH: f32 = 520.0;
+
 /// One queued input file in the Combine workbench.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::viewport) struct CombineFile {
@@ -666,7 +668,8 @@ impl Viewer {
         let layout = super::settings_page::start_layout(pane_width, scale);
         // Match `CombinePdfPage.vue` `@container (max-width: 991px)` and `@container (max-width: 520px)`.
         let wide_split = layout.main_width >= 992.0;
-        let narrow_header = layout.main_width <= 520.0;
+        let narrow_header = layout.main_width <= COMBINE_NARROW_WIDTH;
+        let fill_height = layout.side_rail || !narrow_header;
         let has_files = !page.files.is_empty();
         let locked = page.is_busy();
         let running = page.is_running();
@@ -855,7 +858,7 @@ impl Viewer {
         let mut body = div()
             .id("combine-page")
             .flex()
-            .when(layout.side_rail, |d| d.flex_1().min_h_0())
+            .when(fill_height, |d| d.flex_1().min_h_0())
             .min_w_0()
             .w_full()
             .gap(px(tokens::START_MAIN_GAP * scale))
@@ -1015,11 +1018,12 @@ impl Viewer {
             let row_inset = px(15.0 * scale);
             let mut list = div()
                 .id("combine-file-list")
+                .debug_selector(|| "combine-file-list".into())
                 .role(Role::List)
                 .flex()
                 .flex_col()
-                .when(layout.side_rail, |d| d.flex_1().min_h_0())
-                .when(!layout.side_rail, |d| {
+                .when(fill_height, |d| d.flex_1().min_h_0())
+                .when(!fill_height, |d| {
                     d.max_h(window.viewport_size().height * 0.5)
                 })
                 .overflow_y_scroll()
@@ -1468,10 +1472,9 @@ impl Viewer {
                 .debug_selector(|| "combine-workbench".into())
                 .flex()
                 .flex_col()
-                .when(layout.side_rail, |d| {
-                    d.flex_1().h_full().min_h_0().overflow_hidden()
-                })
-                .when(!layout.side_rail, |d| d.flex_none())
+                .when(fill_height, |d| d.flex_1().min_h_0().overflow_hidden())
+                .when(wide_split, |d| d.h_full())
+                .when(!fill_height, |d| d.flex_none())
                 .min_w_0()
                 .bg(app_bg)
                 .on_mouse_up(
@@ -1519,7 +1522,7 @@ impl Viewer {
             .id("combine-main")
             .flex()
             .flex_col()
-            .when(layout.side_rail, |d| d.flex_1().min_h_0())
+            .when(fill_height, |d| d.flex_1().min_h_0())
             .min_w_0()
             .gap(px(tokens::SPACE_7XL * scale))
             .child(body)
@@ -1921,6 +1924,67 @@ mod tests {
             submit.bottom() <= px(600.),
             "scrolled into view: {submit:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn combine_stacked_queue_keeps_the_footer_visible(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-stacked", cx);
+        let files: Vec<_> = (0..20).map(|i| dir.join(format!("{i}.pdf"))).collect();
+        for file in &files {
+            std::fs::write(file, b"%PDF-1.4\n").unwrap();
+        }
+        cx.simulate_resize(gpui::size(px(900.), px(800.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(files[..3].to_vec(), cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let footer = cx.debug_bounds("combine-submit").unwrap();
+        assert!(
+            footer.bottom() > px(670.) && footer.bottom() < px(800.),
+            "{footer:?}"
+        );
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.combine_add_paths(files[3..].to_vec(), cx)
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("combine-submit").unwrap().bottom(),
+            footer.bottom()
+        );
+
+        cx.simulate_resize(gpui::size(px(900.), px(500.)));
+        cx.run_until_parked();
+        let footer = cx.debug_bounds("combine-submit").unwrap();
+        assert!(footer.bottom() <= px(500.), "{footer:?}");
+        let list = cx.debug_bounds("combine-file-list").unwrap();
+        let last = cx.debug_bounds("combine-row-19").unwrap();
+        assert!(list.size.height > px(24.), "{list:?}");
+        assert!(list.bottom() < footer.top(), "{list:?} {footer:?}");
+        assert!(last.top() > footer.bottom(), "{last:?} {footer:?}");
+        cx.simulate_event(gpui::ScrollEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-5000.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("combine-row-19").unwrap().top() < last.top());
+        assert_eq!(
+            cx.debug_bounds("combine-submit").unwrap().bottom(),
+            footer.bottom()
+        );
+        cx.simulate_resize(gpui::size(px(900.), px(540.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("combine-file-list").unwrap().size.height >= list.size.height);
         let _ = std::fs::remove_dir_all(dir);
     }
 

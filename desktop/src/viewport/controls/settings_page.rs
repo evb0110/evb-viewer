@@ -613,12 +613,26 @@ impl Viewer {
         let scale = settings.scale();
         let viewport_width = self.effective_pane_width(window);
         let layout = start_layout(viewport_width, scale);
-        let page_scrolls = !layout.side_rail && active != StartRailSection::Settings;
+        let page_scrolls = !layout.side_rail
+            && match active {
+                StartRailSection::Recent => true,
+                StartRailSection::Combine => {
+                    layout.main_width <= super::combine::COMBINE_NARROW_WIDTH
+                }
+                StartRailSection::Settings => false,
+            };
         let stacked = !layout.side_rail && viewport_width <= 448.0 * scale;
+        let pane_vertical_padding =
+            if active == StartRailSection::Combine && !layout.side_rail && !page_scrolls {
+                ((f32::from(window.viewport_size().height) / scale - 512.0) / 2.0)
+                    .clamp(0.0, START_PANE_PADDING.0)
+            } else {
+                START_PANE_PADDING.0
+            };
         let pane_py = if page_scrolls {
             0.0
         } else {
-            START_PANE_PADDING.0
+            pane_vertical_padding
         };
         let pane_px = if page_scrolls {
             0.0
@@ -791,11 +805,14 @@ impl Viewer {
                     .items_center()
                     .gap(px(tokens::SPACE_XL * scale))
             })
-            .when(!layout.side_rail && !page_scrolls, |d| {
-                d.pb(px(tokens::SPACE_3XL * scale))
-                    .border_b_1()
-                    .border_color(theme.border)
-            })
+            .when(
+                !layout.side_rail && active == StartRailSection::Settings,
+                |d| {
+                    d.pb(px(tokens::SPACE_3XL * scale))
+                        .border_b_1()
+                        .border_color(theme.border)
+                },
+            )
             .when(stacked, |d| d.flex_col().flex_nowrap().items_stretch())
             .child(recent_btn)
             .child(combine_btn)
@@ -819,10 +836,10 @@ impl Viewer {
             .min_h_0()
             .mx_auto()
             .pt(px(
-                (START_PANE_PADDING.0 - pane_py + tokens::SPACE_10XL) * scale
+                (pane_vertical_padding - pane_py + tokens::SPACE_10XL) * scale
             ))
             .pb(px(
-                (START_PANE_PADDING.0 - pane_py + tokens::SPACE_12XL) * scale
+                (pane_vertical_padding - pane_py + tokens::SPACE_12XL) * scale
             ))
             .child(rail)
             .child(
