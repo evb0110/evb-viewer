@@ -746,6 +746,24 @@ fn is_rich_entry<T>(entry: &MenuEntry<T>) -> bool {
     )
 }
 
+fn focus_ring_shadow(primary: gpui::Hsla, scale: f32) -> BoxShadow {
+    BoxShadow {
+        color: primary,
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(tokens::FOCUS_RING_WIDTH * scale),
+        inset: false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RichFocus {
+    Row(usize),
+    ColorSwatch { entry: usize, swatch: usize },
+    BookmarkToggle { entry: usize, toggle: usize },
+    BookmarkSwatch { entry: usize, swatch: usize },
+}
+
 /// Anchored menu panel for context menus containing rich inline blocks (colour
 /// dots on section headings, inline annotation swatch grids, bookmark style
 /// toggles and circular swatches) alongside standard items and submenus.
@@ -753,7 +771,7 @@ struct RichMenuPanel<T: 'static> {
     label: SharedString,
     entries: Vec<MenuEntry<T>>,
     min_width: f32,
-    highlighted: Option<usize>,
+    highlighted: Option<RichFocus>,
     focus: FocusHandle,
     owner: gpui::WeakEntity<Menu<T>>,
     submenu: Option<OpenSubmenu>,
@@ -762,54 +780,207 @@ struct RichMenuPanel<T: 'static> {
 }
 
 impl<T: Clone + 'static> RichMenuPanel<T> {
-    fn is_navigable(entry: &MenuEntry<T>) -> bool {
-        matches!(
-            entry,
-            MenuEntry::Item(MenuItem {
-                disabled: false,
-                ..
-            }) | MenuEntry::Submenu {
-                disabled: false,
-                ..
-            }
-        )
-    }
-
-    fn first_enabled_item(&self) -> Option<usize> {
-        self.entries.iter().position(Self::is_navigable)
-    }
-
-    fn step_item(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let enabled: Vec<usize> = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, e)| Self::is_navigable(e).then_some(ix))
-            .collect();
-        if enabled.is_empty() {
-            return;
-        }
-        let next = match self
-            .highlighted
-            .and_then(|cur| enabled.iter().position(|&ix| ix == cur))
-        {
-            Some(pos) => {
-                let len = enabled.len() as isize;
-                enabled[((pos as isize + delta).rem_euclid(len)) as usize]
-            }
-            None => {
-                if delta >= 0 {
-                    enabled[0]
-                } else {
-                    *enabled.last().unwrap()
+    fn row_groups(&self) -> Vec<Vec<RichFocus>> {
+        let mut groups = Vec::new();
+        for (ix, entry) in self.entries.iter().enumerate() {
+            match entry {
+                MenuEntry::Item(MenuItem {
+                    disabled: false, ..
+                })
+                | MenuEntry::Submenu {
+                    disabled: false, ..
+                } => groups.push(vec![RichFocus::Row(ix)]),
+                MenuEntry::ColorSwatches { swatches, .. } => {
+                    let row: Vec<_> = swatches
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(sw_ix, sw)| {
+                            (!sw.disabled).then_some(RichFocus::ColorSwatch {
+                                entry: ix,
+                                swatch: sw_ix,
+                            })
+                        })
+                        .collect();
+                    if !row.is_empty() {
+                        groups.push(row);
+                    }
                 }
+                MenuEntry::BookmarkStyle {
+                    toggles, swatches, ..
+                } => {
+                    let t_row: Vec<_> = toggles
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(t_ix, t)| {
+                            (!t.disabled).then_some(RichFocus::BookmarkToggle {
+                                entry: ix,
+                                toggle: t_ix,
+                            })
+                        })
+                        .collect();
+                    if !t_row.is_empty() {
+                        groups.push(t_row);
+                    }
+                    let sw_row: Vec<_> = swatches
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(sw_ix, sw)| {
+                            (!sw.disabled).then_some(RichFocus::BookmarkSwatch {
+                                entry: ix,
+                                swatch: sw_ix,
+                            })
+                        })
+                        .collect();
+                    if !sw_row.is_empty() {
+                        groups.push(sw_row);
+                    }
+                }
+                _ => {}
             }
-        };
-        if self.submenu.as_ref().is_some_and(|s| s.index != next) {
+        }
+        groups
+    }
+
+    fn preferred_in_group(&self, group: &[RichFocus]) -> RichFocus {
+        for &stop in group {
+            let selected = match stop {
+                RichFocus::ColorSwatch { entry, swatch } => {
+                    matches!(
+                        self.entries.get(entry),
+                        Some(MenuEntry::ColorSwatches { swatches, .. })
+                            if swatches.get(swatch).is_some_and(|s| s.selected)
+                    )
+                }
+                RichFocus::BookmarkSwatch { entry, swatch } => {
+                    matches!(
+                        self.entries.get(entry),
+                        Some(MenuEntry::BookmarkStyle { swatches, .. })
+                            if swatches.get(swatch).is_some_and(|s| s.selected)
+                    )
+                }
+                _ => false,
+            };
+            if selected {
+                return stop;
+            }
+        }
+        group[0]
+    }
+
+    fn first_focus(&self) -> Option<RichFocus> {
+        let groups = self.row_groups();
+        groups.first().map(|g| self.preferred_in_group(g))
+    }
+
+    fn set_highlighted(&mut self, next: RichFocus, cx: &mut Context<Self>) {
+        if self
+            .submenu
+            .as_ref()
+            .is_some_and(|s| next != RichFocus::Row(s.index))
+        {
             self.submenu = None;
         }
         self.highlighted = Some(next);
         cx.notify();
+    }
+
+    fn step_row(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let groups = self.row_groups();
+        if groups.is_empty() {
+            return;
+        }
+        let next_group = match self
+            .highlighted
+            .and_then(|cur| groups.iter().position(|group| group.contains(&cur)))
+        {
+            Some(pos) => {
+                let len = groups.len() as isize;
+                &groups[((pos as isize + delta).rem_euclid(len)) as usize]
+            }
+            None => {
+                if delta >= 0 {
+                    &groups[0]
+                } else {
+                    groups.last().unwrap()
+                }
+            }
+        };
+        let next = self.preferred_in_group(next_group);
+        self.set_highlighted(next, cx);
+    }
+
+    fn step_linear(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let stops: Vec<RichFocus> = self.row_groups().into_iter().flatten().collect();
+        if stops.is_empty() {
+            return;
+        }
+        let next = match self
+            .highlighted
+            .and_then(|cur| stops.iter().position(|&s| s == cur))
+        {
+            Some(pos) => {
+                let len = stops.len() as isize;
+                stops[((pos as isize + delta).rem_euclid(len)) as usize]
+            }
+            None => {
+                if delta >= 0 {
+                    stops[0]
+                } else {
+                    *stops.last().unwrap()
+                }
+            }
+        };
+        self.set_highlighted(next, cx);
+    }
+
+    fn step_horizontal(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let Some(cur) = self.highlighted else {
+            return false;
+        };
+        let groups = self.row_groups();
+        let Some(group) = groups.into_iter().find(|g| g.len() > 1 && g.contains(&cur)) else {
+            return false;
+        };
+        if let Some(pos) = group.iter().position(|&s| s == cur) {
+            let len = group.len() as isize;
+            let next = group[((pos as isize + delta).rem_euclid(len)) as usize];
+            self.set_highlighted(next, cx);
+            return true;
+        }
+        false
+    }
+
+    fn activate_focus(&mut self, focus: RichFocus, window: &mut Window, cx: &mut Context<Self>) {
+        match focus {
+            RichFocus::Row(ix) => self.activate_row(ix, window, cx),
+            RichFocus::ColorSwatch { entry, swatch } => {
+                if let Some(MenuEntry::ColorSwatches { swatches, .. }) = self.entries.get(entry)
+                    && let Some(sw) = swatches.get(swatch)
+                    && !sw.disabled
+                {
+                    let value = sw.value.clone();
+                    self.choose_and_close(value, window, cx);
+                }
+            }
+            RichFocus::BookmarkToggle { entry, toggle } => {
+                if let Some(MenuEntry::BookmarkStyle { toggles, .. }) = self.entries.get(entry)
+                    && let Some(t) = toggles.get(toggle)
+                    && !t.disabled
+                {
+                    let value = t.value.clone();
+                    self.choose_and_close(value, window, cx);
+                }
+            }
+            RichFocus::BookmarkSwatch { entry, swatch } => {
+                if let Some(MenuEntry::BookmarkStyle { swatches, .. }) = self.entries.get(entry)
+                    && let Some(sw) = swatches.get(swatch)
+                    && !sw.disabled
+                {
+                    let value = sw.value.clone();
+                    self.choose_and_close(value, window, cx);
+                }
+            }
+        }
     }
 
     fn choose_and_close(&self, value: T, window: &mut Window, cx: &mut Context<Self>) {
@@ -903,7 +1074,8 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
 }
 
 impl<T: Clone + 'static> Render for RichMenuPanel<T> {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let keyboard_focus = window.last_input_was_keyboard();
         let (dark, scale) = cx
             .try_global::<Settings>()
             .map_or((false, 1.0), |settings| {
@@ -1003,6 +1175,20 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 .into_any_element(),
                             None => diagonal_slash_canvas(colors.muted, px(1.25 * scale)),
                         };
+                        let is_focused = self.highlighted
+                            == Some(RichFocus::ColorSwatch {
+                                entry: ix,
+                                swatch: sw_ix,
+                            });
+                        let show_ring = is_focused && keyboard_focus && !disabled;
+                        let mut shadows = if selected {
+                            swatch_ring_shadows(sidebar_bg, colors.text, scale)
+                        } else {
+                            Vec::new()
+                        };
+                        if show_ring {
+                            shadows.push(focus_ring_shadow(colors.primary, scale));
+                        }
                         let sw_btn = div()
                             .id(("menu-swatch", ix * 64 + sw_ix))
                             .debug_selector(move || format!("menu-swatch-{sw_ix}"))
@@ -1013,6 +1199,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             } else {
                                 accesskit::Toggled::False
                             })
+                            .when(is_focused && !disabled, |el| el.aria_active_descendant())
                             .app_tooltip(sw_label, "")
                             .flex_none()
                             .size(swatch_size)
@@ -1021,9 +1208,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             .border_color(if selected { sidebar_bg } else { swatch_border })
                             .bg(base_bg)
                             .overflow_hidden()
-                            .when(selected, |el| {
-                                el.shadow(swatch_ring_shadows(sidebar_bg, colors.text, scale))
-                            })
+                            .when(!shadows.is_empty(), |el| el.shadow(shadows))
                             .when(disabled, |el| {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
@@ -1100,12 +1285,19 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             MenuStyleFlagState::Mixed => colors.text,
                             MenuStyleFlagState::Off => colors.muted,
                         };
+                        let is_focused = self.highlighted
+                            == Some(RichFocus::BookmarkToggle {
+                                entry: ix,
+                                toggle: t_ix,
+                            });
+                        let show_ring = is_focused && keyboard_focus && !disabled;
                         let btn = div()
                             .id(("menu-bookmark-toggle", ix * 16 + t_ix))
                             .debug_selector(move || format!("menu-bookmark-toggle-{t_ix}"))
                             .role(Role::Button)
                             .aria_label(t_label.clone())
                             .aria_toggled(toggled)
+                            .when(is_focused && !disabled, |el| el.aria_active_descendant())
                             .app_tooltip(t_label, "")
                             .flex_none()
                             .flex()
@@ -1114,8 +1306,15 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             .size(s(CONTROL_HEIGHT_XS))
                             .rounded(s(RADIUS_SM))
                             .border_1()
-                            .border_color(border_color)
+                            .border_color(if show_ring {
+                                colors.primary
+                            } else {
+                                border_color
+                            })
                             .bg(bg_color)
+                            .when(show_ring, |el| {
+                                el.shadow(vec![focus_ring_shadow(colors.primary, scale)])
+                            })
                             .when(disabled, |el| {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
@@ -1161,6 +1360,20 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         let selected = swatch.selected;
                         let disabled = swatch.disabled;
                         let rgb = swatch.color.and_then(parse_hex_rgb);
+                        let is_focused = self.highlighted
+                            == Some(RichFocus::BookmarkSwatch {
+                                entry: ix,
+                                swatch: sw_ix,
+                            });
+                        let show_ring = is_focused && keyboard_focus && !disabled;
+                        let mut shadows = if selected {
+                            swatch_ring_shadows(sidebar_bg, colors.text, scale)
+                        } else {
+                            Vec::new()
+                        };
+                        if show_ring {
+                            shadows.push(focus_ring_shadow(colors.primary, scale));
+                        }
                         let sw_btn = div()
                             .id(("menu-bookmark-swatch", ix * 32 + sw_ix))
                             .debug_selector(move || format!("menu-bookmark-swatch-{sw_ix}"))
@@ -1171,6 +1384,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             } else {
                                 accesskit::Toggled::False
                             })
+                            .when(is_focused && !disabled, |el| el.aria_active_descendant())
                             .app_tooltip(sw_label, "")
                             .flex_none()
                             .size(circle_size)
@@ -1185,9 +1399,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             })
                             .bg(rgb.map(gpui::rgb).map(gpui::Hsla::from).unwrap_or(base_bg))
                             .overflow_hidden()
-                            .when(selected, |el| {
-                                el.shadow(swatch_ring_shadows(sidebar_bg, colors.text, scale))
-                            })
+                            .when(!shadows.is_empty(), |el| el.shadow(shadows))
                             .when(disabled, |el| {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
@@ -1227,7 +1439,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     body = body.child(block.child(toggle_row).child(color_row));
                 }
                 MenuEntry::Item(item) => {
-                    let highlighted = self.highlighted == Some(ix);
+                    let highlighted = self.highlighted == Some(RichFocus::Row(ix));
                     let disabled = item.disabled;
                     let text_color = if item.danger && !disabled {
                         colors.error
@@ -1239,6 +1451,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         .id(("menu-rich-item", ix))
                         .role(Role::MenuItem)
                         .aria_label(item.label.clone())
+                        .when(highlighted && !disabled, |el| el.aria_active_descendant())
                         .flex()
                         .items_center()
                         .gap(s(SPACE_3XL))
@@ -1261,8 +1474,8 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 if this.submenu.is_some() {
                                     this.submenu = None;
                                 }
-                                if this.highlighted != Some(ix) {
-                                    this.highlighted = Some(ix);
+                                if this.highlighted != Some(RichFocus::Row(ix)) {
+                                    this.highlighted = Some(RichFocus::Row(ix));
                                     cx.notify();
                                 }
                             }
@@ -1329,7 +1542,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     disabled,
                     ..
                 } => {
-                    let highlighted = self.highlighted == Some(ix)
+                    let highlighted = self.highlighted == Some(RichFocus::Row(ix))
                         || self.submenu.as_ref().is_some_and(|s| s.index == ix);
                     let disabled = *disabled;
                     let icon_color = menu_icon_color(dark, false, disabled);
@@ -1338,6 +1551,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         .id(("menu-rich-submenu", ix))
                         .role(Role::MenuItem)
                         .aria_label(label.clone())
+                        .when(highlighted && !disabled, |el| el.aria_active_descendant())
                         .relative()
                         .flex()
                         .items_center()
@@ -1358,7 +1572,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         })
                         .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
                             if *entered && !disabled {
-                                this.highlighted = Some(ix);
+                                this.highlighted = Some(RichFocus::Row(ix));
                                 this.open_submenu(ix, false, window, cx);
                             }
                         }))
@@ -1457,14 +1671,30 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                 match event.keystroke.key.as_str() {
                     "down" => {
                         cx.stop_propagation();
-                        this.step_item(1, cx);
+                        this.step_row(1, cx);
                     }
                     "up" => {
                         cx.stop_propagation();
-                        this.step_item(-1, cx);
+                        this.step_row(-1, cx);
+                    }
+                    "tab" => {
+                        cx.stop_propagation();
+                        let delta = if event.keystroke.modifiers.shift {
+                            -1
+                        } else {
+                            1
+                        };
+                        this.step_linear(delta, cx);
+                    }
+                    "left" => {
+                        if this.step_horizontal(-1, cx) {
+                            cx.stop_propagation();
+                        }
                     }
                     "right" => {
-                        if let Some(ix) = this.highlighted
+                        if this.step_horizontal(1, cx) {
+                            cx.stop_propagation();
+                        } else if let Some(RichFocus::Row(ix)) = this.highlighted
                             && matches!(
                                 this.entries.get(ix),
                                 Some(MenuEntry::Submenu {
@@ -1479,8 +1709,8 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     }
                     "enter" | "space" => {
                         cx.stop_propagation();
-                        if let Some(ix) = this.highlighted.or_else(|| this.first_enabled_item()) {
-                            this.activate_row(ix, window, cx);
+                        if let Some(focus) = this.highlighted.or_else(|| this.first_focus()) {
+                            this.activate_focus(focus, window, cx);
                         }
                     }
                     "escape" => {
@@ -2522,6 +2752,103 @@ mod tests {
 
         cx.simulate_click(italic_bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
+        assert_eq!(seen.borrow().as_slice(), &["chosen italic", "closed"]);
+
+        // 3. Keyboard-only navigation reaches swatches and toggles via arrows & Tab,
+        // activates with Enter, and Escape closes while a swatch/toggle is focused.
+        let focus = cx.read(|cx| host.read(cx).focus.clone());
+        let open_annot = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.focus(&focus, cx);
+                menu.update(cx, |menu, cx| {
+                    menu.open(
+                        "Annotation menu",
+                        vec![
+                            MenuEntry::LabelWithDot {
+                                label: "Highlight".into(),
+                                color: Some("#ef4444".into()),
+                            },
+                            MenuEntry::ColorSwatches {
+                                label: "Color".into(),
+                                swatches: vec![
+                                    MenuColorSwatch::new("c-red", "#ef4444", Some("#ef4444"))
+                                        .selected(true),
+                                    MenuColorSwatch::new("c-blue", "#3b82f6", Some("#3b82f6")),
+                                ],
+                            },
+                        ],
+                        anchor,
+                        220.,
+                        window,
+                        cx,
+                    );
+                });
+            });
+            cx.run_until_parked();
+        };
+
+        seen.borrow_mut().clear();
+        open_annot(cx);
+        // Down lands on selected swatch (c-red), Right moves to c-blue, Enter activates it.
+        press(cx, "down right enter");
+        assert_eq!(seen.borrow().as_slice(), &["chosen c-blue", "closed"]);
+        cx.update(|window, _| assert!(focus.is_focused(window)));
+
+        seen.borrow_mut().clear();
+        open_annot(cx);
+        // Tab focuses first swatch, Escape closes and restores focus without choosing.
+        press(cx, "tab escape");
+        assert_eq!(seen.borrow().as_slice(), &["closed"]);
+        assert!(!cx.read(|cx| menu.read(cx).is_open()));
+        cx.update(|window, _| assert!(focus.is_focused(window)));
+
+        // Bookmark menu: Down -> edit, Down -> bold toggle, Right -> italic toggle, Enter -> italic.
+        seen.borrow_mut().clear();
+        cx.update(|window, cx| {
+            window.focus(&focus, cx);
+            menu.update(cx, |menu, cx| {
+                menu.open(
+                    "Outline menu",
+                    vec![
+                        MenuItem::new("edit", "Edit")
+                            .icon("ph:pencil-simple")
+                            .into(),
+                        MenuEntry::BookmarkStyle {
+                            scope: None,
+                            toggles: vec![
+                                MenuStyleToggle::new(
+                                    "bold",
+                                    "Enable bold",
+                                    "ph:text-b",
+                                    MenuStyleFlagState::Off,
+                                ),
+                                MenuStyleToggle::new(
+                                    "italic",
+                                    "Enable italic",
+                                    "ph:text-italic",
+                                    MenuStyleFlagState::Off,
+                                ),
+                            ],
+                            swatches: vec![
+                                MenuColorSwatch::new("color-default", "Default color", None)
+                                    .selected(true),
+                                MenuColorSwatch::new(
+                                    "color-blue",
+                                    "Set color #1d4ed8",
+                                    Some("#1d4ed8"),
+                                ),
+                            ],
+                        },
+                    ],
+                    anchor,
+                    220.,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        press(cx, "down down right enter");
         assert_eq!(seen.borrow().as_slice(), &["chosen italic", "closed"]);
     }
 }
