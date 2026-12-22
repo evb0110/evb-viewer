@@ -27,8 +27,9 @@ const SHEET_WIDTH: f32 = 464.0;
 const SHEET_HEIGHT: f32 = 720.0;
 /// What the dialog frame takes of its height around the body.
 const SHEET_CHROME: f32 = 100.0;
-/// Stable's compact shell (`COMPACT_SHELL_MEDIA_QUERY`).
+/// Stable's compact shell (`COMPACT_SHELL_MEDIA_QUERY`) and its touch row height.
 const COMPACT_WIDTH: f32 = 640.0;
+const COMPACT_ROW_HEIGHT: f32 = 56.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -101,6 +102,8 @@ pub(in crate::viewport) struct MoreToolsDialog {
     document_title: Option<String>,
     document_details: Option<String>,
     list_scroll: ScrollHandle,
+    /// Opened in a narrow window: the sheet fills it.
+    compact: bool,
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -267,7 +270,8 @@ impl Viewer {
         self.close_page_editor(false, window, cx);
         self.close_zoom_popover(false, window, cx);
         self.close_menu(window, cx);
-        let (entries, groups) = self.more_tools_contents(window, cx);
+        let compact = f32::from(window.viewport_size().width) <= COMPACT_WIDTH;
+        let (entries, groups) = self.more_tools_contents(compact, window, cx);
         let search_label = text(cx, "mobile.searchTools");
         let search = ui::SearchField::new("", search_label, cx);
         let search_focus = search.read(cx).field().focus_handle(cx);
@@ -294,6 +298,7 @@ impl Viewer {
             document_title,
             document_details,
             list_scroll: ScrollHandle::new(),
+            compact,
         };
         let initial_selected = MoreToolsDialog::enabled_indices(&sheet.rows())
             .first()
@@ -309,10 +314,14 @@ impl Viewer {
 
     /// The sheet's sections and what its search looks through, as Stable's
     /// `ToolbarOverflowMenu` builds them for the reader in front.
-    fn more_tools_contents(&self, window: &Window, cx: &App) -> (Vec<Node>, Vec<SearchGroup>) {
+    fn more_tools_contents(
+        &self,
+        compact: bool,
+        window: &Window,
+        cx: &App,
+    ) -> (Vec<Node>, Vec<SearchGroup>) {
         let focus: Focus = self.focus_state(window, cx);
         let pages = self.page_targets();
-        let compact = f32::from(window.viewport_size().width) <= COMPACT_WIDTH;
         let tool = |action: Action, key: &'static str, kind: Kind| {
             let state = action.state(focus);
             state.visible.then(|| {
@@ -900,6 +909,7 @@ impl Viewer {
         let dismiss_viewer = cx.entity().downgrade();
         let modal = ui::Dialog::new(&dialog.focus, title)
             .width(SHEET_WIDTH)
+            .fullscreen(sheet.compact)
             .keyboard(false)
             .close_ring(false)
             .close_icon(if in_section { "ph:arrow-left" } else { "ph:x" })
@@ -916,7 +926,18 @@ impl Viewer {
         // A fixed body: the sheet keeps its size and place while the search narrows the list.
         let height = (SHEET_HEIGHT * scale).min(f32::from(window.viewport_size().height) - 64.0)
             - SHEET_CHROME * scale;
-        let mut body = div().flex().flex_col().h(px(height.max(160.0))).min_h_0();
+        let mut body = div().flex().flex_col().min_h_0().map(|body| {
+            if sheet.compact {
+                body.flex_1()
+            } else {
+                body.h(px(height.max(160.0)))
+            }
+        });
+        let row_height = if sheet.compact {
+            COMPACT_ROW_HEIGHT
+        } else {
+            tokens::CONTROL_HEIGHT_SM
+        };
 
         if !in_section {
             let placeholder = strings.text("mobile.searchTools").to_owned();
@@ -1095,7 +1116,7 @@ impl Viewer {
                         .flex_none()
                         .items_center()
                         .gap(px(tokens::SPACE_6XL * scale))
-                        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
+                        .min_h(px(row_height * scale))
                         .px(px(tokens::SPACE_3XL * scale))
                         .py(px(tokens::SPACE_SM * scale))
                         .rounded(px(tokens::CONTROL_RADIUS))

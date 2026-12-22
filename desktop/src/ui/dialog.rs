@@ -115,6 +115,7 @@ pub struct Dialog {
     panel_layout: bool,
     close_ring: bool,
     width: f32,
+    fullscreen: bool,
     close_label: Option<SharedString>,
     close_icon: &'static str,
     on_dismiss: Option<Handler>,
@@ -137,6 +138,7 @@ impl Dialog {
             panel_layout: false,
             close_ring: true,
             width: tokens::MODAL_MAX_WIDTH,
+            fullscreen: false,
             close_label: None,
             close_icon: "ph:x",
             on_dismiss: None,
@@ -183,6 +185,12 @@ impl Dialog {
     /// The surface's width before UI scale, at most the window's.
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
+        self
+    }
+
+    /// Fill the covered view, as Stable's modals do in its compact shell.
+    pub fn fullscreen(mut self, fullscreen: bool) -> Self {
+        self.fullscreen = fullscreen;
         self
     }
 
@@ -524,6 +532,9 @@ impl RenderOnce for Dialog {
             .border_1()
             .border_color(theme.border)
             .shadow(shadows(palette.shadow_lg))
+            .when(self.fullscreen, |surface| {
+                surface.size_full().max_h_full().rounded_none().border_0()
+            })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
             .when(has_body, |surface| surface.child(body))
