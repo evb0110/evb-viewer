@@ -1991,22 +1991,26 @@ fn write(
     slot: Option<&Slot>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let targets = resolve_targets(input, deletes)?;
-    let (first, mut remaining) = kinds::batch(written, &targets, metadata);
-    let mut payload = kinds::payload(first, &targets, pages)?;
-    if let Value::Object(payload) = &mut payload {
-        payload.extend(metadata.clone());
+    let mut batches = kinds::batches(written, &targets, metadata).into_iter();
+    let first = batches
+        .next()
+        .ok_or_else(|| Error::new("save", "There are no pending edits to save"))?;
+    let mut payload = kinds::payload(first.written, first.deletes, pages)?;
+    if let Value::Object(map) = &mut payload {
+        map.extend(first.metadata);
     }
-    let (mut scratch, mut output, mut bindings) = write_batch(input, first, payload, slot)?;
+    let (mut scratch, mut output, mut bindings) = write_batch(input, first.written, payload, slot)?;
     // Each append reads its predecessor's private PDF. Only the last one reaches
     // the store, after every batch has returned its new object references.
-    while !remaining.is_empty() {
-        let (batch, tail) = kinds::batch(remaining, &[], &serde_json::Map::new());
-        let payload = kinds::payload(batch, &[], pages)?;
-        let (next, path, created) = write_batch(&output, batch, payload, slot)?;
+    for batch in batches {
+        let mut payload = kinds::payload(batch.written, batch.deletes, pages)?;
+        if let Value::Object(map) = &mut payload {
+            map.extend(batch.metadata);
+        }
+        let (next, path, created) = write_batch(&output, batch.written, payload, slot)?;
         scratch = next;
         output = path;
         bindings.extend(created);
-        remaining = tail;
     }
     Ok((scratch, output, bindings))
 }
@@ -2216,16 +2220,21 @@ fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, E
             }
         }
     }
-    named
+    let resolved: Vec<Target> = named
         .into_iter()
         .zip(objects)
         .map(|(named, object)| named.or(object))
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| Error::new("revision", "Cannot identify the saved annotations"))
+        .ok_or_else(|| Error::new("revision", "Cannot identify the saved annotations"))?;
+    let mut seen = std::collections::HashSet::with_capacity(resolved.len());
+    Ok(resolved
+        .into_iter()
+        .filter(|target| seen.insert(*target))
+        .collect())
 }
 
 /// The largest image a placement takes (Electron's `ANNOTATION_RASTER_MAX_BYTES`).
-const MAX_RASTER: usize = 128 * 1024 * 1024;
+const MAX_RASTER: usize = kinds::limits::PLACED_IMAGE_BYTES;
 
 /// A PNG or JPEG as the raster record drafts and Save carry: bytes, digest and pixel size.
 pub(crate) fn raster(bytes: &[u8]) -> Result<Value, Error> {
