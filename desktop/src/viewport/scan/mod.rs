@@ -480,6 +480,40 @@ impl Viewer {
         self.scan.open
     }
 
+    pub(in crate::viewport) fn scan_init_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        cx.on_blur(&focus, window, |viewer, _, cx| {
+            viewer.scan_release_compare_original(cx);
+        })
+        .detach();
+        self.scan.focus = Some(focus);
+    }
+
+    pub(in crate::viewport) fn scan_clear_compare_original(&mut self) -> bool {
+        if self.scan.compare_original_held {
+            self.scan.compare_original_held = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(in crate::viewport) fn scan_release_compare_original(&mut self, cx: &mut Context<Self>) {
+        if self.scan_clear_compare_original() {
+            cx.notify();
+        }
+    }
+
+    pub(in crate::viewport) fn scan_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key.as_str() == "c" {
+            self.scan_release_compare_original(cx);
+        }
+    }
+
     pub(super) fn toggle_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scan.open {
             self.close_scan(window, cx);
@@ -582,6 +616,9 @@ impl Viewer {
         };
         let pages = self.pages().len() as u32;
         shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx));
+        if self.scan_options(cx).preserve_original_quality {
+            self.scan.compare_original_held = false;
+        }
         cx.notify();
     }
 
@@ -716,7 +753,7 @@ impl Viewer {
         if m.control || m.platform || m.alt {
             return false;
         }
-        if key == "c" && !m.shift {
+        if key == "c" && !m.shift && !self.scan_options(cx).preserve_original_quality {
             if !self.scan.compare_original_held {
                 self.scan.compare_original_held = true;
                 cx.notify();
@@ -1597,12 +1634,6 @@ impl Viewer {
             .role(Role::Region)
             .aria_label(SharedString::from(text(cx, "scanCleanup.workspaceTitle")))
             .when_some(self.scan.focus.clone(), |s, focus| s.track_focus(&focus))
-            .on_key_up(cx.listener(|viewer, event: &KeyUpEvent, _, cx| {
-                if event.keystroke.key.as_str() == "c" && viewer.scan.compare_original_held {
-                    viewer.scan.compare_original_held = false;
-                    cx.notify();
-                }
-            }))
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 let Some((which, start_x, start_w)) = viewer.scan.resizing_panel else {
                     return;

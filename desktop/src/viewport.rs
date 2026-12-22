@@ -66,9 +66,9 @@ use crate::{
 use futures::{StreamExt, channel::mpsc as channel};
 use gpui::{
     Bounds, BoxShadow, Context, Corners, FocusHandle, Hitbox, HitboxBehavior, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollEvent, Styled, Task, Window,
-    canvas, div, fill, hsla, point, prelude::*, px, rgb, size,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollEvent, Styled, Task,
+    Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, size,
 };
 use serde_json::{Value, json};
 use std::{
@@ -1077,10 +1077,12 @@ impl Viewer {
             painted_marks: 0,
         };
         viewer.tab.id = tab_id;
+        viewer.scan_init_focus(window, cx);
         cx.on_focus(&viewer.focus, window, |_, _, cx| cx.notify())
             .detach();
         cx.on_blur(&viewer.focus, window, |viewer, _, cx| {
             viewer.cancel_capture(cx);
+            viewer.scan_release_compare_original(cx);
             if let Some(doc) = &mut viewer.document {
                 let _ = doc.text.leave_link();
             }
@@ -1090,6 +1092,7 @@ impl Viewer {
         cx.observe_window_activation(window, |viewer, window, cx| {
             if !window.is_window_active() {
                 viewer.cancel_pointer(cx);
+                viewer.scan_release_compare_original(cx);
             }
         })
         .detach();
@@ -1157,6 +1160,7 @@ impl Viewer {
         self.pane_visible = visible;
         if !visible {
             self.pause_task_manager_sampling();
+            self.scan_clear_compare_original();
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -5059,6 +5063,9 @@ impl Render for Viewer {
                     .track_focus(&self.focus)
             })
             .on_key_down(cx.listener(Self::on_key))
+            .capture_key_up(cx.listener(|viewer, event: &KeyUpEvent, _, cx| {
+                viewer.scan_key_up(event, cx);
+            }))
             // The mouse's side buttons step through the reading history of the view under them.
             .on_mouse_down(
                 MouseButton::Navigate(gpui::NavigationDirection::Back),

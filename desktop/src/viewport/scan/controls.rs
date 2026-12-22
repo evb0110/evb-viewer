@@ -2,7 +2,9 @@
 //! findings cards, and mixed-scope edits.
 
 use super::super::{Viewer, unit::Unit};
-use super::{EditScope, SettingsTab, Side, overlays::FIXED_ALIGNMENTS, text};
+use super::{
+    EditScope, PreviewViewMode, SettingsTab, Side, ZoneToolMode, overlays::FIXED_ALIGNMENTS, text,
+};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -2135,11 +2137,25 @@ impl Viewer {
         cx.notify();
     }
 
-    fn scan_apply_finding_answer(&mut self, answer: FindingAnswer, cx: &mut Context<Self>) {
+    fn scan_apply_finding_answer(
+        &mut self,
+        answer: FindingAnswer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let page = self.scan.page;
         match answer {
             FindingAnswer::CheckCrop(half) => {
+                self.scan.preview_view_mode = PreviewViewMode::Cleaned;
+                self.scan.zone_editing = false;
+                self.scan.zone_mode = ZoneToolMode::Off;
+                self.scan.zone_drag = None;
+                self.scan.selected_zone = None;
+                self.scan.compare_original_held = false;
                 self.scan.crop_focus = Some(half);
+                if let Some(focus) = self.scan.focus.clone() {
+                    window.focus(&focus, cx);
+                }
                 self.record(
                     json!({"event": "scan-finding-check-crop", "page": page, "half": half.id()}),
                 );
@@ -4311,6 +4327,7 @@ impl Viewer {
                         .id(SharedString::from(format!(
                             "scan-finding-answer-{idx}-{a_idx}"
                         )))
+                        .debug_selector(move || format!("scan-finding-answer-{idx}-{a_idx}"))
                         .role(Role::Button)
                         .aria_label(SharedString::from(label.clone()))
                         .px(s(tokens::SPACE_3XL))
@@ -4326,9 +4343,9 @@ impl Viewer {
                         .cursor_pointer()
                         .hover(move |st| st.bg(hover_bg))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             viewer_ans.update(cx, |viewer, cx| {
-                                viewer.scan_apply_finding_answer(answer, cx);
+                                viewer.scan_apply_finding_answer(answer, window, cx);
                             });
                         })
                         .child(label),
@@ -5045,6 +5062,147 @@ mod tests {
                 })
             );
         });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn check_crop_shows_cleaned_crop_and_compare_hold_clears_on_blur(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::scan::job::{
+            MatchedSizeReview, SizeReviewAxes, SizeReviewRole, matched_size_signature,
+        };
+        use crate::scan::settings::PageLayout;
+        use crate::viewport::scan::{PreviewViewMode, ZoneToolMode};
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-check-crop-compare", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let _ = viewer.ensure_scan_controls_ui(cx);
+            });
+        });
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.run_until_parked();
+
+        // 1. Check crop from Original + Zone Editor switches back to Cleaned, closes zones,
+        // highlights the target half, and returns focus to the scan workspace.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.scan_edit(
+                    |o| o.edit_page(1, |p| p.layout_override = PageLayout::Spread),
+                    cx,
+                );
+                let shared = v.shared().cloned().unwrap();
+                shared.update(cx, |doc, cx| {
+                    let sig = matched_size_signature(&doc.scan.options);
+                    doc.scan.record_matched_size_review(
+                        doc.generation,
+                        sig,
+                        MatchedSizeReview {
+                            settled: true,
+                            target_width_points: Some(612.0),
+                            target_height_points: Some(792.0),
+                            reference_width_points: Some(500.0),
+                            reference_height_points: Some(700.0),
+                            width_driver: None,
+                            height_driver: None,
+                            total_count: 1,
+                            entries: vec![MatchedSizeEntry {
+                                page: 1,
+                                half: Half::Right,
+                                role: SizeReviewRole::SetsSize,
+                                axes: SizeReviewAxes::Width,
+                                width_points: 612.0,
+                                height_points: 792.0,
+                            }],
+                        },
+                    );
+                    cx.notify();
+                });
+                v.scan.settings_tab = SettingsTab::Page;
+                v.scan.preview_view_mode = PreviewViewMode::Original;
+                v.scan.zone_editing = true;
+                v.scan.zone_mode = ZoneToolMode::Picture;
+                v.scan.compare_original_held = true;
+                window.blur(cx);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        let check_crop_btn = cx
+            .debug_bounds("scan-finding-answer-0-0")
+            .expect("Check crop button");
+        cx.simulate_click(check_crop_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            let v = view.read(cx);
+            assert_eq!(v.scan.preview_view_mode, PreviewViewMode::Cleaned);
+            assert!(!v.scan.zone_editing);
+            assert_eq!(v.scan.zone_mode, ZoneToolMode::Off);
+            assert!(!v.scan.compare_original_held);
+            assert_eq!(v.scan.crop_focus, Some(Half::Right));
+            assert!(v.scan_focused(window));
+        });
+
+        let hold_c = |cx: &mut gpui::VisualTestContext| {
+            let event = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("c").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            cx.update(|window, cx| {
+                assert!(view.update(cx, |v, cx| v.scan_key(&event, window, cx)));
+                assert!(view.read(cx).scan.compare_original_held);
+            });
+        };
+
+        // 2. Focus blur clears held Original comparison.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        hold_c(cx);
+        cx.update(|window, cx| window.blur(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!view.read(cx).scan.compare_original_held));
+
+        // 3. Tab/pane hide clears held Original comparison.
+        cx.update(|window, cx| {
+            let focus = view.read(cx).scan.focus.clone().unwrap();
+            window.focus(&focus, cx);
+            window.draw(cx).clear(cx);
+        });
+        hold_c(cx);
+        cx.update(|_, cx| view.update(cx, |v, _| v.set_pane_visible(false)));
+        cx.read(|cx| assert!(!view.read(cx).scan.compare_original_held));
+
+        // 4. Key-up clears held Original comparison even when Viewer focus (not scan focus) holds it.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.set_pane_visible(true);
+                window.focus(&v.focus, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        hold_c(cx);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("c").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!view.read(cx).scan.compare_original_held));
+
+        // 5. Window deactivation clears held Original comparison.
+        cx.update(|window, _| assert!(window.is_window_active()));
+        hold_c(cx);
+        cx.deactivate_window();
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(!window.is_window_active()));
+        cx.read(|cx| assert!(!view.read(cx).scan.compare_original_held));
 
         let _ = std::fs::remove_dir_all(dir);
     }

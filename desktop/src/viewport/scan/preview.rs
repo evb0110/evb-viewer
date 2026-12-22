@@ -873,6 +873,8 @@ impl Viewer {
                         viewer.scan.zone_mode = ZoneToolMode::Picture;
                     }
                     viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                    viewer.scan.crop_focus = None;
+                    viewer.scan.compare_original_held = false;
                 } else {
                     viewer.scan.zone_mode = ZoneToolMode::Off;
                     viewer.scan.selected_zone = None;
@@ -1023,6 +1025,10 @@ impl Viewer {
                         .on_change(move |mode, _, cx| {
                             mode_entity.update(cx, |viewer, cx| {
                                 viewer.scan.preview_view_mode = mode;
+                                viewer.scan.crop_focus = None;
+                                if mode == PreviewViewMode::Original {
+                                    viewer.scan.compare_original_held = false;
+                                }
                                 cx.notify();
                             });
                         }),
