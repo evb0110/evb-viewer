@@ -2100,6 +2100,8 @@ mod tests {
     #[gpui::test]
     fn ocr_runs_behind_the_dialog_and_reports_hidden_outcomes(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("ocr-background", cx);
+        // Start runs OCR on its own thread, which wakes the test scheduler.
+        cx.executor().allow_parking();
         open(&view, cx);
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.ocr_activate(Act::Start, window, cx));
