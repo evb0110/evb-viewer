@@ -411,7 +411,7 @@ describe('installed-update rehearsal driver (R14.2)', () => {
         expect(upgradeSrc).toContain('assert.equal(fallback.release.tag, candidate.tag)');
     });
 
-    it('invokes Save changes by role and label inside ConfirmClose (never by key order) and verifies saved PDF without Held', async () => {
+    it.each(['win32', 'darwin'] as const)('saves the dirty PDF through ConfirmClose during a %s update', async (platform) => {
         const dir = await createTestTemporaryDirectory('evb-dirty-save-restart-');
         const sourceFile = join(dir, 'claim.pdf');
         const writePdfWithNotes = async (notes: ReadonlyArray<{ id: string; text: string }>) => {
@@ -444,7 +444,7 @@ describe('installed-update rehearsal driver (R14.2)', () => {
             stage: join(dir, 'stage'),
             keys: async (...names: string[]) => {
                 keyLog.push(...names);
-                if (names.includes('enter')) {
+                if (platform === 'win32' && names.includes('enter')) {
                     phase = 'confirm-close';
                 }
                 return 4242;
@@ -453,6 +453,21 @@ describe('installed-update rehearsal driver (R14.2)', () => {
 
         let inspectAfterSave = 0;
         const probe: TA11yProbe = async (pid, mode) => {
+            if (phase === 'idle') {
+                if (mode === 'press-install') {
+                    phase = 'confirm-close';
+                }
+                return {
+                    pid,
+                    alive: true,
+                    dialogs: [],
+                    updaterTexts: ['Install and Restart'],
+                    installReady: true,
+                    invoked: mode === 'press-install',
+                    invokedButton: mode === 'press-install' ? 'Install and Restart' : null,
+                    error: null,
+                };
+            }
             if (phase === 'exited') {
                 return { pid, alive: false, dialogs: [], updaterTexts: [], invoked: false, invokedButton: null, error: null };
             }
@@ -514,7 +529,7 @@ describe('installed-update rehearsal driver (R14.2)', () => {
         };
 
         await installStagedUpdateWithDirtySave(reader, {
-            platform: 'win32',
+            platform,
             pid: 4242,
             file: sourceFile,
             beforeFingerprint: beforeHash,
@@ -528,6 +543,45 @@ describe('installed-update rehearsal driver (R14.2)', () => {
 
         expect(pressedLabels).toEqual(['Save changes']);
         expect(keyLog).not.toContain('down');
+        if (platform === 'darwin') {
+            expect(keyLog).not.toContain('tab');
+            expect(keyLog).not.toContain('enter');
+        }
+    });
+
+    it('reports the visible macOS controls when Install never becomes ready', async () => {
+        const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const reader = { keys: async () => 4242 } as unknown as TInstalledReader;
+        const probe: TA11yProbe = async (pid, mode) => {
+            expect(mode).toBe('inspect');
+            return {
+                pid,
+                alive: true,
+                dialogs: [],
+                updaterTexts: ['Check for Updates'],
+                visibleElements: ['AXWindow', 'AXHeading Updates'],
+                invoked: false,
+                invokedButton: null,
+                error: null,
+            };
+        };
+        try {
+            await expect(
+                installStagedUpdateWithDirtySave(reader, {
+                    platform: 'darwin',
+                    pid: 4242,
+                    file: 'unused.pdf',
+                    beforeFingerprint: 'before',
+                    expectedNotes: [],
+                    probe,
+                    timeoutMs: 0,
+                }),
+            ).rejects.toThrow('Timed out waiting for enabled Install and Restart button');
+            expect(errorLog.mock.calls.flat().join(' ')).toContain('"phase":"wait-install-ready"');
+            expect(errorLog.mock.calls.flat().join(' ')).toContain('AXHeading Updates');
+        } finally {
+            errorLog.mockRestore();
+        }
     });
 
     it('fails immediately and logs dialog and updater state if Held appears after Save changes', async () => {
@@ -571,6 +625,17 @@ describe('installed-update rehearsal driver (R14.2)', () => {
                         ],
                     },
                 ];
+                if (mode === 'press-install') {
+                    return {
+                        pid,
+                        alive: true,
+                        dialogs: [],
+                        updaterTexts: [],
+                        invoked: true,
+                        invokedButton: 'Install and Restart',
+                        error: null,
+                    };
+                }
                 if (mode === 'press-save') {
                     saved = true;
                     return {
@@ -588,6 +653,7 @@ describe('installed-update rehearsal driver (R14.2)', () => {
                     alive: true,
                     dialogs,
                     updaterTexts: ['Preparing update...'],
+                    installReady: true,
                     invoked: false,
                     invokedButton: null,
                     error: null,
