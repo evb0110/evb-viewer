@@ -1949,4 +1949,219 @@ mod tests {
         }
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn numeric_style_entry_commits_on_blur_to_pinned_targets_and_keeps_escape_cancelling(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Modifiers, MouseButton};
+
+        let (dir, view, cx) = editable_tab("style-entry-blur", cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(760.)));
+        let (rect_a, rect_b, label_id) = cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let rect_a = edits
+                    .create(
+                        Kind::Shape,
+                        0,
+                        serde_json::json!({
+                            "tool": "rectangle",
+                            "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.12},
+                            "strokeColor": "#ef4444",
+                            "strokeWidth": 2.0,
+                            "fill": "#fde047",
+                            "opacity": 1.0,
+                        }),
+                    )
+                    .unwrap();
+                let rect_b = edits
+                    .create(
+                        Kind::Shape,
+                        0,
+                        serde_json::json!({
+                            "tool": "rectangle",
+                            "rect": {"left": 0.45, "top": 0.1, "width": 0.2, "height": 0.12},
+                            "strokeColor": "#2563eb",
+                            "strokeWidth": 3.0,
+                            "fill": "#93c5fd",
+                            "opacity": 0.9,
+                        }),
+                    )
+                    .unwrap();
+                let label_id = edits
+                    .create(
+                        Kind::TextBox,
+                        0,
+                        serde_json::json!({
+                            "text": "Heading",
+                            "rect": {"left": 0.1, "top": 0.3, "width": 0.25, "height": 0.08},
+                            "fontSize": 14.0,
+                            "color": "#111827",
+                        }),
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.editor.select(Some(rect_a.clone()));
+                cx.notify();
+                (rect_a, rect_b, label_id)
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let page_pt = |u: f32, v: f32, cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let b = view
+                    .read(cx)
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .placement(1)
+                    .unwrap()
+                    .bounds;
+                b.origin + gpui::point(b.size.width * u, b.size.height * v)
+            })
+        };
+        let empty_paper = page_pt(0.85, 0.35, cx);
+        let on_rect_b = page_pt(0.55, 0.16, cx);
+
+        // 1. Type opacity 50 on rect_a, then click empty paper -> commits 0.5 and closes entry.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let controls = viewer.style_controls(cx).unwrap();
+                let (stepper, current, _) = controls
+                    .steppers
+                    .iter()
+                    .copied()
+                    .find(|(s, _, _)| s.field == "opacity")
+                    .unwrap();
+                viewer.edit_style_number(stepper, current, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("50");
+        cx.simulate_mouse_down(empty_paper, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(empty_paper, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.editor.style_entry.is_none());
+            let edits = v.edit_snapshot().unwrap().1;
+            assert!(
+                (edits.get(&rect_a).unwrap().fields["opacity"]
+                    .as_f64()
+                    .unwrap()
+                    - 0.5)
+                    .abs()
+                    < 1e-6,
+                "clicking empty paper must commit typed opacity"
+            );
+            assert!(
+                (edits.get(&rect_b).unwrap().fields["opacity"]
+                    .as_f64()
+                    .unwrap()
+                    - 0.9)
+                    .abs()
+                    < 1e-6
+            );
+        });
+
+        // 2. Type strokeWidth 6.5 on rect_a, then click directly on rect_b -> commits ONLY to rect_a!
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some(rect_a.clone()));
+                let controls = viewer.style_controls(cx).unwrap();
+                let (stepper, current, _) = controls
+                    .steppers
+                    .iter()
+                    .copied()
+                    .find(|(s, _, _)| s.field == "strokeWidth")
+                    .unwrap();
+                viewer.edit_style_number(stepper, current, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("6.5");
+        cx.simulate_mouse_down(on_rect_b, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(on_rect_b, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.editor.style_entry.is_none());
+            assert_eq!(v.editor.selected, vec![rect_b.clone()]);
+            let edits = v.edit_snapshot().unwrap().1;
+            assert_eq!(edits.get(&rect_a).unwrap().fields["strokeWidth"], 6.5);
+            assert_eq!(
+                edits.get(&rect_b).unwrap().fields["strokeWidth"],
+                3.0,
+                "clicking rect_b must not apply rect_a's typed width to rect_b"
+            );
+        });
+
+        // 3. Type fontSize 22 on selected label, then switch directly to another entry or blur -> commits 22.
+        //    Escape still cancels, and invalid text on blur closes without changing the value.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some(label_id.clone()));
+                let controls = viewer.style_controls(cx).unwrap();
+                let (stepper, current, _) = controls.steppers[0];
+                viewer.edit_style_number(stepper, current, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("22");
+        cx.simulate_mouse_down(empty_paper, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(empty_paper, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let edits = view.read(cx).edit_snapshot().unwrap().1;
+            assert_eq!(edits.get(&label_id).unwrap().fields["fontSize"], 22.0);
+        });
+
+        // Escape still cancels.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some(label_id.clone()));
+                let controls = viewer.style_controls(cx).unwrap();
+                let (stepper, current, _) = controls.steppers[0];
+                viewer.edit_style_number(stepper, current, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("40");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let edits = view.read(cx).edit_snapshot().unwrap().1;
+            assert_eq!(edits.get(&label_id).unwrap().fields["fontSize"], 22.0);
+        });
+
+        // Invalid text on blur closes cleanly without corrupting the value.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some(label_id.clone()));
+                let controls = viewer.style_controls(cx).unwrap();
+                let (stepper, current, _) = controls.steppers[0];
+                viewer.edit_style_number(stepper, current, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("not-a-number");
+        cx.simulate_mouse_down(empty_paper, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(empty_paper, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.editor.style_entry.is_none());
+            let edits = v.edit_snapshot().unwrap().1;
+            assert_eq!(edits.get(&label_id).unwrap().fields["fontSize"], 22.0);
+        });
+
+        let _ = fs::remove_dir_all(dir);
+    }
 }
