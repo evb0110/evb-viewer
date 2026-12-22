@@ -1539,7 +1539,7 @@ fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNo
     {
         let rotation = note.fields["rotation"].as_u64().unwrap_or(0) as u16;
         let upright = geometry::label_page(page, rotation);
-        let mut rect = before.label_in(page, upright);
+        let rect = before.label_in(page, upright);
         note.fields["rect"] = json!(
             geometry::Rect {
                 top: 0.,
@@ -1553,11 +1553,9 @@ fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNo
             .as_u64()
             .ok_or_else(|| Error::new("protocol", "Missing FreeText line count"))?;
         let (_, _, height) = crate::layout::page_transform(page.view_box, 1., 1., upright.rotation);
-        rect.height = (label_height(lines as usize) * size / height)
-            .max(rect.height)
-            .min(1.);
-        rect.top = rect.top.min(1. - rect.height);
-        let fitted = rect.label_in(upright, page);
+        let fitted = rect
+            .fit_label_height(lines as usize, size / height)
+            .label_in(upright, page);
         if fitted != before {
             grew_from = Some(before);
         }

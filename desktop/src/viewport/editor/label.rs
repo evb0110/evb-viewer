@@ -80,9 +80,7 @@ impl Label {
             rect.width =
                 ((widest + 0.6) * em_x).clamp(rect.width, self.available().max(rect.width));
         }
-        rect.height = (label_height(lines) * em_y).clamp(rect.height, 1.);
-        rect.top = rect.top.min(1. - rect.height);
-        rect
+        rect.fit_label_height(lines, em_y)
     }
 
     pub(super) fn layout(self, displayed: Rect) -> Rect {
@@ -156,16 +154,13 @@ impl Viewer {
             let page = *doc.pages.get(draft.note.page() - 1)?;
             let rotation = fields.get("rotation").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
             let upright = label_page(page, rotation);
-            let mut rect = draft.note.marker()?.label_in(page, upright);
+            let rect = draft.note.marker()?.label_in(page, upright);
             let (_, w, h) = crate::layout::page_transform(page.view_box, 1., 1., upright.rotation);
             let (_, lines) = field
                 .read(cx)
                 .measure_note(window, rect.width * w / font_size - 0.6);
-            rect.height = (label_height(lines) * font_size / h)
-                .max(rect.height)
-                .min(1.);
-            rect.top = rect.top.min(1. - rect.height);
-            rect.label_in(upright, page)
+            rect.fit_label_height(lines, font_size / h)
+                .label_in(upright, page)
         };
         let (bounds, scale) = doc.label_bounds(&draft.note, rect)?;
         let offset = bounds.origin - pane.origin;

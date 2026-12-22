@@ -38,6 +38,14 @@ pub(crate) fn label_page(page: PageBox, rotation: u16) -> PageBox {
 }
 
 impl Rect {
+    /// Grow in the label's upright frame, shifting up only at the bottom
+    /// edge. The field and the PDF shaper each supply their own line count.
+    pub(crate) fn fit_label_height(mut self, lines: usize, em_y: f64) -> Self {
+        self.height = (super::label_height(lines) * em_y).max(self.height).min(1.);
+        self.top = self.top.min(1. - self.height);
+        self
+    }
+
     /// FreeText stores the layout box before rotation around its centre.
     /// Change the coordinate frame of the centre, keeping the wrap width
     /// and line height in page units (unrotateAnnotationPlacementRect).
