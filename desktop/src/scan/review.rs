@@ -31,6 +31,8 @@ use std::{
 const UNDO_LIMIT: usize = 100;
 /// Settled matched-size reviews kept across recent option signatures (matching Stable).
 const MATCHED_SIZE_REVIEWS_KEPT: usize = 8;
+/// Deleted-page scan overrides kept per page-operation checkpoint for Undo/Redo.
+const DELETED_OVERRIDES_KEPT: usize = 32;
 
 /// A detection that runs.
 pub struct Detecting {
@@ -236,6 +238,9 @@ pub struct Review {
     pub acknowledged_size_keys: BTreeSet<String>,
     /// Cached page-indexed size warnings for the current options, reviews, and acknowledgments.
     size_warnings: Arc<SizeWarnings>,
+    /// Explicit per-page scan overrides dropped by a page deletion, keyed by file-checkpoint id so
+    /// undoing that deletion restores them while a genuinely inserted page still inherits defaults.
+    deleted_page_overrides: Vec<(u64, BTreeMap<u32, PageOverride>)>,
     /// A finished cleanup's output, until a view of this document hands it to its window.
     pub output: Option<PendingOutput>,
     /// This document is a cleanup's output: what the run reported, until the reader dismisses it.
@@ -315,23 +320,55 @@ impl Review {
         self.redo.clear();
     }
 
-    pub fn moved(&mut self, map: &PageMap) {
-        Self::remap_options(&mut self.options, map);
+    pub fn moved(&mut self, map: &PageMap, checkpoint: Option<u64>) {
+        let mut restored = checkpoint.and_then(|key| {
+            let idx = self
+                .deleted_page_overrides
+                .iter()
+                .position(|(k, _)| *k == key)?;
+            Some(self.deleted_page_overrides.remove(idx).1)
+        });
+        let dropped = Self::remap_options(&mut self.options, map, restored.as_mut());
+        if let Some(key) = checkpoint
+            && !dropped.is_empty()
+        {
+            self.deleted_page_overrides.push((key, dropped));
+            while self.deleted_page_overrides.len() > DELETED_OVERRIDES_KEPT {
+                self.deleted_page_overrides.remove(0);
+            }
+        }
         self.forget_history();
+        self.processed_pages.clear();
         self.matched_size_reviews.clear();
         self.acknowledged_size_keys.clear();
         self.rebuild_size_warnings();
     }
 
-    fn remap_options(options: &mut Options, map: &PageMap) {
+    fn remap_options(
+        options: &mut Options,
+        map: &PageMap,
+        mut restored: Option<&mut BTreeMap<u32, PageOverride>>,
+    ) -> BTreeMap<u32, PageOverride> {
         let mut previous = std::mem::take(&mut options.page_overrides);
-        options.page_overrides = (1..)
-            .zip(map.slots())
-            .filter_map(|(page, slot)| match slot {
-                Slot::From(old) => previous.remove(&(old + 1)).map(|choice| (page, choice)),
-                Slot::Inserted => None,
-            })
-            .collect();
+        let mut next = BTreeMap::new();
+        for (page, slot) in (1u32..).zip(map.slots()) {
+            match slot {
+                Slot::From(old) => {
+                    if let Some(choice) = previous.remove(&(old + 1)) {
+                        next.insert(page, choice);
+                    }
+                }
+                Slot::Inserted => {
+                    if let Some(choice) = restored.as_mut().and_then(|r| r.remove(&page))
+                        && choice != options.page_override_defaults
+                    {
+                        next.insert(page, choice);
+                    }
+                }
+            }
+        }
+        options.page_overrides = next;
+        previous
     }
 
     /// Merges the stored preferences that finished loading with any edits made meanwhile, and
@@ -965,5 +1002,63 @@ mod tests {
             ),
             vec![20]
         );
+    }
+
+    #[test]
+    fn page_move_clears_finished_badges_and_delete_undo_restores_page_choices() {
+        let mut review = Review::default();
+        // Finish a cleanup run of page 1 -> processed_pages = {1}.
+        let serial = review.begin_run(vec![1], Options::default()).serial;
+        assert!(review.end_run(serial, RunEnd::Opened(Summary::default())));
+        assert_eq!(review.page_run_state(1, false), PageRunState::Processed);
+
+        // Moving page 1 to the end clears historical finished badges (R3.4).
+        let move_map = PageMap::move_pages(3, &[0], 3).unwrap();
+        review.moved(&move_map, Some(10));
+        assert!(review.processed_pages.is_empty());
+        assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
+        assert_eq!(review.page_run_state(3, false), PageRunState::Idle);
+
+        // Set per-page choices on page 2 (excluded + 90 deg rotation + manual crop), then delete page 2.
+        let crop = Rect {
+            rotation_degrees: 90,
+            x_normalized: 0.1,
+            y_normalized: 0.15,
+            width_normalized: 0.6,
+            height_normalized: 0.7,
+        };
+        assert!(review.edit(|o| {
+            o.edit_page(2, |p| {
+                p.excluded = true;
+                p.rotate_to(90);
+                p.manual_content_boxes.full = Some(crop);
+            });
+        }));
+        let delete_map = PageMap::delete(3, &[1]).unwrap();
+        review.moved(&delete_map, Some(11));
+        assert!(!review.options.page(1).excluded);
+        assert!(!review.options.page(2).excluded);
+
+        // Undoing the deletion brings back page 2's own exclusion, rotation, and manual crop (R3.2).
+        review.moved(&delete_map.invert(), Some(11));
+        let restored = review.options.page(2);
+        assert!(restored.excluded);
+        assert_eq!(restored.rotation_degrees, 90);
+        assert_eq!(restored.manual_content_boxes.full, Some(crop));
+
+        // Redoing the deletion drops it again, and a second undo restores it again.
+        review.moved(&delete_map, Some(11));
+        assert!(!review.options.page(2).excluded);
+        review.moved(&delete_map.invert(), Some(11));
+        assert!(review.options.page(2).excluded);
+        assert_eq!(review.options.page(2).rotation_degrees, 90);
+
+        // A genuinely new inserted page under a different checkpoint still inherits defaults.
+        review.moved(&delete_map, Some(11));
+        let insert_map = PageMap::insert(2, 1, 1).unwrap();
+        review.moved(&insert_map, Some(12));
+        assert!(!review.options.page(2).excluded);
+        assert_eq!(review.options.page(2).rotation_degrees, 0);
+        assert_eq!(review.options.page(2).manual_content_boxes.full, None);
     }
 }

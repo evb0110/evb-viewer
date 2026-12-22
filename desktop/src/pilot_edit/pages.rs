@@ -205,8 +205,17 @@ impl PilotEdit {
     pub fn moved(&self) -> Option<Arc<PageMap>> {
         self.moved
             .as_ref()
-            .filter(|(bytes, _)| *bytes == self.bytes)
-            .map(|(_, map)| map.clone())
+            .filter(|(bytes, _, _)| *bytes == self.bytes)
+            .map(|(_, map, _)| map.clone())
+    }
+
+    /// The file-checkpoint key of the latest page move, so scan review can match Undo/Redo of a
+    /// page deletion back to the overrides removed by that checkpoint.
+    pub fn moved_checkpoint(&self) -> Option<u64> {
+        self.moved
+            .as_ref()
+            .filter(|(bytes, _, _)| *bytes == self.bytes)
+            .and_then(|(_, _, key)| *key)
     }
 
     /// Freezes `op` against the byte revision `revision` the view read, whose pages are `pages`.
@@ -268,7 +277,7 @@ impl PilotEdit {
             equalized,
         } = committed;
         let map = Arc::new(map);
-        Arc::make_mut(&mut self.history)
+        let key = Arc::make_mut(&mut self.history)
             .record_pages(
                 before,
                 after,
@@ -281,7 +290,7 @@ impl PilotEdit {
         self.unpublished = true;
         self.generation += 1;
         self.bytes += 1;
-        self.moved = Some((self.bytes, map));
+        self.moved = Some((self.bytes, map, Some(key)));
         Ok(match equalized {
             Some(outcome) => Paged::Equalized {
                 changed: true,

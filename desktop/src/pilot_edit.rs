@@ -485,7 +485,7 @@ pub struct PilotEdit {
     /// A page operation runs: editing waits for its result (M18).
     paging: bool,
     /// The page map of the change that made `bytes` current, when a page operation or its Undo made it.
-    moved: Option<(u64, Arc<crate::history::pages::PageMap>)>,
+    moved: Option<(u64, Arc<crate::history::pages::PageMap>, Option<u64>)>,
     /// The title a bookmark without one is written with, in the reader's language (M18).
     untitled: Arc<str>,
     /// Author name stamped on newly created annotations (`authorName`, W25).

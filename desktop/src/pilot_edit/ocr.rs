@@ -214,9 +214,12 @@ impl PilotEdit {
                     let _ = document.retain(&kept.iter().copied().collect::<Vec<_>>());
                     restored = Some(document.snapshot().needs_publication());
                     // M18: the views follow the pages back, or forward again.
-                    moved = checkpoint.pages.as_ref().map(|map| match direction {
-                        Direction::Undo => Arc::new(map.invert()),
-                        Direction::Redo => map.clone(),
+                    moved = checkpoint.pages.as_ref().map(|map| {
+                        let map = match direction {
+                            Direction::Undo => Arc::new(map.invert()),
+                            Direction::Redo => map.clone(),
+                        };
+                        (map, checkpoint.key())
                     });
                     Outcome::Done
                 }
@@ -228,7 +231,7 @@ impl PilotEdit {
         if let Some(unpublished) = restored {
             self.unpublished = unpublished;
             self.bytes += 1;
-            self.moved = moved.map(|map| (self.bytes, map));
+            self.moved = moved.map(|(map, key)| (self.bytes, map, Some(key)));
         }
         if blocked {
             return Err(Error::new(

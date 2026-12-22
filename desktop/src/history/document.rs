@@ -35,6 +35,10 @@ pub struct FileCheckpoint {
 }
 
 impl FileCheckpoint {
+    pub fn key(&self) -> u64 {
+        self.key
+    }
+
     fn entity(&self) -> String {
         format!("file-{}", self.key)
     }
@@ -218,7 +222,7 @@ impl DocumentHistory {
         parsed: Vec<Entity>,
         metadata: Metadata,
         read_revision: Option<String>,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         let annotations = self.annotations.take_pages(parsed, read_revision)?;
         let metadata = self.metadata.take_pages(metadata);
         let key = self.record_checkpoint(before, after, Some(Arc::new(map)));
@@ -229,7 +233,7 @@ impl DocumentHistory {
                 metadata,
             }),
         );
-        Ok(())
+        Ok(key)
     }
 
     fn record_checkpoint(&mut self, before: u64, after: u64, pages: Option<Arc<PageMap>>) -> u64 {
