@@ -1,0 +1,90 @@
+# EVB Viewer Next ownership map
+
+Paths start at `desktop/src`. Follow the lifetime of the thing you are changing.
+Two panes can show one working document at different zooms. A pane can lose all its pixels and still own its position.
+A save can change the bytes both panes read while the user continues editing.
+
+## Execution and dependency direction
+
+- On the GPUI thread, `application` admits activations, `workspace` routes them to windows, and each window hosts `viewport::Viewer` entities. Input, focus, entity updates, layout and paint callbacks run here.
+- Window and reader code call each other for hosting, commands and notifications. Put topology decisions in the window and document decisions in the shared document. Pass values down to layout, history, storage and engine code. None should need the focused window to interpret a request.
+- Feature code composes `ui` controls and uses `shell` for actions, preferences, strings and theme. Controls emit choices. Their caller decides what a choice does.
+- Off the UI thread, workers probe files, drive readers, index text, persist drafts and checkpoints, run jobs and talk to providers. Send results back to the owning entity and check the identity they were started for.
+- `engine` owns the document engine pipe protocol and validates replies. The sibling `evb-engine view` child serves repeated reads. `evb-engine run` handles individual operations. Prepared pages and raster work belong in the engine process. GPUI owns rendering to the window.
+- Assistant servers dispatch through a UI bridge. Provider children, OS print services and update installers have their own lifetimes. They get no implicit permission to edit documents.
+
+## Opening, moving and closing
+
+| Lifetime | Owner and entry point |
+|---|---|
+| Process activation | `application::Instance` arbitrates the instance. `application::Workspace` orders the open queue. `application::grant::Grant` carries admitted file access into the open. |
+| Across windows | `workspace::session::Session` registers documents weakly, holds the reader registry, routes to the front window and owns recent history, closed tabs, restore and quit coordination. |
+| Window | `workspace::window::WorkspaceWindow` hosts viewers, handles focus, transfer and close. Change panes and tab order through `workspace::model::Model` and its `layout::Node` split tree. |
+| Tab | `viewport::tab::Tab` on the Viewer binds the shared owner, observation and generation. Use `linked_seed` for a split, `ViewState` for position and `workspace::navigation::History` for Back and Forward. |
+| Cold tab | `Viewer::release_cold` saves a `ColdTab` and releases the reader. `resume_if_cold` opens again. A changed file gets a new document on attach. |
+| Working document | `workspace::document::SharedDocument` owns the grant, working read lease, generation, edits, drafts and page moves. Use `view_path` for readable bytes and `moves_since` for page correspondence. |
+| One open view | `viewport::Document` holds a revision projection, page sizes, text, tiles, search and edit snapshots. `Viewer::shared_changed` observes the owner and `reopen` replaces the projection. |
+| Close | `Viewer::may_close` reports a `workspace::close::Decision`. The session and window coordinate `Confirmations` across surviving views. `application::shutdown::Owner` ends the process via `jobs::shutdown::Coordinator`. |
+
+**Gap.** Split, cold attach and reopen each decide which state can cross a revision. Keep that decision in `viewport::tab` using the shared generation and page map.
+
+## From input to a visible page
+
+1. `shell::commands::Action` supplies the descriptor, shortcut and state for a `Focus`. Route actions to the window or the reader's `viewport::controls` handler. `field::Field` owns local text editing, composition and field undo.
+2. `viewport::input` routes page presses, moves and releases. `Viewer::drag` covers page gestures, `editor::Editor` carries annotation gestures, `thumbnails::Rail` owns page-list interaction and `scan::Workspace` owns scan interaction (both under `viewport`).
+3. `viewport::wheel::Stream` interprets wheel input. `Viewer` owns `Zoom`, page, rotation, scroll, anchor and settling. Use `zoom_to` and the existing scroll paths. `layout::LayoutCache`, `Geometry` and `Anchor` map page space to the view.
+4. `ui::content_size` removes window decorations. `WorkspaceWindow` assigns each pane before render. `Viewer::fit_before_toolbar` computes the displayed page and zoom. Canvas prepaint calls `prepare` with measured bounds.
+5. `Viewer::prepare` plans visible tiles, rail and speculative work. `send_requests` prioritizes fast-motion previews when selected, visible detail, text and background work under in-flight limits. Idle PDF previews also use `dispatch_next_idle_preview` and `preview_cache::DocCache`.
+6. `viewport::reader::Readers` shares a `Reader` for an open revision. Each view has a `Client`. Submit and withdraw interest through it. The queue coalesces work. One worker drives `session::Session` and its `engine::ViewProcess`, including cancellation and restart.
+7. `tiles::Tiles` owns keyed requests, delivery, retained substitutes and draining. `Viewer::pump` returns replies to the UI thread. Check document, plan and appearance in the reply and delivery paths before display. `Viewer::frame` builds the picture. `PageTurnHold` can keep a whole frame. `Stretched` fades a substitute once sharp content arrives.
+8. `Viewer::painted` combines page and rail use, advances drains and returns images for window removal. `viewport::health::Health` tracks failures and hidden release. Clear held frames when retiring their reader.
+9. `ledger::Pool` sets process policy. Each Viewer has a `ledger::Ledger` account. Tiles reserve CPU bytes before dispatch, charge GPU on paint and return leases after retirement. Hidden views yield their share. This accounts for tile reservations, not total process memory or every preview.
+
+**Gaps**
+- Gesture termination spans input and tool code. Let `viewport::input` route termination once and the active tool settle its payload.
+- Predicted and measured page bounds can differ. Keep pane subdivision in `WorkspaceWindow` and one page-area calculation in `Viewer`.
+- Motion admission is split between dispatch and preview warming. Both should read one decision in `viewport`.
+- Canceled image drafts can leave decoded images in `viewport::figures::Rasters`. That cache should bound and retire its own entries.
+- Holds and fades can outlive tile retirement. One viewport picture owner should answer whether an image is still displayed before window removal.
+
+## Text, changes and persistence
+
+- `selection::layer::Layer` owns per-view text reads, placement, links and selection. Use its hit and copy paths. `selection::Inventory` supplies text semantics. `search::Pool` belongs to the shared document. Each view's `search::Search` owns its query stream.
+- `viewport::editor::Editor` owns the active tool and transient intent. Commit through `SharedDocument` and its `pilot_edit::PilotEdit`. The view's copy paints previews. `viewport::annotations::Settling` keeps appearances across a save until replacement pixels arrive.
+- `history::document::DocumentHistory` orders commands through `history::ledger::Ledger` over annotations, metadata and file checkpoints. Use `history::pages::PageMap` for structural changes. Apply undo once to the shared history.
+- `PilotEdit::dirty` includes unpublished work. `SharedDocument::unsaved` includes note drafts too. Close accounts for the particular note and surviving views. Never infer changed state from the tab title.
+- `SharedDocument::begin_save` captures a `pilot_edit::SaveTicket`. Settle `SaveDone` through `finish_save` against the captured frontier. Later changes stay dirty. Preserve Save versus Save As on failure.
+- `store::Store` opens the profile. `store::directory::DocumentDirectory` owns the revision transaction and recovery. Use `store::lease`, `witness`, `signed`, `publication` and `replace` for file authority and publication. Distinguish a committed change with a warning from a failed write.
+- `SharedDocument` coalesces draft writes and exposes `flush_drafts`. `workspace::session::Session` owns the checkpoint writer and startup restore through `workspace::checkpoint::Checkpoints` and `Claim`. A workspace checkpoint records where to resume. The directory holds recoverable document work.
+
+## Adding a document operation
+
+- For page changes, start with `SharedDocument::pages_blocked` and `run_pages_cancellable` in `workspace/document_pages.rs`. Return a page map when correspondence is known. For a new output format, follow `output::Export` with its guarded `output::publication::Destination`; one new PDF goes through `output::pdf_copy::PdfCopy` (Extract, Optimize). Keep the destination separate from the working revision.
+- For a new command, add the `Action`, its focus rules and menu binding, then invoke the same operation from shortcuts, toolbar and accessibility activation. A new assistant entry must also pass its scope and live guard.
+- For new dimensions, keep physical values in points and derive display units. Use the placed page's combined rotation for screen measurements. Keep the document's intrinsic rotation for file operations.
+
+## Operations and presentation
+
+| Need | Where to add it |
+|---|---|
+| Durable processing | `jobs::Supervisor` admits attempts, owns scratch, checkpoints, progress and stop through child exit. Submit a `jobs::Spec`, consume `Update` and route cancellation to the owner. A worker drives each attempt. The document or output path decides what to commit. Short engine calls can use `engine::run` or `run_cancellable` without durable job state. |
+| Feature progress | `ocr::session::Session` on the document owns OCR. `viewport::export::Export` owns reader export activity. `scan::review::Review` on the document owns scan work and `viewport::scan::Workspace` owns its UI. Use `task_manager::Sampler` for observation. |
+| Dialog | `viewport::controls::Controls` owns reader panels and focus return. Render `ui::Dialog` from caller state. Window-level prompts stay with their window. |
+| Menu or picker | Use `shell::menus` for action presentation, `ui::menu::Menu` for menu navigation and dismissal, `ui::Popover` or `ui::Select` for anchored choices. Handle the emitted choice once. |
+| User-visible failure | The operation owns the result. Use `shell::catalog::Strings` for wording, field or panel feedback for correctable input, `viewport::health` for page failures and `WorkspaceWindow::add_notices` for failures that must survive a tab. Its `ui::ToastHost` owns queueing, pause and expiry. |
+| Preference or control | Apply a `shell::settings::PreferenceEdit` through global `Settings`. Read `Preferences`, `shell::theme::Theme` and `ui::tokens`. Start with [the control guide](src/ui/README.md), `ui::IconButton`, `NumberField`, `Slider` or `ProgressBar`. |
+| Animation | `ui::motion` owns menu and overlay entrances and expansion. Use GPUI animation time and reduced-motion handling. `ToastHost` owns countdown time. Reader deadlines and `viewport::DelayedLoading` belong to the view. |
+| Assistant | `assistant::runtime::Assistant` owns separate panel and external MCP opt-ins and teardown. `assistant::scope::Scopes` binds access. `assistant::bridge::Bridge` posts to the UI thread. Check `assistant::workspace::Guard` against the live tab when applying the command. |
+| Update | `updates::Updates` owns release state and verification work. `application::update::Owner` presents it and coordinates install with session preservation and shutdown. Route restart through the existing close checks. |
+
+**Gaps**
+- A running Optimize job travels between visible and hidden dialogs. Keep its run in the viewer and let the panel observe it.
+- Progress phase and easing still have feature callers. Put reusable time and curve calculations in `ui::motion`.
+- Scan Cleanup has a keyboard reset path separate from its visible confirmation. Both should invoke the same confirmation in `viewport::scan::controls`.
+
+## Review checks
+
+- Split a view, edit in one and undo in the other. Verify independent positions and a single edit timeline.
+- Deliver an old result after a switch, reorder, cancellation or close. Check both rejection and resource release.
+- Compare the first and settled frames, including hit targets. Exercise release outside, Escape, keyboard activation and reduced motion.
+- Save while another edit arrives, then restore. Verify the destination, remaining dirty work and recovery separately.

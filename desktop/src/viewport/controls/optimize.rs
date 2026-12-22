@@ -35,7 +35,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight, Hsla, KeyDownEvent,
-    MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, SharedString, Subscription,
+    MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, SharedString, Subscription, Task,
     Toggled, Window, div, font, img, prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
@@ -98,7 +98,21 @@ struct Preview {
     side: PreviewSide,
     zoom: PreviewZoom,
     status: PreviewStatus,
-    generation: u64,
+    task: Option<Task<()>>,
+}
+
+impl Preview {
+    fn new(pages: Vec<u32>) -> Self {
+        Self {
+            pages,
+            at: 0,
+            layout: PreviewLayout::default(),
+            side: PreviewSide::default(),
+            zoom: PreviewZoom::default(),
+            status: PreviewStatus::Loading,
+            task: None,
+        }
+    }
 }
 
 enum State {
@@ -855,15 +869,7 @@ impl Viewer {
         }
         let first_page = pages[0];
         dialog.sync_preview_select(&pages, first_page, &strings, cx);
-        dialog.preview = Some(Preview {
-            pages,
-            at: 0,
-            layout: PreviewLayout::SideBySide,
-            side: PreviewSide::After,
-            zoom: PreviewZoom::Fit,
-            status: PreviewStatus::Loading,
-            generation: 1,
-        });
+        dialog.preview = Some(Preview::new(pages));
         self.optimize_preview(cx);
         cx.notify();
     }
@@ -1374,15 +1380,7 @@ impl Viewer {
         if let Some(pages) = auto_preview {
             let first = pages[0];
             dialog.sync_preview_select(&pages, first, &strings, cx);
-            dialog.preview = Some(Preview {
-                pages,
-                at: 0,
-                layout: PreviewLayout::SideBySide,
-                side: PreviewSide::After,
-                zoom: PreviewZoom::Fit,
-                status: PreviewStatus::Loading,
-                generation: 1,
-            });
+            dialog.preview = Some(Preview::new(pages));
             self.optimize_preview(cx);
         } else {
             dialog.preview = None;
@@ -1485,14 +1483,12 @@ impl Viewer {
         let Some(&page) = preview.pages.get(preview.at) else {
             return;
         };
-        preview.generation = preview.generation.wrapping_add(1);
-        let generation = preview.generation;
         preview.status = PreviewStatus::Loading;
-        let copy = candidate.output.path.clone();
+        let candidate = candidate.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { optimize::render_pair(&source, &copy, page) });
-        cx.spawn(async move |this, cx| {
+            .spawn(async move { optimize::render_pair(&source, &candidate.output.path, page) });
+        preview.task = Some(cx.spawn(async move |this, cx| {
             let rendered = task.await;
             let _ = this.update(cx, |viewer, cx| {
                 let event = match &rendered {
@@ -1506,8 +1502,6 @@ impl Viewer {
                 viewer.record(event);
                 if let Some((_, dialog)) = viewer.optimize_dialog()
                     && let Some(preview) = &mut dialog.preview
-                    && preview.generation == generation
-                    && preview.pages.get(preview.at) == Some(&page)
                 {
                     preview.status = match rendered {
                         Ok((before, after)) => PreviewStatus::Ready {
@@ -1521,8 +1515,7 @@ impl Viewer {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     /// Save Copy…: a new file the reader names, then this tab opens it.
@@ -1605,27 +1598,59 @@ impl Viewer {
             cx.notify();
             return;
         }
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let store = cx
+            .global::<crate::workspace::session::Session>()
+            .store
+            .as_ref()
+            .map(|store| store.root().to_path_buf());
+        let mut protected = vec![source.as_path()];
+        if let Some(doc) = &self.document {
+            protected.push(doc.grant.path.as_path());
+        }
+        let copy = match store {
+            Some(store) => {
+                crate::output::pdf_copy::PdfCopy::select(destination, &protected, &store, &strings)
+            }
+            None => Err(crate::engine::Error::new(
+                "destination",
+                strings.text("errors.export.writeFailed"),
+            )),
+        };
+        let copy = match copy {
+            Ok(copy) => copy,
+            Err(error) => {
+                self.record(json!({"event": "optimize-save-failed", "code": error.code}));
+                if let Some((_, dialog)) = self.optimize_dialog() {
+                    dialog.is_saving = false;
+                    dialog.save_error = Some(error.message);
+                }
+                cx.notify();
+                return;
+            }
+        };
         // Fault 2: keep `State::Ready(candidate, made)` intact while writing so a failed save
         // never discards the candidate or forces re-optimization.
-        dialog.is_saving = true;
-        dialog.save_error = None;
-        let target = destination.clone();
+        if let Some((_, dialog)) = self.optimize_dialog() {
+            dialog.is_saving = true;
+            dialog.save_error = None;
+        }
         let task = cx.background_executor().spawn(async move {
-            let written = optimize::save_copy(&candidate.output.path, &target, &source);
+            let written = copy.write(&candidate.output.path, &strings);
             (
-                written.map(|()| (candidate.original, candidate.optimized)),
+                written.map(|path| (path, candidate.original, candidate.optimized)),
                 source,
             )
         });
         cx.spawn(async move |this, cx| {
             let (written, source) = task.await;
             let _ = this.update(cx, |viewer, cx| match written {
-                Ok(sizes) => {
+                Ok((destination, original, optimized)) => {
                     if let Some((_, dialog)) = viewer.optimize_dialog() {
                         dialog.is_saving = false;
                         dialog.save_error = None;
                     }
-                    viewer.optimize_written(sizes, made, &source, destination, cx);
+                    viewer.optimize_written((original, optimized), made, &source, destination, cx);
                 }
                 Err(error) => {
                     viewer.record(json!({"event": "optimize-save-failed", "code": error.code}));
@@ -3876,6 +3901,10 @@ mod tests {
     ) {
         let (dir, view, cx) =
             crate::viewport::tab::tests::editable_tab("optimize-save-fail-ready", cx);
+        let store = crate::store::Store::open(&dir.join("profile")).unwrap();
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
+        });
         let source = cx.read(|cx| view.read(cx).shared().unwrap().read(cx).destination());
         let copy = dir.join("candidate.pdf");
         std::fs::copy(&source, &copy).unwrap();
@@ -3920,6 +3949,295 @@ mod tests {
             );
         });
         assert!(cx.debug_bounds("optimize-save-error").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn ready_save_copy_tab<'a>(
+        name: &str,
+        candidate_bytes: &[u8],
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        PathBuf,
+        PathBuf,
+        Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
+        let store = crate::store::Store::open(&dir.join("profile")).unwrap();
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
+        });
+        let source = cx.read(|cx| view.read(cx).shared().unwrap().read(cx).destination());
+        let candidate = dir.join("candidate.pdf");
+        std::fs::write(&candidate, candidate_bytes).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_open(window, cx);
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.inspection = Some(Some(Inspection {
+                    file_bytes: 2_000_000,
+                    page_count: 3,
+                    ..Inspection::default()
+                }));
+                dialog.state = State::Ready(
+                    test_candidate(candidate.clone(), Choice::Preset(2), 3),
+                    generation,
+                );
+            });
+        });
+        (dir, source, view, cx)
+    }
+
+    fn assert_no_stage_files(dir: &Path) {
+        let leftover: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "unexpected leftover stage files in {}: {leftover:?}",
+            dir.display()
+        );
+    }
+
+    fn assert_ready_with_error(view: &Entity<Viewer>, cx: &mut gpui::VisualTestContext) {
+        cx.read(|cx| {
+            let Dialog {
+                panel: Panel::Optimize(dialog),
+                ..
+            } = view.read(cx).controls.dialog.as_ref().expect("dialog open")
+            else {
+                panic!("optimize dialog closed unexpectedly");
+            };
+            assert!(
+                matches!(&dialog.state, State::Ready(..)),
+                "failed Save Copy must keep State::Ready for retry"
+            );
+            assert!(!dialog.is_saving);
+            assert!(
+                dialog.save_error.is_some(),
+                "failed Save Copy must report an error"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn save_copy_refuses_file_created_after_choice(cx: &mut gpui::TestAppContext) {
+        let candidate_bytes = b"%PDF-1.4\noptimized-copy\n";
+        let other_bytes = b"other-writer-created-after-choice";
+        let (dir, source, view, cx) =
+            ready_save_copy_tab("optimize-save-absent-race", candidate_bytes, cx);
+        let target = dir.join("copy.pdf");
+        assert!(!target.exists());
+
+        // Chooser returns `target` while it is absent.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_write(target.clone(), source.clone(), cx);
+            });
+        });
+        // Controlled pause after choice: another writer creates `target` before promotion.
+        std::fs::write(&target, other_bytes).unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            other_bytes,
+            "other writer's newly created file must stay intact"
+        );
+        assert_no_stage_files(&dir);
+        assert_ready_with_error(&view, cx);
+
+        // Candidate stays available and retry to a free path succeeds.
+        let retry = dir.join("retry.pdf");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_write(retry.clone(), source.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&retry).unwrap(), candidate_bytes);
+        assert_eq!(std::fs::read(&target).unwrap(), other_bytes);
+        assert_no_stage_files(&dir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn save_copy_refuses_file_replaced_after_choice(cx: &mut gpui::TestAppContext) {
+        let candidate_bytes = b"%PDF-1.4\noptimized-copy\n";
+        let approved_bytes = b"approved-earlier-version";
+        let other_bytes = b"other-writer-replaced-approved-target!";
+        let (dir, source, view, cx) =
+            ready_save_copy_tab("optimize-save-replaced-race", candidate_bytes, cx);
+        let target = dir.join("copy.pdf");
+        std::fs::write(&target, approved_bytes).unwrap();
+
+        // Chooser returns `target` while it holds `approved_bytes`.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_write(target.clone(), source.clone(), cx);
+            });
+        });
+        // Controlled pause after choice: another writer replaces `target`.
+        let replacement = dir.join("replacement-writer.pdf");
+        std::fs::write(&replacement, other_bytes).unwrap();
+        std::fs::rename(&replacement, &target).unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            other_bytes,
+            "other writer's replacement must stay intact"
+        );
+        assert_no_stage_files(&dir);
+        assert_ready_with_error(&view, cx);
+
+        // Candidate stays available and retry to a free path succeeds.
+        let retry = dir.join("retry.pdf");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_write(retry.clone(), source.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&retry).unwrap(), candidate_bytes);
+        assert_eq!(std::fs::read(&target).unwrap(), other_bytes);
+        assert_no_stage_files(&dir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn save_copy_refuses_source_as_target(cx: &mut gpui::TestAppContext) {
+        let candidate_bytes = b"%PDF-1.4\noptimized-copy\n";
+        let (dir, source, view, cx) =
+            ready_save_copy_tab("optimize-save-source-target", candidate_bytes, cx);
+        let original = std::fs::read(&source).unwrap();
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_write(source.clone(), source.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_no_stage_files(&dir);
+        assert_ready_with_error(&view, cx);
+
+        let retry = dir.join("retry.pdf");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_write(retry.clone(), source.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&retry).unwrap(), candidate_bytes);
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_no_stage_files(&dir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn save_copy_unchanged_approved_target_preserves_permissions(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let candidate_bytes = b"%PDF-1.4\noptimized-copy\n";
+        let (dir, source, view, cx) =
+            ready_save_copy_tab("optimize-save-approved-perms", candidate_bytes, cx);
+        let target = dir.join("copy.pdf");
+        std::fs::write(&target, b"old-approved-version").unwrap();
+        let default_mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        let expected_mode = if default_mode == 0o600 { 0o640 } else { 0o600 };
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(expected_mode)).unwrap();
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_write(target.clone(), source.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(std::fs::read(&target).unwrap(), candidate_bytes);
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            expected_mode
+        );
+        assert_no_stage_files(&dir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn save_copy_read_only_folder_refuses_write(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let candidate_bytes = b"%PDF-1.4\noptimized-copy\n";
+        let (dir, source, view, cx) =
+            ready_save_copy_tab("optimize-save-ro-folder", candidate_bytes, cx);
+        let ro_dir = dir.join("readonly");
+        std::fs::create_dir_all(&ro_dir).unwrap();
+        let target = ro_dir.join("copy.pdf");
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_write(target.clone(), source.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert!(!target.exists());
+        assert_no_stage_files(&ro_dir);
+        assert_ready_with_error(&view, cx);
+
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let retry = dir.join("retry.pdf");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_write(retry.clone(), source.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&retry).unwrap(), candidate_bytes);
+        assert_no_stage_files(&dir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn replaced_optimize_preview_ignores_old_reply(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("optimize-late-preview", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_open(window, cx);
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.state = State::Ready(
+                    test_candidate(dir.join("missing-a.pdf"), Choice::Preset(1), 1),
+                    0,
+                );
+                viewer.optimize_toggle_preview(true, cx);
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.state = State::Ready(
+                    test_candidate(dir.join("missing-b.pdf"), Choice::Preset(2), 1),
+                    0,
+                );
+                dialog.preview = Some(Preview::new(vec![1]));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                assert!(matches!(
+                    dialog.preview.as_ref().unwrap().status,
+                    PreviewStatus::Loading
+                ));
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

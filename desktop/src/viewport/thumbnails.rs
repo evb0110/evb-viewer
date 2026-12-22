@@ -7,7 +7,10 @@
 //! (SB-T8, ED-30), Select All / Invert / selection bar / checkboxes / visible
 //! page labels (SB-T9, SB-T10), and external file drop insertion at the target
 //! slot (ED-31).
-use super::{Placed, Source, Viewer, controls::Choice, pages::Selection};
+use super::{
+    Placed, Source, StretchedImages, Viewer, controls::Choice, pages::Selection,
+    stretched::StretchedPictures,
+};
 use crate::{
     application::update,
     shell::{commands::Action, settings::Settings, theme::Theme},
@@ -20,7 +23,7 @@ use gpui::{
     Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, rgba, size, svg,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -258,6 +261,10 @@ pub(super) fn resolve_reveal_scroll_top(
     Some(target.clamp(0.0, max_scroll))
 }
 
+pub(super) fn drag_content_y(pointer_y: f32, top: f32, scroll: f32, limit: f32) -> f32 {
+    pointer_y - top + scroll.clamp(0.0, limit)
+}
+
 /// Edge auto-scroll delta per 16 ms tick during thumbnail reorder drag (ED-30, SB-T8).
 pub(super) fn drag_edge_delta(pointer_y: f32, rail_top: f32, rail_height: f32) -> f32 {
     if rail_height <= 0.0 {
@@ -466,8 +473,10 @@ pub(super) struct Rail {
     dragged: bool,
     /// Where the rail shows, window logical: the lanes clip a thumbnail to it.
     shown: Option<Bounds<Pixels>>,
-    /// Last settled 32 px raster width bucket outside an active sidebar sash drag.
-    settled_bucket_w: Option<u32>,
+    /// The raster width asked for now, for every row.
+    raster_w: Option<u32>,
+    /// Pictures shown larger than they were drawn, by page, until a sharp one has faded in.
+    pub(super) stretched: StretchedPictures<TileKey>,
     /// Visible rows that painted without any thumbnail or stand-in bitmap on the last frame.
     blank_rows: usize,
     /// Calm reveal coordinator preventing piecemeal/random pop-in on sidebar open.
@@ -537,6 +546,7 @@ impl Rail {
         self.follow_settle_task = None;
         self.thumb_drag = None;
         self.reveal.reset();
+        self.stretched.clear();
     }
 
     fn finish_reorder(&mut self) -> Option<(usize, u32)> {
@@ -549,7 +559,13 @@ impl Rail {
     }
 
     pub(super) fn clear(&mut self) {
-        *self = Self::default();
+        // The next painted frame releases these.
+        let mut stretched = std::mem::take(&mut self.stretched);
+        stretched.clear();
+        *self = Self {
+            stretched,
+            ..Self::default()
+        };
     }
 
     fn note_manual_interaction(&mut self, now: Instant) {
@@ -654,11 +670,12 @@ impl Viewer {
         self.rested = false;
         // ED-30: wheel scrolling during a reorder drag updates the drop slot immediately.
         if self.rail.dropping.is_some()
-            && let Some(py) = self.rail.drag_pointer_y
+            && let (Some(py), Some(shown)) = (self.rail.drag_pointer_y, self.rail.shown)
         {
-            let content_y =
-                f64::from(py - f32::from(self.rail.origin.y)) + f64::from(self.rail.scroll);
-            self.rail.dropping = Some(self.rail.slot_at(content_y));
+            let limit = (self.rail.content_height - f64::from(f32::from(shown.size.height)))
+                .max(f64::from(self.rail.held)) as f32;
+            let y = drag_content_y(py, self.rail.origin.y.into(), self.rail.scroll, limit);
+            self.rail.dropping = Some(self.rail.slot_at(y.into()));
         }
     }
     fn sample_rail_aspect_ratio(&self) -> f64 {
@@ -706,7 +723,12 @@ impl Viewer {
         if self.rail.layout_key == Some(key) && self.rail.page_count == count {
             return;
         }
-        // Preserve the top-visible row anchor when only the rail width changes (e.g. sash drag).
+        // A width change keeps the current page in place, or the first visible row without it.
+        let height = self
+            .rail
+            .shown
+            .map_or(0.0, |shown| f64::from(f32::from(shown.size.height)));
+        let old_height = self.rail.row_height;
         let scroll_anchor = self
             .rail
             .layout_key
@@ -716,19 +738,18 @@ impl Viewer {
                     && prev.rotation == self.rotation
                     && self.rail.page_count == count
                     && count > 0
-                    && self.rail.row_height > 0.0
-                    && self.rail.scroll > 0.0
+                    && old_height > 0.0
             })
             .map(|_| {
                 let scroll = f64::from(self.rail.scroll);
-                let stride = self.rail.stride();
-                let idx = (((scroll - f64::from(RAIL_PADDING)) / stride)
-                    .floor()
-                    .max(0.0) as usize)
-                    .min(count.saturating_sub(1));
-                let top = self.rail.row_top(idx);
-                let frac = ((scroll - top) / self.rail.row_height.max(1.0)).clamp(0.0, 1.0);
-                (idx, frac)
+                let current = self.page.saturating_sub(1).min(count - 1);
+                let top = self.rail.row_top(current) - scroll;
+                if top < height && top + old_height > 0.0 {
+                    return (current, top);
+                }
+                let first = ((scroll - f64::from(RAIL_PADDING)) / self.rail.stride()).max(0.0);
+                let first = (first as usize).min(count - 1);
+                (first, self.rail.row_top(first) - scroll)
             });
         let slot_thumb_h =
             (preview_w * aspect.clamp(MIN_ASPECT_RATIO, DEFAULT_ASPECT_RATIO)).max(1.0);
@@ -741,9 +762,15 @@ impl Viewer {
         } else {
             self.rail.row_top(count - 1) + row_height + f64::from(RAIL_PADDING)
         };
-        if let Some((idx, frac)) = scroll_anchor {
-            let new_top = self.rail.row_top(idx);
-            self.rail.scroll = (new_top + frac * row_height) as f32;
+        if let Some((index, top)) = scroll_anchor {
+            let top = if top < 0.0 {
+                top * row_height / old_height
+            } else if top + old_height <= height {
+                top.min((height - row_height).max(0.0))
+            } else {
+                top
+            };
+            self.rail.scroll = (self.rail.row_top(index) - top) as f32;
         }
         self.rail.layout_key = Some(key);
     }
@@ -816,13 +843,22 @@ impl Viewer {
         let max_w = MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
         let live_bucket_w = raster_width_bucket(preview_w, f64::from(scale_factor)).min(max_w);
         let resizing = self.sidebar_dragging();
-        let request_bucket_w = if resizing {
-            self.rail.settled_bucket_w.unwrap_or(live_bucket_w)
-        } else {
-            self.rail.settled_bucket_w = Some(live_bucket_w);
-            live_bucket_w
+        let widening = prev_layout_key
+            .zip(self.rail.layout_key)
+            .is_some_and(|(before, now)| before.preview_quarter_px < now.preview_quarter_px);
+        let request_bucket_w = match self.rail.raster_w {
+            // The moving edge asks in steps, each ahead of the shown width.
+            Some(held)
+                if resizing && (held < live_bucket_w || held == live_bucket_w && widening) =>
+            {
+                (live_bucket_w * 7 / 5 / RASTER_WIDTH_BUCKET * RASTER_WIDTH_BUCKET)
+                    .clamp(live_bucket_w, max_w)
+            }
+            Some(held) if resizing || tiles::thumbnail_fits(held, live_bucket_w) => held,
+            _ => live_bucket_w,
         };
-        if !resizing && prev_layout_key != self.rail.layout_key {
+        let resized = self.rail.raster_w.replace(request_bucket_w) != Some(request_bucket_w);
+        if resized || !resizing && prev_layout_key != self.rail.layout_key {
             self.rested = false;
         }
         let content = self.rail.content_height;
@@ -921,7 +957,7 @@ impl Viewer {
             if let Some(tile_key) = &key {
                 if is_visible {
                     visible_demand.push((index + 1 != self.page, index, tile_key.clone()));
-                } else {
+                } else if !resizing {
                     let dist_px = if top + total_h < scroll {
                         scroll - (top + total_h)
                     } else {
@@ -1047,6 +1083,40 @@ impl Viewer {
         self.rail.wanted_visible = wanted_visible;
         self.rail.wanted_overscan = wanted_overscan;
         changed
+    }
+
+    /// The stretched pictures to paint over the sharp ones that replaced them, with opacity.
+    fn fade_rail(&mut self, scale_factor: f32, cx: &gpui::App) -> Vec<(f32, StretchedImages)> {
+        let Some(document) = &self.document else {
+            return Vec::new();
+        };
+        let rows = self.rail.items.iter().filter_map(|item| {
+            let key = item.key.as_ref().filter(|_| item.visible)?;
+            let (shown, image) = document.tiles.thumbnail_image(key)?;
+            let width = f32::from(item.bounds.size.width) * scale_factor;
+            let enlarged = shown.raster != key.raster && width > shown.raster.0 as f32;
+            let same = shown.same_picture(key) && !cx.reduce_motion();
+            same.then_some((item.page, (item.bounds, shown, image, enlarged)))
+        });
+        let rows: HashMap<_, _> = rows.collect();
+        let now = cx.background_executor().now();
+        let fading = self.rail.stretched.fade(now, |page, stretched| {
+            let Some((bounds, key, image, enlarged)) = rows.get(&page) else {
+                return false;
+            };
+            stretched.sharp |= !enlarged;
+            stretched.images[0].0 = *bounds;
+            stretched.sharp
+                && stretched.place.same_picture(key)
+                && !Arc::ptr_eq(&stretched.images[0].1, image)
+        });
+        for (page, (bounds, key, image, enlarged)) in rows {
+            if enlarged && self.rail.stretched.get_mut(page).is_none() {
+                let images = vec![(bounds, Arc::clone(image))];
+                self.rail.stretched.keep(page, key.clone(), images);
+            }
+        }
+        fading
     }
 
     fn schedule_rail_follow_settle(&mut self, cx: &mut Context<Self>) {
@@ -1967,11 +2037,21 @@ impl Viewer {
                                 // are already settled.
                                 window.request_animation_frame();
                             }
+                            let fading = entity
+                                .update(cx, |viewer, cx| viewer.fade_rail(scale_factor, cx))
+                                .into_iter()
+                                .map(|(opacity, images)| {
+                                    super::fading_picture(opacity, images, bounds, window, cx)
+                                })
+                                .collect::<Vec<_>>();
+                            if !fading.is_empty() {
+                                window.request_animation_frame();
+                            }
                             let rows = entity.update(cx, |viewer, cx| rows(viewer, cx));
-                            rows_layer(rows, bounds, window, cx)
+                            (rows_layer(rows, bounds, window, cx), fading)
                         }
                     },
-                    move |bounds, mut rows, window, cx| {
+                    move |bounds, (mut rows, fading), window, cx| {
                         let now = Instant::now();
                         let (show_set, reveal_wait) = entity.update(cx, |viewer, _| {
                             let Some(document) = &viewer.document else {
@@ -2128,6 +2208,9 @@ impl Viewer {
                             };
                             window.paint_quad(fill(track, theme.chrome.opacity(0.68)));
                             window.paint_quad(fill(thumb, color).corner_radii(px(3.0)));
+                        }
+                        for mut picture in fading {
+                            picture.paint(window, cx);
                         }
                         entity.update(cx, |viewer, _| {
                             viewer.rail.painted = painted;
@@ -2369,111 +2452,218 @@ mod tests {
         });
     }
 
-    /// B4 follow-up (Handoff 11 / W34): thumbnails resize live as the sidebar sash is
-    /// dragged from 272 px to 392 px without intermediate bucket thrashing or blank rows,
-    /// settle in one 32 px bucket change on release, and follow the 548 px overlay mode.
-    #[gpui::test]
-    fn sash_drag_resizes_thumbnails_live_without_intermediate_bucket_thrashing_or_blank_rows(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use gpui::RenderImage;
-        use std::sync::Arc;
+    /// Plans the rail's demand and answers up to `limit` requests, each with its own picture.
+    fn deliver_rail(viewer: &mut Viewer, limit: usize) -> Vec<TileKey> {
+        let doc = viewer.document.as_mut().unwrap();
+        doc.tiles.plan_with_rail(
+            Vec::new(),
+            viewer.rail.wanted_visible.clone(),
+            viewer.rail.wanted_overscan.clone(),
+            Vec::new(),
+            &mut viewer.ledger,
+        );
+        let mut sent = Vec::new();
+        while sent.len() < limit
+            && let Some(key) = doc.tiles.next_rail_request(1, &viewer.ledger)
+        {
+            let _ = doc.tiles.delivered(1, true, &mut viewer.ledger);
+            let image = gpui::RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 4))]);
+            doc.tiles.uploaded(&key, Arc::new(image));
+            sent.push(key);
+        }
+        sent
+    }
 
+    fn raster_shown(viewer: &Viewer, item: &Item) -> u32 {
+        let tiles = &viewer.document.as_ref().unwrap().tiles;
+        let (key, _) = tiles
+            .thumbnail_image(item.key.as_ref().unwrap())
+            .expect("no visible row is blank");
+        key.raster.0
+    }
+
+    fn rail_of_300_at_page_40(viewer: &mut Viewer) {
+        let doc = viewer.document.as_mut().unwrap();
+        doc.pages = vec![
+            crate::layout::PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            300
+        ];
+        doc.pages_generation = doc.pages_generation.wrapping_add(1);
+        viewer.page = 40;
+    }
+
+    /// The moving sidebar edge asks for sharper pictures in a few steps ahead of the shown
+    /// width, never for rows out of sight, and keeps the current page in its place.
+    #[gpui::test]
+    fn a_sash_drag_keeps_visible_thumbnails_sharp_in_a_few_steps(cx: &mut gpui::TestAppContext) {
         super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
             viewer.toggle_sidebar(window, cx);
-            viewer.set_pane(size(px(900.), px(700.)));
-            assert!(!super::super::tab::sidebar_is_overlay(900.0));
-
+            viewer.set_pane(size(px(1200.), px(700.)));
+            rail_of_300_at_page_40(viewer);
             let bounds_for = |w: f32| Bounds::new(point(px(0.), px(100.)), size(px(w), px(600.)));
+            let current = |viewer: &Viewer| {
+                let item = viewer.rail.items.iter().find(|item| item.page == 40);
+                item.unwrap().row_bounds
+            };
             viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
-            let aspect = viewer.sample_rail_aspect_ratio();
-            let expected_initial_w = inline_preview_width(272.0, 600.0, aspect) as f32;
-            let initial_w = f32::from(viewer.rail.items[0].bounds.size.width);
-            let initial_key = viewer.rail.wanted_visible[0].clone();
-            assert_eq!(initial_key.raster.0, 192);
-            assert!((initial_w - expected_initial_w).abs() < 1.0);
+            assert_eq!(viewer.rail.wanted_visible[0].raster.0, 192);
+            assert_eq!(viewer.rail.wanted_visible[0].page, 40);
+            deliver_rail(viewer, usize::MAX);
 
-            // Commit a thumbnail image for the initial 272 px bucket.
-            let dummy = Arc::new(RenderImage::new([image::Frame::new(
-                image::RgbaImage::new(4, 4),
-            )]));
-            {
-                let doc = viewer.document.as_mut().unwrap();
-                let visible = viewer.rail.wanted_visible.clone();
-                doc.tiles.plan_with_rail(
-                    Vec::new(),
-                    visible,
-                    Vec::new(),
-                    Vec::new(),
-                    &mut viewer.ledger,
-                );
-                let mut req_gen = 1u64;
-                while let Some(key) = doc.tiles.next_rail_request(req_gen, &viewer.ledger) {
-                    let _ = doc.tiles.delivered(req_gen, true, &mut viewer.ledger);
-                    doc.tiles.uploaded(&key, dummy.clone());
-                    req_gen += 1;
+            let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+            sidebar.dragging = Some((px(272.0), 272.0));
+            sidebar.live_width = Some(272.0);
+            viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
+            assert_eq!(viewer.rail.wanted_visible[0].raster.0, 192, "only pressed");
+
+            let mut steps = Vec::new();
+            let mut top = current(viewer).top();
+            for width in (276..=552).step_by(4) {
+                viewer.tab.sidebar.as_mut().unwrap().live_width = Some(width as f32);
+                viewer.prepare_rail(bounds_for(width as f32), 2.0, cx);
+                assert!(viewer.rail.wanted_overscan.is_empty());
+                let sent = deliver_rail(viewer, usize::MAX);
+                if let Some(first) = sent.first() {
+                    assert_eq!(first.page, 40, "the current page comes first");
+                    steps.push(first.raster.0);
                 }
+                for item in viewer.rail.items.iter().filter(|item| item.visible) {
+                    let shown = raster_shown(viewer, item) as f32;
+                    assert!(shown >= f32::from(item.bounds.size.width) * 2.0);
+                }
+                let row = current(viewer);
+                let lowest = px(700.0) - row.size.height;
+                assert!((row.top() - top.min(lowest)).abs() < px(0.5));
+                top = row.top();
             }
+            assert_eq!(steps, [256, 352, 480]);
 
-            // Begin dragging the sash from 272 px across intermediate widths to 392 px.
-            {
-                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-                sidebar.dragging = Some((px(272.0), 272.0));
-                sidebar.live_width = Some(272.0);
-            }
-            for step_w in [300.0_f32, 332.0, 364.0, 392.0] {
-                viewer.tab.sidebar.as_mut().unwrap().live_width = Some(step_w);
-                viewer.prepare_rail(bounds_for(step_w), 2.0, cx);
-                let thumb_w = f32::from(viewer.rail.items[0].bounds.size.width);
-                let expected_w = inline_preview_width(f64::from(step_w), 600.0, aspect) as f32;
-                assert!(
-                    (thumb_w - expected_w).abs() < 1.0,
-                    "thumbnail width {thumb_w} must track live sidebar width {step_w} (expected {expected_w})"
-                );
-                // During drag, tile demand holds the pre-drag bucket (no intermediate bucket churn).
-                assert_eq!(
-                    viewer.rail.wanted_visible[0].raster.0, initial_key.raster.0,
-                    "sash drag must not thrash intermediate buckets at width {step_w}"
-                );
-                // Existing cached thumbnail continues to paint with zero blank rows.
-                assert!(
-                    viewer
-                        .document
-                        .as_ref()
-                        .unwrap()
-                        .tiles
-                        .thumbnail_image(&viewer.rail.wanted_visible[0])
-                        .is_some()
-                );
-            }
-
-            // Release the sash drag at 392 px: persists width and settles in ONE bucket change.
+            // Letting go changes nothing on screen, and narrowing asks for nothing.
             viewer.finish_sidebar_drag(cx);
-            assert_eq!(cx.global::<Settings>().active.sidebar_width, 392.0);
-            viewer.prepare_rail(bounds_for(392.0), 2.0, cx);
-            let settled_key = viewer.rail.wanted_visible[0].clone();
-            assert_eq!(settled_key.raster.0, 288);
-            assert_eq!(settled_key.raster.0 % RASTER_WIDTH_BUCKET, 0);
-            // Even before the 288 px tile returns, the 192 px bitmap prevents blank rows.
-            assert!(
-                viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .tiles
-                    .thumbnail_image(&settled_key)
-                    .is_some()
-            );
+            viewer.prepare_rail(bounds_for(552.0), 2.0, cx);
+            assert_eq!(viewer.rail.wanted_visible[0].raster.0, 480);
+            let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+            sidebar.dragging = Some((px(552.0), 552.0));
+            for width in (272..=548).rev().step_by(4) {
+                viewer.tab.sidebar.as_mut().unwrap().live_width = Some(width as f32);
+                viewer.prepare_rail(bounds_for(width as f32), 2.0, cx);
+                assert_eq!(viewer.rail.wanted_visible[0].raster.0, 480);
+            }
+            // At rest a picture far too large gives way to one that fits.
+            viewer.finish_sidebar_drag(cx);
+            viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
+            deliver_rail(viewer, usize::MAX);
+            for item in viewer.rail.items.iter().filter(|item| item.visible) {
+                assert_eq!(raster_shown(viewer, item), 192);
+            }
 
-            // Below the 548 px dock threshold, sidebar enters overlay mode and thumbnails fit cleanly.
+            // Below the dock threshold the overlay fits thumbnails the same way.
             viewer.set_pane(size(px(500.), px(700.)));
             assert!(super::super::tab::sidebar_is_overlay(500.0));
             viewer.prepare_rail(bounds_for(392.0), 2.0, cx);
-            let expected_overlay_w = inline_preview_width(392.0, 600.0, aspect) as f32;
+            let aspect = viewer.sample_rail_aspect_ratio();
+            let expected = inline_preview_width(392.0, 600.0, aspect) as f32;
+            let width = f32::from(viewer.rail.items[0].bounds.size.width);
+            assert!((width - expected).abs() < 1.0);
+        });
+    }
+
+    #[gpui::test]
+    fn a_wider_step_drops_the_one_still_waiting(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.toggle_sidebar(window, cx);
+            rail_of_300_at_page_40(viewer);
+            let bounds_for = |w: f32| Bounds::new(point(px(0.), px(100.)), size(px(w), px(600.)));
+            viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
+            deliver_rail(viewer, usize::MAX);
+            viewer.tab.sidebar.as_mut().unwrap().dragging = Some((px(272.0), 272.0));
+            viewer.prepare_rail(bounds_for(290.0), 2.0, cx);
+            assert_eq!(deliver_rail(viewer, 1)[0].raster.0, 256);
+            viewer.prepare_rail(bounds_for(400.0), 2.0, cx);
+            let sent = deliver_rail(viewer, usize::MAX);
+            assert_eq!(sent.len(), viewer.rail.wanted_visible.len());
+            assert!(sent.iter().all(|key| key.raster.0 > 256));
+        });
+    }
+
+    #[gpui::test]
+    fn a_stretched_thumbnail_fades_into_the_sharp_one_and_is_released_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.toggle_sidebar(window, cx);
+            rail_of_300_at_page_40(viewer);
+            let bounds_for = |w: f32| Bounds::new(point(px(0.), px(100.)), size(px(w), px(600.)));
+            let fade = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
+                let fading = viewer.fade_rail(2.0, cx);
+                viewer.retire_stretched();
+                fading.iter().map(|(at, _)| *at).collect::<Vec<_>>()
+            };
+            let widen = |viewer: &mut Viewer, width: f32, cx: &mut Context<Viewer>| {
+                viewer.prepare_rail(bounds_for(width), 2.0, cx);
+            };
+            widen(viewer, 272.0, cx);
+            deliver_rail(viewer, usize::MAX);
+            assert!(fade(viewer, cx).is_empty());
             assert!(
-                (f32::from(viewer.rail.items[0].bounds.size.width) - expected_overlay_w).abs()
-                    < 1.0
+                viewer.rail.stretched.is_empty(),
+                "a sharp picture is not held"
             );
+
+            widen(viewer, 400.0, cx);
+            assert!(fade(viewer, cx).is_empty(), "nothing sharp to fade to yet");
+            let rows = viewer.rail.items.iter().filter(|item| item.visible).count();
+            let old = &viewer.rail.stretched.get_mut(40).unwrap().images[0].1;
+            let old = Arc::downgrade(old);
+            deliver_rail(viewer, usize::MAX);
+            assert_eq!(fade(viewer, cx), vec![1.0; rows]);
+            cx.background_executor()
+                .advance_clock(super::super::SHARPEN_FADE / 2);
+            let half = fade(viewer, cx);
+            assert_eq!(half.len(), rows);
+            assert!(half.iter().all(|at| *at > 0.0 && *at < 0.5), "{half:?}");
+
+            // Memory runs out during the fade: only the fade still holds the old pictures.
+            let doc = viewer.document.as_mut().unwrap();
+            let mut evicted = doc.tiles.release_hidden(&mut viewer.ledger);
+            evicted.retain(|image| !viewer.holds_picture(image));
+            assert!(
+                evicted
+                    .iter()
+                    .all(|image| Arc::as_ptr(image) != old.as_ptr())
+            );
+            deliver_rail(viewer, usize::MAX);
+            assert!(viewer.retired_stand_ins.is_empty());
+            cx.background_executor()
+                .advance_clock(super::super::SHARPEN_FADE / 2);
+            assert!(fade(viewer, cx).is_empty());
+            let released = |viewer: &Viewer| {
+                let images = viewer.retired_stand_ins.iter();
+                images
+                    .filter(|image| Arc::as_ptr(image) == old.as_ptr())
+                    .count()
+            };
+            assert_eq!(released(viewer), 1);
+            assert!(fade(viewer, cx).is_empty());
+            assert_eq!(released(viewer), 1);
+
+            // A hidden list gives back what it still holds.
+            widen(viewer, 552.0, cx);
+            fade(viewer, cx);
+            assert!(!viewer.rail.stretched.is_empty());
+            viewer.rail.hide();
+            assert!(!viewer.rail.stretched.left.is_empty());
+            assert!(viewer.rail.stretched.is_empty());
+
+            // Reduced motion swaps at once and holds nothing.
+            cx.set_reduce_motion(true);
+            widen(viewer, 552.0, cx);
+            assert!(fade(viewer, cx).is_empty());
+            assert!(viewer.rail.stretched.is_empty());
         });
     }
 
@@ -2527,6 +2717,22 @@ mod tests {
                 !viewer.rested,
                 "auto-follow scroll must mark viewport un-rested so new thumbnails settle"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn rail_wheel_drop_slot_uses_scroll_limit(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, _| {
+            let rail = &mut viewer.rail;
+            rail.page_count = 10;
+            rail.row_height = 100.0;
+            rail.content_height = 10.0 * rail.stride();
+            rail.shown = Some(Bounds::new(rail.origin, size(px(120.), px(500.))));
+            rail.drag_pointer_y = Some(f32::from(rail.origin.y) + 50.0);
+            rail.dropping = Some(0);
+            let expected = rail.slot_at(rail.content_height - 450.0);
+            viewer.scroll_rail_wheel(gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))));
+            assert_eq!(viewer.rail.dropping, Some(expected));
         });
     }
 

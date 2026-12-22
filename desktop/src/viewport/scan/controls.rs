@@ -1,7 +1,7 @@
 //! Scan cleanup settings panel: Document and Page tabs, owned GPUI controls,
 //! findings cards, mixed-scope edits, and keyboard-navigable rows.
 
-use super::super::Viewer;
+use super::super::{Viewer, unit::Unit};
 use super::{
     Act, EditScope, Row, SettingsTab, Side, ZoneKind, ZoneToolMode,
     overlays::{FIXED_ALIGNMENTS, NUDGE, clamp_split_x, zone_layer_key},
@@ -63,8 +63,6 @@ const THICKNESS_RANGE: SliderRange = SliderRange {
     max: 5.0,
     step: 1.0,
 };
-
-const POINTS_PER_MM: f64 = 72.0 / 25.4;
 
 /// Document-tab Output select choice combining the 4 raster modes with `"Original images"`
 /// (`preserve_original_quality = true`), matching Stable's `documentOutputItems`.
@@ -466,7 +464,7 @@ struct MatchedSizeSummaryView {
 }
 
 fn points_to_rounded_mm(points: f64) -> i64 {
-    (points / POINTS_PER_MM).round() as i64
+    Unit::Mm.points_to_unit(points).round() as i64
 }
 
 fn format_matched_size_driver_page(page: u32, half: Half, strings: &Strings) -> String {

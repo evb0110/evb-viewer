@@ -32,6 +32,7 @@ mod results;
 mod review;
 mod scan;
 mod scrollbar;
+mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
 pub(crate) use controls::{ChoiceRow, RestartState};
@@ -43,6 +44,7 @@ pub use tab::{
 };
 pub(crate) mod pilot;
 mod thumbnails;
+mod unit;
 mod wheel;
 use crate::{
     application::{self, grant::Grant},
@@ -72,7 +74,6 @@ use gpui::{
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
-    collections::BTreeMap,
     fs,
     path::PathBuf,
     rc::Rc,
@@ -819,7 +820,7 @@ pub struct Viewer {
     page_turn_hold: Option<PageTurnHold>,
     /// Pages shown stretched to another scale, until the sharp picture has
     /// faded in.
-    stretched: BTreeMap<usize, Stretched>,
+    stretched: stretched::StretchedPictures<Bounds<Pixels>>,
     /// Search marks the last paint drew.
     #[cfg(test)]
     painted_marks: usize,
@@ -849,14 +850,6 @@ struct PageTurnHold {
 const SHARPEN_FADE: Duration = Duration::from_millis(120);
 
 type StretchedImages = Vec<(Bounds<Pixels>, Arc<RenderImage>)>;
-
-struct Stretched {
-    page: Bounds<Pixels>,
-    images: StretchedImages,
-    sharp: bool,
-    /// Set by the first frame that is sharp in the same place.
-    since: Option<Instant>,
-}
 
 #[derive(Clone)]
 struct HeldFrame {
@@ -1071,7 +1064,7 @@ impl Viewer {
             scan_loading: DelayedLoading::default(),
             last_complete_frame: None,
             page_turn_hold: None,
-            stretched: BTreeMap::new(),
+            stretched: Default::default(),
             #[cfg(test)]
             painted_marks: 0,
         };
@@ -2189,9 +2182,19 @@ impl Viewer {
     fn clear_page_turn_hold(&mut self) {
         self.last_complete_frame = None;
         self.end_page_turn_hold();
-        for stretched in std::mem::take(&mut self.stretched).into_values() {
-            self.retire_unowned(stretched.images);
-        }
+        self.stretched.clear();
+        self.retire_stretched();
+    }
+
+    fn retire_stretched(&mut self) {
+        let mut left = std::mem::take(&mut self.stretched.left);
+        left.append(&mut self.rail.stretched.left);
+        self.retire_unowned(left);
+    }
+
+    /// Whether a picture that left the tiles is still painted: it stays in the atlas then.
+    fn holds_picture(&self, image: &Arc<RenderImage>) -> bool {
+        self.stretched.holds(image) || self.rail.stretched.holds(image)
     }
 
     fn end_page_turn_hold(&mut self) {
@@ -2217,26 +2220,11 @@ impl Viewer {
     fn fade_stretched(&mut self, placed: &[Placed], frame: &mut Frame, cx: &gpui::App) {
         let now = cx.background_executor().now();
         let instant = cx.reduce_motion() || self.page_turn_hold.is_some();
-        let [x1, y1, x2, y2] = crate::ui::tokens::EASE_OUT;
-        let ease = gpui_component::animation::cubic_bezier(x1, y1, x2, y2);
-        for (page, mut stretched) in std::mem::take(&mut self.stretched) {
-            let shown = !instant
+        frame.fading = self.stretched.fade(now, |page, stretched| {
+            !instant
                 && placed.iter().any(|placed| placed.page == page)
-                && frame.pages.contains(&stretched.page);
-            if shown && !stretched.sharp {
-                self.stretched.insert(page, stretched);
-                continue;
-            }
-            let since = *stretched.since.get_or_insert(now);
-            let elapsed = now.duration_since(since);
-            if shown && elapsed < SHARPEN_FADE {
-                let opacity = 1.0 - ease(elapsed.div_duration_f32(SHARPEN_FADE));
-                frame.fading.push((opacity, stretched.images.clone()));
-                self.stretched.insert(page, stretched);
-            } else {
-                self.retire_unowned(stretched.images);
-            }
-        }
+                && frame.pages.contains(&stretched.place)
+        });
     }
 
     fn start_page_turn_deadline(&mut self, cx: &mut Context<Self>) {
@@ -3796,6 +3784,7 @@ impl Viewer {
                 }
             }
         }
+        let resizing = self.sidebar_dragging();
         // Priority 4 (SB-T4): separate thumbnail lane with tier concurrency (1/2/4),
         // visible before overscan. Yield to an immediately-started text/zone read so
         // the visible page's text layer never queues behind thumbnails.
@@ -3803,9 +3792,20 @@ impl Viewer {
             && !started_text_or_zones
             && let Some(document) = self.document.as_mut()
         {
+            // The page asks anew at every width of a moving sidebar edge, so one thumbnail at a
+            // time goes past it.
+            let max_rail_in_flight = if resizing { 1 } else { max_rail_in_flight };
             while document.tiles.rail_in_flight_len() < max_rail_in_flight {
                 let next_id = self.tile_request_id.wrapping_add(1);
-                let Some(key) = document.tiles.next_rail_request(next_id, &self.ledger) else {
+                let next = if resizing {
+                    let visible = self.rail.wanted();
+                    document
+                        .tiles
+                        .next_priority_rail_request(next_id, visible, &self.ledger)
+                } else {
+                    document.tiles.next_rail_request(next_id, &self.ledger)
+                };
+                let Some(key) = next else {
                     break;
                 };
                 self.tile_request_id = next_id;
@@ -4088,7 +4088,6 @@ impl Viewer {
             .retain(|page| page_plans.iter().any(|(placed, _, _)| placed.page == *page));
         let mut all_complete = !page_plans.is_empty();
         let mut cannot_draw = false;
-        let mut replaced = Vec::new();
         for (page, probe, page_keys) in page_plans {
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             let page_bounds = to_logical(x, y, f64::from(page.raster.0), f64::from(page.raster.1));
@@ -4167,7 +4166,7 @@ impl Viewer {
             let mut enlarged = false;
             match resolved {
                 Resolved::Complete(sharp) => {
-                    if let Some(stretched) = self.stretched.get_mut(&page.page) {
+                    if let Some(stretched) = self.stretched.get_mut(page.page) {
                         stretched.sharp = true;
                     }
                     for (key, image) in sharp {
@@ -4216,22 +4215,12 @@ impl Viewer {
                 }
             }
             if enlarged {
-                let before = self.stretched.insert(
-                    page.page,
-                    Stretched {
-                        page: page_bounds,
-                        images: frame.images[first_image..]
-                            .iter()
-                            .map(|(bounds, image, _)| (*bounds, Arc::clone(image)))
-                            .collect(),
-                        sharp: false,
-                        since: None,
-                    },
-                );
-                replaced.extend(before.into_iter().flat_map(|before| before.images));
+                let images = frame.images[first_image..].iter();
+                let images = images.map(|(bounds, image, _)| (*bounds, Arc::clone(image)));
+                self.stretched
+                    .keep(page.page, page_bounds, images.collect());
             }
         }
-        self.retire_unowned(replaced);
         let pressed = self
             .page_turn_hold
             .as_ref()
@@ -4297,13 +4286,8 @@ impl Viewer {
             dropped.append(&mut document.dropped_stand_ins);
         }
         // A picture still fading out leaves the atlas when its fade ends.
-        dropped.retain(|image| {
-            !self.stretched.values().any(|page| {
-                page.images
-                    .iter()
-                    .any(|(_, shown)| Arc::ptr_eq(shown, image))
-            })
-        });
+        self.retire_stretched();
+        dropped.retain(|image| !self.holds_picture(image));
         dropped.append(&mut self.retired_stand_ins);
         for tiles in &mut self.closing {
             dropped.extend(tiles.frame_painted(&mut self.ledger));
@@ -4663,7 +4647,12 @@ impl Viewer {
         {
             return "–".into();
         }
-        format!("{:.0}%", self.scale(self.viewport) * 100.0)
+        format!("{}%", self.zoom_percent())
+    }
+
+    /// The zoom in whole percent, a half rounded up, as every surface shows it.
+    fn zoom_percent(&self) -> i64 {
+        (self.scale(self.viewport) * 100.0).round() as i64
     }
 }
 

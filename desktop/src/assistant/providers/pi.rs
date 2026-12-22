@@ -10,7 +10,7 @@
 //! program, loads it itself; this app only writes it, byte for byte, into
 //! the profile and passes its path.
 use super::{Event, Events, Session, Start};
-use crate::assistant::process::{Line, Provider, Spec};
+use crate::assistant::process::{Line, Provider, Spec, receive_before};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -463,8 +463,9 @@ pub fn probe(launch: super::Launch, cwd: &Path) -> Result<super::Report, String>
         provider
             .write_line(&json!({"type": kind, "id": id}).to_string())
             .map_err(|e| format!("Pi stopped reading: {e}"))?;
+        let deadline = std::time::Instant::now() + CONTROL;
         loop {
-            let line = match received.recv_timeout(CONTROL) {
+            let line = match receive_before(&received, deadline) {
                 Ok(Line::Text(line)) => line,
                 Ok(Line::Oversized) => continue,
                 Ok(Line::Closed) | Err(_) => return Err("Pi did not report its models.".into()),

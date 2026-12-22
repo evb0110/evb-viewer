@@ -4183,7 +4183,7 @@ mod tests {
                 .zoom_popover_field()
                 .expect("zoom popover should be open")
                 .clone();
-            let expected = viewer.zoom_percent_text();
+            let expected = viewer.zoom_percent().to_string();
             assert_eq!(field.read(cx).text(), expected);
             let selected = field.update(cx, |f, cx| f.selected_text_range(false, window, cx));
             assert_eq!(selected.map(|s| s.range), Some(0..expected.len()));
@@ -4247,6 +4247,30 @@ mod tests {
             assert!(viewer.controls.zoom_popover_field().is_none());
             assert!(viewer.controls.zoom_button_focus.is_focused(window));
         });
+    }
+
+    #[gpui::test]
+    fn the_custom_zoom_takes_a_decimal_comma(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("zoom-comma", cx);
+        for typed in ["125,5", "125.5 %"] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.open_zoom_popover(window, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+                field.update(cx, |f, cx| f.replace_text_in_range(None, typed, window, cx));
+                window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert!(viewer.controls.zoom_popover_field().is_none(), "{typed}");
+                assert!((viewer.scale(viewer.viewport) - 1.255).abs() < 1e-9);
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

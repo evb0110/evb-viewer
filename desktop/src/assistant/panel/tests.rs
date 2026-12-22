@@ -252,6 +252,109 @@ fn per_tab_model_choice_and_favorites_persist_across_reload(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn damaged_assistant_preferences_are_not_overwritten_on_favorite_toggle(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().to_path_buf();
+    let prefs_path = models::Preferences::path(&profile);
+    std::fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
+    let original = b"{damaged assistant preferences";
+    std::fs::write(&prefs_path, original).unwrap();
+    let tab = DocumentTab {
+        tab: "tab-damaged".into(),
+        document: Some(10),
+    };
+    cx.update(|cx| {
+        cx.set_global(Settings::load(None));
+        runtime::install_with(Some(profile.clone()), false, Vec::new(), cx);
+        ensure(&tab, cx);
+        runtime::toggle_favorite("codex", "gpt-6.1-sol", cx);
+        assert!(runtime::is_favorite("codex", "gpt-6.1-sol", cx));
+        runtime::update_choice(&tab, "codex", cx, |c| {
+            c.model = Some("gpt-6.1-sol".into());
+        });
+        assert_eq!(
+            runtime::choice_for(&tab, "codex", cx).model.as_deref(),
+            Some("gpt-6.1-sol")
+        );
+    });
+    assert_eq!(
+        std::fs::read(&prefs_path).unwrap(),
+        original,
+        "damaged preferences file must remain unchanged on disk"
+    );
+}
+
+#[gpui::test]
+fn newer_version_assistant_preferences_are_not_overwritten_on_favorite_toggle(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().to_path_buf();
+    let prefs_path = models::Preferences::path(&profile);
+    std::fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
+    let original = br#"{"version":2,"choices":{},"favorites":{"codex":["future-model"]}}"#;
+    std::fs::write(&prefs_path, original).unwrap();
+    let tab = DocumentTab {
+        tab: "tab-newer".into(),
+        document: Some(11),
+    };
+    cx.update(|cx| {
+        cx.set_global(Settings::load(None));
+        runtime::install_with(Some(profile.clone()), false, Vec::new(), cx);
+        ensure(&tab, cx);
+        runtime::toggle_favorite("codex", "gpt-6.1-sol", cx);
+        assert!(runtime::is_favorite("codex", "gpt-6.1-sol", cx));
+        runtime::update_choice(&tab, "codex", cx, |c| {
+            c.model = Some("gpt-6.1-sol".into());
+        });
+    });
+    assert_eq!(
+        std::fs::read(&prefs_path).unwrap(),
+        original,
+        "newer-version preferences file must remain unchanged on disk"
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn unreadable_assistant_preferences_are_not_overwritten_on_favorite_toggle(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().to_path_buf();
+    let prefs_path = models::Preferences::path(&profile);
+    std::fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
+    let original = br#"{"version":1,"choices":{},"favorites":{"codex":["saved-model"]}}"#;
+    std::fs::write(&prefs_path, original).unwrap();
+    std::fs::set_permissions(&prefs_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let tab = DocumentTab {
+        tab: "tab-unreadable".into(),
+        document: Some(12),
+    };
+    cx.update(|cx| {
+        cx.set_global(Settings::load(None));
+        runtime::install_with(Some(profile.clone()), false, Vec::new(), cx);
+        // Restore access after startup so a buggy write would overwrite the saved file.
+        std::fs::set_permissions(&prefs_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        ensure(&tab, cx);
+        runtime::toggle_favorite("codex", "gpt-6.1-sol", cx);
+        assert!(runtime::is_favorite("codex", "gpt-6.1-sol", cx));
+        runtime::update_choice(&tab, "codex", cx, |c| {
+            c.model = Some("gpt-6.1-sol".into());
+        });
+    });
+    assert_eq!(
+        std::fs::read(&prefs_path).unwrap(),
+        original,
+        "previously unreadable preferences file must remain unchanged on disk"
+    );
+}
+
+#[gpui::test]
 fn copy_message_writes_transcript_text_to_clipboard(cx: &mut gpui::TestAppContext) {
     let tab = DocumentTab {
         tab: "tab-copy".into(),
