@@ -2,15 +2,15 @@
 //! desktop UI (D09 in `docs/gpui-migration.md`). Requests are JSON lines and
 //! run one at a time. Each reply is a JSON header line whose `bytes` field
 //! counts the payload bytes that follow it. The UI cancels stuck work by
-//! killing the process, which also frees the prepared page and every interned
+//! killing the process, which also frees the prepared pages and every interned
 //! appearance document. A DjVu document is served by [`djvu`] instead.
 mod djvu;
 
 use crate::{djvu_read::DjvuReadTask, Result};
 use evb_native_support::{NativeError, NativeErrorCode, NativeErrorEnvelope};
 use evb_pdf_page_ops::{
-    release_prepared_tile_page, FileOperation, FileReport, FileRequest, FileRequestIo,
-    FileRequestRunner,
+    release_held_tile_pictures, release_prepared_tile_pages, FileOperation, FileReport,
+    FileRequest, FileRequestIo, FileRequestRunner,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{value::RawValue, Value};
@@ -28,7 +28,7 @@ use std::{
         mpsc, Arc,
     },
     thread,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 /// A tile slice names an interned appearance document as `sha256:<hex>` in
@@ -37,6 +37,9 @@ const INTERNED: &str = "sha256:";
 /// Viewer data and slices are buffered so a failed read never sends a partial
 /// payload. Larger replies are refused.
 const MAX_READ_BYTES: usize = 256 << 20;
+/// A picture too large for the page's cache stays decoded between tiles that
+/// follow each other closely. Longer than any gap within one view's tiles.
+const PICTURE_HOLD: Duration = Duration::from_millis(250);
 
 #[derive(Deserialize)]
 #[serde(
@@ -61,6 +64,9 @@ enum Request {
         width: u32,
         height: u32,
         opaque: bool,
+        /// A thumbnail, which must not displace a page the viewer draws.
+        #[serde(default)]
+        preview: bool,
         slice: Box<RawValue>,
     },
     Read {
@@ -147,6 +153,7 @@ struct TilePayload<'a> {
     opaque: bool,
     matrix: [f64; 6],
     revision: &'a str,
+    preview: bool,
     slice: &'a RawValue,
 }
 
@@ -253,6 +260,7 @@ impl View {
                 };
                 self.djvu_opens += u64::from(djvu.is_some());
                 let (session, opened) = djvu.unzip();
+                release_prepared_tile_pages();
                 self.djvu = session;
                 self.memory_mb = memory_mb;
                 self.document = Some(document);
@@ -282,6 +290,7 @@ impl View {
                 width,
                 height,
                 opaque,
+                preview,
                 slice,
             } => {
                 let document = self.document()?;
@@ -291,6 +300,7 @@ impl View {
                     opaque,
                     matrix,
                     revision: &document.revision,
+                    preview,
                     slice: &slice,
                 })?;
                 // The executor enforces the pixel limits before it writes.
@@ -299,7 +309,8 @@ impl View {
                 let images = crate::page::image_budget(self.memory_mb, move || {
                     generation < cancelled.load(Ordering::Acquire)
                 });
-                let host = Host::new(document, &self.interned, size, Some(images));
+                let mut host = Host::new(document, &self.interned, size, Some(images));
+                host.pages_bytes = crate::page::image_cache_bytes(self.memory_mb.unwrap_or(2048));
                 host.execute(FileOperation::RenderPageTile, &[page], payload.as_slice())?;
                 let pixels = host.sink.into_inner();
                 if pixels.len() != size {
@@ -347,7 +358,7 @@ impl View {
                 Ok((Reply::Interned { digest }, Vec::new()))
             }
             Request::Release => {
-                release_prepared_tile_page();
+                release_prepared_tile_pages();
                 self.interned.clear();
                 if let Some(session) = &mut self.djvu {
                     session.release();
@@ -407,6 +418,7 @@ struct Host<'a> {
     sink: RefCell<Vec<u8>>,
     limit: usize,
     images: Option<evb_pdf_tile::ImageBudget>,
+    pages_bytes: usize,
     expanded: Cell<bool>,
 }
 
@@ -423,6 +435,7 @@ impl<'a> Host<'a> {
             sink: RefCell::new(Vec::new()),
             limit,
             images,
+            pages_bytes: 0,
             expanded: Cell::new(false),
         }
     }
@@ -446,6 +459,14 @@ impl<'a> Host<'a> {
 impl FileRequestIo for &Host<'_> {
     fn tile_source(&self) -> Option<(&str, SystemTime)> {
         Some((&self.document.path, self.document.modified))
+    }
+
+    fn tile_pages_bytes(&self) -> usize {
+        self.pages_bytes
+    }
+
+    fn holds_tile_picture(&self) -> bool {
+        true
     }
 
     fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {
@@ -566,7 +587,15 @@ pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
                 }
             }
         });
-        while let Ok(incoming) = rx.recv() {
+        loop {
+            let incoming = match rx.recv_timeout(PICTURE_HOLD) {
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    release_held_tile_pictures();
+                    rx.recv().ok()
+                }
+                incoming => incoming.ok(),
+            };
+            let Some(incoming) = incoming else { break };
             let (request, open_ack) = match incoming {
                 Incoming::IoError(error) => return Err(error),
                 Incoming::Request(request, ack) => (request, ack),

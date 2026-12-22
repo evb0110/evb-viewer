@@ -34,9 +34,10 @@ pub(super) fn image_budget(
 /// The host supplies its effective job allowance, including any low-memory
 /// setting or cgroup cap. Follow the desktop ledger's tiers. Even the smallest
 /// retains one 300 dpi A4 or Letter RGB plane (~25 MiB) across visible tiles.
-/// This is a ceiling for one prepared page, not a reservation per image.
+/// This is a ceiling for one prepared page, not a reservation per image. The
+/// pages a view session keeps share the same ceiling.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-fn image_cache_bytes(memory_mb: usize) -> usize {
+pub(super) fn image_cache_bytes(memory_mb: usize) -> usize {
     let mib = match memory_mb {
         ..=2048 => 32,
         2049..=4096 => 40,

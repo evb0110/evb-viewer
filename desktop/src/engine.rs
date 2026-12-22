@@ -610,6 +610,7 @@ pub enum Request {
         width: u32,
         height: u32,
         opaque: bool,
+        preview: bool,
         slice: Value,
     },
     Read {

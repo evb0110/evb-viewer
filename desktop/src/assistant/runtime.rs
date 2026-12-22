@@ -104,6 +104,8 @@ pub struct Assistant {
     pub tab_choices: HashMap<(DocumentTab, String), Choice>,
     /// Persisted favorite model IDs per instance (W38).
     pub favorites: HashMap<String, Vec<String>>,
+    /// False when startup could not read or recognize the preferences file.
+    preferences_writable: bool,
     jobs: mpsc::UnboundedSender<Job>,
     applied: (bool, bool),
     /// The first `apply` follows the stored settings without asking.
@@ -282,6 +284,7 @@ pub fn install_with(
         .as_deref()
         .map(models::Preferences::load)
         .unwrap_or_default();
+    let preferences_writable = stored_prefs.writable();
     cx.set_global(Assistant {
         profile,
         automation,
@@ -294,6 +297,7 @@ pub fn install_with(
         choices: stored_prefs.choices,
         tab_choices: HashMap::new(),
         favorites: stored_prefs.favorites,
+        preferences_writable,
         scopes: Scopes::default(),
         external: None,
         embedded: Arc::default(),
@@ -1012,14 +1016,15 @@ pub fn toggle_favorite(instance_id: &str, model_id: &str, cx: &mut App) {
 }
 
 fn persist_preferences(assistant: &Assistant) {
+    if !assistant.preferences_writable {
+        return;
+    }
     let Some(profile) = assistant.profile.as_deref() else {
         return;
     };
-    let prefs = models::Preferences {
-        version: 1,
-        choices: assistant.choices.clone(),
-        favorites: assistant.favorites.clone(),
-    };
+    let mut prefs = models::Preferences::default();
+    prefs.choices = assistant.choices.clone();
+    prefs.favorites = assistant.favorites.clone();
     if let Err(error) = prefs.save(profile) {
         stderr_line!("evb-viewer-next: cannot save assistant preferences: {error}");
     }

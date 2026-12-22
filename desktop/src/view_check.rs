@@ -28,6 +28,7 @@ fn small(generation: u64) -> TileRequest {
         matrix: [1.0, 0.0, 0.0, -1.0, 0.0, 512.0],
         width: 512,
         height: 512,
+        preview: false,
         slice: json!({"intent": "display"}),
     }
 }
@@ -40,6 +41,7 @@ fn large(generation: u64) -> TileRequest {
         matrix: [4.0, 0.0, 0.0, -4.0, 0.0, 4096.0],
         width: 4096,
         height: 4096,
+        preview: false,
         slice: json!({"intent": "display"}),
     }
 }

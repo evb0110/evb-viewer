@@ -74,9 +74,8 @@ pub(in crate::viewport) struct CombinePage {
     saving_pending: bool,
     /// Selected row index for keyboard reordering (`Alt+Up`/`Alt+Down`) and removal (`Delete`).
     selected: Option<usize>,
-    /// Pointer drag-to-reorder source and hovered target index.
+    /// Pointer drag-to-reorder source index.
     drag_from: Option<usize>,
-    drag_over: Option<usize>,
     /// Polite status announcement for assistive tech after reordering.
     announcement: Option<String>,
     /// One-time warning or failure routed into the window toast stack.
@@ -135,7 +134,6 @@ impl CombinePage {
             saving_pending: false,
             selected: None,
             drag_from: None,
-            drag_over: None,
             announcement: None,
             notice: None,
             next_notice_seq: 0,
@@ -209,7 +207,6 @@ impl CombinePage {
         self.files.clear();
         self.selected = None;
         self.drag_from = None;
-        self.drag_over = None;
         self.announcement = None;
         self.notice = None;
         true
@@ -370,7 +367,6 @@ impl Viewer {
             "escape" if !m.modified() => {
                 if page.drag_from.is_some() {
                     page.drag_from = None;
-                    page.drag_over = None;
                     cx.notify();
                 } else if page.is_running() {
                     page.stop();
@@ -1037,11 +1033,24 @@ impl Viewer {
                 .overflow_y_scroll()
                 .track_scroll(&page.scroll);
 
+            let list_bounds = page.scroll.bounds();
+            let pointer = window.mouse_position();
+            let content_y = crate::viewport::thumbnails::drag_content_y(
+                pointer.y.into(),
+                list_bounds.origin.y.into(),
+                -f32::from(page.scroll.offset().y),
+                page.scroll.max_offset().y.into(),
+            );
             for (index, file) in page.files.iter().enumerate() {
                 let selected = page.selected == Some(index);
                 let is_dragging = page.drag_from == Some(index);
-                let is_drop_target =
-                    page.drag_from.is_some() && page.drag_over == Some(index) && !is_dragging;
+                let is_drop_target = page.drag_from.is_some()
+                    && !is_dragging
+                    && list_bounds.contains(&pointer)
+                    && page.scroll.bounds_for_item(index).is_some_and(|row| {
+                        let top = f32::from(row.origin.y - list_bounds.origin.y);
+                        (top..top + f32::from(row.size.height)).contains(&content_y)
+                    });
                 let can_up = index > 0 && !locked;
                 let can_down = index + 1 < file_count && !locked;
                 let size_text = format_bytes(file.size, strings);
@@ -1144,7 +1153,6 @@ impl Viewer {
                             cx.listener(move |viewer, _: &MouseDownEvent, _, cx| {
                                 if let Some(page) = viewer.controls.combine_page.as_mut() {
                                     page.drag_from = Some(index);
-                                    page.drag_over = Some(index);
                                     page.selected = Some(index);
                                     cx.notify();
                                 }
@@ -1208,18 +1216,14 @@ impl Viewer {
                             }
                         }),
                     )
-                    .on_mouse_move(cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
+                    .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                         if let Some(page) = viewer.controls.combine_page.as_mut()
                             && page.drag_from.is_some()
                         {
                             if event.pressed_button != Some(MouseButton::Left) {
                                 page.drag_from = None;
-                                page.drag_over = None;
-                                cx.notify();
-                            } else if page.drag_over != Some(index) {
-                                page.drag_over = Some(index);
-                                cx.notify();
                             }
+                            cx.notify();
                         }
                     }))
                     .on_mouse_up(
@@ -1229,8 +1233,7 @@ impl Viewer {
                             if let Some(page) = viewer.controls.combine_page.as_mut()
                                 && let Some(from) = page.drag_from.take()
                             {
-                                let to = page.drag_over.take().unwrap_or(index);
-                                let _ = page.move_file(from, to, &strings);
+                                let _ = page.move_file(from, index, &strings);
                                 cx.notify();
                             }
                         }),
@@ -1492,7 +1495,6 @@ impl Viewer {
                             && page.drag_from.is_some()
                         {
                             page.drag_from = None;
-                            page.drag_over = None;
                             cx.notify();
                         }
                     }),
@@ -1504,7 +1506,6 @@ impl Viewer {
                             && page.drag_from.is_some()
                         {
                             page.drag_from = None;
-                            page.drag_over = None;
                             cx.notify();
                         }
                     }),
@@ -1849,10 +1850,6 @@ mod tests {
             assert_eq!(
                 page.drag_from, None,
                 "mouse-up outside workbench must end drag"
-            );
-            assert_eq!(
-                page.drag_over, None,
-                "mouse-up outside workbench must clear target"
             );
             assert_eq!(page.file_names(), vec!["a.pdf", "b.pdf", "c.pdf"]);
         });

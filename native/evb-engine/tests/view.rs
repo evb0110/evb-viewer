@@ -442,6 +442,181 @@ fn the_prepared_page_key_boundary_and_interned_appearances() {
     assert_eq!(replies[9].payload, replies[1].payload);
 }
 
+/// Session input that stays open for a while after its last request.
+struct Pause<'a>(&'a [u8]);
+
+impl std::io::Read for Pause<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.0.is_empty() {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        self.0.read(buffer)
+    }
+}
+
+#[test]
+fn an_oversized_picture_stays_decoded_for_a_run_of_tiles_only() {
+    let scratch = Scratch::new("oversized");
+    let pdf = scratch.0.join("scans.pdf");
+    // The 36 MB picture alone is over the 32 MiB cache of this host.
+    let picture = 6000 * 6000;
+    fs::write(&pdf, scan_pdf(&[(6000, 6000), (6000, 6000)])).unwrap();
+    let bytes = evb_pdf_page_ops::prepared_tile_page_bytes;
+    let tile = |generation, page| render(generation, page, (64, 64), 0.5, PLAIN);
+    let first = [open(&pdf, "r"), tile(1, 1), tile(2, 1)];
+    let run = view(&first);
+    assert_eq!(run[2].header["reused"], true);
+    assert_eq!(run[1].payload, run[2].payload);
+    assert!(bytes() > picture, "the next tile must not decode it again");
+
+    // The next page's picture replaces it. A quiet moment frees both.
+    view(&[open(&pdf, "r"), tile(1, 1), tile(2, 2)]);
+    assert!((picture..2 * picture).contains(&bytes()));
+    let input = first.join("\n") + "\n";
+    serve(std::io::BufReader::new(Pause(input.as_bytes())), Vec::new()).unwrap();
+    assert!((1..picture).contains(&bytes()), "the page itself stays");
+}
+
+/// Pages that each show one gray picture of the given size.
+fn scan_pdf(sizes: &[(usize, usize)]) -> Vec<u8> {
+    use std::io::Write as _;
+    let kids: String = (0..sizes.len())
+        .map(|index| format!("{} 0 R ", 3 + index * 3))
+        .collect();
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", sizes.len()).into_bytes(),
+    ];
+    for (index, (width, height)) in sizes.iter().enumerate() {
+        let first = 3 + index * 3;
+        let content = "q 128 0 0 128 0 0 cm /Im Do Q";
+        // PDF predictor rows are PNG rows, so a PNG's data stream serves as is.
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, *width as u32, *height as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_filter(png::Filter::NoFilter);
+        let mut writer = encoder.write_header().unwrap();
+        let mut stream = writer.stream_writer().unwrap();
+        for y in 0..*height {
+            let gray = (y / 40 * 50 + index * 20) as u8;
+            stream.write_all(&vec![gray; *width]).unwrap();
+        }
+        stream.finish().unwrap();
+        writer.finish().unwrap();
+        let (mut rows, mut chunks) = (Vec::new(), &png[8..]);
+        while chunks.len() >= 12 {
+            let len = u32::from_be_bytes(chunks[..4].try_into().unwrap()) as usize;
+            if &chunks[4..8] == b"IDAT" {
+                rows.extend_from_slice(&chunks[8..8 + len]);
+            }
+            chunks = &chunks[12 + len..];
+        }
+        let mut picture = format!(
+            "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Columns {width} >> /Length {} >>\nstream\n",
+            rows.len()
+        )
+        .into_bytes();
+        picture.extend_from_slice(&rows);
+        picture.extend_from_slice(b"\nendstream");
+        objects.extend([
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 128 128] /Resources << /XObject << /Im {} 0 R >> >> /Contents {} 0 R >>",
+                first + 2,
+                first + 1
+            )
+            .into_bytes(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+            picture,
+        ]);
+    }
+    test_pdf(&objects)
+}
+
+const PLAIN: &str = r#"{"intent":"display"}"#;
+
+fn preview(generation: u64, page: u32) -> String {
+    render(generation, page, (32, 32), 0.25, PLAIN)
+        .replace(r#""opaque""#, r#""preview":true,"opaque""#)
+}
+
+/// Each reply's page number and whether the page had to be prepared for it.
+fn prepared(lines: &[String]) -> Vec<bool> {
+    view(lines)
+        .iter()
+        .filter(|reply| reply.header["type"] == "tile")
+        .map(|reply| reply.header["reused"] == false)
+        .collect()
+}
+
+#[test]
+fn the_page_in_view_stays_prepared_through_previews_and_read_ahead() {
+    let scratch = Scratch::new("pages");
+    let pdf = scratch.0.join("scans.pdf");
+    fs::write(&pdf, scan_pdf(&[(600, 600); 12])).unwrap();
+    let tile = |generation, page, scale| render(generation, page, (64, 64), scale, PLAIN);
+
+    // Read-ahead of the next pages, then previews across the document.
+    let mut lines = vec![
+        open(&pdf, "r"),
+        tile(1, 1, 1.0),
+        tile(2, 2, 1.0),
+        tile(3, 3, 1.0),
+    ];
+    lines.extend((4..=12).map(|page| preview(u64::from(page), page)));
+    lines.extend([
+        tile(13, 1, 3.0),
+        tile(14, 2, 3.0),
+        preview(15, 3),
+        tile(16, 4, 1.0),
+    ]);
+    let mut expected = vec![true; 12];
+    expected.extend([false, false, false, true]);
+    assert_eq!(prepared(&lines), expected);
+
+    // A zoom of a kept page has the pixels a new session draws.
+    let kept = view(&lines);
+    for (generation, page) in [(13, 1), (14, 2)] {
+        let fresh = view(&[open(&pdf, "r"), tile(generation, page, 3.0)]);
+        assert_eq!(kept[generation as usize].payload, fresh[1].payload);
+    }
+
+    // A new open, another revision and a release leave no old page behind.
+    let mut reopened = vec![
+        open(&pdf, "r"),
+        tile(1, 1, 1.0),
+        open(&pdf, "r"),
+        tile(2, 1, 1.0),
+    ];
+    reopened.extend([
+        open(&pdf, "s"),
+        tile(3, 1, 1.0),
+        r#""release""#.to_owned(),
+        tile(4, 1, 1.0),
+    ]);
+    assert_eq!(prepared(&reopened), [true; 4]);
+}
+
+#[test]
+fn prepared_pages_share_one_byte_limit() {
+    let scratch = Scratch::new("limit");
+    let pdf = scratch.0.join("scans.pdf");
+    // About 15 MB each with its PDF: two fit the 32 MiB of a host without a
+    // stated allowance.
+    fs::write(&pdf, scan_pdf(&[(3000, 3000); 3])).unwrap();
+    let tile = |generation, page| render(generation, page, (64, 64), 0.5, PLAIN);
+    let order = [1, 2, 1, 3, 1, 2];
+    let mut lines = vec![open(&pdf, "r")];
+    lines.extend(
+        order
+            .iter()
+            .zip(1..)
+            .map(|(&page, generation)| tile(generation, page)),
+    );
+    // Page 3 displaces page 2, the least recently used, and never page 1.
+    assert_eq!(prepared(&lines), [true, true, false, true, false, true]);
+}
+
 #[test]
 fn each_message_answers_once_and_malformed_requests_get_errors() {
     let scratch = Scratch::new("messages");

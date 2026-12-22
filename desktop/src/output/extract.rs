@@ -1,18 +1,18 @@
 //! Extract only the selected pages from the same revision and edit plan as print.
-use super::{Source, publication::Destination};
+use super::{Source, pdf_copy::PdfCopy};
 use crate::{
     engine::{self, Error},
     jobs::Stop,
     shell::catalog::Strings,
 };
 use serde_json::json;
-use std::{fs::File, io, path::PathBuf};
+use std::path::PathBuf;
 
 impl Source {
     pub fn extract(
         &self,
         mut pages: Vec<u32>,
-        mut path: PathBuf,
+        path: PathBuf,
         strings: &Strings,
     ) -> Result<PathBuf, Error> {
         pages.sort_unstable();
@@ -23,21 +23,9 @@ impl Source {
         {
             return Err(Error::new("extract", "Invalid pages"));
         }
-        let chosen = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
-        if !chosen {
-            path.as_mut_os_string().push(".pdf");
-        }
-        let store = self.store.root();
-        let destination = Destination::select(&path, &self.protected(), store)?;
-        // Appending a suffix cannot grant permission to overwrite the resulting name.
-        if !chosen && destination.existed() {
-            return Err(Error::new(
-                "extract",
-                strings.text("errors.export.writeFailed"),
-            ));
-        }
+        let failed = |error: Error| Error::new("extract", error.message);
+        let copy =
+            PdfCopy::select(path, &self.protected(), self.store.root(), strings).map_err(failed)?;
         let snapshot = self.snapshot(&Stop::default())?;
         let input = &snapshot.inputs[0];
         if engine::read_page_sizes(input)?.page_count != self.total {
@@ -60,12 +48,6 @@ impl Source {
                 "The new PDF did not reopen as expected",
             ));
         }
-        destination
-            .write(store, &|| Ok(()), |file| {
-                io::copy(&mut File::open(&output)?, file)?;
-                Ok(())
-            })
-            .map_err(|failure| Error::new("extract", failure.notice(strings)))?;
-        Ok(path)
+        copy.write(&output, strings).map_err(failed)
     }
 }

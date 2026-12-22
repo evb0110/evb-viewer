@@ -57,11 +57,9 @@ A save can change the bytes both panes read while the user continues editing.
 - `store::Store` opens the profile. `store::directory::DocumentDirectory` owns the revision transaction and recovery. Use `store::lease`, `witness`, `signed`, `publication` and `replace` for file authority and publication. Distinguish a committed change with a warning from a failed write.
 - `SharedDocument` coalesces draft writes and exposes `flush_drafts`. `workspace::session::Session` owns the checkpoint writer and startup restore through `workspace::checkpoint::Checkpoints` and `Claim`. A workspace checkpoint records where to resume. The directory holds recoverable document work.
 
-**Gap.** Optimize Save Copy uses a private staging rename in `pilot_edit::optimize`. It should use `output::publication::Destination` like Extract so the approved target is checked again.
-
 ## Adding a document operation
 
-- For page changes, start with `SharedDocument::pages_blocked` and `run_pages_cancellable` in `workspace/document_pages.rs`. Return a page map when correspondence is known. For a new output format, follow `output::Export` with its guarded `output::publication::Destination`. Keep the destination separate from the working revision.
+- For page changes, start with `SharedDocument::pages_blocked` and `run_pages_cancellable` in `workspace/document_pages.rs`. Return a page map when correspondence is known. For a new output format, follow `output::Export` with its guarded `output::publication::Destination`; one new PDF goes through `output::pdf_copy::PdfCopy` (Extract, Optimize). Keep the destination separate from the working revision.
 - For a new command, add the `Action`, its focus rules and menu binding, then invoke the same operation from shortcuts, toolbar and accessibility activation. A new assistant entry must also pass its scope and live guard.
 - For new dimensions, keep physical values in points and derive display units. Use the placed page's combined rotation for screen measurements. Keep the document's intrinsic rotation for file operations.
 

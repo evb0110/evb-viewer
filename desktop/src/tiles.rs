@@ -54,20 +54,29 @@ pub struct TileKey {
     pub rect: [u32; 4],
 }
 
+/// Whether a thumbnail `width` serves a `wanted` one: large enough, and not scaled down so far
+/// that it looks harsh.
+pub fn thumbnail_fits(width: u32, wanted: u32) -> bool {
+    width >= wanted && width * 2 <= wanted * 3
+}
+
 impl TileKey {
     pub fn bytes(&self) -> u64 {
         u64::from(self.rect[2]) * u64::from(self.rect[3]) * 4
     }
 
-    /// The same page raster, any rectangle: tiles a paint may stand in for.
-    pub fn same_raster(&self, other: &Self) -> bool {
+    /// The same page content and turn, at any size.
+    pub fn same_picture(&self, other: &Self) -> bool {
         self.document == other.document
             && self.revision == other.revision
             && self.appearance == other.appearance
             && self.page == other.page
             && self.rotation == other.rotation
-            && self.scale == other.scale
-            && self.raster == other.raster
+    }
+
+    /// The same page raster, any rectangle: tiles a paint may stand in for.
+    pub fn same_raster(&self, other: &Self) -> bool {
+        self.same_picture(other) && self.scale == other.scale && self.raster == other.raster
     }
 }
 
@@ -1147,12 +1156,8 @@ impl<I> Tiles<I> {
                         entry.state,
                         State::UploadPending(_) | State::Visible(_) | State::Retained(_)
                     )
-                    && existing.document == demand.document
-                    && existing.revision == demand.revision
-                    && existing.appearance == demand.appearance
-                    && existing.page == demand.page
-                    && existing.rotation == demand.rotation
-                    && existing.raster.0 >= demand.raster.0
+                    && existing.same_picture(demand)
+                    && thumbnail_fits(existing.raster.0, demand.raster.0)
             })
             .max_by_key(|(existing, entry)| (existing.raster.0, entry.painted))
             .map(|(existing, _)| existing)
@@ -2968,6 +2973,13 @@ mod tests {
             &mut ledger,
         );
         assert!(tiles.has_exact_or_larger_thumbnail(&small));
+        let tiny = TileKey {
+            raster: (160, 200),
+            rect: [0, 0, 160, 200],
+            ..small.clone()
+        };
+        assert!(!tiles.has_exact_or_larger_thumbnail(&tiny));
+        assert_eq!(tiles.thumbnail_image(&tiny).map(|(_, img)| *img), Some(42));
         assert_eq!(tiles.next_rail_request(2, &ledger), None);
         assert_eq!(tiles.thumbnail_image(&small).map(|(_, img)| *img), Some(42));
         assert!(tiles.at_rest());
