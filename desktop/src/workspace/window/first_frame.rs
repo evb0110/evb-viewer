@@ -690,3 +690,20 @@ fn the_page_area_leaves_out_the_border_of_a_drawn_frame(cx: &mut TestAppContext)
     }
     rig.finish();
 }
+
+/// The caption buttons take most of a narrow pane's strip.
+#[gpui::test]
+fn a_narrow_split_under_a_drawn_frame_keeps_its_strip_controls_apart(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(crate::store::testing::scratch("frame-strip"), cx);
+    let window = rig.handle.window();
+    let tiling = gpui::Tiling::tiled();
+    let frame = gpui::Decorations::Client { tiling };
+    rig.view.simulate_window_decorations_change(window, frame);
+    rig.run(Action::SplitRight);
+    for width in [480., 500., 540., 600., 700.] {
+        rig.resize(width);
+        let crowded = rig.settle().crowded;
+        assert!(crowded.is_empty(), "{width}: {crowded:?}");
+    }
+    rig.finish();
+}
