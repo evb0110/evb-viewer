@@ -549,6 +549,7 @@ pub enum Request {
     Open {
         path: PathBuf,
         revision: String,
+        memory_mb: u64,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         components: Vec<ComponentGrant>,
     },
