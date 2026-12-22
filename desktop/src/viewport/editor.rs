@@ -28,6 +28,7 @@ use std::path::Path;
 struct Draft {
     field: Entity<Field>,
     _changes: gpui::Subscription,
+    blur: Option<gpui::Subscription>,
     note: NoteDraft,
     label: Option<Label>,
     window: note::Position,
@@ -246,10 +247,6 @@ impl Editor {
 
     pub(super) fn tools_shown(&self) -> bool {
         self.tools
-            || self
-                .draft
-                .as_ref()
-                .is_some_and(|draft| !draft.note.sticky_note())
     }
 
     pub(super) fn reset_tools(&mut self) {
@@ -359,6 +356,7 @@ impl Draft {
         Self {
             field,
             note,
+            blur: None,
             label: None,
             window: note::Position::default(),
             _changes: changes,
@@ -657,14 +655,11 @@ impl Viewer {
             Some(shared) => shared.update(cx, |doc, cx| doc.edit_note(&self.tab.id, note, cx)),
             None => note,
         };
-        let sticky = note.sticky_note();
         let page = note.page();
         let draft = Draft::new(note, cx);
         window.focus(&draft.field.focus_handle(cx), cx);
-        if !sticky {
-            self.editor.show();
-        }
         self.editor.draft = Some(draft);
+        self.hide_edited_label();
         self.editor.carry = None;
         self.editor.feedback("");
         self.record(json!({"event":"note-edit","page":page}));
@@ -745,7 +740,12 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> bool {
         if let Some(draft) = &self.editor.draft {
-            window.focus(&draft.field.focus_handle(cx), cx);
+            if draft.note.sticky_note() {
+                window.focus(&draft.field.focus_handle(cx), cx);
+            } else {
+                window.focus(&self.focus, cx);
+                self.leave_label(window, cx);
+            }
             return true;
         }
         let tool = match self.editor.tool {
@@ -831,12 +831,9 @@ impl Viewer {
         }
     }
 
-    /// Escape closes the note editor and keeps what was typed, as the predecessor's note window
-    /// (`PdfAnnotationNoteWindow.vue`) closes on Escape with its text kept: a changed draft is added
-    /// as Ctrl+Enter adds it, and one with nothing new in it closes as Cancel does.
-    pub(super) fn escape_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn draft_is_empty_or_unchanged(&self, cx: &gpui::App) -> bool {
         let Some(draft) = &self.editor.draft else {
-            return;
+            return true;
         };
         let saved = self
             .document
@@ -846,10 +843,60 @@ impl Viewer {
             .map(|note| note.text)
             .unwrap_or_default();
         let text = draft.field.read(cx).text();
-        if text.trim().is_empty() || text == saved {
+        text.trim().is_empty() || text == saved
+    }
+
+    /// Escape cancels an inline label. The floating note window keeps changed text.
+    pub(super) fn escape_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.editing_label().is_some() {
+            self.cancel_note(window, cx);
+        } else {
+            self.finish_changed_note(window, cx);
+        }
+    }
+
+    fn finish_changed_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft_is_empty_or_unchanged(cx) {
             self.cancel_note(window, cx)
         } else {
             self.commit_note(window, cx)
+        }
+    }
+
+    /// Commits any open changed note draft (cancelling an empty/unchanged draft)
+    /// and saves the document before completing `scope`.
+    pub(super) fn save_and_close(
+        &mut self,
+        scope: crate::workspace::close::Scope,
+        changes: crate::workspace::close::Changes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.composing() {
+            if self.draft_is_empty_or_unchanged(cx) {
+                self.cancel_note(window, cx);
+            } else {
+                self.controls.closing = Some((scope, changes));
+                self.commit_note(window, cx);
+                // Async FreeText appearance generation finishes in `finish_note`
+                // and calls `save_for_close` or `settle_close(false)` there.
+                if self.editor.busy {
+                    return;
+                }
+                if self.editor.composing() {
+                    self.settle_close(false, cx);
+                    return;
+                }
+                self.save_for_close(window, cx);
+                return;
+            }
+        }
+        let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
+        if dirty {
+            self.controls.closing = Some((scope, changes));
+            self.save_for_close(window, cx);
+        } else {
+            cx.emit(super::TabEvent::Discarded { scope, changes });
         }
     }
 
@@ -857,10 +904,17 @@ impl Viewer {
         if self.editor.busy {
             return;
         }
-        if self.editor.draft.take().is_some() {
+        if let Some(draft) = self.editor.draft.take() {
+            if !draft.note.sticky_note()
+                && let Some(doc) = &mut self.document
+            {
+                doc.refresh_slices(None);
+            }
             self.sync_note(cx);
             self.editor.feedback_key("");
-            window.focus(&self.focus, cx);
+            if draft.note.sticky_note() || draft.field.focus_handle(cx).is_focused(window) {
+                window.focus(&self.focus, cx);
+            }
             cx.notify();
         }
     }
@@ -937,11 +991,13 @@ impl Viewer {
             let result = worker.await;
             let _ = this.update_in(cx, |viewer, window, cx| {
                 let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id) else {
+                    viewer.settle_close(false, cx);
                     return;
                 };
                 // A linked view can take the composition while the engine shapes
                 // its appearance. Only the field that still owns it may commit.
                 if viewer.editor.draft.as_ref().map(|draft| &draft.field) != Some(&field) {
+                    viewer.settle_close(false, cx);
                     return;
                 }
                 viewer.editor.busy = false;
@@ -956,8 +1012,13 @@ impl Viewer {
                         viewer.commit_edits(edits, cx);
                         viewer.editor.draft = None;
                         viewer.editor.feedback_key("");
-                        window.focus(&viewer.focus, cx);
+                        if field.focus_handle(cx).is_focused(window) {
+                            window.focus(&viewer.focus, cx);
+                        }
                         viewer.record(json!({"event":"note-added","page":number}));
+                        if viewer.controls.closing.is_some() {
+                            viewer.save_for_close(window, cx);
+                        }
                     }
                     Err(error) => {
                         viewer.editor.feedback(error.message);
@@ -966,6 +1027,7 @@ impl Viewer {
                         viewer.record(
                             json!({"event":"note-refused","code":error.code,"draft":digest(&kept)}),
                         );
+                        viewer.settle_close(false, cx);
                     }
                 }
                 cx.notify();
@@ -996,6 +1058,11 @@ impl Viewer {
             shared.update(cx, |shared, _| shared.saving = false);
         }
         self.settle_close(published, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_editor_feedback_for_test(&mut self, message: impl Into<String>) {
+        self.editor.feedback(message);
     }
 
     /// The `save` command: the edits into the current destination through the store. A document with no
@@ -1240,12 +1307,7 @@ impl Viewer {
     }
 
     pub(super) fn edit_header(&self, focus: Focus, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let composing_text_box = self
-            .editor
-            .draft
-            .as_ref()
-            .is_some_and(|draft| !draft.note.sticky_note());
-        if !composing_text_box && (self.annotations_panel_open() || !self.editor.tools_shown()) {
+        if self.annotations_panel_open() || !self.editor.tools_shown() {
             return None;
         }
         let active = &cx.global::<Settings>().active;
@@ -1291,34 +1353,6 @@ impl Viewer {
         // banner already offers Save As and there is no page to annotate yet.
         if self.retained_output() {
             return Some(base.child(feedback).into_any_element());
-        }
-        if let Some(draft) = &self.editor.draft
-            && !draft.note.sticky_note()
-        {
-            let width = (self.viewport.0 as f32 - 244.).clamp(178., 372.);
-            draft
-                .field
-                .update(cx, |field, _| field.set_note_width(px(width)));
-            return Some(
-                base.py_2()
-                    .child(draft.field.clone())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(format!(
-                                "{} {}",
-                                labels.text("annotations.page"),
-                                draft.note.page()
-                            ))
-                            .child(feedback)
-                            .child(Self::note_actions(draft, cx)),
-                    )
-                    .into_any_element(),
-            );
         }
         let tools = [
             Action::Highlight,

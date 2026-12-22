@@ -903,6 +903,39 @@ fn label_write_keeps_the_width_and_direction_of_a_quarter_turned_drag() {
     }
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn image_placement_saves_the_free_turn_and_preserves_the_source_size() {
+    let mut doc = check("free-turn", 1);
+    let pages = boxes(&doc);
+    let mut png = Vec::new();
+    let pixels = image::RgbaImage::from_fn(120, 60, |x, _| {
+        if x < 60 {
+            image::Rgba([240, 12, 18, 255])
+        } else {
+            image::Rgba([0, 24, 240, 255])
+        }
+    });
+    pixels
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let mut draft = PilotEdit::image_draft(0, pages[0], &png).unwrap();
+    let frame = super::kinds::handles::Frame::of(&draft, pages[0]).unwrap();
+    let (sin, cos) = 32.5_f64.to_radians().sin_cos();
+    let end = [0.5 + sin * 40. / 300., 0.5 - cos * 40. / 200.];
+    draft
+        .fields
+        .extend(frame.turn_drag([0.5, 0.3], end, false).unwrap());
+    doc.edits.accept_image(draft).unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(saved.len(), 1);
+    let after = super::kinds::handles::Frame::of(&saved[0], pages[0]).unwrap();
+    assert!((after.rotation - 32.5).abs() < 0.001);
+    assert!((after.rect.width - frame.rect.width).abs() < 1e-5);
+    assert!((after.rect.height - frame.rect.height).abs() < 1e-5);
+}
+
 /// ED-36: editing a partial inventory must never turn an omission into a deletion.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]

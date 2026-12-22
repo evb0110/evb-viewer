@@ -138,13 +138,21 @@ mod tests {
         assert_eq!(&text[matched], "café كتاب");
     }
     /// A DjVu match low on a tall page comes into view from the same page,
-    /// another page and a turned one, continuous or one page at a time.
+    /// another page and a turned one, continuous or one page at a time, and
+    /// from either side of a page zoomed wider than the view.
     #[gpui::test]
     fn a_djvu_match_far_down_a_page_is_scrolled_into_view(cx: &mut gpui::TestAppContext) {
         use crate::engine::{DjvuDocument, DjvuPageSize};
         use serde_json::json;
         use std::collections::BTreeSet;
-        for (continuous, rotation) in [(true, 0), (false, 0), (true, 180), (false, 90)] {
+        for (continuous, rotation, wide) in [
+            (true, 0, false),
+            (false, 0, false),
+            (true, 180, false),
+            (false, 90, false),
+            (true, 0, true),
+            (false, 0, true),
+        ] {
             let (dir, view, cx) = super::super::tab::tests::editable_tab("djvu-reveal", cx);
             // Upright 1200x3000; the raw pixels and their zones are turned.
             let raw = if rotation == 90 {
@@ -157,6 +165,8 @@ mod tests {
             let (foot, head): ([f64; 4], [f64; 4]) = match rotation {
                 90 => ([20., 500., 80., 700.], [2900., 500., 2960., 700.]),
                 180 => ([500., 2920., 700., 2980.], [500., 40., 700., 100.]),
+                // Wide: the words sit at opposite edges of the page.
+                _ if wide => ([1100., 20., 1180., 80.], [20., 2900., 100., 2960.]),
                 _ => ([500., 20., 700., 80.], [500., 2900., 700., 2960.]),
             };
             let zone = |r: [f64; 4]| {
@@ -183,6 +193,9 @@ mod tests {
                     document.pages = pages;
                     document.pages_generation += 1;
                     viewer.continuous = continuous;
+                    if wide {
+                        viewer.zoom = super::super::Zoom::Manual(4.);
+                    }
                     viewer.toggle_sidebar(window, cx);
                     viewer.run_search("", cx);
                     let found = viewer.found_mut().unwrap();
@@ -245,7 +258,14 @@ mod tests {
                     let viewer = view.read(cx);
                     let mark = viewer.current_mark_json();
                     let rect: [f64; 4] = serde_json::from_value(mark["rect"].clone()).unwrap();
-                    let top = f64::from(viewer.origin.1);
+                    let (left, top) = (f64::from(viewer.origin.0), f64::from(viewer.origin.1));
+                    assert!(
+                        rect[0] >= left && rect[2] <= left + viewer.viewport.0,
+                        "wide {wide} step {step}: {rect:?} beside {left}+{}",
+                        viewer.viewport.0
+                    );
+                    // A page that fits is never moved sideways.
+                    assert!(wide || viewer.scroll.left == 0., "{}", viewer.scroll.left);
                     assert!(
                         rect[1] >= top && rect[3] <= top + viewer.viewport.1,
                         "continuous {continuous} rotation {rotation} step {step}: {rect:?} \
@@ -1501,13 +1521,14 @@ impl Viewer {
             _ => return false,
         };
         let mut moved = false;
-        if let Some((fraction, top, bottom)) = located {
-            let area_top = f64::from(self.origin.1);
-            let area_bottom = area_top + self.viewport.1;
-            if top < area_top || bottom > area_bottom {
-                moved = true;
+        if let Some((fraction, [x0, top, x1, bottom])) = located {
+            let (area_left, area_top) = (f64::from(self.origin.0), f64::from(self.origin.1));
+            let number = self.geometry_page(page);
+            let geometry = self.layout(self.viewport, self.scale_factor);
+            let mut scroll = self.scroll;
+            if top < area_top || bottom > area_top + self.viewport.1 {
                 let anchor = Anchor {
-                    page: self.geometry_page(page),
+                    page: number,
                     page_x_fraction: 0.5,
                     page_y_fraction: fraction,
                     viewport_x_fraction: 0.5,
@@ -1516,8 +1537,14 @@ impl Viewer {
                     row_gap_fraction: None,
                     pointer_y: None,
                 };
-                let geometry = self.layout(self.viewport, self.scale_factor);
-                self.scroll = geometry.scroll_for_anchor(&anchor, None);
+                scroll.top = geometry.scroll_for_anchor(&anchor, None).top;
+            }
+            // The match's place in the content, which scrolling leaves alone.
+            let across = [x0, x1].map(|x| x - area_left + self.scroll.left);
+            scroll.left = geometry.reveal_left(scroll, number, across);
+            if scroll != self.scroll {
+                moved = true;
+                self.scroll = scroll;
                 self.geometry = Some(geometry);
                 self.rested = false;
             }

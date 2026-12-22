@@ -103,6 +103,8 @@ struct Request<G, T> {
     path: PathBuf,
     started: bool,
     skippable: bool,
+    /// Opens in another tab, even when the one in front is empty.
+    new_tab: bool,
     grant: Option<G>,
     result: Option<T>,
 }
@@ -149,6 +151,7 @@ impl<G, T> Queue<G, T> {
                 path,
                 started: false,
                 skippable: false,
+                new_tab: false,
                 grant: None,
                 result: None,
             });
@@ -189,13 +192,15 @@ impl<G, T> Queue<G, T> {
         jobs
     }
 
-    fn ready(&mut self) -> Option<(PathBuf, T)> {
+    /// The next result to present: its path, the result and whether it takes a new tab.
+    fn ready(&mut self) -> Option<(PathBuf, T, bool)> {
         let index = self
             .items
             .iter()
             .position(|r| !r.skippable || r.result.is_some())?;
         let result = self.items[index].result.take()?;
-        Some((self.items.remove(index)?.path, result))
+        let request = self.items.remove(index)?;
+        Some((request.path, result, request.new_tab))
     }
 
     fn expire(&mut self, through: u64) {
@@ -224,13 +229,29 @@ impl Global for Workspace {}
 #[cfg(test)]
 pub(crate) fn queued_for_test(cx: &App) -> Vec<PathBuf> {
     let queue = &cx.global::<Workspace>().queue;
+    assert!(
+        queue.items.iter().all(|request| !request.started),
+        "a queue-only workspace test started a filesystem probe"
+    );
     queue.items.iter().map(|item| item.path.clone()).collect()
+}
+
+/// Lets the queue present results, which the test workspace holds back.
+#[cfg(test)]
+pub(crate) fn present_for_test(cx: &mut App) {
+    cx.global_mut::<Workspace>().presenting = false;
+    pump(cx);
 }
 
 #[cfg(test)]
 pub(crate) fn install_test_workspace(cx: &mut App) {
     cx.set_global(Workspace {
-        queue: Queue::default(),
+        // These tests inspect submitted paths. Occupy the probe slots so a
+        // filesystem thread cannot wake GPUI's single-threaded test scheduler.
+        queue: Queue {
+            probing: MAX_FILES,
+            ..Queue::default()
+        },
         initial_frame: None,
         presenting: true,
     });
@@ -263,6 +284,16 @@ fn report_limit(attempted: usize, cx: &mut App) {
         .count("errors.file.openLimit", attempted)
         .replace("{limit}", &MAX_FILES.to_string());
     session::with_front_window(cx, move |cx| session::add_notice(text, cx));
+}
+
+/// Opens `path` in a tab of its own, which appears only once there is a document for it: a file that
+/// cannot open leaves the tabs as they are.
+pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
+    submit(vec![path.clone()], cx);
+    let items = &mut cx.global_mut::<Workspace>().queue.items;
+    if let Some(request) = items.iter_mut().find(|request| request.path == path) {
+        request.new_tab = true;
+    }
 }
 
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
@@ -419,14 +450,14 @@ fn pump(cx: &mut App) {
         }
         return;
     }
-    if let Some((path, result)) = workspace.queue.ready() {
+    if let Some((path, result, new_tab)) = workspace.queue.ready() {
         workspace.presenting = true;
         cx.spawn(async move |cx| {
             cx.update(|cx| match result {
-                Ok(opened) => session::present(opened, cx),
+                Ok(opened) => session::present(opened, new_tab, cx),
                 // M18: a protected or damaged PDF opens through its working copy.
                 Err(error) if crate::pilot_edit::opens_prepared(&error.code) => {
-                    session::open_prepared(path, cx)
+                    session::open_prepared(path, new_tab, cx)
                 }
                 Err(error) if error.code == "image" => session::open_image(path, cx),
                 Err(error) => {
@@ -575,7 +606,7 @@ pub fn run(
             let initial = if wait {
                 let _ = first.await;
                 cx.update(|cx| cx.global_mut::<Workspace>().queue.ready())
-                    .map(|(path, result)| {
+                    .map(|(path, result, _)| {
                         options.file = Some(path);
                         result
                     })
@@ -657,7 +688,7 @@ mod tests {
         queue.complete(last, "fifth");
         assert!(queue.ready().is_none());
         queue.expire(last);
-        assert_eq!(queue.ready(), Some(("5.pdf".into(), "fifth")));
+        assert_eq!(queue.ready(), Some(("5.pdf".into(), "fifth", false)));
         assert!(queue.ready().is_none());
     }
 
@@ -751,7 +782,7 @@ mod tests {
         assert!(queue.ready().is_none());
         assert_eq!(queue.start().len(), 1);
         queue.complete(next[0].0, 2);
-        assert_eq!(queue.ready().unwrap(), (PathBuf::from("new.pdf"), 2));
+        assert_eq!(queue.ready().unwrap(), (PathBuf::from("new.pdf"), 2, false));
     }
 
     #[test]

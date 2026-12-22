@@ -940,6 +940,7 @@ impl Viewer {
         }
         if let Some(note) = self.tab.pending_note.take() {
             self.editor.restore_note(note, cx);
+            self.hide_edited_label();
         }
         self.tab.restoring = None;
         self.tab.reopening = false;
@@ -986,6 +987,7 @@ impl Viewer {
         if let Some(document) = &mut self.document {
             document.project(edits);
         }
+        self.hide_edited_label();
         self.rested = false;
         if !was_editable
             && self.editable()
