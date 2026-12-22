@@ -647,8 +647,14 @@ pub fn optimize(
 
 /// `<stem>-optimized.pdf` beside `source`, as Save Copy proposes it.
 pub fn copy_name(source: &Path) -> String {
-    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
-    format!("{stem}-optimized.pdf")
+    let stem = source
+        .file_stem()
+        .map(|stem| stem.to_string_lossy())
+        .filter(|stem| !stem.is_empty());
+    stem.and_then(|stem| {
+        crate::store::publication::name_with_suffix(&format!("{stem}.pdf"), "-optimized").ok()
+    })
+    .unwrap_or_else(|| "document-optimized.pdf".into())
 }
 
 /// The reduction as the dialog shows it (`formatPdfOptimizeReduction`).
@@ -714,6 +720,30 @@ mod tests {
             copy_name(Path::new("/books/Scan.PDF")),
             "Scan-optimized.pdf"
         );
+    }
+
+    #[test]
+    fn copy_name_bounds_long_utf8_stems_and_keeps_suffix() {
+        let ascii = PathBuf::from(format!("/books/{}.pdf", "a".repeat(251)));
+        let suggested = copy_name(&ascii);
+        assert!(
+            suggested.len() <= crate::store::publication::MAX_PATH_COMPONENT_BYTES,
+            "suggested name {} bytes exceeds limit",
+            suggested.len()
+        );
+        assert!(suggested.ends_with("-optimized.pdf"));
+
+        let utf8 = PathBuf::from(format!("/books/{}a.pdf", "ט".repeat(125)));
+        let suggested = copy_name(&utf8);
+        assert!(
+            suggested.len() <= crate::store::publication::MAX_PATH_COMPONENT_BYTES,
+            "suggested UTF-8 name {} bytes exceeds limit",
+            suggested.len()
+        );
+        assert!(suggested.ends_with("-optimized.pdf"));
+        assert!(suggested.starts_with("ט"));
+
+        assert_eq!(copy_name(Path::new("/")), "document-optimized.pdf");
     }
 
     #[test]

@@ -184,11 +184,7 @@ impl Viewer {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."))
             .to_owned();
-        let name = source
-            .destination
-            .file_stem()
-            .map(|stem| format!("{}.docx", stem.to_string_lossy()))
-            .unwrap_or_else(|| "document.docx".into());
+        let name = docx_name(&source.destination);
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
         self.export.outcome = None;
@@ -1212,6 +1208,17 @@ impl Viewer {
     }
 }
 
+fn docx_name(source: &Path) -> String {
+    let stem = source
+        .file_stem()
+        .map(|stem| stem.to_string_lossy())
+        .filter(|stem| !stem.is_empty());
+    stem.and_then(|stem| {
+        crate::store::publication::name_with_suffix(&format!("{stem}.docx"), "").ok()
+    })
+    .unwrap_or_else(|| "document.docx".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1675,5 +1682,30 @@ mod tests {
             assert_eq!(viewer.zoom, super::super::Zoom::Manual(2.));
         });
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn docx_name_bounds_long_utf8_stems_and_keeps_extension() {
+        assert_eq!(docx_name(Path::new("/books/Scan.PDF")), "Scan.docx");
+        assert_eq!(docx_name(Path::new("/")), "document.docx");
+
+        let ascii = PathBuf::from(format!("/books/{}.pdf", "a".repeat(251)));
+        let suggested = docx_name(&ascii);
+        assert!(
+            suggested.len() <= crate::store::publication::MAX_PATH_COMPONENT_BYTES,
+            "suggested DOCX name {} bytes exceeds limit",
+            suggested.len()
+        );
+        assert!(suggested.ends_with(".docx"));
+
+        let utf8 = PathBuf::from(format!("/books/{}a.pdf", "ט".repeat(125)));
+        let suggested = docx_name(&utf8);
+        assert!(
+            suggested.len() <= crate::store::publication::MAX_PATH_COMPONENT_BYTES,
+            "suggested UTF-8 DOCX name {} bytes exceeds limit",
+            suggested.len()
+        );
+        assert!(suggested.ends_with(".docx"));
+        assert!(suggested.starts_with("ט"));
     }
 }
