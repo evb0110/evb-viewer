@@ -178,7 +178,7 @@ impl Viewer {
         value: serde_json::Value,
         cx: &mut Context<Self>,
     ) {
-        if !self.editor.busy
+        if !self.editor.busy()
             && let Some(draft) = &mut self.editor.draft
             && !draft.note.sticky_note()
         {
@@ -302,7 +302,7 @@ impl Viewer {
             .child(field.clone())
             .child(div().absolute().inset_0().border_1().border_color(border));
         let mut layer = div().absolute().inset_0().child(editor);
-        if !self.editor.busy && bounds.intersects(&pane) {
+        if !self.visual_busy_shown(cx) && bounds.intersects(&pane) {
             let title = settings.strings.text("annotations.moveTextBox").to_owned();
             let control = |bounds: Bounds<Pixels>, grip: Grip, cursor| {
                 let offset = bounds.origin - pane.origin;
@@ -582,7 +582,7 @@ mod tests {
                             ),
                         }));
                         viewer.arm(Tool::Text, cx);
-                        assert!(viewer.note_pointer(point(px(200.), px(200.)), window, cx));
+                        assert!(viewer.note_pointer(point(px(200.), px(200.)), false, window, cx));
                         assert!(viewer.finish_label(point(px(380.), px(200.)), window, cx));
                         let draft = viewer.editor.note_draft(cx).unwrap();
                         let width = draft.marker().unwrap().width * page.turned_size(0).0;

@@ -838,10 +838,6 @@ pub(super) mod edit {
             return None;
         }
         entry["title"] = title.into();
-        // The source spelling of a renamed entry no longer applies.
-        if let Value::Object(entry) = entry {
-            entry.remove("originalNamedDest");
-        }
         Some(EditOutcome {
             selected: Some(path.to_vec()),
             op: EditOp::Rename,
@@ -1870,9 +1866,11 @@ impl Viewer {
                 "page": page + 1,
                 "pageYRatio": row.page_y_ratio,
             }));
-        } else if let Some(action) = &row.external_action {
+        } else if let Some(action) = &row.external_action
+            && !self.bookmark_edit_mode()
+        {
             // SB-B2: URI bookmarks open only approved external URLs (handoff 8, A2);
-            // GoToR and Launch remain inert.
+            // GoToR and Launch remain inert. In Edit mode a click only selects.
             if let Some(url) = approved_external_url(action) {
                 cx.open_url(url.as_str());
                 self.record(json!({
@@ -1916,6 +1914,7 @@ impl Viewer {
             }
             return;
         }
+        let editing = !is_djvu && self.bookmark_edit_mode();
         let m = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         let current = self
@@ -1933,7 +1932,7 @@ impl Viewer {
             viewer.rested = false;
         };
         match key {
-            "up" | "down" | "left" | "right" if !is_djvu && m.alt && !m.control && !m.platform => {
+            "up" | "down" | "left" | "right" if editing && m.alt && !m.control && !m.platform => {
                 self.move_bookmark(key, cx)
             }
             "down" if !m.modified() => {
@@ -1960,11 +1959,31 @@ impl Viewer {
                 }
             }
             "right" | "left" if !m.modified() => {
-                if let Some(row) = current
-                    .and_then(|i| shown.get(i))
-                    .filter(|row| row.children)
+                // As in Stable: Right opens a closed branch, then steps into it; Left closes an
+                // open branch, else steps out to the parent.
+                if let Some(index) = current
+                    && let Some(row) = shown.get(index)
                 {
-                    self.set_expanded(&row.path.clone(), key == "right", cx);
+                    let open = row.children
+                        && !self
+                            .outline()
+                            .is_some_and(|outline| outline.collapsed.contains(&row.path));
+                    if key == "right" && row.children {
+                        if open {
+                            select(self, index + 1);
+                        } else {
+                            self.set_expanded(&row.path, true, cx);
+                        }
+                    } else if key == "left" {
+                        if open {
+                            self.set_expanded(&row.path, false, cx);
+                        } else if let Some(parent) = shown[..index]
+                            .iter()
+                            .rposition(|above| above.depth < row.depth)
+                        {
+                            select(self, parent);
+                        }
+                    }
                 }
             }
             "enter" if !m.modified() => {
@@ -1972,9 +1991,11 @@ impl Viewer {
                     self.go_to_bookmark(&row, cx);
                 }
             }
-            "f2" if !is_djvu && !m.modified() => self.start_rename(window, cx),
-            "delete" if !is_djvu && !m.modified() => self.remove_bookmark(cx),
-            "insert" if !is_djvu && !m.modified() => self.add_bookmark(cx),
+            "f2" if editing && !m.modified() => self.start_rename(window, cx),
+            "delete" if editing && !m.modified() => self.remove_bookmark(cx),
+            "insert" if editing && !m.modified() => self.add_bookmark(cx),
+            // While reading these stop here, so they cannot delete a selected annotation.
+            "f2" | "delete" | "insert" if !m.modified() => {}
             _ => return,
         }
         cx.stop_propagation();
@@ -2174,7 +2195,10 @@ impl Viewer {
         let count = shown.len();
         let container = div()
             .id("bookmarks")
-            .key_context("BookmarkTree")
+            // Off macOS this context frees Alt+Left/Right from Back and Forward.
+            .when(editable && self.bookmark_edit_mode(), |tree| {
+                tree.key_context("BookmarkTree")
+            })
             .role(Role::Tree)
             .aria_label(strings.text("sidebar.bookmarks").to_owned())
             .track_focus(&focus)
@@ -2710,6 +2734,12 @@ mod tests {
             Some(vec![0, 1])
         );
         assert!(edit::rename(&mut items, &[0, 1], "Renamed").is_none());
+        // Renaming changes the title only: the link target keeps its source spelling.
+        let mut named = vec![json!({
+            "title": "Old", "namedDest": "Dual", "originalNamedDest": {"name": "Dual"}
+        })];
+        edit::rename(&mut named, &[0], "New");
+        assert_eq!(named[0]["originalNamedDest"], json!({"name": "Dual"}));
         assert_eq!(
             edit::shift(&mut items, &[0, 1], false).unwrap().selected,
             Some(vec![0, 0])
@@ -3486,6 +3516,196 @@ mod tests {
             });
         });
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A tab in the Bookmarks panel with keyboard focus in the tree.
+    fn outline_tab<'a>(
+        name: &str,
+        items: Vec<Value>,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        gpui::Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
+        cx.update(|window, cx| {
+            crate::shell::commands::bind_keys(cx);
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                shared.edits.as_mut().expect("edits").import_metadata(
+                    crate::history::metadata::Metadata {
+                        bookmarks: Some(items),
+                        ..Default::default()
+                    },
+                );
+                cx.notify();
+            });
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+                let focus = viewer
+                    .tab
+                    .sidebar
+                    .as_ref()
+                    .expect("sidebar")
+                    .focuses
+                    .outline
+                    .clone();
+                window.focus(&focus, cx);
+            });
+        });
+        cx.run_until_parked();
+        (dir, view, cx)
+    }
+
+    fn select_path(view: &gpui::Entity<Viewer>, path: &[usize], cx: &mut gpui::VisualTestContext) {
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.outline().expect("outline").selected = Some(path.to_vec());
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn set_editing(view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_bookmark_edit_mode(window, cx)
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn editing_keys_leave_the_outline_alone_while_reading(cx: &mut gpui::TestAppContext) {
+        let items = vec![
+            json!({"title": "First", "pageIndex": 0, "items": [
+                {"title": "Child", "pageIndex": 1, "items": []}
+            ]}),
+            json!({"title": "Second", "pageIndex": 2, "items": []}),
+        ];
+        let (dir, view, cx) = outline_tab("bookmarks-read-keys", items, cx);
+        // Whether Alt+Left is bound to Back where the focus is, under the app's workspace.
+        let alt_left_goes_back = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let mut context = vec![gpui::KeyContext::parse("Workspace").unwrap()];
+                context.extend(window.context_stack());
+                let stroke = gpui::Keystroke::parse("alt-left").unwrap();
+                let (bindings, _) = cx
+                    .key_bindings()
+                    .borrow()
+                    .bindings_for_input(&[stroke], &context);
+                bindings.last().is_some_and(|binding| {
+                    binding
+                        .action()
+                        .as_any()
+                        .is::<crate::shell::commands::NavigateBack>()
+                })
+            })
+        };
+        select_path(&view, &[1], cx);
+        for key in [
+            "delete",
+            "insert",
+            "f2",
+            "alt-up",
+            "alt-down",
+            "alt-left",
+            "alt-right",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                assert!(!viewer.edit_snapshot().expect("edits").1.can_undo());
+                assert!(viewer.outline().expect("outline").rename.is_none());
+            })
+        });
+        if !cfg!(target_os = "macos") {
+            assert!(
+                alt_left_goes_back(cx),
+                "Alt+Left must stay Back while reading"
+            );
+        }
+
+        // In Edit mode the same keys edit, and Alt+Left is no longer Back.
+        set_editing(&view, cx);
+        assert!(!alt_left_goes_back(cx));
+        cx.simulate_keystrokes("alt-up");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                assert!(viewer.edit_snapshot().expect("edits").1.can_undo());
+                assert_eq!(viewer.selected_bookmark(), Some(vec![0]));
+            })
+        });
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                let (shown, _, _) = viewer.sync_outline().expect("outline");
+                assert!(shown.iter().all(|row| row.title != "Second"));
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_web_bookmark_is_only_selected_in_edit_mode(cx: &mut gpui::TestAppContext) {
+        let items = vec![json!({
+            "title": "Website", "pageIndex": null, "items": [],
+            "originalAction": {"dict": [
+                ["S", {"name": "URI"}],
+                ["URI", {"literal": "https://example.org".as_bytes().to_vec()}]
+            ]}
+        })];
+        let (dir, view, cx) = outline_tab("bookmarks-web-edit", items, cx);
+        let click = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    let row = viewer.sync_outline().expect("outline").0[0].clone();
+                    viewer.bookmark_row_click(&row, cx);
+                    assert_eq!(viewer.selected_bookmark(), Some(vec![0]));
+                })
+            })
+        };
+        set_editing(&view, cx);
+        click(cx);
+        assert_eq!(cx.opened_url(), None);
+        set_editing(&view, cx);
+        click(cx);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.org/"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn left_and_right_move_between_a_bookmark_and_its_children(cx: &mut gpui::TestAppContext) {
+        let items = vec![json!({"title": "Parent", "pageIndex": 0, "items": [
+            {"title": "Leaf", "pageIndex": 1, "items": []},
+            {"title": "Branch", "pageIndex": 2, "items": [
+                {"title": "Deep", "pageIndex": 3, "items": []}
+            ]}
+        ]})];
+        let (dir, view, cx) = outline_tab("bookmarks-left-right", items, cx);
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.set_expanded(&vec![0], false, cx)));
+        select_path(&view, &[0], cx);
+        let mut press = |key: &str| {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            cx.update(|_, cx| view.read(cx).selected_bookmark().expect("selection"))
+        };
+        assert_eq!(press("right"), [0], "opens the branch");
+        assert_eq!(press("right"), [0, 0], "steps to the first child");
+        assert_eq!(press("right"), [0, 0], "a leaf stays");
+        assert_eq!(press("left"), [0], "a leaf goes to its parent");
+        press("right");
+        assert_eq!(press("down"), [0, 1]);
+        assert_eq!(press("left"), [0], "a closed branch goes to its parent");
+        assert_eq!(press("left"), [0], "closes the open parent");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

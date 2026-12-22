@@ -253,9 +253,12 @@ impl Viewer {
         let inner_width = (sidebar_width - 2.0 * tokens::SIDEBAR_CONTENT_PADDING * scale).max(0.0);
         // Stable `@container (max-width: 12rem)` switches 6 columns -> 4 columns.
         let cols: usize = if inner_width <= 192.0 * scale { 4 } else { 6 };
-        let can_annotate =
-            self.can_annotate() && !self.editor.busy() && self.editor.image.is_none();
-        let can_edit = self.editable() && !self.editor.blocked();
+        let visual_busy = self.visual_busy_shown(cx);
+        let can_annotate = self.can_annotate() && !visual_busy && self.editor.image.is_none();
+        let can_edit = self.editable()
+            && !visual_busy
+            && !self.editor.composing()
+            && self.editor.image.is_none();
         let current_tool = self.editor.tool;
         // Measured from `PdfAnnotationToolbar.vue`: width 100% of column, height --app-control-height-md (36 px),
         // icon --app-space-14xl (17.6 px), gap --app-space-sm (4 px).
@@ -285,6 +288,13 @@ impl Viewer {
                         entity.update(cx, |viewer, cx| {
                             viewer.after_note(window, cx, move |viewer, window, cx| {
                                 if let Some(t) = tool {
+                                    if viewer.editor.busy()
+                                        || viewer
+                                            .shared()
+                                            .is_some_and(|shared| shared.read(cx).saving)
+                                    {
+                                        return;
+                                    }
                                     viewer.arm(t, cx);
                                 } else {
                                     viewer.hand = false;

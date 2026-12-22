@@ -654,7 +654,7 @@ impl Viewer {
 
         if !in_section {
             let placeholder = strings.text("mobile.searchTools").to_owned();
-            let clear_label = strings.text("common.clear").to_owned();
+            let clear_label = strings.text("search.clearSearchLabel").to_owned();
             let down_field = sheet.search.read(cx).field().clone();
             let end_field = down_field.clone();
             modal = modal.child(
