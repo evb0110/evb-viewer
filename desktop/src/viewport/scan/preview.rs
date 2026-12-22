@@ -1011,7 +1011,6 @@ impl Viewer {
 
         let left_cluster = div()
             .id("scan-preview-page-label")
-            .font(font(tokens::FONT_MONO[0]))
             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.muted)
@@ -1196,6 +1195,7 @@ impl Viewer {
 
         div()
             .id("scan-preview-header")
+            .debug_selector(|| "scan-preview-header".into())
             .flex()
             .flex_none()
             .flex_wrap()
@@ -1207,9 +1207,9 @@ impl Viewer {
                     el.justify_between()
                 }
             })
-            .min_h(px((40.0 * scale).round()))
+            .min_h(px((tokens::SCAN_HEADER_HEIGHT * scale).round()))
             .gap(px(tokens::SPACE_SM * scale))
-            .px(px(tokens::SPACE_9XL * scale))
+            .px(px(tokens::SPACE_12XL * scale))
             .py(px(tokens::SPACE_SM * scale))
             .border_b_1()
             .border_color(theme.border)

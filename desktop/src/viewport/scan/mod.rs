@@ -3528,4 +3528,47 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn scan_headers_align_to_56px_and_needs_review_uses_neutral_or_primary_colors(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-header-align", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.run_until_parked();
+
+        let pages_hdr = cx
+            .debug_bounds("scan-pages-header")
+            .expect("scan-pages-header bounds");
+        let preview_hdr = cx
+            .debug_bounds("scan-preview-header")
+            .expect("scan-preview-header bounds");
+        assert!(
+            (f32::from(pages_hdr.size.height) - tokens::SCAN_HEADER_HEIGHT).abs() < 1.0,
+            "expected pages header height {}, got {}",
+            tokens::SCAN_HEADER_HEIGHT,
+            f32::from(pages_hdr.size.height)
+        );
+        assert!(
+            (f32::from(preview_hdr.size.height) - tokens::SCAN_HEADER_HEIGHT).abs() < 1.0,
+            "expected preview header height {}, got {}",
+            tokens::SCAN_HEADER_HEIGHT,
+            f32::from(preview_hdr.size.height)
+        );
+        assert!(
+            (f32::from(pages_hdr.bottom()) - f32::from(preview_hdr.bottom())).abs() < 1.0,
+            "expected header bottom borders to align: pages={pages_hdr:?} preview={preview_hdr:?}"
+        );
+
+        let light = Theme::new(false);
+        let (bg_off, fg_off) = rail::needs_review_button_colors(&light, false);
+        assert_eq!(bg_off, gpui::transparent_black());
+        assert_eq!(fg_off, light.muted);
+        let (bg_on, fg_on) = rail::needs_review_button_colors(&light, true);
+        assert_eq!(bg_on, light.primary.opacity(0.14));
+        assert_eq!(fg_on, light.primary);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

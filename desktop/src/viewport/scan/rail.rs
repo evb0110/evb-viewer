@@ -83,6 +83,19 @@ impl ScanRailBar {
     }
 }
 
+/// Neutral inactive / primary-tinted active colours for the "Needs review" filter button,
+/// matching Stable's `ScanCleanupThumbnailRail.vue`.
+pub(super) fn needs_review_button_colors(
+    theme: &Theme,
+    filtered: bool,
+) -> (gpui::Hsla, gpui::Hsla) {
+    if filtered {
+        (theme.primary.opacity(0.14), theme.primary)
+    } else {
+        (gpui::transparent_black(), theme.muted)
+    }
+}
+
 /// Virtualized scan-cleanup thumbnail rail state (PR-S14).
 #[derive(Default)]
 pub(super) struct ScanRail {
@@ -705,7 +718,9 @@ impl Viewer {
             .flex_none()
             .gap(s(tokens::SPACE_3XS));
         if show_needs_review {
+            let (nr_bg, nr_fg) = needs_review_button_colors(theme, filtered);
             let hover_bg = theme.hover;
+            let hover_fg = if filtered { theme.primary } else { theme.text };
             header_actions = header_actions.child(
                 div()
                     .id("scan-needs-review-toggle")
@@ -722,24 +737,14 @@ impl Viewer {
                     .h(s(tokens::CONTROL_HEIGHT_XS))
                     .px(s(tokens::SPACE_LG))
                     .rounded(s(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(if filtered {
-                        warning_color.opacity(0.40)
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .bg(if filtered {
-                        warning_color.opacity(0.14)
-                    } else {
-                        gpui::transparent_black()
-                    })
+                    .bg(nr_bg)
                     .text_size(s(tokens::TEXT_SIZE_KICKER))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(warning_color)
+                    .text_color(nr_fg)
                     .whitespace_nowrap()
                     .when(!busy, |el| {
                         el.cursor_pointer()
-                            .hover(move |st| st.bg(hover_bg))
+                            .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })
@@ -761,8 +766,12 @@ impl Viewer {
         header_actions = header_actions.child(redetect_btn);
 
         let mut header = div()
+            .id("scan-pages-header")
+            .debug_selector(|| "scan-pages-header".into())
             .flex()
             .flex_col()
+            .justify_center()
+            .min_h(s(tokens::SCAN_HEADER_HEIGHT))
             .gap(s(tokens::SPACE_SM))
             .px(s(tokens::SPACE_6XL))
             .py(s(tokens::SPACE_3XL))
