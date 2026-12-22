@@ -1606,6 +1606,8 @@ export default {
             notAccepted: 'Codex n’a pas accepté le message.',
             secureStorageUnavailable:
                 'Le stockage sécurisé des identifiants est indisponible sur ce système ; EVB Viewer ne peut donc pas enregistrer de valeur secrète.',
+            secretNotRemoved:
+                'La modification a été enregistrée, mais l’ancien secret n’a pas pu être supprimé du stockage sécurisé des identifiants.',
             secretMissing: '{label} : le secret {name} n’est pas défini. Saisissez-le de nouveau dans les réglages.',
             secretUnreadable:
                 '{label} : le secret {name} n’a pas pu être déchiffré sur cet ordinateur. Saisissez-le de nouveau dans les réglages.',

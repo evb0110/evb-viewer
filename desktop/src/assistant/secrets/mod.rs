@@ -249,7 +249,8 @@ impl Store {
             let _ = self.credentials.delete(&self.service, &account);
             return Err(Failure::Failed(error.to_string()));
         }
-        if let Some(previous) = previous.filter(|p| p.state == State::Active) {
+        // Also a revoked one: the service may have refused to delete it then.
+        if let Some(previous) = previous.filter(|p| p.generation > 0) {
             let _ = self.credentials.delete(
                 &self.service,
                 &self.account(instance, field, previous.generation),
