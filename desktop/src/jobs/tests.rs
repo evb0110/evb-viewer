@@ -488,3 +488,29 @@ fn active_jobs_reports_running_pid_progress_and_clears_on_end() {
         "completed jobs must leave active_jobs()"
     );
 }
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn q75_app_scratch_root_is_scoped_to_the_current_user() {
+    use std::os::unix::fs::MetadataExt;
+
+    // SAFETY: geteuid takes no arguments.
+    let uid = unsafe { libc::geteuid() };
+    let current = super::root();
+    let other = std::env::temp_dir().join(format!("evb-viewer-next-jobs-{}", uid ^ 1));
+    assert_eq!(
+        current,
+        std::env::temp_dir().join(format!("evb-viewer-next-jobs-{uid}"))
+    );
+    assert_ne!(current, other);
+
+    let fixture = crate::store::testing::scratch("job-root");
+    let root = fixture.join(current.file_name().unwrap());
+    let scratch = super::scratch::OwnedScratch::create(&root).unwrap();
+    let meta = std::fs::symlink_metadata(&root).unwrap();
+    assert_eq!(meta.uid(), uid);
+    assert_eq!(meta.mode() & 0o777, 0o700);
+    assert_eq!(super::scratch::sweep(&root), 0);
+    drop(scratch);
+    std::fs::remove_dir_all(fixture).unwrap();
+}

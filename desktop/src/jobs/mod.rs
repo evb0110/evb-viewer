@@ -138,9 +138,13 @@ pub struct Config {
 impl Config {
     /// The engine beside this executable and scratch in the temp directory.
     pub fn for_app() -> io::Result<Self> {
+        let engine = engine_path()?;
+        let root = root();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        scratch::private_dir(&root)?;
         Ok(Self {
-            engine: engine_path()?,
-            root: root(),
+            engine,
+            root,
             max_running: native_process_capacity(),
             inactivity_timeout: DEFAULT_INACTIVITY_TIMEOUT,
         })
@@ -149,7 +153,15 @@ impl Config {
 
 /// Where job scratch lives.
 pub fn root() -> PathBuf {
-    env::temp_dir().join("evb-viewer-next-jobs")
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let name = {
+        // SAFETY: geteuid takes no arguments.
+        let uid = unsafe { libc::geteuid() };
+        format!("evb-viewer-next-jobs-{uid}")
+    };
+    #[cfg(any(not(unix), target_os = "macos"))]
+    let name = "evb-viewer-next-jobs";
+    env::temp_dir().join(name)
 }
 
 static APP: std::sync::OnceLock<Supervisor> = std::sync::OnceLock::new();
