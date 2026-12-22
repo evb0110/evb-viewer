@@ -1150,7 +1150,10 @@ fn password_field_masks_edits_blocks_copy_cut_and_keeps_footer_height_stable(
 #[cfg(test)]
 #[gpui::test]
 fn clean_protected_save_as_requires_confirmation_before_the_picker(cx: &mut gpui::TestAppContext) {
-    use crate::shell::commands::{Action, Command, Origin};
+    use crate::shell::{
+        catalog::Command,
+        commands::{Action, Origin},
+    };
 
     let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("protected-save-as", cx);
     view.update_in(cx, |viewer, window, cx| {
