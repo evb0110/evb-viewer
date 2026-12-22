@@ -338,6 +338,11 @@ impl OptimizeDialog {
         matches!(self.state, State::Running(..))
     }
 
+    /// A run, the Save before it, or the writing of its copy is under way.
+    pub(super) fn working(&self) -> bool {
+        self.is_running() || self.is_saving
+    }
+
     fn current(
         &self,
         generation: u64,
@@ -3696,6 +3701,39 @@ mod tests {
                 assert!(stop.stopped());
                 assert!(viewer.optimize_toast("tab", &view, cx).is_none());
                 assert_eq!(std::fs::read(&source).unwrap(), original);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn closing_keeps_a_running_optimize_and_drops_a_ready_one(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-close", cx);
+        let candidate = test_candidate(dir.join("candidate.pdf"), Choice::Preset(0), 1);
+        let kept = Arc::downgrade(&candidate);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let close = |viewer: &mut Viewer, window: &mut Window, cx: &mut Context<Viewer>| {
+                    viewer.may_close(Scope::Window, false, &Confirmations::default(), window, cx)
+                };
+                viewer.optimize_open(window, cx);
+                let stop = Stop::default();
+                viewer.optimize_dialog().unwrap().1.state = State::Running(Run::new(stop.clone()));
+                assert_eq!(close(viewer, window, cx), Decision::Blocked);
+                assert_eq!(viewer.dialog_kind(), Some("optimize"));
+                assert!(!stop.stopped());
+
+                viewer.optimize_dialog().unwrap().1.state = State::Ready(candidate, 0);
+                let shared = viewer.shared().unwrap().clone();
+                shared.update(cx, |shared, _| shared.saving = true);
+                assert_eq!(close(viewer, window, cx), Decision::Blocked);
+                assert_eq!(viewer.dialog_kind(), Some("optimize"));
+
+                shared.update(cx, |shared, _| shared.saving = false);
+                assert_eq!(close(viewer, window, cx), Decision::Ready);
+                assert_eq!(viewer.dialog_kind(), None);
+                assert!(kept.upgrade().is_none(), "its scratch file goes with it");
             });
         });
         let _ = std::fs::remove_dir_all(dir);

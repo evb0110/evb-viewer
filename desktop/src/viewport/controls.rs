@@ -821,7 +821,10 @@ impl Viewer {
             !self.can_restart(cx) || cx.global::<Settings>().saving
         } else {
             !update::accepting(cx)
-                || !self.accepts_input()
+                || self.editor.busy()
+                || self.controls.picker
+                || self.converting()
+                || self.dialog_holds_close(cx)
                 || cx.global::<Settings>().saving
                 || self
                     .shared()
@@ -829,6 +832,10 @@ impl Viewer {
         };
         if blocked {
             return Decision::Blocked;
+        }
+        if scope != Scope::UpdateRestart {
+            // An idle dialog goes away first, so the unsaved question or the close can follow.
+            self.dismiss(window, cx);
         }
         let changes = Changes {
             document: self.shared().and_then(|shared| {
@@ -870,6 +877,32 @@ impl Viewer {
             cx,
         );
         Decision::Prompted
+    }
+
+    /// Whether the open dialog keeps its view open: it has work running, or it is itself the
+    /// question of another close. Any other dialog closes with its view.
+    fn dialog_holds_close(&self, cx: &App) -> bool {
+        let Some(dialog) = &self.controls.dialog else {
+            return false;
+        };
+        self.controls.closing.is_some()
+            || self.exporting()
+            || match &dialog.panel {
+                Panel::ConfirmClose { .. } => true,
+                Panel::Updates { .. } => update::held(cx),
+                Panel::Ocr(_) => self
+                    .shared()
+                    .is_some_and(|shared| shared.read(cx).ocr.active()),
+                Panel::Equalize(equalize) => equalize.is_running(),
+                Panel::Optimize(optimize) => optimize.working(),
+                Panel::Password(password) => password.checking,
+                Panel::ClearRecent
+                | Panel::Crop(_)
+                | Panel::Output(_)
+                | Panel::PrintConfirm { .. }
+                | Panel::Unprotected(_)
+                | Panel::MoreTools(_) => false,
+            }
     }
 
     pub(super) fn save_for_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
