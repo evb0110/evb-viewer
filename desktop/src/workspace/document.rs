@@ -28,6 +28,10 @@ pub use protected::{find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
 
+/// Up to this size a PDF is read whole when it opens, to know a touched file from a rewritten one. A larger
+/// one is read after its first edit.
+const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
+
 /// Which save command failed, so retrying Save never substitutes the original for a failed Save As.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailedSave {
@@ -194,6 +198,11 @@ impl SharedDocument {
         let stop = Stop::default();
         self.importing = Some(stop.clone());
         self.inventory = None;
+        if let Some(edits) = self.edits.clone() {
+            cx.background_executor()
+                .spawn(async move { edits.remember_content(CONTENT_AT_OPEN_BYTES) })
+                .detach();
+        }
         let path = self.view_path();
         let lease = self.lease();
         let generation = self.generation;
@@ -548,6 +557,11 @@ impl SharedDocument {
                         document.directory = directory;
                         document.drafts.stored = Some(wanted);
                         document.drafts.failure = None;
+                        if let Some(edits) = document.edits.clone() {
+                            cx.background_executor()
+                                .spawn(async move { edits.remember_content(u64::MAX) })
+                                .detach();
+                        }
                     }
                     Err(error) => {
                         document.drafts.failure = Some(error.message);
