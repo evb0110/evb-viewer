@@ -1089,14 +1089,18 @@ impl Viewer {
             }
             // A recovered, transferred or linked view continues an existing tab.
             // Only an explicit open should repopulate a cleared Recent list.
-            if explicit {
-                if let Some(view) = session::reading_view(&grant.path, cx)
+            if explicit
+                && let Some(path) = self
+                    .shared()
+                    .and_then(|shared| shared.read(cx).saved_path())
+            {
+                if let Some(view) = session::reading_view(path, cx)
                     && view.page_count == self.pages().len()
                     && (1..=view.page_count).contains(&view.current_page)
                 {
                     self.tab.pending_view = Some(ViewState::from_reading(view));
                 }
-                session::opened_file(&grant.path, cx);
+                session::opened_file(path, cx);
             }
         }
         let edits = self
@@ -2477,6 +2481,60 @@ pub(super) mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
         (dir, view, cx)
+    }
+
+    #[gpui::test]
+    fn prepared_open_uses_the_original_file_in_recent(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("protected.pdf");
+        let working = dir.path().join("r2.pdf");
+        fs::write(&source, b"%PDF-1.4\n").unwrap();
+        fs::write(&working, b"%PDF-1.4\n").unwrap();
+        install(cx, Some(dir.path().to_owned()), None);
+        cx.update(|cx| cx.global_mut::<Settings>().active.remember_view = true);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(test_options(), "prepared".into(), window, cx)
+        });
+        let open = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
+            let shared =
+                document::prepared(source.clone(), PilotEdit::new(source.clone(), None), cx);
+            let opened = cx
+                .global::<session::Session>()
+                .readers
+                .inert_pdf_pages(working.clone(), vec![PAGE; 4]);
+            viewer.set_owner(shared);
+            viewer.accept(opened, cx);
+        };
+        view.update_in(cx, |viewer, _, cx| open(viewer, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                session::recent_files(cx),
+                vec![("protected.pdf".into(), source.clone())]
+            );
+        });
+        view.update_in(cx, |viewer, _, cx| {
+            session::remember_view(
+                &source,
+                ReadingView {
+                    current_page: 3,
+                    page_count: 4,
+                    zoom: 1.25,
+                    zoom_mode: "custom".into(),
+                    view_mode: "continuous".into(),
+                    continuous_scroll: true,
+                    view_rotation: 0,
+                    anchor: None,
+                },
+                cx,
+            );
+            viewer.close(cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, _, cx| {
+            open(viewer, cx);
+            assert_eq!(viewer.page, 3);
+        });
     }
 
     fn page_bounds(
