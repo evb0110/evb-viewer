@@ -1798,14 +1798,28 @@ mod tests {
         }
     }
 
+    fn install_test_app(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            session::install(
+                None,
+                None,
+                crate::shell::recent::Recent::load(None, false).unwrap(),
+                test_options(),
+                (900.0, 672.0),
+                cx,
+            );
+        });
+    }
+
     #[gpui::test]
     fn task_manager_zero_cost_when_closed_or_hidden_and_samples_when_visible(
         cx: &mut TestAppContext,
     ) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-        });
+        let _guard = task_manager::sampler_test_guard();
+        install_test_app(cx);
         let baseline = task_manager::active_sampler_count();
         let handle = cx.open_window(size(px(900.), px(640.)), |window, cx| {
             Viewer::new(test_options(), "tm-test-1".into(), window, cx)
@@ -1882,10 +1896,8 @@ mod tests {
 
     #[gpui::test]
     fn copy_report_and_free_memory_and_narrow_dark_mode_work(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-        });
+        let _guard = task_manager::sampler_test_guard();
+        install_test_app(cx);
         // Open in narrow window (500 px) in dark mode to exercise responsive stacking.
         let handle = cx.open_window(size(px(500.), px(640.)), |window, cx| {
             Viewer::new(test_options(), "tm-test-2".into(), window, cx)
@@ -1899,8 +1911,8 @@ mod tests {
             );
             viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
         });
-        cx.refresh().unwrap();
         cx.run_until_parked();
+        cx.refresh().unwrap();
 
         // Wait until the background sample lands.
         assert!(viewer.read_with(&cx, |v, _| {

@@ -26,6 +26,12 @@ pub fn active_sampler_count() -> usize {
     ACTIVE_SAMPLERS.load(AtomicOrdering::Relaxed)
 }
 
+#[cfg(test)]
+pub(crate) fn sampler_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// High-level category for a Task Manager table row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProcessKind {
@@ -709,6 +715,7 @@ mod tests {
 
     #[test]
     fn sampler_lifecycle_has_zero_active_samplers_when_dropped() {
+        let _guard = sampler_test_guard();
         let before = active_sampler_count();
         {
             let mut sampler = Sampler::new();
