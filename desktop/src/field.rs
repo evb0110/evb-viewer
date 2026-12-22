@@ -1227,7 +1227,7 @@ impl Field {
     fn is_single_line(&self) -> bool {
         matches!(
             self.mode,
-            Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix
+            Mode::Page | Mode::Zoom | Mode::Search | Mode::Password | Mode::Prefix
         )
     }
 
