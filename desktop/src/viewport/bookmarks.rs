@@ -582,6 +582,25 @@ fn all_parent_paths(items: &[Value]) -> BTreeSet<Path> {
     out
 }
 
+/// An entry's colour as `#rrggbb`, as Stable's `normalizeBookmarkColor` reads it. Black is
+/// the PDF default for outline entries, so it means none and the row follows the theme.
+fn shown_color(item: &Value) -> Option<String> {
+    let value = item["color"].as_str()?.trim().to_ascii_lowercase();
+    let digits = value.strip_prefix('#')?;
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let color = match digits.len() {
+        3 => digits.chars().fold("#".to_owned(), |mut out, digit| {
+            out.extend([digit, digit]);
+            out
+        }),
+        6 => value,
+        _ => return None,
+    };
+    (color != "#000000").then_some(color)
+}
+
 /// The visible rows of `items`: an entry's children show unless it is collapsed.
 fn rows(items: &[Value], collapsed: &BTreeSet<Path>) -> Vec<Row> {
     fn walk(items: &[Value], prefix: &mut Path, collapsed: &BTreeSet<Path>, out: &mut Vec<Row>) {
@@ -604,9 +623,8 @@ fn rows(items: &[Value], collapsed: &BTreeSet<Path>) -> Vec<Row> {
                 children: !kids.is_empty(),
                 bold: item["bold"].as_bool().unwrap_or(false),
                 italic: item["italic"].as_bool().unwrap_or(false),
-                color: item["color"]
-                    .as_str()
-                    .and_then(|color| gpui::Rgba::try_from(color.trim()).ok()),
+                color: shown_color(item)
+                    .and_then(|color| gpui::Rgba::try_from(color.as_str()).ok()),
             });
             if !collapsed.contains(prefix) {
                 walk(kids, prefix, collapsed, out);
@@ -1177,11 +1195,7 @@ impl Viewer {
             .and_then(|cache| entry_at(&cache.tree, path))?;
         let bold = entry["bold"].as_bool().unwrap_or(false);
         let italic = entry["italic"].as_bool().unwrap_or(false);
-        let color = entry["color"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+        let color = shown_color(entry);
         Some((bold, italic, color, editable))
     }
 
@@ -2237,6 +2251,27 @@ mod tests {
             });
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_black_bookmark_has_no_colour_and_only_hex_is_read() {
+        let shown = |color: &str| shown_color(&json!({"color": color}));
+        for none in [
+            "#000000",
+            "#000",
+            " #000000 ",
+            "red",
+            "#12",
+            "#1234",
+            "#11223344",
+            "#gggggg",
+            "",
+        ] {
+            assert_eq!(shown(none), None, "{none:?}");
+        }
+        assert_eq!(shown("#1D4ED8").as_deref(), Some("#1d4ed8"));
+        assert_eq!(shown("#AbC").as_deref(), Some("#aabbcc"));
+        assert_eq!(shown_color(&json!({"color": null})), None);
     }
 
     #[test]
