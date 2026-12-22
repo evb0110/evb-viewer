@@ -354,7 +354,6 @@ impl Viewer {
                 .id(("crop-row", index))
                 .role(Role::Button)
                 .aria_label(SharedString::from(format!("{label} {value}")))
-                .aria_selected(selected)
                 .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
                 .flex()
                 .justify_between()
