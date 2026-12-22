@@ -206,6 +206,8 @@ pub struct Review {
     pub options: Options,
     undo: Vec<EditDelta>,
     redo: Vec<EditDelta>,
+    /// Open scan-cleanup views attached to this document; history clears only when the last closes.
+    open_views: BTreeSet<gpui::EntityId>,
     /// The last finished detection. Read it through `current`.
     records: Option<Arc<Records>>,
     pub detecting: Option<Detecting>,
@@ -288,6 +290,23 @@ impl Review {
         self.processed_pages.clear();
         self.undo.push(delta);
         true
+    }
+
+    /// Records a view opening scan cleanup on this shared document.
+    pub fn attach_view(&mut self, view: gpui::EntityId) {
+        self.open_views.insert(view);
+    }
+
+    /// Records a view closing scan cleanup; clears undo/redo only when no other view still has
+    /// scan cleanup open on this document.
+    pub fn detach_view(&mut self, view: gpui::EntityId) -> bool {
+        self.open_views.remove(&view);
+        if self.open_views.is_empty() {
+            self.forget_history();
+            true
+        } else {
+            false
+        }
     }
 
     /// The workspace closed: its edits stay, their undo goes.
@@ -639,5 +658,24 @@ mod tests {
         assert!(review.edit(|o| o.crop = !o.crop));
         assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
         assert_eq!(review.page_run_state(4, false), PageRunState::Idle);
+    }
+
+    #[test]
+    fn closing_one_linked_view_preserves_undo_until_last_view_closes() {
+        let mut review = Review::default();
+        let view_a = gpui::EntityId::from(1u64);
+        let view_b = gpui::EntityId::from(2u64);
+        review.attach_view(view_a);
+        review.attach_view(view_b);
+        assert!(review.edit(|o| o.crop = !o.crop));
+        assert!(review.can_undo());
+
+        // Closing view A while view B still shows scan cleanup keeps Undo intact.
+        assert!(!review.detach_view(view_a));
+        assert!(review.can_undo());
+
+        // Closing the last open view clears the workspace history.
+        assert!(review.detach_view(view_b));
+        assert!(!review.can_undo());
     }
 }

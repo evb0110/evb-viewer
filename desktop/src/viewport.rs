@@ -4698,7 +4698,7 @@ impl Viewer {
         }
         self.sync_inline_editors(window, cx);
         if self.scan_open() && self.shared().is_some() {
-            let bar = self.scan_toolbar_element(window, cx);
+            let bar = self.scan_toolbar_element(cx);
             let menu = self.controls.menu_layer(cx);
             return (bar, None, menu);
         }
