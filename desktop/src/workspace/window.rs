@@ -574,6 +574,7 @@ impl WorkspaceWindow {
         });
         let activation = cx.observe_window_activation(window, |workspace, window, cx| {
             if window.is_window_active() {
+                ui::motion::follow_system(cx);
                 session::set_front(window.window_handle(), cx);
                 // Refresh the snapshot and defer menu rebuilding until this
                 // `&mut WorkspaceWindow` borrow ends; calling `shell::menus`
@@ -1325,6 +1326,15 @@ impl WorkspaceWindow {
             theme,
             &labels,
             self.window_menu_bounds.clone(),
+            {
+                let workspace = workspace.clone();
+                move |cx| {
+                    workspace
+                        .upgrade()
+                        .and_then(|workspace| workspace.read(cx).active_viewer().cloned())
+                        .is_some_and(|viewer| viewer.read(cx).menu_opened_by("window-menu", cx))
+                }
+            },
             move |button, window, cx| {
                 let _ = workspace.update(cx, |workspace, cx| {
                     if let Some(viewer) = workspace.active_viewer().cloned() {
@@ -4095,6 +4105,7 @@ impl WorkspaceWindow {
         let split_pane_id = pane.id.clone();
         let split_bounds_pane = pane.id.clone();
         let split_workspace = cx.entity();
+        let split_press_pane = pane.id.clone();
         let action_size = (row - 2. * tokens::TAB_NEW_BLOCK_INSET * scale).max(0.);
         let split_btn = ui::IconButton::new(
             gpui::SharedString::from(format!("pane-split-{}", pane.id)),
@@ -4129,6 +4140,15 @@ impl WorkspaceWindow {
             }
         }));
         let split_trigger = div()
+            .when(!split_disabled, |trigger| {
+                ui::menu::switch_on_press(
+                    trigger,
+                    move |_| split_open,
+                    cx.listener(move |workspace, _: &MouseDownEvent, window, cx| {
+                        workspace.open_split_menu(&split_press_pane, window, cx);
+                    }),
+                )
+            })
             .debug_selector(|| format!("pane-split-{}", pane.id))
             .occlude()
             .relative()

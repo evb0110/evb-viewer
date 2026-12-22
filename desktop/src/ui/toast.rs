@@ -1001,7 +1001,7 @@ impl Render for ToastHost {
                         )
                 });
 
-                div()
+                let card = div()
                     .id(SharedString::from(format!("toast-{id}")))
                     .debug_selector(|| format!("toast-{id}"))
                     .occlude()
@@ -1099,7 +1099,8 @@ impl Render for ToastHost {
                                     .rounded_full()
                                     .bg(tone_color),
                             )
-                    }))
+                    }));
+                super::motion::overlay_in(card, SharedString::from(format!("toast-in-{id}")))
                     .into_any_element()
             })
             .collect();

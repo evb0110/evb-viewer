@@ -14,11 +14,11 @@ use super::tokens::{
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
-    AnyElement, App, AppContext as _, AvailableSpace, Bounds, BoxShadow, Context, ElementId,
-    Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, PathBuilder, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, deferred, div, point,
-    prelude::FluentBuilder, px, rgb, rgba, size, svg,
+    AnyElement, App, AppContext as _, AvailableSpace, Bounds, BoxShadow, ClickEvent, Context,
+    ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, PathBuilder, Pixels, RenderOnce, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas, deferred, div,
+    point, prelude::FluentBuilder, px, rgb, rgba, size, svg,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -325,6 +325,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
         let focused = trigger_focus.is_focused(window);
         let disabled = self.disabled;
         let click_entity = self.entity.clone();
+        let press_entity = self.entity.clone();
         let key_entity = self.entity.clone();
         let probe_bounds = trigger_bounds_cell.clone();
 
@@ -417,8 +418,16 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 },
             )
             .when(disabled, |el| el.opacity(OPACITY_DISABLED))
-            .on_click(move |_, window, cx| {
+            // Stable's select opens on the press, before the release.
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if disabled {
+                    return;
+                }
+                window.prevent_default();
+                press_entity.update(cx, |this, cx| this.toggle(window, cx));
+            })
+            .on_click(move |event, window, cx| {
+                if disabled || !matches!(event, ClickEvent::Keyboard(_)) {
                     return;
                 }
                 click_entity.update(cx, |this, cx| this.toggle(window, cx));
@@ -545,7 +554,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 .shadow_md()
                 .on_mouse_down_out(move |event, window, cx| {
                     // Clicking the trigger itself while open is handled by the
-                    // trigger's `on_click` toggle; closing here would cause a
+                    // trigger's press toggle; closing here would cause a
                     // close-then-reopen double activation.
                     if dismiss_trigger_bounds.get().contains(&event.position) {
                         return;
@@ -708,11 +717,12 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                             let max_height =
                                 (viewport.height - frame.top - frame.bottom - margin * 2.)
                                     .max(px(0.));
-                            let mut list = list
+                            let list = list
                                 .min_w(popup_width.min(max_width))
                                 .max_w(max_width)
-                                .max_h(px(SELECT_CONTENT_MAX_HEIGHT * scale).min(max_height))
-                                .into_any_element();
+                                .max_h(px(SELECT_CONTENT_MAX_HEIGHT * scale).min(max_height));
+                            let mut list =
+                                super::motion::menu_in(list, "select-in").into_any_element();
                             let measured = list.layout_as_root(
                                 size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
                                 window,
@@ -1097,7 +1107,12 @@ mod tests {
         // Clicking the trigger opens and clicking it again closes once (no double toggle).
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let trigger_center = select_entity.read_with(&cx, |s, _| s.trigger_bounds.get().center());
-        cx.simulate_click(trigger_center, Modifiers::default());
+        cx.simulate_mouse_down(trigger_center, MouseButton::Left, Modifiers::default());
+        assert!(
+            select_entity.read_with(&cx, |s, _| s.is_open()),
+            "the press opens"
+        );
+        cx.simulate_mouse_up(trigger_center, MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
         assert!(select_entity.read_with(&cx, |s, _| s.is_open()));
 

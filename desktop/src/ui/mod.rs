@@ -10,6 +10,7 @@ pub mod disclosure;
 pub mod icon_button;
 pub mod markdown;
 pub mod menu;
+pub mod motion;
 pub mod number_field;
 pub mod popover;
 pub mod progress_bar;

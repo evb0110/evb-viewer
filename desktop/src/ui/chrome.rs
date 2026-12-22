@@ -303,14 +303,17 @@ pub fn window_menu_button(
     theme: Theme,
     labels: &Labels,
     bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
+    is_open: impl Fn(&App) -> bool + 'static,
     open: impl Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static,
 ) -> Option<AnyElement> {
     if cfg!(target_os = "macos") {
         return None;
     }
     let painted = bounds.clone();
+    let open = Rc::new(move |window: &mut Window, cx: &mut App| open(bounds.get(), window, cx));
+    let click = open.clone();
     Some(
-        div()
+        super::menu::switch_on_press(div(), is_open, move |_, window, cx| open(window, cx))
             .id("window-menu")
             .debug_selector(|| "window-menu".to_owned())
             .relative()
@@ -326,7 +329,7 @@ pub fn window_menu_button(
             .text_color(theme.text)
             .hover(move |style| style.bg(theme.subtle_hover))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(move |_, window, cx| open(bounds.get(), window, cx))
+            .on_click(move |_, window, cx| click(window, cx))
             .child(
                 gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {})
                     .absolute()

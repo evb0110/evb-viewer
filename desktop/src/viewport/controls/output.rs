@@ -2322,6 +2322,8 @@ mod tests {
     fn djvu_convert_loads_metadata_retries_on_error_and_lazily_estimates_when_advanced_opens(
         cx: &mut gpui::TestAppContext,
     ) {
+        // Judges the finished surface, not its fade.
+        cx.update(|cx| cx.set_reduce_motion(true));
         use gpui::{Modifiers, size};
         use std::sync::{
             Arc,

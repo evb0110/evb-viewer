@@ -424,7 +424,7 @@ impl RenderOnce for IconButton {
                     gpui::anchored()
                         .anchor(Anchor::TopLeft)
                         .snap_to_window_with_margin(gpui::Edges::all(px(8.)))
-                        .child(
+                        .child(super::motion::menu_in(
                             div()
                                 .mt(height + px(4.))
                                 .px_2p5()
@@ -442,7 +442,8 @@ impl RenderOnce for IconButton {
                                     tip_detail,
                                     cx,
                                 )),
-                        ),
+                            "focus-tooltip-in",
+                        )),
                 )
                 .with_priority(95),
             );
