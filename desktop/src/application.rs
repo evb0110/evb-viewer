@@ -236,10 +236,12 @@ pub(crate) fn queued_for_test(cx: &App) -> Vec<PathBuf> {
     queue.items.iter().map(|item| item.path.clone()).collect()
 }
 
-/// Lets the queue present results, which the test workspace holds back.
+/// Release the reserved probe slots and let this test present real open results.
 #[cfg(test)]
 pub(crate) fn present_for_test(cx: &mut App) {
-    cx.global_mut::<Workspace>().presenting = false;
+    let workspace = cx.global_mut::<Workspace>();
+    workspace.queue.probing = 0;
+    workspace.presenting = false;
     pump(cx);
 }
 
