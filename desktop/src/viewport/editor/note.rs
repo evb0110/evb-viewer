@@ -116,24 +116,34 @@ impl Viewer {
         if self.editor.busy() {
             return;
         }
-        let id = {
-            let Some(draft) = &mut self.editor.draft else {
-                return;
-            };
-            if draft.note.annotation().kind != Kind::Note {
-                return;
-            }
-            draft.note.set_color(color);
-            draft.note.id().to_owned()
+        let Some((id, read_only)) = self.editor.sticky_draft().map(|note| {
+            (
+                note.id().to_owned(),
+                note.annotation().fields.get("readOnly") == Some(&serde_json::Value::Bool(true)),
+            )
+        }) else {
+            return;
         };
-        if let Some((_, mut edits)) = self.edit_snapshot()
-            && edits.get(&id).is_some()
-        {
+        if read_only {
+            return;
+        }
+        let existing = self
+            .edit_snapshot()
+            .filter(|(_, edits)| edits.get(&id).is_some());
+        if let Some((_, mut edits)) = existing {
             match edits.change_selection([(id.as_str(), AnnotationEdit::Color(color))]) {
-                Ok(true) => self.commit_edits(edits, cx),
-                Ok(false) => {}
+                Ok(changed) => {
+                    if let Some(draft) = &mut self.editor.draft {
+                        draft.note.set_color(color);
+                    }
+                    if changed {
+                        self.commit_edits(edits, cx);
+                    }
+                }
                 Err(error) => self.editor.feedback(error.message),
             }
+        } else if let Some(draft) = &mut self.editor.draft {
+            draft.note.set_color(color);
         }
         self.sync_note(cx);
         cx.notify();
@@ -886,16 +896,126 @@ mod tests {
                     .unwrap()
                     .clone();
                 viewer.open_sticky_draft(Ok(NoteDraft::editing(&saved).unwrap()), window, cx);
-                viewer.pick_color("#2563eb", cx);
             });
+        });
+        cx.run_until_parked();
+        // Typing into an existing note then recolouring keeps the typed text and updates history.
+        cx.simulate_input(" edited");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| viewer.pick_color("#2563eb", cx));
         });
         cx.run_until_parked();
         cx.read(|cx| {
             let viewer = view.read(cx);
             assert_eq!(viewer.current_color(cx), Some("#2563eb"));
+            assert_eq!(
+                viewer.note_draft(cx).unwrap().text,
+                "Colored note edited",
+                "typed edits on an existing note must survive live recolouring"
+            );
             let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
             assert_eq!(edits.get(&saved_id).unwrap().fields["color"], "#2563eb");
         });
+
+        // A read-only sticky draft reports read_only in style_controls and refuses recolouring.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.commit_note(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut ro = viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .get(&saved_id)
+                    .unwrap()
+                    .clone();
+                ro.fields
+                    .insert("readOnly".into(), serde_json::Value::Bool(true));
+                viewer.open_sticky_draft(Ok(NoteDraft::editing(&ro).unwrap()), window, cx);
+                let controls = viewer.style_controls(cx).unwrap();
+                assert!(controls.read_only);
+                assert!(!controls.has_color);
+                viewer.pick_color("#16a34a", cx);
+                assert_eq!(viewer.current_color(cx), Some("#2563eb"));
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn committed_sticky_note_pin_is_clickable_across_its_painted_radius_at_50_and_200_percent_zoom(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::Zoom;
+
+        let (dir, view, cx) = editable_tab("note-pin-zoom-hit", cx);
+        let saved_id = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let mut draft = NoteDraft::sticky(0, page, [240., 420.], "#f59e0b").unwrap();
+                draft.text = "Zoom hit".into();
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.accept_sticky(draft).unwrap();
+                let id = edits
+                    .live()
+                    .find(|e| e.kind == Kind::Note)
+                    .unwrap()
+                    .identity
+                    .id
+                    .clone();
+                viewer.commit_edits(edits, cx);
+                viewer.editor.tool = None;
+                let _ = window;
+                id
+            })
+        });
+        cx.run_until_parked();
+
+        for scale in [0.5_f64, 2.0_f64] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.zoom = Zoom::Manual(scale);
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            let center = cx.read(|cx| {
+                let viewer = view.read(cx);
+                let doc = viewer.document.as_ref().unwrap();
+                let entity = doc.edits.as_ref().unwrap().get(&saved_id).unwrap();
+                doc.note_pin_center(entity).expect("note pin center")
+            });
+            let near_edge = tokens::NOTE_ANCHOR_SIZE * 0.5 - 1.5;
+            for offset in [
+                point(px(0.), px(0.)),
+                point(px(near_edge), px(0.)),
+                point(px(-near_edge), px(0.)),
+                point(px(0.), px(near_edge)),
+                point(px(0.), px(-near_edge)),
+            ] {
+                let target = center + offset;
+                let hit = cx.read(|cx| {
+                    view.read(cx)
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .entity_at(target)
+                        .map(|entity| entity.identity.id.clone())
+                });
+                assert_eq!(
+                    hit.as_deref(),
+                    Some(saved_id.as_str()),
+                    "note pin edge {offset:?} must hit at zoom {scale}"
+                );
+            }
+        }
         let _ = fs::remove_dir_all(dir);
     }
 }

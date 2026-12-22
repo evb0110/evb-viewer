@@ -859,7 +859,7 @@ impl WorkspaceWindow {
         }
     }
 
-    fn activate(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activate(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.model.activate(tab);
         // Choosing the shown tab again also brings it back into view.
         if let Some(pane) = self.model.pane_of(tab) {
@@ -1025,7 +1025,7 @@ impl WorkspaceWindow {
             pane_tabs: pane.tabs.len(),
             window_tabs: self.tabs.len(),
             moving: !self.outgoing.is_empty() || !self.incoming.is_empty(),
-            can_split: self.model.can_split(),
+            can_split: self.model.can_split_pane(&pane.id),
             has_file: self.tabs[tab].read(cx).file(cx).is_some(),
             others: session::workspaces(cx)
                 .into_iter()
@@ -1655,8 +1655,22 @@ impl WorkspaceWindow {
         }
     }
 
-    pub fn open_error(&mut self, key: &'static str, path: Option<PathBuf>, cx: &mut Context<Self>) {
-        if let Some(viewer) = self.active_viewer().cloned() {
+    fn pane_viewer(&self, pane: Option<&str>) -> Option<(String, Entity<Viewer>)> {
+        let tab = pane
+            .and_then(|id| self.model.pane(id))
+            .and_then(|pane| pane.active.as_ref())
+            .or_else(|| self.model.active_tab())?;
+        Some((tab.clone(), self.tabs.get(tab)?.clone()))
+    }
+
+    pub fn open_error(
+        &mut self,
+        key: &'static str,
+        path: Option<PathBuf>,
+        pane: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, viewer)) = self.pane_viewer(pane) {
             viewer.update(cx, |viewer, cx| viewer.open_error(key, path, cx));
         }
     }
@@ -1681,6 +1695,37 @@ impl WorkspaceWindow {
                         .and_then(|id| self.tabs.get(id))
                         .is_some_and(|v| v.read(cx).shared() == Some(owner))
             })
+    }
+
+    /// Brings an already open or restoring file to the front, limited to `pane` when specified.
+    pub fn reveal_in_pane(
+        &mut self,
+        pane: &str,
+        grant: &crate::application::grant::Grant,
+        from_disk: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(found) = self.model.pane(pane) else {
+            return false;
+        };
+        let shows = |tab: &String| {
+            let view = self.tabs[tab].read(cx);
+            view.shows(grant, cx)
+                && (!from_disk || view.shared().is_some_and(|doc| !doc.read(cx).dirty()))
+        };
+        let tab = found
+            .active
+            .as_ref()
+            .filter(|tab| shows(tab))
+            .or_else(|| found.tabs.iter().find(|tab| shows(tab)))
+            .cloned();
+        let Some(tab) = tab else {
+            return false;
+        };
+        self.activate(&tab, window, cx);
+        window.activate_window();
+        true
     }
 
     /// Brings an already open or restoring file to the front.
@@ -1733,62 +1778,72 @@ impl WorkspaceWindow {
         &mut self,
         path: PathBuf,
         new_tab: bool,
+        pane: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !new_tab
-            && let Some(viewer) = self.active_viewer().cloned()
+            && let Some((tab, viewer)) = self.pane_viewer(pane)
             && viewer.read(cx).vacant()
         {
             viewer.update(cx, |viewer, cx| viewer.open_path(path, cx));
-            self.focus_active(window, cx);
-            self.sync_menus(window, cx);
+            self.activate(&tab, window, cx);
             return;
         }
-        let seed = Seed::of(TabSeed {
+        let mut seed = Seed::of(TabSeed {
             path: Some(path),
             ..TabSeed::default()
         });
+        seed.pane = pane
+            .filter(|id| self.model.pane(id).is_some())
+            .map(str::to_owned);
         let id = self.add(seed, false, window, cx);
         self.activate(&id, window, cx);
     }
 
-    /// A document the application made opens in a new tab in front.
+    /// A document the application made opens in a new tab in front (or inside `pane` when given).
     pub fn open_shared(
         &mut self,
         document: Entity<crate::workspace::document::SharedDocument>,
+        pane: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let seed = Seed::of(TabSeed {
+        let mut seed = Seed::of(TabSeed {
             shared: Some(document),
             ..TabSeed::default()
         });
+        seed.pane = pane
+            .filter(|id| self.model.pane(id).is_some())
+            .map(str::to_owned);
         let id = self.add(seed, false, window, cx);
         self.activate(&id, window, cx);
     }
 
-    /// An activation: the tab in front takes it when it is empty and no new tab was asked for,
-    /// otherwise a new tab does.
+    /// An activation: the tab in front (or the active tab of `pane`) takes it when it is empty and
+    /// no new tab was asked for, otherwise a new tab does.
     pub fn open_document(
         &mut self,
         opened: Opened,
         from_disk: bool,
         new_tab: bool,
+        pane: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !new_tab
-            && let Some(viewer) = self.active_viewer().cloned()
+            && let Some((tab, viewer)) = self.pane_viewer(pane)
             && viewer.read(cx).vacant()
         {
             viewer.update(cx, |viewer, cx| viewer.accept(opened, cx));
-            self.focus_active(window, cx);
-            self.sync_menus(window, cx);
+            self.activate(&tab, window, cx);
             return;
         }
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.from_disk = from_disk;
+        seed.pane = pane
+            .filter(|id| self.model.pane(id).is_some())
+            .map(str::to_owned);
         let id = self.add(seed, false, window, cx);
         self.activate(&id, window, cx);
     }
@@ -1879,7 +1934,9 @@ impl WorkspaceWindow {
                 }
                 cx.notify();
             }
-            TabEvent::OpenDocument(document) => self.open_shared(document.clone(), window, cx),
+            TabEvent::OpenDocument(document) => {
+                self.open_shared(document.clone(), None, window, cx)
+            }
             TabEvent::OpenView {
                 document,
                 path,
@@ -1924,7 +1981,7 @@ impl WorkspaceWindow {
                         if has_doc {
                             self.split(Direction::Right, false, window, cx);
                         }
-                        self.open_prepared(path.clone(), false, window, cx);
+                        self.open_prepared(path.clone(), false, None, window, cx);
                         session::log(
                             json!({"event": "whiteboard-created", "path": path.to_string_lossy()}),
                             cx,
@@ -2081,7 +2138,7 @@ impl WorkspaceWindow {
         if !self.outgoing.is_empty() || !self.incoming.is_empty() {
             return;
         }
-        let can_split = self.model.can_split();
+        let can_split = self.model.can_split_pane(pane_id);
         let can_join = self.model.panes.len() > 1;
         if !can_split && !can_join {
             return;
@@ -2233,6 +2290,9 @@ impl WorkspaceWindow {
             }
             SplitChoice::OpenFile => {
                 let direction = self.split_direction;
+                let Some(handle) = WorkspaceHandle::of(window.window_handle()) else {
+                    return;
+                };
                 let prompt = cx
                     .global::<Settings>()
                     .active
@@ -2251,8 +2311,9 @@ impl WorkspaceWindow {
                         if let Ok(Ok(Some(paths))) = outcome
                             && !paths.is_empty()
                         {
-                            workspace.split_pane(&pane_id, direction, false, window, cx);
-                            crate::application::submit(paths, cx);
+                            workspace.split_and_open_files(
+                                &pane_id, direction, paths, handle, window, cx,
+                            );
                         }
                     });
                 })
@@ -2394,6 +2455,40 @@ impl WorkspaceWindow {
         }
     }
 
+    fn split_and_open_files(
+        &mut self,
+        target: &str,
+        direction: Direction,
+        paths: Vec<PathBuf>,
+        handle: WorkspaceHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let pane = self.split_pane(target, direction, false, window, cx)?;
+        crate::application::submit_in_pane(
+            paths,
+            crate::application::OpenTarget {
+                window: handle,
+                pane: pane.clone(),
+            },
+            cx,
+        );
+        Some(pane)
+    }
+
+    #[cfg(test)]
+    pub(super) fn split_open_files_for_test(
+        &mut self,
+        target: &str,
+        direction: Direction,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let handle = WorkspaceHandle::of(window.window_handle())?;
+        self.split_and_open_files(target, direction, paths, handle, window, cx)
+    }
+
     /// A new pane on the `direction` side of `target`: a second view of `target`'s shown tab when
     /// `linked`, otherwise an empty tab.
     fn split_pane(
@@ -2403,27 +2498,20 @@ impl WorkspaceWindow {
         linked: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<String> {
         let seed = if linked {
-            let Some(seed) = self
-                .model
+            self.model
                 .pane(target)
                 .and_then(|pane| pane.active.as_deref())
                 .and_then(|tab| self.tabs.get(tab))
-                .and_then(|viewer| viewer.read(cx).linked_seed(cx))
-            else {
-                return;
-            };
-            seed
+                .and_then(|viewer| viewer.read(cx).linked_seed(cx))?
         } else {
             TabSeed::default()
         };
-        let Some(pane) = self.model.split_pane(target, direction) else {
-            return;
-        };
+        let pane = self.model.split_pane(target, direction)?;
         let id = self.add(
             Seed {
-                pane: Some(pane),
+                pane: Some(pane.clone()),
                 ..Seed::of(seed)
             },
             false,
@@ -2432,6 +2520,7 @@ impl WorkspaceWindow {
         );
         self.activate(&id, window, cx);
         session::log(json!({"event": "split", "linked": linked, "tab": id}), cx);
+        Some(pane)
     }
 
     fn close_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -3337,7 +3426,13 @@ impl WorkspaceWindow {
                     }))
                     .on_drop(
                         cx.listener(move |workspace, dragged: &DraggedTab, window, cx| {
-                            workspace.drop_on_tab(&dragged.tab, &drop_target, window, cx)
+                            workspace.drop_on_tab(
+                                &dragged.tab,
+                                &drop_target,
+                                window.mouse_position(),
+                                window,
+                                cx,
+                            )
                         }),
                     )
                     .when(self.shortened_tabs.contains(tab), |el| {
@@ -3436,7 +3531,7 @@ impl WorkspaceWindow {
                             |_, _, _, _| {},
                         )
                         .absolute()
-                        .size_full()
+                        .inset_0()
                     }),
             );
         }
@@ -3468,7 +3563,7 @@ impl WorkspaceWindow {
                     },
                 )),
             );
-        let can_split = self.model.can_split();
+        let can_split = self.model.can_split_pane(&pane.id);
         let can_join = self.model.panes.len() > 1;
         let split_disabled =
             (!can_split && !can_join) || !self.outgoing.is_empty() || !self.incoming.is_empty();
@@ -3649,7 +3744,7 @@ impl WorkspaceWindow {
 
     /// While a tab is dragged, a pane's content takes it: an outer quarter previews and makes a split.
     fn drop_zone(&self, pane: &str, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !cx.has_active_drag() {
+        if !cx.has_active_drag() || !self.model.can_split_pane(pane) {
             return None;
         }
         let (hover, drop) = (pane.to_owned(), pane.to_owned());
@@ -3711,11 +3806,12 @@ impl WorkspaceWindow {
     }
 
     /// A tab dropped on another tab takes its place: within its pane as a reorder, in another pane
-    /// before it (W16).
-    fn drop_on_tab(
+    /// before it when dropped on its left half and after it on its right half (W16).
+    pub(super) fn drop_on_tab(
         &mut self,
         moved: &str,
         onto: &str,
+        position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3731,7 +3827,16 @@ impl WorkspaceWindow {
             let b = tabs.iter().position(|t| t == onto).unwrap() as isize;
             self.model.move_within(moved, b - a);
         } else {
-            let (pane, index) = (to.id.clone(), to.tabs.iter().position(|t| t == onto));
+            let after = self
+                .tab_bounds
+                .get(onto)
+                .is_some_and(|bounds| position.x >= bounds.center().x);
+            let pane = to.id.clone();
+            let index = to
+                .tabs
+                .iter()
+                .position(|t| t == onto)
+                .map(|pos| pos + usize::from(after));
             self.model.move_to(moved, &pane, index);
         }
         self.moved(moved, window, cx);
@@ -3757,7 +3862,18 @@ impl WorkspaceWindow {
         cx.stop_propagation();
         self.select_pane(pane, cx);
         window.activate_window();
-        crate::application::submit(paths.paths().to_vec(), cx);
+        if let Some(handle) = WorkspaceHandle::of(window.window_handle()) {
+            crate::application::submit_in_pane(
+                paths.paths().to_vec(),
+                crate::application::OpenTarget {
+                    window: handle,
+                    pane: pane.to_owned(),
+                },
+                cx,
+            );
+        } else {
+            crate::application::submit(paths.paths().to_vec(), cx);
+        }
     }
 
     /// A tab dropped on a strip's free space goes to the end of that pane.

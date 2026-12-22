@@ -199,6 +199,14 @@ fn zoom_of(mode: Option<&str>, value: Option<f64>) -> Option<Zoom> {
     }
 }
 
+fn view_mode_str(mode: ViewMode) -> &'static str {
+    match mode {
+        ViewMode::Single => "single",
+        ViewMode::Facing => "facing",
+        ViewMode::FacingFirstSingle => "facing-first-single",
+    }
+}
+
 fn view_mode_of(mode: Option<&str>) -> ViewMode {
     match mode {
         Some("facing") => ViewMode::Facing,
@@ -217,7 +225,7 @@ impl ViewState {
                 .filter(|r| r % 90 == 0 && *r < 360)
                 .unwrap_or(0),
             continuous: tab.continuous_scroll.unwrap_or(true),
-            view_mode: ViewMode::Single,
+            view_mode: view_mode_of(tab.view_mode.as_deref()),
             anchor: tab.anchor,
             history: History::default(),
             sidebar: None,
@@ -459,6 +467,7 @@ impl Viewer {
                 }),
                 zoom_mode: view.as_ref().map(|v| zoom_mode(v.zoom).to_owned()),
                 continuous_scroll: view.as_ref().map(|v| v.continuous),
+                view_mode: view.as_ref().map(|v| view_mode_str(v.view_mode).to_owned()),
                 view_rotation: view.as_ref().map(|v| v.rotation),
                 anchor: view.as_ref().and_then(|v| v.anchor),
                 ..TabState::default()
@@ -803,6 +812,7 @@ impl Viewer {
                     zoom: Some(cold.zoom_scale),
                     zoom_mode: Some(zoom_mode(cold.view.zoom).to_owned()),
                     continuous_scroll: Some(cold.view.continuous),
+                    view_mode: Some(view_mode_str(cold.view.view_mode).to_owned()),
                     view_rotation: Some(cold.view.rotation),
                     anchor: cold.view.anchor,
                     surface_mode: cold.view.scan.then(|| "scan-cleanup".to_owned()),
@@ -829,6 +839,7 @@ impl Viewer {
             zoom: Some(self.scale(self.viewport)),
             zoom_mode: Some(zoom_mode(self.zoom).to_owned()),
             continuous_scroll: Some(self.continuous),
+            view_mode: Some(view_mode_str(self.view_mode).to_owned()),
             view_rotation: Some(self.rotation),
             anchor: self.geometry.as_ref().map(|_| self.live_anchor()),
             surface_mode: self.scan_open().then(|| "scan-cleanup".to_owned()),
@@ -1211,7 +1222,7 @@ impl Viewer {
                 page_count: self.pages().len().max(1),
                 zoom: self.scale(self.viewport),
                 zoom_mode: zoom_mode(self.zoom).into(),
-                view_mode: "single".into(),
+                view_mode: view_mode_str(self.view_mode).into(),
                 continuous_scroll: self.continuous,
                 view_rotation: self.rotation,
                 anchor: Some(self.live_anchor()),
@@ -3772,7 +3783,9 @@ pub(super) mod tests {
                 let cp = v.checkpoint_tab("cold-1", "pane-1", cx);
                 assert_eq!(cp.current_page, Some(4));
                 assert_eq!(cp.zoom, Some(1.75));
+                assert_eq!(cp.view_mode.as_deref(), Some("facing"));
                 assert_eq!(cp.view_rotation, Some(90));
+                assert_eq!(ViewState::from_checkpoint(&cp).view_mode, ViewMode::Facing);
                 assert!(v.resume_if_cold(cx));
                 assert!(!v.is_cold());
                 true
@@ -3819,6 +3832,88 @@ pub(super) mod tests {
         assert!(sidebar_is_overlay(400.0));
         assert!(!sidebar_is_overlay(548.0));
         assert!(!sidebar_is_overlay(1280.0));
+    }
+
+    #[gpui::test]
+    async fn view_mode_persists_through_recent_reading_view_and_hot_cold_checkpoints(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::store::testing::scratch("view-mode-persist");
+        let path = dir.join("book.pdf");
+        let page = crate::layout::PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        fs::write(&path, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let options = test_options();
+        cx.update(|cx| {
+            let mut settings = Settings::load(None);
+            settings.active.remember_view = true;
+            cx.set_global(settings);
+            crate::application::install_test_workspace(cx);
+            let store = crate::store::Store::open(&dir.join("store")).unwrap();
+            let recent = Recent::load(Some(&dir), false).unwrap();
+            session::install(
+                Some(dir.clone()),
+                Some(store),
+                recent,
+                options.clone(),
+                (1000.0, 760.0),
+                cx,
+            );
+        });
+        let readers = cx.update(|cx| cx.global::<session::Session>().readers.clone());
+        let _keep = readers.inert_pdf_pages(path.clone(), vec![page; 6]);
+        let opened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
+        let (viewer, cx) = cx.add_window_view(|window, cx| {
+            Viewer::tab(
+                options.clone(),
+                TabSeed {
+                    tab_id: Some("vm-1".into()),
+                    initial: Some(Ok(opened)),
+                    ..TabSeed::default()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (hot_cp, cold_cp) = cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.viewport = (1000.0, 760.0);
+                v.view_mode = ViewMode::FacingFirstSingle;
+                let hot = v.checkpoint_tab("vm-1", "pane-1", cx);
+                v.remember(cx);
+                assert!(v.release_cold(cx));
+                let cold = v.checkpoint_tab("vm-1", "pane-1", cx);
+                (hot, cold)
+            })
+        });
+        cx.run_until_parked();
+
+        assert_eq!(hot_cp.view_mode.as_deref(), Some("facing-first-single"));
+        assert_eq!(cold_cp.view_mode.as_deref(), Some("facing-first-single"));
+        assert_eq!(
+            ViewState::from_checkpoint(&hot_cp).view_mode,
+            ViewMode::FacingFirstSingle
+        );
+        assert_eq!(
+            ViewState::from_checkpoint(&cold_cp).view_mode,
+            ViewMode::FacingFirstSingle
+        );
+
+        let remembered = cx.update(|_, cx| session::reading_view(&path, cx));
+        let remembered = remembered.expect("recent reading view persisted");
+        assert_eq!(remembered.view_mode, "facing-first-single");
+        assert_eq!(
+            ViewState::from_reading(remembered).view_mode,
+            ViewMode::FacingFirstSingle
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]

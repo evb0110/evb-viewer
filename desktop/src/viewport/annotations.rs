@@ -187,6 +187,48 @@ impl Document {
         })
     }
 
+    /// Screen-space center of a sticky note's circular pin, matching `paint_entity` and `floating_note`.
+    pub(super) fn note_pin_center(&self, entity: &Entity) -> Option<Point<Pixels>> {
+        if entity.kind != Kind::Note {
+            return None;
+        }
+        let placed = Placed::of(self, entity)?;
+        let position = rect_field(entity, "position")?;
+        let corners = placed.corners(position);
+        let (mut cx_sum, mut cy_sum) = (0.0_f32, 0.0_f32);
+        for corner in corners {
+            cx_sum += f32::from(corner.x);
+            cy_sum += f32::from(corner.y);
+        }
+        Some(point(px(cx_sum * 0.25), px(cy_sum * 0.25)))
+    }
+
+    /// Topmost live annotation under a window pixel position, covering the fixed screen-size
+    /// sticky-note pin across every zoom level.
+    pub(super) fn entity_at(&self, position: Point<Pixels>) -> Option<&Entity> {
+        let edits = self.edits.as_ref()?;
+        let (page_index, at) = self.marker_at(position)?;
+        let page = self.pages[page_index as usize];
+        let slop = self.annotation_slop(page_index as usize + 1);
+        let pin_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
+        edits
+            .live()
+            .filter(|entity| entity.page_index == page_index)
+            .filter(|entity| match entity.kind {
+                Kind::Note => {
+                    self.note_pin_center(entity)
+                        .is_some_and(|center| distance(position, center) <= pin_radius)
+                        || Frame::of(entity, page).is_some_and(|frame| frame.contains(at, slop))
+                }
+                Kind::TextMarkup => {
+                    serde_json::from_value::<Vec<Rect>>(entity.fields["quadPoints"].clone())
+                        .is_ok_and(|lines| lines.iter().any(|line| line.contains(at)))
+                }
+                _ => Frame::of(entity, page).is_some_and(|frame| frame.contains(at, slop)),
+            })
+            .last()
+    }
+
     /// The page and marker point under a window position.
     fn marker_at(&self, position: Point<Pixels>) -> Option<(u32, [f64; 2])> {
         let (number, pdf) = self.text.pdf_point(position)?;
@@ -350,16 +392,11 @@ impl Viewer {
         let Some(doc) = &self.document else {
             return false;
         };
-        let Some(edits) = doc.edits.as_ref() else {
-            return false;
-        };
         let Some((page_index, at)) = doc.marker_at(position) else {
             self.editor.select(None);
             return false;
         };
-        let slop = doc.annotation_slop(page_index as usize + 1);
-        let page = doc.pages[page_index as usize];
-        let Some(entity) = edits.entity_at(page_index, page, at, slop) else {
+        let Some(entity) = doc.entity_at(position) else {
             self.editor.select(None);
             return false;
         };
@@ -627,6 +664,7 @@ impl Viewer {
         let Some(edits) = &doc.edits else {
             return;
         };
+        let dark = cx.global::<crate::shell::settings::Settings>().active.dark;
         let carry = self
             .editor
             .carry
@@ -645,12 +683,12 @@ impl Viewer {
                 continue;
             }
             if !paint_raster(window, doc, entity, self.rotation, &self.editor.rasters) {
-                paint_entity(window, doc, entity, 1.0);
+                paint_entity(window, doc, entity, 1.0, dark);
             }
         }
         for id in erasing {
             if let Some(entity) = edits.get(id) {
-                paint_entity(window, doc, entity, 0.25);
+                paint_entity(window, doc, entity, 0.25, dark);
             }
         }
         for entity in self
@@ -676,7 +714,7 @@ impl Viewer {
                 moved.fields.extend(patch);
             }
             if !paint_raster(window, doc, &moved, self.rotation, &self.editor.rasters) {
-                paint_entity(window, doc, &moved, 0.7);
+                paint_entity(window, doc, &moved, 0.7, dark);
             }
             outline(window, doc, &moved, handles);
         }
@@ -713,7 +751,7 @@ impl Viewer {
                 materialized: false,
                 fields,
             };
-            paint_entity(window, doc, &preview, 0.8);
+            paint_entity(window, doc, &preview, 0.8, dark);
         }
         // The stroke being drawn, in the draw tool's style.
         if let Some(stroke) = &self.editor.stroke
@@ -925,7 +963,7 @@ fn marker_points(value: Option<&Value>) -> Vec<[f64; 2]> {
 }
 
 /// One pending annotation in the style its writer will give it, clipped to its page.
-fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32) {
+fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32, dark: bool) {
     let Some(placed) = Placed::of(doc, entity) else {
         return;
     };
@@ -997,7 +1035,7 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
             let center = point(px(cx_sum * 0.25), px(cy_sum * 0.25));
             let radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
             let note_theme =
-                crate::shell::theme::Theme::note(false, kinds::rgb(entity.fields.get("color")));
+                crate::shell::theme::Theme::note(dark, kinds::rgb(entity.fields.get("color")));
             let circle: Vec<Point<Pixels>> = (0..24)
                 .map(|i| {
                     let angle = std::f32::consts::TAU * i as f32 / 24.0;

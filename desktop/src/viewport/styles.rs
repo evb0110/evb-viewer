@@ -193,11 +193,12 @@ impl Viewer {
                 turn: None,
             });
         }
-        if self.editor.sticky_draft().is_some() {
+        if let Some(note) = self.editor.sticky_draft() {
+            let read_only = note.annotation().fields.get("readOnly") == Some(&Value::Bool(true));
             return Some(Controls {
                 target: Target::Selected,
-                read_only: false,
-                has_color: true,
+                read_only,
+                has_color: !read_only,
                 steppers: vec![],
                 fill: None,
                 turn: None,

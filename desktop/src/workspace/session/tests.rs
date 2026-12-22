@@ -1012,9 +1012,13 @@ fn tabs_drag_onto_pane_edges_and_across_panes(cx: &mut gpui::TestAppContext) {
     );
     assert_eq!(shown(handle, &mut view).0.as_ref(), Some(beta));
 
-    // Gamma onto Beta's tab in the other pane: it goes before Beta.
+    // Gamma onto Beta's left half in the other pane: it goes before Beta.
     let from = bounds(&mut view, format!("tab-{gamma}")).center();
-    let to = bounds(&mut view, format!("tab-{beta}")).center();
+    let beta_bounds = bounds(&mut view, format!("tab-{beta}"));
+    let to = gpui::point(
+        beta_bounds.center().x - gpui::px(4.),
+        beta_bounds.center().y,
+    );
     drag(&mut view, from, to);
     assert_eq!(
         panes(handle, &mut view),
@@ -1893,7 +1897,7 @@ fn toast_dismiss_all_forgets_kept_original_notice_and_clears_errors(cx: &mut gpu
     cx.update(|cx| {
         handle
             .update(cx, |workspace, _, cx| {
-                workspace.open_error("assistant.copyFailed", None, cx);
+                workspace.open_error("assistant.copyFailed", None, None, cx);
             })
             .unwrap();
     });
@@ -2031,7 +2035,7 @@ fn live_menu_bar_rebuilds_on_document_open_load_tab_switch_restore_and_activatio
         std::mem::forget(_keep_b);
         win_a
             .update(cx, |workspace, window, cx| {
-                workspace.open_prepared(pdf_b.clone(), false, window, cx);
+                workspace.open_prepared(pdf_b.clone(), false, None, window, cx);
             })
             .unwrap();
     });
@@ -2820,7 +2824,7 @@ fn only_a_shortened_tab_title_offers_its_full_name(cx: &mut gpui::TestAppContext
     handle
         .update(&mut view, |w, window, cx| {
             let path = root.join(&long);
-            w.open_prepared(path, false, window, cx)
+            w.open_prepared(path, false, None, window, cx)
         })
         .unwrap();
     for _ in 0..3 {
@@ -3973,4 +3977,180 @@ fn an_xfa_form_is_announced_once_until_its_notice_is_closed(cx: &mut gpui::TestA
         .update(cx, |_, window, cx| dismiss(window, cx))
         .unwrap();
     assert!(notice(cx).is_none(), "a closed notice stays closed");
+}
+
+#[gpui::test]
+fn cross_pane_tab_drop_inserts_before_on_left_half_and_after_on_right_half(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (root, handle, mut view) =
+        window_of("tab-drop-side", &["a.pdf", "b.pdf", "c.pdf", "d.pdf"], cx);
+    let ids = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, _, _| {
+                w.agent_tabs()
+                    .1
+                    .into_iter()
+                    .map(|tab| (tab.0.clone(), tab.1.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    let initial = ids(&mut view);
+    let (tab_a, tab_b, tab_c, tab_d) = (
+        initial[0].0.clone(),
+        initial[1].0.clone(),
+        initial[2].0.clone(),
+        initial[3].0.clone(),
+    );
+
+    // Move tab_c into a new right pane, then move tab_d into that right pane too.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.choose_split_move_tab_for_test(&tab_c, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    let right_pane = ids(&mut view)
+        .into_iter()
+        .find(|(id, _)| *id == tab_c)
+        .unwrap()
+        .1;
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.drop_on_tab(
+                &tab_d,
+                &tab_c,
+                gpui::point(gpui::px(0.), gpui::px(0.)),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    view.run_until_parked();
+    // Draw so tab_bounds is populated for the right pane's tabs.
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let c_bounds = view
+        .debug_bounds(Box::leak(format!("tab-{tab_c}").into_boxed_str()))
+        .expect("tab_c bounds painted");
+
+    // Drop tab_a onto the right half of tab_c -> inserted AFTER tab_c.
+    let right_half = gpui::point(c_bounds.center().x + gpui::px(4.), c_bounds.center().y);
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.drop_on_tab(&tab_a, &tab_c, right_half, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    let right_tabs = |view: &mut gpui::VisualTestContext| {
+        ids(view)
+            .into_iter()
+            .filter(|(_, pane)| *pane == right_pane)
+            .map(|(tab, _)| tab)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        right_tabs(&mut view),
+        vec![tab_d.clone(), tab_c.clone(), tab_a.clone()]
+    );
+
+    // Drop tab_b onto the left half of tab_c -> inserted BEFORE tab_c.
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let c_bounds = view
+        .debug_bounds(Box::leak(format!("tab-{tab_c}").into_boxed_str()))
+        .expect("tab_c bounds repainted");
+    let left_half = gpui::point(c_bounds.center().x - gpui::px(4.), c_bounds.center().y);
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.drop_on_tab(&tab_b, &tab_c, left_half, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert_eq!(right_tabs(&mut view), vec![tab_d, tab_b, tab_c, tab_a]);
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn split_open_file_preserves_destination_pane_after_focus_switches(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("split-open-pane", &["alpha.pdf"], cx);
+    let beta = root.join("beta.pdf");
+    std::fs::write(&beta, b"%PDF-1.4\n").unwrap();
+    let (left_pane, alpha_tab) = handle
+        .update(&mut view, |w, _, _| {
+            let tab = &w.agent_tabs().1[0];
+            (tab.1.clone(), tab.0.clone())
+        })
+        .unwrap();
+
+    // Split left_pane to the right with Open File; queue holds probes so we can switch focus first.
+    let right_pane = handle
+        .update(&mut view, |w, window, cx| {
+            w.split_open_files_for_test(
+                &left_pane,
+                super::super::layout::Direction::Right,
+                vec![beta.clone()],
+                window,
+                cx,
+            )
+            .expect("split pane created")
+        })
+        .unwrap();
+    view.run_until_parked();
+
+    // User switches focus back to the original left pane before the opened document is presented.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate(&alpha_tab, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+
+    // Now present beta.pdf targeting the split pane (using the app context directly so the window is not borrowed).
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let app: &mut gpui::TestAppContext = &mut view;
+    app.update(|cx| {
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(beta.clone(), vec![page]);
+        present_in(
+            opened,
+            false,
+            Some(crate::application::OpenTarget {
+                window: handle,
+                pane: right_pane.clone(),
+            }),
+            cx,
+        );
+    });
+    view.run_until_parked();
+
+    let placement = handle
+        .update(&mut view, |w, _, cx| {
+            w.agent_tabs()
+                .1
+                .into_iter()
+                .map(|tab| (tab.1.clone(), tab.3.read(cx).title(cx)))
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert!(
+        placement
+            .iter()
+            .any(|(pane, title)| *pane == right_pane && title == "beta.pdf"),
+        "beta.pdf must open in the split destination pane, got {placement:?}"
+    );
+    assert!(
+        !placement
+            .iter()
+            .any(|(pane, title)| *pane == left_pane && title == "beta.pdf"),
+        "beta.pdf must not open in the refocused left pane, got {placement:?}"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
 }

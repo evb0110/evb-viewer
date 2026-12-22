@@ -967,6 +967,7 @@ impl PilotEdit {
 
     /// The topmost live annotation of zero-based `page_index` at marker point `point`, within `slop` of
     /// its bounds (a thin line or a stroke's edge is hard to hit exactly).
+    #[cfg(test)]
     pub fn entity_at(
         &self,
         page_index: u32,

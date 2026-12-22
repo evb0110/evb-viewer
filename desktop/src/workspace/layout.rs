@@ -15,7 +15,7 @@ pub const SASH: f32 = 4.;
 /// Checkpoints hold at most this many panes (`workspaceCheckpoint.ts`).
 pub const MAX_PANES: usize = 32;
 /// The deepest split a checkpoint decodes.
-const MAX_DEPTH: usize = 16;
+pub const MAX_DEPTH: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -75,6 +75,22 @@ impl Node {
             Self::Leaf { .. } => 0,
             Self::Split { first, second, .. } => 1 + first.depth().max(second.depth()),
         }
+    }
+
+    /// Depth of `pane` from the root (0 for a single-pane layout).
+    pub fn pane_depth(&self, pane: &str) -> Option<usize> {
+        match self {
+            Self::Leaf { pane_id } => (pane_id == pane).then_some(0),
+            Self::Split { first, second, .. } => first
+                .pane_depth(pane)
+                .or_else(|| second.pane_depth(pane))
+                .map(|depth| depth + 1),
+        }
+    }
+
+    /// Whether splitting `pane` keeps the tree within `MAX_DEPTH`.
+    pub fn can_split(&self, pane: &str) -> bool {
+        self.pane_depth(pane).is_some_and(|depth| depth < MAX_DEPTH)
     }
 
     /// Whether a checkpoint may carry this tree: finite ratios, distinct panes, bounded depth.
@@ -417,5 +433,25 @@ mod tests {
         assert!(!deep.valid());
         assert_eq!(Node::shown_ratio(f64::NAN), 0.5);
         assert_eq!(Node::shown_ratio(0.9), 0.85);
+    }
+
+    #[test]
+    fn can_split_enforces_max_depth_per_pane() {
+        let mut tree = Node::leaf("p0");
+        for i in 1..=MAX_DEPTH {
+            let parent = format!("p{}", i - 1);
+            assert!(tree.can_split(&parent));
+            tree = tree.split(
+                &parent,
+                &format!("p{i}"),
+                Direction::Right,
+                &format!("s{i}"),
+            );
+        }
+        assert!(tree.valid());
+        assert_eq!(tree.pane_depth("p0"), Some(1));
+        assert_eq!(tree.pane_depth(&format!("p{MAX_DEPTH}")), Some(MAX_DEPTH));
+        assert!(!tree.can_split(&format!("p{MAX_DEPTH}")));
+        assert!(tree.can_split("p1"));
     }
 }

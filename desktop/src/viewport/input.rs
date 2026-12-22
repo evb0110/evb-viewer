@@ -53,18 +53,8 @@ impl Viewer {
     pub(super) fn point_hit(&self, position: Point<Pixels>) -> Option<PointHit> {
         let doc = self.document.as_ref()?;
         let (page, page_point) = doc.text.pdf_point(position)?;
-        let marker = crate::pilot_edit::geometry::marker_point(doc.pages[page - 1], page_point);
         let annotation = doc
-            .edits
-            .as_ref()
-            .and_then(|edits| {
-                edits.entity_at(
-                    page as u32 - 1,
-                    doc.pages[page - 1],
-                    marker,
-                    doc.annotation_slop(page),
-                )
-            })
+            .entity_at(position)
             .map(|entity| entity.identity.id.clone());
         Some(PointHit {
             page,

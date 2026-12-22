@@ -60,6 +60,8 @@ pub struct TabState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuous_scroll: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_rotation: Option<u16>,
     /// Native: the semantic place inside the page, finer than `currentPage`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
