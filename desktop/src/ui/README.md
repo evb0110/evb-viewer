@@ -44,7 +44,7 @@
 - `ui::install(cx)` strips window-wide (`Root` or unscoped) key bindings installed by `gpui_component::init(cx)` so workspace shortcuts stay owned by Next (`desktop/src/ui/mod.rs::window_wide`). Component-scoped bindings remain active inside their component.
 - Overlays (`ui::Menu`, `ui::Dialog`) save the previously focused `FocusHandle` on open and restore it on dismiss.
 - `ui::Dialog` tracks the caller's focus handle on its surface so focus stays trapped; pass `.keyboard(false)` and `.selected(..)` when the caller routes arrow/Tab/Enter itself (`desktop/src/ui/dialog.rs`).
-- Tooltips suppress themselves while any menu is open (`ui::menu::any_open()` in `desktop/src/ui/tooltip.rs`).
+- Tooltips suppress themselves while any menu is open (`ui::menu::any_open(cx)` in `desktop/src/ui/tooltip.rs`).
 
 ## 9. Tests
 - Install `Settings::load(None)` **before** calling `crate::ui::install(cx)` in every `#[gpui::test]` (`desktop/src/ui/menu.rs::tests::setup`).
