@@ -236,7 +236,6 @@ struct ToolbarLayout {
     file: bool,
     history: bool,
     tasks: bool,
-    compact_tasks: bool,
     interaction: bool,
     fit: bool,
     continuous_scroll: bool,
@@ -272,7 +271,6 @@ impl ToolbarLayout {
             file: width >= 20.0 * em,
             history: width >= 22.0 * em,
             tasks: width >= 28.5 * em,
-            compact_tasks: width < 42.0 * em,
             interaction: width >= 31.0 * em,
             fit: width >= 34.0 * em,
             // Owner request for N7: Continuous Scroll stays inline right after Fit Height and
@@ -335,7 +333,7 @@ struct TaskTrigger {
     id: &'static str,
     label_key: &'static str,
     icon: Option<&'static str>,
-    compact: bool,
+    label_width: gpui::Pixels,
     actions: &'static [Action],
 }
 
@@ -573,7 +571,7 @@ impl Viewer {
         focus: Focus,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, gpui::Pixels) {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
@@ -802,11 +800,10 @@ impl Viewer {
         };
 
         let arrows = if show_edges { 4. } else { 2. };
-        div()
-            .min_w(
-                minimum
-                    + px(arrows * ((control_h * 0.85).round() + tokens::TOOLBAR_GROUP_GAP * scale)),
-            )
+        let group_minimum =
+            minimum + px(arrows * ((control_h * 0.85).round() + tokens::TOOLBAR_GROUP_GAP * scale));
+        let group = div()
+            .min_w(group_minimum)
             .flex()
             .items_center()
             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
@@ -833,7 +830,8 @@ impl Viewer {
             .when(show_edges, |group| {
                 group.child(self.edge_page_button(true, focus, window, cx))
             })
-            .into_any_element()
+            .into_any_element();
+        (group, group_minimum)
     }
 
     fn zoom_control_group(
@@ -1330,7 +1328,7 @@ impl Viewer {
             );
         }
         let mut rendered_label = SharedString::from(label.clone());
-        if trigger.compact {
+        if trigger.label_width < px(f32::MAX) {
             // Truncate with the toolbar's font before layout. Intrinsic text
             // measurement can otherwise leave the full run in the capped box.
             let style = gpui::TextStyle {
@@ -1344,7 +1342,7 @@ impl Viewer {
                 .line_wrapper(style.font(), px(13. * scale))
                 .truncate_line(
                     rendered_label,
-                    px(52. * scale),
+                    trigger.label_width,
                     "…",
                     &[run],
                     gpui::TruncateFrom::End,
@@ -1569,8 +1567,9 @@ impl Viewer {
                 }
             }
 
+            let (page_group, page_minimum) = self.page_control_group(layout, focus, window, cx);
             center = center
-                .child(self.page_control_group(layout, focus, window, cx))
+                .child(page_group)
                 .child(self.zoom_control_group(layout, focus, window, cx));
 
             if layout.fit {
@@ -1623,7 +1622,84 @@ impl Viewer {
                     .child(toolbar_separator(theme, scale));
             }
 
-            if layout.tasks {
+            if let Some([annotate_width, scan_width]) = layout
+                .tasks
+                .then(|| {
+                    let section_gap = tokens::TOOLBAR_SECTION_GAP * scale;
+                    let group_gap = tokens::TOOLBAR_GROUP_GAP * scale;
+                    let segmented = (control_h * 0.85).round();
+                    // The tasks breakpoint includes Edges, File, History and zoom steppers.
+                    let left = 5. * control_h
+                        + 3. * group_gap
+                        + 2. * section_gap
+                        + (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round()
+                        + (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round();
+                    let center = f32::from(page_minimum)
+                        + f32::from(layout.zoom_field_width) * scale
+                        + 2. * (segmented + group_gap)
+                        + section_gap
+                        + if layout.nav_history {
+                            2. * segmented + group_gap + section_gap
+                        } else {
+                            0.
+                        }
+                        + if layout.fit {
+                            let buttons = if layout.continuous_scroll { 3. } else { 2. };
+                            buttons * control_h + (buttons - 1.) * group_gap + section_gap
+                        } else {
+                            0.
+                        };
+                    let edge_count = if focus.assistant_enabled { 4. } else { 3. };
+                    let right = edge_count * control_h
+                        + (edge_count - 1.) * group_gap
+                        + if layout.interaction {
+                            3. * control_h + 2. * group_gap + 1. + 2. * section_gap
+                        } else {
+                            0.
+                        };
+                    let task_chrome = (42.
+                        + 2. * tokens::TOOLBAR_SAVE_CHEVRON_SIZE
+                        + if layout.fit { 21. } else { 0. })
+                        * scale
+                        + group_gap
+                        + 1.
+                        + 2. * section_gap;
+                    let available = f32::from(toolbar_width)
+                        - 2. * tokens::SPACE_7XL * scale
+                        - left
+                        - center
+                        - right
+                        - task_chrome
+                        - 2. * section_gap;
+                    let style = gpui::TextStyle {
+                        font_family: crate::ui::FONT.into(),
+                        font_weight: gpui::FontWeight::MEDIUM,
+                        ..Default::default()
+                    };
+                    let widths = ["mobile.annotate", "toolbar.scanAndOcr"].map(|key| {
+                        let label = text(cx, key);
+                        let run = style.to_run(label.len());
+                        f32::from(
+                            window
+                                .text_system()
+                                .shape_line(label.into(), px(13. * scale), &[run], None)
+                                .width
+                                .ceil(),
+                        )
+                    });
+                    if widths.iter().sum::<f32>() <= available {
+                        Some([px(f32::MAX); 2])
+                    } else if available >= 2. * 32. * scale {
+                        Some([
+                            px((available - widths[1].min(available / 2.)).floor()),
+                            px((available - widths[0].min(available / 2.)).floor()),
+                        ])
+                    } else {
+                        None
+                    }
+                })
+                .flatten()
+            {
                 right = right
                     .child(
                         div()
@@ -1636,7 +1712,7 @@ impl Viewer {
                                     id: "toolbar-annotate",
                                     label_key: "mobile.annotate",
                                     icon: layout.fit.then_some("ph:pen-nib"),
-                                    compact: layout.compact_tasks,
+                                    label_width: annotate_width,
                                     actions: super::ANNOTATE_MENU,
                                 },
                                 focus.tool.is_some_and(|tool| {
@@ -1650,7 +1726,7 @@ impl Viewer {
                                     id: "toolbar-scan-ocr",
                                     label_key: "toolbar.scanAndOcr",
                                     icon: None,
-                                    compact: layout.compact_tasks,
+                                    label_width: scan_width,
                                     actions: super::SCAN_OCR_MENU,
                                 },
                                 focus.scan || focus.review,

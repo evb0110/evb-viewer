@@ -187,7 +187,7 @@ fn settled_chrome_controls_fit() {
                 vec![480, 1920]
             };
             let inset = -reader_toolbar_inner_width(0., scale);
-            for breakpoint in [15., 17., 20., 22., 28.5, 31., 34., 36., 38., 42.]
+            for breakpoint in [15., 17., 20., 22., 28.5, 31., 34., 36., 38.]
                 .map(|em| em * tokens::TOOLBAR_CONTROL_SIZE * scale)
                 .into_iter()
                 .chain([520.])
@@ -207,10 +207,11 @@ fn settled_chrome_controls_fit() {
                 active.strings = strings.clone();
                 active.set_scale_override_for_test(Some(scale));
             });
-            let cases = widths
-                .into_iter()
-                .map(|width| (width, true))
-                .chain([480, 960, 1920].into_iter().map(|width| (width, false)));
+            let cases = widths.into_iter().map(|width| (width, true)).chain(
+                [480, 600, 660, 960, 1120, 1200, 1360, 1920]
+                    .into_iter()
+                    .map(|width| (width, false)),
+            );
             for (width, stress) in cases {
                 let page = if stress { 12344 } else { 1 };
                 cx.simulate_window_resize(handle, size(px(width as f32), px(800.)));
@@ -295,6 +296,47 @@ fn settled_chrome_controls_fit() {
                         &mut failures,
                     );
                 }
+                cx.update(|window, cx| {
+                    let style = gpui::TextStyle {
+                        font_family: crate::ui::FONT.into(),
+                        font_weight: gpui::FontWeight::MEDIUM,
+                        ..Default::default()
+                    };
+                    let measure = |text: &str| {
+                        let run = style.to_run(text.len());
+                        window.text_system()
+                            .shape_line(text.to_owned().into(), px(13. * scale), &[run], None)
+                            .width
+                    };
+                    let layouts = &cx.global::<TextLayouts>().0;
+                    let task_ids = ["toolbar-annotate", "toolbar-scan-ocr"];
+                    let bounds = |id| buttons.iter().find(|(key, _)| *key == id).map(|(_, bounds)| *bounds);
+                    if let [Some((annotate, a)), Some((scan, b))] = task_ids.map(|id| layouts.get(id)) {
+                        let first = bounds("navigate-back").or_else(|| bounds("first-page")).unwrap();
+                        let last = bounds("mode").or_else(|| bounds("fit-page")).or_else(|| bounds("zoom-in")).unwrap();
+                        let left = bounds("redo").or_else(|| bounds("print")).unwrap();
+                        let right = bounds("drag-mode").unwrap_or_else(|| bounds("toolbar-annotate").unwrap());
+                        // Blank history slots may extend past the last mounted left control.
+                        let history_slot = if bounds("redo").is_none() {
+                            px((2. * tokens::TOOLBAR_CONTROL_SIZE + tokens::TOOLBAR_GROUP_GAP + tokens::TOOLBAR_SECTION_GAP) * scale)
+                        } else { px(0.) };
+                        let gap = px(tokens::TOOLBAR_SECTION_GAP * scale);
+                        let slack = (first.left() - left.right() - history_slot - gap).max(px(0.))
+                            + (right.left() - last.right() - gap).max(px(0.));
+                        let additional = (measure(annotate) - a.bounds().size.width).max(px(0.))
+                            + (measure(scan) - b.bounds().size.width).max(px(0.));
+                        if additional <= slack - px(1.) {
+                            assert_eq!(a.text(), *annotate, "{case}: Annotate has room");
+                            assert_eq!(b.text(), *scan, "{case}: Scan and OCR has room");
+                        }
+                    }
+                    if !stress && scale == 1.0 && matches!(width, 600 | 660) {
+                        let total = measure(strings.text("mobile.annotate")) + measure(strings.text("toolbar.scanAndOcr"));
+                        let start = buttons.iter().map(|(_, b)| b.left()).min_by(|a,b| a.partial_cmp(b).unwrap()).unwrap();
+                        let end = buttons.iter().map(|(_, b)| b.right()).max_by(|a,b| a.partial_cmp(b).unwrap()).unwrap();
+                        eprintln!("{locale} {width}px: control span {start:?} to {end:?}; task text total {total:?}; {} task menus inline", task_ids.iter().filter(|id| layouts.contains_key(**id)).count());
+                    }
+                });
                 cx.read(|cx| {
                     for (&id, (full, layout)) in &cx.global::<TextLayouts>().0 {
                         if id == "page-label-text" && current.is_none() {
