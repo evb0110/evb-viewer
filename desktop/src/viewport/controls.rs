@@ -552,13 +552,16 @@ impl Viewer {
     }
 
     /// Painted chrome focus state: hides transient `busy` / `saving` states for the
-    /// first 300 ms while `focus_state` still refuses conflicting commands immediately.
+    /// first 300 ms and omits `modal` so opening a dialog never greys out toolbar,
+    /// status bar, or sidebar chrome behind the modal scrim, while `focus_state`
+    /// still refuses commands immediately.
     pub(super) fn visual_focus_state(&self, window: &Window, cx: &App) -> Focus {
         let mut focus = self.focus_state(window, cx);
         if !self.visual_busy_shown(cx) {
             focus.saving = false;
             focus.busy = matches!(self.status, Status::Opening);
         }
+        focus.modal = false;
         focus
     }
 
@@ -636,7 +639,8 @@ impl Viewer {
     }
 
     pub(crate) fn menu_focus(&self, window: &Window, cx: &App) -> (Focus, bool, bool) {
-        let focus = self.visual_focus_state(window, cx);
+        let mut focus = self.visual_focus_state(window, cx);
+        focus.modal = self.controls.dialog.is_some() || self.converting();
         let (scan_undo, scan_redo) = if self.scan_focused(window) {
             self.scan_history_available(cx)
         } else {
