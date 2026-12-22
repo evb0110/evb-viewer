@@ -344,7 +344,7 @@ fn render_assistant_message(
             cx,
         );
     }
-    let mut stack = div().flex().flex_col().gap_1().min_w_0();
+    let mut stack = div().flex().flex_col().gap(px(tokens::SPACE_7XL)).min_w_0();
     for (block_idx, block) in committed.iter().enumerate() {
         stack = stack.child(render_markdown_block(
             owner,
@@ -373,6 +373,7 @@ fn render_working_status(
     elapsed_secs: u64,
     strings: &Strings,
     theme: Theme,
+    mono: &'static str,
 ) -> AnyElement {
     let spoken = working_status_text(status, elapsed_secs, strings);
     let mut row = div()
@@ -392,14 +393,10 @@ fn render_working_status(
         if let Some((before, after)) = template.split_once("{seconds}") {
             row = row
                 .when(!before.is_empty(), |r| r.child(before.to_owned()))
-                .child(
-                    div()
-                        .font_family(tokens::FONT_MONO[0])
-                        .child(elapsed_secs.to_string()),
-                )
+                .child(div().font_family(mono).child(elapsed_secs.to_string()))
                 .when(!after.is_empty(), |r| r.child(after.to_owned()));
         } else {
-            row = row.font_family(tokens::FONT_MONO[0]).child(spoken);
+            row = row.font_family(mono).child(spoken);
         }
     }
     row.into_any_element()
@@ -544,6 +541,7 @@ fn render_timeline_contents(
     let dark = cx
         .try_global::<Settings>()
         .is_some_and(|settings| settings.active.dark);
+    let mono = crate::ui::mono_font(cx);
     let palette = if dark { tokens::DARK } else { tokens::LIGHT };
     let user_bg: Hsla = rgba(palette.assistant_user_bg).into();
     let follow_mode = timeline_state.read(cx).scroll_follow.mode;
@@ -552,8 +550,11 @@ fn render_timeline_contents(
     let mut content = div()
         .flex()
         .flex_col()
+        .flex_none()
         .w_full()
         .min_w_0()
+        .h_auto()
+        .min_h_full()
         .px(px(tokens::SPACE_9XL))
         .py(px(tokens::SPACE_12XL));
 
@@ -636,6 +637,7 @@ fn render_timeline_contents(
                     conversation.elapsed_turn_seconds(),
                     strings,
                     theme,
+                    mono,
                 ));
             }
             match row {
@@ -1014,6 +1016,7 @@ fn render_timeline_contents(
                 conversation.elapsed_turn_seconds(),
                 strings,
                 theme,
+                mono,
             ));
         }
     }
@@ -1026,8 +1029,9 @@ fn render_timeline_contents(
         .aria_label(SharedString::from(
             strings.text("assistant.conversation").to_owned(),
         ))
-        .flex_1()
-        .min_h_0()
+        .size_full()
+        .flex()
+        .flex_col()
         .overflow_y_scroll()
         .track_scroll(scroll)
         .on_scroll(move |_: &ScrollEvent, _, cx| {
@@ -1108,15 +1112,19 @@ fn render_timeline_contents(
             )
     });
 
-    div()
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .child(viewport)
-        .children(scroll_to_end_pill)
-        .into_any_element()
+    crate::ui::vertical_scrollbar(
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(viewport)
+            .children(scroll_to_end_pill),
+        scroll,
+    )
+    .into_any_element()
 }
 
 #[cfg(test)]
@@ -1350,12 +1358,7 @@ mod tests {
                 });
                 self.force_released = false;
             }
-            div()
-                .w(px(360.))
-                .h(px(400.))
-                .flex()
-                .flex_col()
-                .child(element)
+            div().size_full().flex().flex_col().child(element)
         }
     }
 
@@ -1603,5 +1606,66 @@ mod tests {
             cx.debug_bounds("assistant-scroll-to-end").is_none(),
             "clicking Scroll to end must re-arm following and hide the pill"
         );
+    }
+
+    #[gpui::test]
+    fn overflowing_timeline_paints_visible_scrollbar_thumb(cx: &mut TestAppContext) {
+        let owner = DocumentTab {
+            tab: "tab-scrollbar".into(),
+            document: Some(10),
+        };
+        let messages: Vec<Message> = (0..12)
+            .map(|i| {
+                test_message(
+                    if i % 2 == 0 {
+                        Role::User
+                    } else {
+                        Role::Assistant
+                    },
+                    &format!("Line {i} with enough content to overflow the assistant timeline viewport cleanly."),
+                    None,
+                )
+            })
+            .collect();
+        let (key, _dir) = cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(None, false, Vec::new(), cx);
+            super::super::ensure(&owner, cx);
+            install_test_chat(&owner, messages, Vec::new(), cx)
+        });
+        let harness_owner = owner.clone();
+        let scroll_ref = ScrollHandle::new();
+        let scroll_check = scroll_ref.clone();
+        let handle = cx.open_window(size(px(360.), px(220.)), move |_, _| TimelineHarness {
+            owner: harness_owner,
+            key,
+            scroll: scroll_ref,
+            force_released: false,
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+            let max_y = scroll_check.max_offset().y;
+            assert!(
+                max_y > px(0.),
+                "timeline must overflow vertically for scrollbar test, got max_y={max_y:?}"
+            );
+            let thumb: Hsla = rgba(tokens::LIGHT.scrollbar_thumb).into();
+            let has_thumb = window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.background == gpui::solid_background(thumb));
+            assert!(
+                has_thumb,
+                "overflowing assistant timeline must paint a visible scrollbar thumb (max_y={max_y:?}, quads={})",
+                window.painted_quads().len()
+            );
+        });
     }
 }

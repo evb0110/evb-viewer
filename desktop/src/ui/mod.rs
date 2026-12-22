@@ -101,6 +101,43 @@ pub fn display_font(cx: &App) -> &'static str {
     })
 }
 
+/// Resolves the first installed monospace family from Stable's `--app-font-mono`
+/// stack plus common Linux monospace faces, so Linux hosts never fall back to
+/// the proportional UI font when CSS's generic `"ui-monospace"` name is absent.
+pub fn mono_font(cx: &App) -> &'static str {
+    static MONO: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    MONO.get_or_init(|| {
+        let installed = cx.text_system().all_font_names();
+        const LINUX_FALLBACKS: &[&str] = &[
+            "DejaVu Sans Mono",
+            "Noto Sans Mono",
+            "Ubuntu Mono",
+            "Droid Sans Mono",
+            "JetBrains Mono",
+            "Fira Code",
+        ];
+        for &candidate in tokens::FONT_MONO.iter().chain(LINUX_FALLBACKS.iter()) {
+            if matches!(candidate, "ui-monospace" | "monospace") {
+                continue;
+            }
+            if installed
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(candidate))
+            {
+                return candidate;
+            }
+        }
+        "monospace"
+    })
+}
+
+/// Attaches an always-visible vertical scrollbar to a `relative()` parent
+/// whose child tracks `handle` (D32 wrapper around `gpui_component::scroll`).
+pub fn vertical_scrollbar(parent: gpui::Div, handle: &gpui::ScrollHandle) -> gpui::Div {
+    use gpui_component::scroll::ScrollableElement as _;
+    parent.vertical_scrollbar(handle)
+}
+
 fn fonts() -> Vec<Cow<'static, [u8]>> {
     vec![
         Cow::Borrowed(include_bytes!("../../assets/fonts/EVBNotoSans-Regular.ttf")),
@@ -207,6 +244,7 @@ fn sync(cx: &mut App) {
     let colors = Colors::new(dark);
     let palette = if dark { tokens::DARK } else { tokens::LIGHT };
     let hsla = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
+    let mono = mono_font(cx);
     Theme::update(cx, |theme| {
         theme.background = colors.chrome;
         theme.foreground = colors.text;
@@ -249,6 +287,7 @@ fn sync(cx: &mut App) {
         theme.link = colors.primary;
         theme.window_border = colors.border;
         theme.font_family = FONT.into();
+        theme.mono_font_family = mono.into();
         theme.radius = px(tokens::CONTROL_RADIUS);
         theme.radius_lg = px(tokens::RADIUS_3XL);
     });

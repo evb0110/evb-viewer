@@ -523,6 +523,8 @@ pub fn mount(
                     .flex_none()
                     .w(px(panel_width))
                     .h_full()
+                    .min_h_0()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .bg(theme.chrome)
