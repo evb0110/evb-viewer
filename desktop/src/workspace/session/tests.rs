@@ -2959,17 +2959,36 @@ fn files_dropped_on_a_tab_strip_open_in_its_pane(cx: &mut gpui::TestAppContext) 
 #[gpui::test]
 fn only_a_shortened_tab_title_offers_its_full_name(cx: &mut gpui::TestAppContext) {
     let long = format!("{}.pdf", "A very long synthetic document name ".repeat(4));
-    let (root, handle, mut view) = window_of("tab-title", &["a.pdf", "b.pdf", &long], cx);
-    let shortened = handle
-        .update(&mut view, |w, _, _| {
-            w.agent_tabs()
-                .1
-                .iter()
-                .map(|tab| w.shortened_tab_for_test(tab.0))
-                .collect::<Vec<_>>()
+    let (root, handle, mut view) = window_of("tab-title", &["a.pdf", "b.pdf"], cx);
+    let shortened = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, _, _| {
+                let tabs: Vec<_> = w.agent_tabs().1.iter().map(|tab| tab.0.clone()).collect();
+                tabs.iter()
+                    .map(|tab| w.shortened_tab_for_test(tab))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    assert_eq!(shortened(&mut view), [false, false]);
+    handle
+        .update(&mut view, |w, window, cx| {
+            let path = root.join(&long);
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            let page = crate::layout::PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            let opened = cx.global::<Session>().readers.inert_pdf(path, page);
+            w.open_document(opened, false, false, None, window, cx);
         })
         .unwrap();
-    assert_eq!(shortened, [false, false, true]);
+    for _ in 0..3 {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.run_until_parked();
+    }
+    assert_eq!(shortened(&mut view).last(), Some(&true));
     std::fs::remove_dir_all(root).unwrap();
 }
 
