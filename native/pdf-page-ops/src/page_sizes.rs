@@ -79,6 +79,8 @@ pub(crate) struct PageSizeEntry {
     crop_width_points: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     crop_height_points: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_viewport: Option<bool>,
     #[serde(flatten)]
     dominant_image: Option<FullPageImage>,
 }
@@ -653,8 +655,27 @@ pub(crate) fn page_size_entry(
         crop_y_points: crop_box.map(|rect| rect.y1),
         crop_width_points: crop_box.map(PdfRect::width),
         crop_height_points: crop_box.map(PdfRect::height),
+        has_viewport: page_has_measurement_viewport(document, page_id),
         dominant_image,
     })
+}
+
+/// Reports whether `page_id` carries a non-empty `/VP` measurement viewport
+/// entry (ISO 32000-1 §12.9). Conservatively returns `Some(true)` if `/VP` is
+/// an unloaded indirect reference in targeted mode so callers never silently
+/// ignore a measurement scale.
+fn page_has_measurement_viewport(
+    document: &impl PdfObjectSource,
+    page_id: ObjectId,
+) -> Option<bool> {
+    let dict = document.dictionary(page_id).ok()?;
+    let raw = dict.get(b"VP").ok()?;
+    match document.resolved(raw) {
+        Ok(Object::Null) => None,
+        Ok(Object::Array(items)) if items.is_empty() => None,
+        Ok(_) => Some(true),
+        Err(_) => (!matches!(raw, Object::Null)).then_some(true),
+    }
 }
 
 /// Write page geometry as a bounded JSONL sidecar. The header is one line and
@@ -817,6 +838,8 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Res
         height_points: f64,
         rotation: i64,
         user_unit: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        has_viewport: Option<bool>,
     }
 
     #[derive(Serialize)]
@@ -865,6 +888,7 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Res
                 height_points: page_view.height(),
                 rotation,
                 user_unit,
+                has_viewport: page_has_measurement_viewport(&document, page_id),
             });
             Ok(())
         })

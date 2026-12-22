@@ -28,6 +28,7 @@ pub enum FileOperation {
     EmbeddedShapeIndex,
     CropFile,
     RemoveCropFile,
+    EqualizePageSizes,
     RepairPageTreeFile,
     ExtractMrcLayerFile,
     RenderScanCleanupRasterFile,
@@ -85,6 +86,11 @@ pub trait FileRequestIo: Clone {
     fn source_read(&self, source: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
     fn sink_write(&self, offset: u64, buffer: &[u8]) -> io::Result<()>;
     fn sink_read(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
+
+    /// Reports progress `(completed, total)` and returns `Interrupted` if cancelled.
+    fn progress(&self, _completed: u32, _total: u32) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Drops this thread's prepared tile page.
@@ -248,6 +254,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             }
             CropFile => return self.crop_file(after_page != 0, pages, tail, source_count),
             RemoveCropFile => return self.remove_crop_file(pages, tail, source_count),
+            EqualizePageSizes => return self.equalize_page_sizes_file(pages, tail, source_count),
             RepairPageTreeFile => return self.repair_page_tree_file(pages, tail, source_count),
             ExtractMrcLayerFile => return self.extract_mrc_layer_file(pages, tail, source_count),
             RenderScanCleanupRasterFile => {
@@ -886,6 +893,35 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 self.append_to_source_file(len, revision)
             })?;
         Ok(written_response(page_count))
+    }
+
+    fn equalize_page_sizes_file(
+        &self,
+        pages: &[u32],
+        tail: &[u8],
+        source_count: u32,
+    ) -> Result<FileReport> {
+        if source_count != 1 || !pages.is_empty() || tail.is_empty() {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                "equalize-page-sizes takes one source and JSON instructions",
+            ));
+        }
+        let len = self.source_len(0)?;
+        let (page_count, report) = equalize_page_sizes_to_source(
+            self.source(0),
+            len,
+            tail,
+            |completed, total| {
+                self.host
+                    .progress(completed, total)
+                    .map_err(io_domain_error)
+            },
+            |revision| self.append_to_source_file(len, revision),
+        )?;
+        let mut response = written_response(page_count);
+        response.data.extend(report);
+        Ok(response)
     }
 
     fn repair_page_tree_file(
