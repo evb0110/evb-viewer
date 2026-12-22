@@ -1068,27 +1068,47 @@ impl PilotEdit {
         self.push(note)
     }
 
-    /// An image placed on `page_index` from its PNG or JPEG `bytes`: centred, at its natural size (96 pixels
-    /// to the inch) and at most half the page across, its bytes kept with it (Electron's draft raster).
-    pub fn image_draft(page_index: u32, page: PageBox, bytes: &[u8]) -> Result<Entity, Error> {
-        let raster = raster(bytes)?;
+    /// An image placed on `page_index` from a prepared PNG or JPEG raster: centred, at its
+    /// natural turned size (96 pixels to the inch) and at most half the page across, starting
+    /// at its EXIF quarter-turn rotation while keeping original bytes for plain turns.
+    pub(crate) fn image_draft_from_prepared(
+        page_index: u32,
+        page: PageBox,
+        prepared: PreparedImage,
+    ) -> Entity {
+        let PreparedImage { raster, rotation } = prepared;
         let (w, h) = (
             raster["width"].as_f64().unwrap(),
             raster["height"].as_f64().unwrap(),
         );
         let (_, pw, ph) =
             crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
-        // Points at 96 pixels to the inch, as fractions of the turned page.
-        let (mut fw, mut fh) = (w * 0.75 / pw, h * 0.75 / ph);
-        let fit = (0.5 / fw).min(0.5 / fh).min(1.);
-        fw *= fit;
-        fh *= fit;
-        Ok(entity(
+        // Points at 96 pixels to the inch. Fit the half-page limit to the turned
+        // displayed footprint so quarter-turned portrait photos stay within half the page.
+        let (disp_w, disp_h) = if matches!(rotation, 90 | 270) {
+            (h * 0.75 / pw, w * 0.75 / ph)
+        } else {
+            (w * 0.75 / pw, h * 0.75 / ph)
+        };
+        let fit = (0.5 / disp_w).min(0.5 / disp_h).min(1.);
+        let (fw, fh) = (w * 0.75 * fit / pw, h * 0.75 * fit / ph);
+        entity(
             Kind::PlacedImage,
             page_index,
             None,
             json!({"rect": {"left": (1. - fw) / 2., "top": (1. - fh) / 2., "width": fw, "height": fh},
-                "rotation": 0, "image": raster}),
+                "rotation": rotation, "image": raster}),
+        )
+    }
+
+    /// An image placed on `page_index` from its PNG or JPEG `bytes`: centred, at its natural size (96 pixels
+    /// to the inch) and at most half the page across, its bytes kept with it (Electron's draft raster).
+    #[cfg(test)]
+    pub fn image_draft(page_index: u32, page: PageBox, bytes: &[u8]) -> Result<Entity, Error> {
+        Ok(Self::image_draft_from_prepared(
+            page_index,
+            page,
+            prepare_image(bytes)?,
         ))
     }
 
@@ -2227,43 +2247,100 @@ fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, E
 /// The largest image a placement takes (Electron's `ANNOTATION_RASTER_MAX_BYTES`).
 const MAX_RASTER: usize = 128 * 1024 * 1024;
 
-/// A PNG or JPEG as the raster record drafts and Save carry: bytes, digest and pixel size.
-pub(crate) fn raster(bytes: &[u8]) -> Result<Value, Error> {
-    let refuse = || Error::new("image", "Choose a PNG or JPEG image.");
-    if bytes.is_empty() || bytes.len() > MAX_RASTER {
-        return Err(refuse());
-    }
-    let mime = match image::guess_format(bytes).map_err(|_| refuse())? {
-        image::ImageFormat::Png => "image/png",
-        image::ImageFormat::Jpeg => "image/jpeg",
-        _ => return Err(refuse()),
-    };
-    let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|_| refuse())?
-        .into_dimensions()
-        .map_err(|_| refuse())?;
-    if width == 0 || height == 0 || width > 32_768 || height > 32_768 {
-        return Err(refuse());
-    }
+/// A validated PNG or JPEG prepared off the UI thread: keeps original bytes and starting
+/// rotation (`0`, `90`, `180`, `270`) for upright and plain quarter-turn EXIF tags, and
+/// bakes pixels to PNG only for the four mirrored EXIF orientations.
+pub(crate) struct PreparedImage {
+    pub raster: Value,
+    pub rotation: u16,
+}
+
+fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
     let sha256: String = Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    Ok(json!({"kind": "raster", "mimeType": mime,
+    json!({"kind": "raster", "mimeType": mime,
         "dataBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
-        "byteLength": bytes.len(), "sha256": sha256, "width": width, "height": height}))
+        "byteLength": bytes.len(), "sha256": sha256, "width": width, "height": height})
 }
 
-/// Reads an image file for placement, bounded; runs on a worker.
-pub(crate) fn read_image(path: &Path) -> Result<Vec<u8>, Error> {
+/// Validates PNG/JPEG `bytes` and resolves EXIF orientation. Runs on a worker thread so
+/// mirrored images never decode/re-encode on the UI thread.
+pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
+    use image::{ImageDecoder as _, metadata::Orientation};
+
+    let refuse = || Error::new("image", "Choose a PNG or JPEG image.");
+    if bytes.is_empty() || bytes.len() > MAX_RASTER {
+        return Err(refuse());
+    }
+    let format = image::guess_format(bytes).map_err(|_| refuse())?;
+    let mime = match format {
+        image::ImageFormat::Png => "image/png",
+        image::ImageFormat::Jpeg => "image/jpeg",
+        _ => return Err(refuse()),
+    };
+    let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_decoder()
+        .map_err(|_| refuse())?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 || width > 32_768 || height > 32_768 {
+        return Err(refuse());
+    }
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    match orientation {
+        Orientation::NoTransforms => Ok(PreparedImage {
+            raster: raster_record(bytes, mime, width, height),
+            rotation: 0,
+        }),
+        Orientation::Rotate90 => Ok(PreparedImage {
+            raster: raster_record(bytes, mime, width, height),
+            rotation: 90,
+        }),
+        Orientation::Rotate180 => Ok(PreparedImage {
+            raster: raster_record(bytes, mime, width, height),
+            rotation: 180,
+        }),
+        Orientation::Rotate270 => Ok(PreparedImage {
+            raster: raster_record(bytes, mime, width, height),
+            rotation: 270,
+        }),
+        mirrored => {
+            let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|_| refuse())?;
+            decoded.apply_orientation(mirrored);
+            let (out_w, out_h) = (decoded.width(), decoded.height());
+            if out_w == 0 || out_h == 0 || out_w > 32_768 || out_h > 32_768 {
+                return Err(refuse());
+            }
+            let mut png = Vec::new();
+            decoded
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .map_err(|_| refuse())?;
+            if png.len() > MAX_RASTER {
+                return Err(refuse());
+            }
+            Ok(PreparedImage {
+                raster: raster_record(&png, "image/png", out_w, out_h),
+                rotation: 0,
+            })
+        }
+    }
+}
+
+/// A PNG or JPEG as the raster record drafts and Save carry: bytes, digest and pixel size.
+#[cfg(test)]
+pub(crate) fn raster(bytes: &[u8]) -> Result<Value, Error> {
+    Ok(prepare_image(bytes)?.raster)
+}
+
+/// Reads and prepares an image file for placement, bounded; runs on a worker.
+pub(crate) fn read_image(path: &Path) -> Result<PreparedImage, Error> {
     use std::io::Read;
     let mut bytes = Vec::new();
     File::open(path)?
         .take(MAX_RASTER as u64 + 1)
         .read_to_end(&mut bytes)?;
-    raster(&bytes)?;
-    Ok(bytes)
+    prepare_image(&bytes)
 }
 
 /// A FreeText note's PDF rectangle on its page.
