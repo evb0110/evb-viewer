@@ -588,24 +588,33 @@ impl Viewer {
             String::new()
         };
         let value = format!("{page}{ordinal} / {count}");
-        let digits = count.to_string().len() as f32;
         let show_edges = layout.page_edges;
-        let minimum = f32::from(layout.page_field_width);
-        let indicator_width = if show_edges {
-            38.0 + 18.0 * digits
-        } else {
-            22.0 + 10.0 * digits
-        };
+        let digits = count.to_string().len() as f32;
         let widest_label = self
             .document
             .as_ref()
             .map_or(0, |doc| doc.labels.widest_label());
-        let preferred = if show_edges && widest_label > 0 {
-            indicator_width + (widest_label as f32 + 3.0) * 8.5
+        let current_digits = if show_edges && widest_label > 0 {
+            widest_label as f32 + digits + 3.0
         } else {
-            indicator_width
+            digits
         };
-        let total_w = (digits * 8.5 * scale).max(14.0 * scale);
+        let ch = 8.5 * scale;
+        let current_w = (current_digits.max(3.0) + 0.5) * ch;
+        let total_w = digits.max(3.0) * ch;
+        let separator_w = 2.0 * ch;
+        let padding = 6.0 * scale;
+        let fixed_w = 2.0
+            + 2.0 * padding
+            + if show_edges {
+                total_w + separator_w
+            } else {
+                0.0
+            };
+        let ordinal_w = (digits.max(3.0) + 0.5) * ch;
+        let minimum = px(f32::from(layout.page_field_width) * scale).max(px(ordinal_w + fixed_w));
+        let preferred = px(current_w + fixed_w).max(minimum);
+        let mono = crate::ui::mono_font(cx);
         let label = text(cx, page_action.descriptor().1);
         let shortcut = page_action.hint();
         let tip = if shortcut.is_empty() {
@@ -623,11 +632,12 @@ impl Viewer {
                 .justify_center()
                 .h(px(control_h))
                 .w_full()
-                .px(px(6.0 * scale))
+                .px(px(padding))
                 .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
                 .border_1()
                 .border_color(theme.primary)
-                .font_family(crate::ui::mono_font(cx))
+                .font_family(mono)
+                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                 .text_color(theme.text)
                 .cursor_text()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -652,6 +662,7 @@ impl Viewer {
                     div()
                         .flex_1()
                         .min_w_0()
+                        .when(show_edges, |input| input.max_w(px(current_w)))
                         .h_full()
                         .flex()
                         .items_center()
@@ -661,14 +672,15 @@ impl Viewer {
                     row.child(
                         div()
                             .flex_none()
-                            .px(px(3.0 * scale))
+                            .w(px(separator_w))
+                            .text_center()
                             .text_color(theme.dimmed)
                             .child("/"),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .min_w(px(total_w))
+                            .w(px(total_w))
                             .text_color(theme.dimmed)
                             .child(count.to_string()),
                     )
@@ -688,11 +700,12 @@ impl Viewer {
                 .justify_center()
                 .h(px(control_h))
                 .w_full()
-                .px(px(6.0 * scale))
+                .px(px(padding))
                 .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .font_family(crate::ui::mono_font(cx))
+                .font_family(mono)
+                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                 .text_color(theme.text)
                 .when(!page_state.enabled, |item| {
                     item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
@@ -703,6 +716,7 @@ impl Viewer {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .max_w(px(current_w))
                             .flex()
                             .items_baseline()
                             .justify_end()
@@ -716,20 +730,26 @@ impl Viewer {
                                     .child(page.clone()),
                             )
                             .when(!ordinal.is_empty(), |row| {
-                                row.child(div().text_color(theme.dimmed).child(ordinal.clone()))
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(theme.dimmed)
+                                        .child(ordinal.clone()),
+                                )
                             }),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .px(px(3.0 * scale))
+                            .w(px(separator_w))
+                            .text_center()
                             .text_color(theme.dimmed)
                             .child("/"),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .min_w(px(total_w))
+                            .w(px(total_w))
                             .text_color(theme.dimmed)
                             .child(count.to_string()),
                     )
@@ -758,10 +778,9 @@ impl Viewer {
                         );
                     }));
             }
-            track_button(display.app_tooltip(tip.clone(), ""), "page-navigation", cx)
+            track_button(display.app_tooltip(tip, ""), "page-navigation", cx)
         };
 
-        let minimum = px(minimum.max(indicator_width) * scale);
         div()
             .min_w_0()
             .flex()
@@ -778,12 +797,7 @@ impl Viewer {
                 window,
                 cx,
             ))
-            .child(
-                display
-                    .flex_shrink_1()
-                    .min_w(minimum)
-                    .w(px(preferred * scale).max(minimum)),
-            )
+            .child(display.flex_shrink_1().min_w(minimum).w(preferred))
             .child(self.icon_control(
                 Action::NextPage,
                 Some("ph:caret-right"),
@@ -829,6 +843,7 @@ impl Viewer {
             .px(px(6.0 * scale))
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
             .font_family(crate::ui::mono_font(cx))
+            .text_size(px(tokens::TEXT_SIZE_BODY * scale))
             .text_color(ink)
             .child(self.zoom_label())
             .when(!enabled, |item| {
@@ -845,7 +860,7 @@ impl Viewer {
                     viewer.toggle_zoom_popover(window, cx);
                 }));
         }
-        let display = track_button(display.app_tooltip(tip.clone(), ""), "actual-size", cx);
+        let display = track_button(display.app_tooltip(tip, ""), "actual-size", cx);
 
         div()
             .flex_none()
@@ -1315,7 +1330,7 @@ impl Viewer {
                     viewer.open_command_menu(actions, id, key, window, cx);
                 }));
         }
-        track_button(btn.app_tooltip(label.clone(), ""), trigger.id, cx).into_any_element()
+        track_button(btn.app_tooltip(label, ""), trigger.id, cx).into_any_element()
     }
 
     fn set_button_bounds(&mut self, id: &'static str, rect: gpui::Bounds<gpui::Pixels>) {
