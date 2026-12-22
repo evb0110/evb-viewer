@@ -460,14 +460,16 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                                 cx.notify();
                             }
                         }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                window.prevent_default();
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .when(!disabled, |el| {
+                            el.on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.activate_item(ix, window, cx);
-                            }),
-                        );
+                            }))
+                        });
                     if let Some(icon) = item.icon {
                         row = row.child(
                             svg()
@@ -1285,5 +1287,89 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[gpui::test]
+    fn icon_bar_panel_rows_expose_click_action_and_activate_once(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        let entries = vec![
+            MenuEntry::IconBar {
+                label: "Split view".into(),
+                buttons: vec![
+                    MenuIconButton::new("dir-left", "Split left", "ph:arrow-left"),
+                    MenuIconButton::new("dir-right", "Split right", "ph:arrow-right")
+                        .selected(true),
+                ],
+            },
+            MenuItem::new("another-view", "Another view of this PDF")
+                .icon("ph:copy-simple")
+                .into(),
+            MenuItem::new("open-file", "Open File...")
+                .icon("ph:folder-open")
+                .into(),
+            MenuItem::new("disabled-row", "Disabled Row")
+                .icon("ph:prohibit")
+                .disabled(true)
+                .into(),
+        ];
+
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                menu.open(
+                    "Split view",
+                    entries,
+                    MenuAnchor::Point(point(px(20.), px(20.))),
+                    240.,
+                    window,
+                    cx,
+                );
+            });
+            window.draw(cx).clear(cx);
+            if let Some(tree) = window.debug_a11y_tree_json() {
+                let parsed: serde_json::Value = serde_json::from_str(&tree).unwrap();
+                fn find_by_name<'a>(
+                    node: &'a serde_json::Value,
+                    target: &str,
+                ) -> Option<&'a serde_json::Value> {
+                    if node.get("name").and_then(|v| v.as_str()) == Some(target) {
+                        return Some(node);
+                    }
+                    node.get("children")
+                        .and_then(|v| v.as_array())?
+                        .iter()
+                        .find_map(|child| find_by_name(child, target))
+                }
+                let another = find_by_name(&parsed, "Another view of this PDF")
+                    .expect("Another view of this PDF menu item in a11y tree");
+                let actions = another
+                    .get("actions")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                assert!(
+                    actions.iter().any(|a| a.eq_ignore_ascii_case("click")),
+                    "enabled IconBarPanel row must expose Click action to assistive tools, got {actions:?}"
+                );
+                let disabled = find_by_name(&parsed, "Disabled Row")
+                    .expect("Disabled Row menu item in a11y tree");
+                let disabled_actions = disabled
+                    .get("actions")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                assert!(
+                    !disabled_actions
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case("click")),
+                    "disabled IconBarPanel row must not expose Click action, got {disabled_actions:?}"
+                );
+            }
+        });
+
+        // A real pointer click on an enabled row activates exactly once and closes the menu.
+        cx.simulate_click(point(px(100.), px(80.)), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(seen.borrow().as_slice(), &["chosen another-view", "closed"]);
     }
 }
