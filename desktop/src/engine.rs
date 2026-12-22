@@ -1116,10 +1116,8 @@ mod tests {
         expected_viewport.pages[1].has_viewport = true;
         assert_eq!(sizes_viewport, expected_viewport);
 
-        let with_unknown = NOLDEKE.replace(
-            r#""pageNumber":2,"#,
-            r#""pageNumber":2,"futureFlag":true,"#,
-        );
+        let with_unknown =
+            NOLDEKE.replace(r#""pageNumber":2,"#, r#""pageNumber":2,"futureFlag":true,"#);
         let sizes_unknown = parse_page_sizes_reply(with_unknown.as_bytes()).unwrap();
         assert_eq!(sizes_unknown, sizes);
     }

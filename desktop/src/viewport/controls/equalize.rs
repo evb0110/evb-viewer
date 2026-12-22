@@ -439,9 +439,29 @@ pub(crate) fn bucket_pages(
 
     let pick_most_common = |table: &HashMap<(i64, i64), CommonAccum>| -> Option<(f64, f64)> {
         table
-            .values()
-            .max_by(|a, b| a.count.cmp(&b.count).then(b.first_page.cmp(&a.first_page)))
-            .map(|c| (c.width, c.height))
+            .iter()
+            .map(|(&(kw, kh), acc)| {
+                let mut neighborhood = 0usize;
+                for dw in -1..=1 {
+                    for dh in -1..=1 {
+                        if let Some(other) = table.get(&(kw + dw, kh + dh))
+                            && (other.width - acc.width).abs() <= SIZE_TOLERANCE_PT
+                            && (other.height - acc.height).abs() <= SIZE_TOLERANCE_PT
+                        {
+                            neighborhood += other.count;
+                        }
+                    }
+                }
+                (
+                    neighborhood,
+                    acc.count,
+                    std::cmp::Reverse(acc.first_page),
+                    acc.width,
+                    acc.height,
+                )
+            })
+            .max_by_key(|&(neighborhood, count, first, _, _)| (neighborhood, count, first))
+            .map(|(_, _, _, w, h)| (w, h))
     };
     let most_common = pick_most_common(&non_vp_common)
         .or_else(|| pick_most_common(&any_common))
@@ -1552,9 +1572,9 @@ impl Viewer {
                         .replace("{count}", &bucket_count.to_string())
                 };
                 let icon = if cat.expanded {
-                    "icons/ph/caret-down.svg"
+                    "ph:caret-down"
                 } else {
-                    "icons/ph/caret-right.svg"
+                    "ph:caret-right"
                 };
                 let toggle_focus = eq.expand_focus[cat.kind as usize].clone();
                 card = card.child(
@@ -1950,6 +1970,30 @@ mod tests {
             total_ms < 500.0,
             "21,601-page bucketing + classification took {total_ms:.2}ms (expected <500ms)"
         );
+    }
+
+    #[test]
+    fn most_common_clusters_pages_within_one_point_tolerance() {
+        // 6 A4-ish scan pages jittered by ±1 pt must beat 2 identical Letter pages.
+        let sizes = [
+            (594.0, 841.0),
+            (595.0, 842.0),
+            (596.0, 843.0),
+            (595.0, 841.0),
+            (594.0, 842.0),
+            (596.0, 842.0),
+            (612.0, 792.0),
+            (612.0, 792.0),
+        ];
+        let (buckets, mc, all_equal) = bucket_pages(&sizes, &[]);
+        assert!(!all_equal);
+        assert_eq!(mc, (595.0, 842.0));
+        let cats = build_categories(&buckets, mc.0, mc.1);
+        let matched = cats
+            .iter()
+            .find(|c| c.kind == GroupKind::MatchesTarget)
+            .expect("MatchesTarget category");
+        assert_eq!(matched.page_count, 6);
     }
 
     #[test]
