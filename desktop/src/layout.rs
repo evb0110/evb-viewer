@@ -691,6 +691,58 @@ impl LayoutCache {
         self.geometry = Some(Arc::clone(&built));
         built
     }
+
+    /// Builds a single-row `Geometry` for paged-mode read-ahead of the row
+    /// containing `page` without evicting the active row's cached `Geometry`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paged_row_geometry(
+        &mut self,
+        document_id: u64,
+        pages_generation: u64,
+        pages: &[PageBox],
+        rotation: u16,
+        equalize_widths: bool,
+        view_mode: ViewMode,
+        page: usize,
+        scale: f64,
+        viewport: (f64, f64),
+        scale_factor: f32,
+    ) -> Geometry {
+        self.ensure_metrics(
+            document_id,
+            pages_generation,
+            pages,
+            rotation,
+            equalize_widths,
+            false,
+            view_mode,
+        );
+        let (first, last) = view_mode.row_bounds(page, self.sizes.len());
+        let row = self
+            .sizes
+            .get(first.max(1) - 1..last.min(self.sizes.len()))
+            .unwrap_or_default()
+            .to_vec();
+        let effective_mode = if row.len() > 1 {
+            ViewMode::Facing
+        } else {
+            ViewMode::Single
+        };
+        Geometry::layout(&LayoutInput {
+            pages: row,
+            scale,
+            target_row_height: None,
+            gap: GUTTER,
+            scale_row_gap: false,
+            padding: GUTTER,
+            round_step: Some(1.0 / f64::from(scale_factor)),
+            viewport_width: viewport.0,
+            viewport_height: viewport.1,
+            padding_inline: GUTTER,
+            navigation_top_inset: 0.0,
+            view_mode: effective_mode,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]

@@ -3313,27 +3313,45 @@ impl WorkspaceWindow {
             let workspace = cx.weak_entity();
             let group = gpui::SharedString::from(format!("tab-{tab}"));
             let close_size = px(tokens::TAB_CLOSE_SIZE * scale);
-            // The close button's place: an unsaved tab shows a dot there until hovered.
+            // The close button's place: an unsaved tab shows a dot centered in
+            // the exact same slot as the close icon so turning the dot into `×`
+            // on save or hover never shifts either glyph.
             let mark = if unsaved {
                 Some(
                     div()
-                        .size(px(7. * scale))
-                        .rounded_full()
-                        .bg(theme.muted)
-                        .group_hover(group.clone(), |style| style.invisible())
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(px(7. * scale))
+                                .rounded_full()
+                                .bg(theme.muted)
+                                .group_hover(group.clone(), |style| style.invisible()),
+                        )
                         .into_any_element(),
                 )
             } else {
                 None
             };
-            let close_icon = svg()
-                .path("ph:x")
-                .size(px(14. * scale))
-                .text_color(theme.dimmed)
-                .when(unsaved, |icon| {
-                    icon.invisible()
-                        .group_hover(group.clone(), |style| style.visible())
-                });
+            let close_icon = div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .path("ph:x")
+                        .size(px(14. * scale))
+                        .text_color(theme.dimmed)
+                        .when(unsaved, |icon| {
+                            icon.invisible()
+                                .group_hover(group.clone(), |style| style.visible())
+                        }),
+                );
             list = list.child(
                 div()
                     .id(group.clone())
@@ -3568,10 +3586,8 @@ impl WorkspaceWindow {
                                     gpui::SharedString::from(format!("close-{close_id}")),
                                     strings.text("tabs.closeTab").to_owned(),
                                     div()
+                                        .relative()
                                         .size_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
                                         .children(mark)
                                         .child(close_icon),
                                 )

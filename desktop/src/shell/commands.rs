@@ -623,8 +623,8 @@ impl Action {
             Some(Composition::Review) => true,
             None => false,
         };
-        let editing = focus.editable && !composing;
-        let annotating = (focus.editable || focus.can_annotate) && !composing;
+        let editing = focus.editable && !composing && !focus.saving;
+        let annotating = (focus.editable || focus.can_annotate) && !composing && !focus.saving;
         let selected = match self {
             Reader(Fullscreen) => focus.fullscreen,
             Reader(ContinuousScroll) => focus.continuous,
@@ -721,18 +721,18 @@ impl Action {
             Reader(ToggleSidebar) => (open, true),
             // A12 (M20): the result joins the document's history, so it needs an editable PDF.
             Reader(Ocr) => (focus.pdf, editing),
-            Reader(ToggleTextReview) => (focus.pdf, !composing || focus.review),
+            Reader(ToggleTextReview) => (focus.pdf, (!composing || focus.review) && !focus.saving),
             Reader(CaptureRegion) => (focus.pdf, !composing && !focus.saving && !focus.exporting),
             Reader(ExportDocx) => (
                 focus.pdf,
-                !composing && (!focus.exporting || focus.exporting_docx),
+                !composing && !focus.saving && (!focus.exporting || focus.exporting_docx),
             ),
             Reader(Print | PrintCurrentPage) | ExportImages | ExportTiff | ConvertDjvu => (
                 open && (self != ConvertDjvu || !focus.pdf),
                 !composing && !focus.exporting && !focus.saving,
             ),
             // A22 (M21): its output is a new document; the source stays as it is.
-            Reader(ScanCleanup) => (focus.pdf, !composing || focus.scan),
+            Reader(ScanCleanup) => (focus.pdf, (!composing || focus.scan) && !focus.saving),
             NewTab | Quit | PenTabletMode | NewWhiteboard => (true, true),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
@@ -1411,6 +1411,119 @@ mod tests {
                 })
                 .enabled
         );
+    }
+
+    #[test]
+    fn saving_disables_only_conflicting_commands_and_keeps_reading_working() {
+        use Action::*;
+        use Command::*;
+        let saving_pdf = Focus {
+            document: Some(7),
+            pdf: true,
+            editable: true,
+            can_annotate: true,
+            dirty: true,
+            undo: true,
+            redo: true,
+            back: true,
+            forward: true,
+            has_previous_page: true,
+            has_next_page: true,
+            has_selection: true,
+            has_path: true,
+            annotation: true,
+            labels: true,
+            saving: true,
+            busy: false,
+            ..Focus::default()
+        };
+
+        // Conflicting commands must be disabled during a save.
+        for conflicting in [
+            Reader(Save),
+            Reader(SaveAs),
+            RepairAndSave,
+            Reader(OptimizePdfForInteraction),
+            Reader(Print),
+            Reader(PrintCurrentPage),
+            ExportImages,
+            ExportTiff,
+            Reader(ExportDocx),
+            Reader(CaptureRegion),
+            Reader(Crop),
+            RotatePagesClockwise,
+            RotatePagesCounterclockwise,
+            DeletePages,
+            InsertPagesBefore,
+            InsertPagesAfter,
+            MovePagesUp,
+            MovePagesDown,
+            ExtractPages,
+            NumberPages,
+            Reader(Ocr),
+            Reader(ToggleTextReview),
+            Reader(ScanCleanup),
+            Reader(QuickNote),
+            Edit,
+            Highlight,
+            Underline,
+            StrikeOut,
+            Squiggly,
+            TextBox,
+            Draw,
+            Rectangle,
+            Circle,
+            Line,
+            Arrow,
+            Image,
+            PasteImage,
+            DeleteAnnotation,
+            Reader(Undo),
+            Reader(Redo),
+        ] {
+            assert!(
+                !conflicting.state(saving_pdf).enabled,
+                "{conflicting:?} must be disabled while saving"
+            );
+        }
+
+        // Non-conflicting navigation, zoom, sidebar, search and fullscreen commands keep working.
+        for non_conflicting in [
+            PreviousPage,
+            NextPage,
+            Reader(PageNavigation),
+            Reader(NavigateBack),
+            Reader(NavigateForward),
+            Reader(Zoom),
+            ZoomOut,
+            Reader(ActualSize),
+            Reader(FitWidth),
+            Reader(FitHeight),
+            Reader(ContinuousScroll),
+            EqualizePageWidths,
+            Reader(ViewMode),
+            ViewModeSingle,
+            ViewModeFacing,
+            ViewModeFacingFirstSingle,
+            ZoomToArea,
+            RotateLeft,
+            RotateRight,
+            Reader(DragMode),
+            Reader(TextSelect),
+            Copy,
+            SelectAll,
+            Reader(ToggleSidebar),
+            Find,
+            Reader(Fullscreen),
+            Reader(Settings),
+            Reader(OpenFile),
+            Menu,
+        ] {
+            assert!(
+                non_conflicting.state(saving_pdf).enabled,
+                "{non_conflicting:?} must stay enabled while saving"
+            );
+        }
     }
 
     #[test]
