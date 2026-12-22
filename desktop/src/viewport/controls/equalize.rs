@@ -108,19 +108,9 @@ impl SizeUnit {
     }
 }
 
-/// Parses a user-entered decimal number accepting either `.` or `,` as the
-/// decimal separator. Rejects empty, non-positive, non-finite, or multi-separator input.
+/// A positive length as the number field reads it.
 pub(crate) fn parse_decimal(raw: &str) -> Option<f64> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let normalized = trimmed.replace(',', ".");
-    if normalized.matches('.').count() > 1 {
-        return None;
-    }
-    let value: f64 = normalized.parse().ok()?;
-    (value.is_finite() && value > 0.0).then_some(value)
+    ui::parse_localized_number(raw, None).filter(|value| *value > 0.0)
 }
 
 pub(crate) fn uses_decimal_comma(locale: &str) -> bool {
@@ -1898,6 +1888,9 @@ mod tests {
         assert_eq!(parse_decimal("210.5"), Some(210.5));
         assert_eq!(parse_decimal(" 210,5 "), Some(210.5));
         assert_eq!(parse_decimal("8,5"), Some(8.5));
+        for grouped in ["1 000,5", "1\u{a0}000,5", "1\u{202f}000.5"] {
+            assert_eq!(parse_decimal(grouped), Some(1000.5), "{grouped}");
+        }
         assert_eq!(parse_decimal("210,5,1"), None);
         assert_eq!(parse_decimal("0"), None);
         assert_eq!(parse_decimal("-10"), None);

@@ -1660,9 +1660,8 @@ impl Viewer {
             .field
             .read(cx)
             .entry()
-            .map(|raw| raw.trim().trim_end_matches('%').trim())
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0);
+            .and_then(|raw| ui::parse_localized_number(raw, Some("%")))
+            .filter(|v| *v > 0.0);
         if let Some(percent) = parsed {
             let clamped = crate::layout::clamp_manual_zoom(percent / 100.0);
             let centre = self.centre();
