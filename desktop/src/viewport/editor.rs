@@ -1014,6 +1014,16 @@ impl Viewer {
         let Some(draft) = &self.editor.draft else {
             return;
         };
+        let existing_sticky = draft.note.sticky_note()
+            && self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.edits.as_ref())
+                .is_some_and(|edits| edits.get(draft.note.id()).is_some());
+        if matches!(intent, FinishNote::Commit) && existing_sticky && !self.has_unsaved_note(cx) {
+            self.cancel_note(window, cx);
+            return;
+        }
         self.editor.carry = None;
         let Some((doc, edits)) = self
             .document
@@ -1034,6 +1044,8 @@ impl Viewer {
         let field = draft.field.clone();
         let submitted = if matches!(intent, FinishNote::DeleteComment) && note.markup_comment() {
             Some(String::new())
+        } else if existing_sticky {
+            field.update(cx, Field::begin_commit_allow_empty)
         } else {
             field.update(cx, Field::begin_commit)
         };

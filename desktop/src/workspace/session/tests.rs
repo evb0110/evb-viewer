@@ -1868,6 +1868,7 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
     let before_focus = view.update(|window, cx| window.focused(cx));
     assert!(before_focus.is_some(), "workspace must have initial focus");
 
+    view.simulate_accessibility_activation();
     // 1. Plain F10 opens the application menu; arrows navigate; Escape closes and returns focus.
     let f10 = gpui::Keystroke::parse("f10").unwrap();
     let handled = handle
@@ -1890,12 +1891,17 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
     view.run_until_parked();
     view.update(|window, cx| {
         window.draw(cx).clear(cx);
-        if let Some(tree) = window.debug_a11y_tree_json() {
-            assert!(
-                tree.contains("Open File"),
-                "Right right after F10 must open the File submenu: {tree}"
-            );
-        }
+        let tree = window.debug_a11y_tree_json().unwrap();
+        // macOS puts the application's own menu before File.
+        let first = if cfg!(target_os = "macos") {
+            "Quit"
+        } else {
+            "Open File"
+        };
+        assert!(
+            tree.contains(first),
+            "Right right after F10 must open the first submenu: {tree}"
+        );
     });
     view.simulate_keystrokes("left");
     view.run_until_parked();
@@ -4446,6 +4452,199 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Tabs of one window in order: name, and whether it asks about unsaved work.
+fn questions(handle: WorkspaceHandle, cx: &mut gpui::VisualTestContext) -> Vec<(String, bool)> {
+    handle
+        .update(cx, |w, _, cx| {
+            let tabs = w.agent_tabs().1;
+            tabs.into_iter()
+                .map(|(.., viewer)| {
+                    let viewer = viewer.read(cx);
+                    let asks = viewer.dialog_kind() == Some("confirm-close");
+                    (viewer.title(cx), asks)
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+fn front_title(handle: WorkspaceHandle, cx: &mut gpui::VisualTestContext) -> String {
+    handle
+        .update(cx, |w, _, cx| w.active_viewer().unwrap().read(cx).title(cx))
+        .unwrap()
+}
+
+/// `keep.pdf`, unsaved `a.pdf`, clean `b.pdf`, unsaved `c.pdf`, with `keep.pdf` in front.
+fn unsaved_tabs(
+    root: &std::path::Path,
+    cx: &mut gpui::TestAppContext,
+) -> (WorkspaceHandle, gpui::VisualTestContext) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let mut seeds = Vec::new();
+        for (name, unsaved) in [
+            ("keep.pdf", false),
+            ("a.pdf", true),
+            ("b.pdf", false),
+            ("c.pdf", true),
+        ] {
+            seeds.push(if unsaved {
+                seed_dirty_for_restart(root, name, false, cx).1
+            } else {
+                let path = root.join(name);
+                std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+            });
+        }
+        window::open(options, seeds, None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    handle
+        .update(&mut view, |w, window, cx| {
+            let keep = w.agent_tabs().1[0].0.clone();
+            w.activate(&keep, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    (handle, view)
+}
+
+#[gpui::test]
+fn close_others_and_close_to_the_right_ask_about_one_tab_at_a_time(cx: &mut gpui::TestAppContext) {
+    use crate::shell::commands::{CloseOtherTabs, CloseTabsToRight};
+    for right in [false, true] {
+        let root = crate::store::testing::scratch("close-others-questions");
+        let (handle, mut view) = unsaved_tabs(&root, cx);
+        if right {
+            view.dispatch_action(CloseTabsToRight);
+        } else {
+            view.dispatch_action(CloseOtherTabs);
+        }
+        view.run_until_parked();
+        let tabs = |tabs: &[(&str, bool)]| -> Vec<(String, bool)> {
+            tabs.iter()
+                .map(|(name, asks)| ((*name).into(), *asks))
+                .collect()
+        };
+        assert_eq!(
+            questions(handle, &mut view),
+            tabs(&[
+                ("keep.pdf", false),
+                ("a.pdf", true),
+                ("b.pdf", false),
+                ("c.pdf", false)
+            ]),
+            "the later tabs wait for the first answer"
+        );
+        assert_eq!(front_title(handle, &mut view), "a.pdf");
+        // Cancel keeps this tab and goes on.
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        assert_eq!(
+            questions(handle, &mut view),
+            tabs(&[("keep.pdf", false), ("a.pdf", false), ("c.pdf", true)])
+        );
+        assert_eq!(front_title(handle, &mut view), "c.pdf");
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        assert_eq!(front_title(handle, &mut view), "c.pdf");
+        // The keyboard belongs to the tab now in front.
+        let front = handle
+            .update(&mut view, |w, _, _| w.active_viewer().unwrap().clone())
+            .unwrap();
+        view.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let focus = front.read(cx).focus_handle(cx);
+            assert!(focus.contains_focused(window, cx));
+        });
+        // Don't save closes the tab. A question asked on its own closes no other tab.
+        view.dispatch_action(crate::shell::commands::Close);
+        view.run_until_parked();
+        view.simulate_keystrokes("down down enter");
+        view.run_until_parked();
+        assert_eq!(
+            questions(handle, &mut view),
+            tabs(&[("keep.pdf", false), ("a.pdf", false)])
+        );
+        handle
+            .update(&mut view, |_, window, _| window.remove_window())
+            .unwrap();
+        view.run_until_parked();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[gpui::test]
+fn closing_the_window_or_quitting_asks_about_one_tab_at_a_time(cx: &mut gpui::TestAppContext) {
+    for quitting in [false, true] {
+        let root = crate::store::testing::scratch("close-window-questions");
+        let (handle, mut view) = unsaved_tabs(&root, cx);
+        let ask = |view: &mut gpui::VisualTestContext| {
+            if quitting {
+                view.update(|_, cx| quit(cx));
+            } else {
+                assert!(!view.simulate_close());
+            }
+            view.run_until_parked();
+        };
+        let asking = |view: &mut gpui::VisualTestContext| -> Vec<String> {
+            let tabs = questions(handle, view);
+            assert_eq!(tabs.len(), 4, "no tab closes before the last answer");
+            tabs.into_iter()
+                .filter_map(|(name, asks)| asks.then_some(name))
+                .collect()
+        };
+        ask(&mut view);
+        assert_eq!(asking(&mut view), ["a.pdf"]);
+        view.simulate_keystrokes("down down enter");
+        view.run_until_parked();
+        assert_eq!(asking(&mut view), ["c.pdf"]);
+        assert_eq!(front_title(handle, &mut view), "c.pdf");
+        // Cancel stops the whole close and forgets the first answer.
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        assert!(asking(&mut view).is_empty());
+        ask(&mut view);
+        assert_eq!(asking(&mut view), ["a.pdf"]);
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        handle
+            .update(&mut view, |_, window, _| window.remove_window())
+            .unwrap();
+        view.run_until_parked();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[gpui::test]
+fn show_in_folder_says_once_that_a_moved_file_could_not_be_shown(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("reveal-moved", &["moved.pdf"], cx);
+    std::fs::rename(root.join("moved.pdf"), root.join("elsewhere.pdf")).unwrap();
+    for _ in 0..2 {
+        view.dispatch_action(crate::shell::commands::RevealInFolder);
+        view.run_until_parked();
+    }
+    let expected = view.update(|_, cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        strings
+            .text("errors.workspace.revealInFolderFailed")
+            .to_owned()
+    });
+    let notices = handle
+        .update(&mut view, |w, _, _| w.notice_texts())
+        .unwrap();
+    assert_eq!(notices, [expected]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Clean PDF `a.pdf` with a real store, saved as `b.pdf`. Returns its document, now `b.pdf`.
 fn saved_as(
     root: &std::path::Path,
@@ -5381,6 +5580,50 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
         cx.read(can_restart),
         "undoing half-typed text back to original must allow update restart again"
     );
+
+    // 5. Emptying an existing note counts as unsaved on Close, Quit, and Update Restart.
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    cx.simulate_keystrokes(handle.window(), &format!("{select_all} backspace"));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).note_draft(cx).map(|d| d.text)),
+        Some(String::new())
+    );
+    assert!(
+        cx.read(|cx| viewer.read(cx).unsaved(cx)),
+        "emptying an existing note must mark the tab unsaved"
+    );
+    assert!(
+        !cx.read(can_restart),
+        "emptied existing note must hold update restart"
+    );
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close"),
+        "closing window with emptied existing note must prompt"
+    );
+    cx.simulate_keystrokes(handle.window(), "escape");
+    cx.run_until_parked();
+    handle
+        .update(cx, |_, window, cx| {
+            let focus = viewer.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.window(), undo_key);
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| viewer.read(cx).unsaved(cx)));
+    assert!(cx.read(can_restart));
 
     std::fs::remove_dir_all(root).unwrap();
 }
