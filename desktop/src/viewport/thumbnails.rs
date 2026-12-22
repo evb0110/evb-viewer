@@ -124,7 +124,7 @@ impl ThumbnailReveal {
     }
 
     /// Resolves which visible pages (given in top-to-bottom reading order as
-    /// `(page, has_image)`) should paint on this frame, plus an optional remaining
+    /// `(page, ready)`) should paint on this frame, plus an optional remaining
     /// hold delay to schedule a wake-up notification when the batch window ends.
     pub(super) fn resolve(
         &mut self,
@@ -987,6 +987,9 @@ impl Viewer {
                     continue;
                 }
                 let page_num = item.page as u32;
+                if document.changed_pages.contains_key(&page_num) {
+                    continue;
+                }
                 let Some(disk_key) =
                     self.thumbnail_key_for(item.page - 1, crate::preview_cache::PREVIEW_WIDTH_PX)
                 else {
@@ -1969,6 +1972,7 @@ impl Viewer {
                                 .map(|item| {
                                     let ready = item.key.as_ref().is_some_and(|key| {
                                         document.tiles.thumbnail_image(key).is_some()
+                                            || document.tiles.thumbnail_failed(key)
                                     });
                                     (item.page, ready)
                                 })
@@ -3054,6 +3058,52 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn rail_preview_cache_skips_edited_pages_in_memory_and_on_disk(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-edited-cache", cx);
+        let hash = format!("{:064x}", 1);
+        let cache = Arc::new(
+            crate::preview_cache::open_document_with_hash(&dir, &hash, 4, 1_000_000)
+                .unwrap()
+                .cache,
+        );
+        let bgra = vec![235; 128 * 166 * 4];
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.preview_cache = Some(cache.clone());
+                for page in 1..=4 {
+                    let jpeg = cache.write_page_bgra(page, 128, 166, &bgra).unwrap();
+                    doc.preview_cached_pages.insert(page);
+                    if page <= 2 {
+                        doc.preview_cached_jpeg_bytes += jpeg.len();
+                        doc.preview_cached_jpegs.insert(page, jpeg);
+                    }
+                }
+                for page in [2, 3] {
+                    doc.changed_pages
+                        .insert(page, (serde_json::Value::Null, u64::from(page)));
+                }
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(272.), px(900.)));
+                viewer.prepare_rail(bounds, 1.0, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let tiles = &viewer.document.as_ref().unwrap().tiles;
+            for (page, cached) in [(1, true), (2, false), (3, false), (4, true)] {
+                let key = viewer.thumbnail_key_for(page - 1, 128).unwrap();
+                assert_eq!(
+                    tiles.has_exact_or_larger_thumbnail(&key),
+                    cached,
+                    "page {page}"
+                );
+            }
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Ticking the last page opens the footer under the list. The list scrolls only as far as
     /// that page needs, and keeps its place when the footer leaves.
     #[gpui::test]
@@ -3293,6 +3343,26 @@ mod tests {
                 item_bounds.right()
             );
         }
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, _| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.tiles.lost_in_flight(&mut viewer.ledger);
+                doc.tiles.release_hidden(&mut viewer.ledger);
+                for item in viewer.rail.items.iter().filter(|item| item.page != 4) {
+                    let key = item.key.clone().unwrap();
+                    let image = Arc::new(gpui::RenderImage::new([image::Frame::new(
+                        image::RgbaImage::from_pixel(2, 2, image::Rgba([235, 235, 235, 255])),
+                    )]));
+                    assert!(
+                        doc.tiles
+                            .insert_cached_thumbnail(key, image, &mut viewer.ledger)
+                    );
+                }
+            });
+            window.refresh();
+            let _ = window.draw(cx);
+            assert!(!view.read(cx).rail.reveal.last_revealed_visible.contains(&5));
+        });
         // Fail the portrait thumbnail 3 times so its retry control renders inside the picture's offset.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
@@ -3300,12 +3370,18 @@ mod tests {
                     .key
                     .clone()
                     .expect("portrait thumbnail key");
+                let visible: Vec<_> = viewer
+                    .rail
+                    .items
+                    .iter()
+                    .filter_map(|item| item.key.clone())
+                    .collect();
                 let ledger = &mut viewer.ledger;
                 let doc = viewer.document.as_mut().unwrap();
                 for attempt in 1..=3u64 {
                     doc.tiles.plan_with_rail(
                         Vec::new(),
-                        vec![key.clone()],
+                        visible.clone(),
                         Vec::new(),
                         Vec::new(),
                         ledger,
@@ -3323,6 +3399,11 @@ mod tests {
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
+        cx.update(|_, cx| {
+            let rail = &view.read(cx).rail;
+            assert_eq!(rail.reveal.last_revealed_visible, [1, 2, 3, 4, 5]);
+            assert_eq!(rail.blank_rows(), 1);
+        });
         let retry_4 = cx.debug_bounds("thumb-retry-4").expect("retry 4 bounds");
         assert!(
             retry_4.right() <= portrait_bounds.right() - px(1.5),
