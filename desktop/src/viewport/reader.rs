@@ -68,10 +68,34 @@ impl Readers {
         path: std::path::PathBuf,
         pages: Vec<PageBox>,
     ) -> super::Opened {
+        self.inert(path, pages, None)
+    }
+
+    /// `inert_pdf` whose catalog read reported `catalog`.
+    #[cfg(test)]
+    pub(crate) fn inert_pdf_catalog(
+        &self,
+        path: std::path::PathBuf,
+        page: PageBox,
+        catalog: serde_json::Value,
+    ) -> super::Opened {
+        let catalog = serde_json::from_value(catalog).unwrap();
+        self.inert(path, vec![page], Some(catalog))
+    }
+
+    #[cfg(test)]
+    fn inert(
+        &self,
+        path: std::path::PathBuf,
+        pages: Vec<PageBox>,
+        catalog: Option<crate::engine::PdfCatalog>,
+    ) -> super::Opened {
         let grant = Grant::acquire(path.clone()).unwrap();
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut reader = Reader::inert(grant, pages);
-        Arc::get_mut(&mut reader).unwrap().revision = revision;
+        let inner = Arc::get_mut(&mut reader).unwrap();
+        inner.revision = revision;
+        inner.catalog = catalog;
         // The registry skips retired readers (pid zero).
         reader.pid.store(INERT_PID, Ordering::Release);
         self.0.lock().unwrap().push(Arc::downgrade(&reader));

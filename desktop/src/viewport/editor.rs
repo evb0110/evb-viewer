@@ -5,23 +5,18 @@ mod label;
 mod note;
 #[cfg(test)]
 mod save_tests;
-use super::{Document, Error, PageBox, PilotEdit, TOOLBAR, Viewer};
+use super::{Document, Error, PageBox, PilotEdit, Viewer};
 use crate::{
     field::Field,
     pilot_edit::{AnnotationEdit, NoteDraft},
     shell::{
         catalog::Command,
-        commands::{Action, Focus},
+        commands::Action,
         settings::{PreferenceEdit, Settings},
-        status,
-        theme::{KeyboardControl, Theme},
+        theme::Theme,
     },
-    ui::TooltipExt as _,
 };
-use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, Entity, Focusable, MouseButton, MouseDownEvent,
-    Pixels, Point, Role, SharedString, Window, div, prelude::*, px,
-};
+use gpui::{Context, Entity, Focusable, Pixels, Point, Window, prelude::*, px};
 use label::Label;
 use serde_json::json;
 use std::path::Path;
@@ -179,7 +174,6 @@ pub(super) const SWATCHES: [&str; 9] = [
 
 #[derive(Default)]
 pub(super) struct Editor {
-    tools: bool,
     pub(super) sliders: Vec<super::styles::ToolSlider>,
     pub(super) style_entry: Option<super::styles::StyleEntry>,
     /// A worker shapes FreeText previews the history lacks.
@@ -227,6 +221,12 @@ impl Editor {
         self.draft.is_some()
     }
 
+    pub(super) fn composing_sticky_note(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|draft| draft.note.sticky_note())
+    }
+
     pub(super) fn release_moved_note(
         &mut self,
         tab: &str,
@@ -242,14 +242,6 @@ impl Editor {
         }
     }
 
-    pub(super) fn show(&mut self) {
-        self.tools = true;
-    }
-
-    pub(super) fn tools_shown(&self) -> bool {
-        self.tools
-    }
-
     pub(super) fn reset_tools(&mut self) {
         if !self.busy && self.draft.is_none() {
             *self = Self::default();
@@ -261,7 +253,6 @@ impl Editor {
             self.tool = None;
             self.message.clear();
             self.notice = None;
-            self.tools = false;
         }
     }
 
@@ -607,6 +598,7 @@ impl Viewer {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub(super) fn annotations_panel_open(&self) -> bool {
         self.tab
             .sidebar
@@ -636,11 +628,6 @@ impl Viewer {
         if !toggle_off {
             self.editor.tool = Some(tool);
             self.editor.select(None);
-            if !self.annotations_panel_open()
-                && matches!(tool, Tool::Text | Tool::Draw | Tool::Shape(_))
-            {
-                self.editor.show();
-            }
         }
         self.record(json!({"event":"tool","tool":format!("{:?}", self.editor.tool)}));
         cx.notify();
@@ -1305,153 +1292,5 @@ impl Viewer {
         })
         .detach();
         cx.notify();
-    }
-
-    pub(super) fn edit_header(&self, focus: Focus, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.annotations_panel_open() || !self.editor.tools_shown() {
-            return None;
-        }
-        let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
-        let labels = active.strings.clone();
-        let message = match self.editor.notice {
-            Some(
-                key @ ("annotations.placeHint" | "noteWindow.writeNote" | "noteWindow.saving"),
-            ) => SharedString::from(labels.text(key).to_owned()),
-            _ if self.editor.composing() => {
-                if self.editor.message.is_empty() {
-                    SharedString::from(labels.text("noteWindow.writeNote").to_owned())
-                } else {
-                    SharedString::from(self.editor.message.clone())
-                }
-            }
-            _ => SharedString::default(),
-        };
-        let base = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .text_sm()
-            .bg(theme.chrome)
-            .border_b_1()
-            .border_color(theme.border);
-        let feedback = if self.editor.composing() && !self.editor.message.is_empty() {
-            status::outcome("edit-status", message.clone(), true).text_color(theme.warning)
-        } else {
-            div()
-                .id("edit-status")
-                .role(Role::Status)
-                .aria_label(message.clone())
-        }
-        // One line, so the bar keeps its height in a narrow pane; the label holds the whole notice.
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        .child(message);
-        // A Save As notice can precede the first successful read. The error
-        // banner already offers Save As and there is no page to annotate yet.
-        if self.retained_output() {
-            return Some(base.child(feedback).into_any_element());
-        }
-        let tools = [
-            Action::Highlight,
-            Action::Underline,
-            Action::StrikeOut,
-            Action::Squiggly,
-            Action::Reader(Command::QuickNote),
-            Action::TextBox,
-            Action::Draw,
-            Action::Rectangle,
-            Action::Circle,
-            Action::Line,
-            Action::Arrow,
-            Action::Image,
-            Action::DeleteAnnotation,
-            Action::Reader(Command::Undo),
-            Action::Reader(Command::Redo),
-            Action::Reader(Command::SaveAs),
-        ];
-        // Move the colours together when a split leaves too little room on the first line.
-        let current = self.current_color(cx);
-        let viewer = cx.entity();
-        let palette = div()
-            .flex()
-            .flex_wrap()
-            .max_w_full()
-            .items_center()
-            .gap_2()
-            .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
-                if let Some(&custom) = bounds.last() {
-                    viewer.update(cx, |v, _| {
-                        v.style_buttons.push(("style-color-custom", custom));
-                    });
-                }
-            })
-            .children(SWATCHES.into_iter().map(|color| {
-                let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
-                let picked = current == Some(color);
-                let swatch_label = format!("{} {color}", labels.text("annotations.style"));
-                div()
-                    .id(color)
-                    .role(Role::Button)
-                    .keyboard_swatch(theme)
-                    .aria_label(swatch_label.clone())
-                    .aria_selected(picked)
-                    .app_tooltip(swatch_label, "")
-                    .flex_none()
-                    .size(px(16.))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(if picked { theme.text } else { theme.border })
-                    .bg(gpui::rgb(rgb))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        viewer.pick_color(color, cx)
-                    }))
-            }))
-            .child(Self::custom_swatch(false, current, theme, cx));
-        // The diagnostic log names each edit control with its bounds, as the toolbar's.
-        let ids: Vec<&'static str> = std::iter::once("return-reader")
-            .chain(tools.iter().map(|action| action.descriptor().0))
-            .collect();
-        let entity = cx.entity();
-        Some(
-            base.min_h(px(TOOLBAR))
-                .flex_wrap()
-                .py_1()
-                .on_children_prepainted(move |bounds, _, cx| {
-                    entity.update(cx, |viewer, _| {
-                        viewer.edit_buttons = ids.iter().copied().zip(bounds).collect()
-                    });
-                })
-                .child(
-                    div()
-                        .id("return-reader")
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(labels.text("common.back").to_owned())
-                        .cursor_pointer()
-                        .px_2()
-                        .child("←")
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                            viewer.editor.reset_tools();
-                            window.focus(&viewer.focus, cx);
-                            cx.notify();
-                        })),
-                )
-                .children(
-                    tools
-                        .into_iter()
-                        .map(|action| self.edit_control(action, focus, cx)),
-                )
-                .child(palette)
-                .child(feedback)
-                .into_any_element(),
-        )
     }
 }

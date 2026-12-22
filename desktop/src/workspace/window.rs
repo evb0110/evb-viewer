@@ -395,8 +395,9 @@ pub struct WorkspaceWindow {
     frame: Frame,
     /// Title-row move/double-click gesture state, kept across re-renders.
     title_drag: Rc<chrome::DragState>,
-    /// Width of the optional Windows/Linux in-window menu bar in this frame.
-    menu_bar_width: Pixels,
+    /// Painted bounds of the Windows/Linux `≡` window menu button, so `F10`,
+    /// bare `Alt`, and `Alt+<letter>` anchor directly beneath it.
+    window_menu_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The assistant panel takes the title row's end in this frame.
     /// Width of the mounted right-side assistant column (panel + sash, collapsed rail, or 0).
     assistant_reserve: Pixels,
@@ -408,16 +409,13 @@ pub struct WorkspaceWindow {
     _activation: Option<Subscription>,
     _split_menu_chosen: Subscription,
     _split_menu_closed: Subscription,
+    _menu_keys: Subscription,
     _restore_focus: Subscription,
 }
 
 /// Minimum logical window size that keeps the collapsed desktop toolbar (`ToolbarLayout::for_width(480)`),
 /// status bar, and Linux CSD inset free of clipping or overlap.
 const MIN_WINDOW_SIZE: (f32, f32) = (480., 320.);
-
-/// The least a pane's strip needs beside the window's controls: the list
-/// padding, one tab at its minimum width, New Tab and Split View.
-const STRIP_MIN: f32 = 164.;
 
 /// Scrolls an overflowing horizontal tab list from either horizontal or vertical
 /// wheel deltas; returns `true` when the strip overflows and handled the wheel.
@@ -618,7 +616,7 @@ impl WorkspaceWindow {
             title: String::new(),
             frame: Frame::System,
             title_drag: Rc::default(),
-            menu_bar_width: px(0.),
+            window_menu_bounds: Rc::default(),
             assistant_reserve: px(0.),
             tab_menu: None,
             maximized_pane: None,
@@ -628,6 +626,24 @@ impl WorkspaceWindow {
             _activation: Some(activation),
             _split_menu_chosen,
             _split_menu_closed,
+            _menu_keys: {
+                let window_id = window.window_handle().window_id();
+                let weak_workspace = cx.weak_entity();
+                cx.intercept_keystrokes(move |event, window, cx| {
+                    if cfg!(target_os = "macos") || window.window_handle().window_id() != window_id
+                    {
+                        return;
+                    }
+                    let handled = weak_workspace
+                        .update(cx, |workspace, cx| {
+                            workspace.handle_menu_key(&event.keystroke, window, cx)
+                        })
+                        .unwrap_or(false);
+                    if handled {
+                        cx.stop_propagation();
+                    }
+                })
+            },
             // A button can disappear when its action succeeds (clear history,
             // dismiss an error), or when a resize folds it into the menu.
             _restore_focus: cx.on_focus_lost(window, |workspace, window, cx| {
@@ -1177,13 +1193,52 @@ impl WorkspaceWindow {
         &self.title
     }
 
-    /// The title row's ends on a drawn frame: the window menu button at the
-    /// start, and the optional in-window menu bar (C4) immediately before the
-    /// caption buttons at the end, over the strips.
+    /// Handles Windows/Linux keyboard access to the `≡` application menu:
+    /// plain `F10` or bare `Alt` tap toggles the menu, and `Alt+<letter>`
+    /// opens the matching top-level menu section. Returns `true` if handled.
+    pub(crate) fn handle_menu_key(
+        &mut self,
+        stroke: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(viewer) = self.active_viewer().cloned() else {
+            return false;
+        };
+        if viewer.read(cx).dialog_kind().is_some() {
+            return false;
+        }
+        let anchor = if self.frame.drawn(window) {
+            self.window_menu_bounds.get()
+        } else {
+            Bounds::default()
+        };
+        let m = stroke.modifiers;
+        let plain = !m.control && !m.platform && !m.alt && !m.shift && !m.function;
+        if plain && (stroke.key == "f10" || stroke.key == "alt") {
+            viewer.update(cx, |viewer, cx| {
+                viewer.toggle_app_menu_from(anchor, window, cx);
+            });
+            return true;
+        }
+        if m.alt && !m.control && !m.platform && !m.shift && !m.function {
+            let mut chars = stroke.key.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next())
+                && ch.is_alphabetic()
+            {
+                return viewer.update(cx, |viewer, cx| {
+                    viewer.open_app_menu_section_by_key(ch, anchor, window, cx)
+                });
+            }
+        }
+        false
+    }
+
+    /// The title row's ends on a drawn frame: the `≡` window menu button at
+    /// the start, and the caption buttons at the end, over the strips.
     fn caption_overlays(
         &self,
         theme: Theme,
-        menu_bar: Option<chrome::MenuBarSlot>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -1199,13 +1254,18 @@ impl WorkspaceWindow {
             menu: strings.text("toolbar.appMenu").to_owned(),
         };
         let workspace = cx.weak_entity();
-        let menu = chrome::window_menu_button(theme, &labels, move |button, window, cx| {
-            let _ = workspace.update(cx, |workspace, cx| {
-                if let Some(viewer) = workspace.active_viewer().cloned() {
-                    viewer.update(cx, |viewer, cx| viewer.app_menu_from(button, window, cx));
-                }
-            });
-        });
+        let menu = chrome::window_menu_button(
+            theme,
+            &labels,
+            self.window_menu_bounds.clone(),
+            move |button, window, cx| {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    if let Some(viewer) = workspace.active_viewer().cloned() {
+                        viewer.update(cx, |viewer, cx| viewer.app_menu_from(button, window, cx));
+                    }
+                });
+            },
+        );
         let workspace = cx.weak_entity();
         // The caption Close runs the same handshake as the window manager's.
         let close = move |window: &mut Window, cx: &mut App| {
@@ -1228,18 +1288,7 @@ impl WorkspaceWindow {
                     .into_any_element(),
             );
         }
-        if menu_bar.is_some() || captions.is_some() {
-            let menu_bar = menu_bar.map(|slot| {
-                div()
-                    .id("window-menu-bar-slot")
-                    .debug_selector(|| "window-menu-bar-slot".to_owned())
-                    .occlude()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(chrome::ROW))
-                    .child(slot.element)
-            });
+        if let Some(captions) = captions {
             overlays.push(
                 div()
                     .absolute()
@@ -1248,8 +1297,7 @@ impl WorkspaceWindow {
                     .flex()
                     .items_center()
                     .h(px(chrome::ROW))
-                    .children(menu_bar)
-                    .children(captions)
+                    .child(captions)
                     .into_any_element(),
             );
         }
@@ -1319,21 +1367,6 @@ impl WorkspaceWindow {
             Some(pane) => Node::leaf(pane),
             None => self.model.layout.clone(),
         }
-    }
-
-    /// The width the title row can give the in-window menu bar without taking
-    /// the top right pane's first tab and its buttons.
-    fn menu_bar_room(&self, assistant: Pixels, window: &Window, cx: &App) -> Pixels {
-        let layout = self.shown_layout(window);
-        let (start, end) = self.frame.reserve(window, px(0.));
-        let width = window.viewport_size().width - assistant;
-        let pane = px(layout.top_right_width(f32::from(width)));
-        let start = if matches!(layout, Node::Leaf { .. }) {
-            start
-        } else {
-            px(0.)
-        };
-        pane + assistant - start - end - px(STRIP_MIN * cx.global::<Settings>().active.scale())
     }
 
     fn reconcile_maximized_pane(&mut self) {
@@ -3049,7 +3082,7 @@ impl WorkspaceWindow {
         let (top, left_edge, right_edge) = self.shown_layout(window).edges(&pane.id);
         let title_row = top && self.frame.drawn(window);
         let (reserve_start, reserve_end) = if title_row {
-            self.frame.reserve(window, self.menu_bar_width)
+            self.frame.reserve(window)
         } else {
             (px(0.), px(0.))
         };
@@ -3929,15 +3962,8 @@ impl Render for WorkspaceWindow {
             })
             .flatten();
         self.assistant_reserve = assistant.as_ref().map_or(px(0.), |(_, width)| *width);
-        let room = self.menu_bar_room(self.assistant_reserve, window, cx);
-        let menu_bar = self
-            .frame
-            .drawn(window)
-            .then(|| chrome::menu_bar_slot(theme, room, window, cx))
-            .flatten();
-        self.menu_bar_width = menu_bar.as_ref().map_or(px(0.), |slot| slot.width);
         let assistant = assistant.map(|(panel, _)| {
-            let (_, end) = self.frame.reserve(window, self.menu_bar_width);
+            let (_, end) = self.frame.reserve(window);
             div()
                 .flex()
                 .flex_col()
@@ -3955,7 +3981,7 @@ impl Render for WorkspaceWindow {
                 .child(div().flex_1().min_h_0().child(panel))
                 .into_any_element()
         });
-        let overlays = self.caption_overlays(theme, menu_bar, window, cx);
+        let overlays = self.caption_overlays(theme, window, cx);
         let root = div()
             .id("workspace")
             .relative()

@@ -1643,11 +1643,14 @@ fn shown_panes_own_the_title_row_and_fullscreen_hides_the_chrome(cx: &mut gpui::
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// Split panes share the title row with the in-window menu, which Linux and
-/// Windows draw: no pane control may lie under it, in the longest labels too.
+/// On Windows and Linux drawn title rows, Next follows Stable: only the `≡`
+/// menu button sits at the start (no inline `File Edit ...` menu bar words),
+/// and split pane controls stop cleanly before the caption buttons.
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
-fn the_in_window_menu_leaves_split_panes_their_controls(cx: &mut gpui::TestAppContext) {
+fn the_drawn_title_row_keeps_window_menu_and_captions_clear_of_split_panes(
+    cx: &mut gpui::TestAppContext,
+) {
     use gpui::px;
     let root = crate::store::testing::scratch("menu-room");
     let (handle, _) = three_tabs(&root, cx);
@@ -1675,11 +1678,17 @@ fn the_in_window_menu_leaves_split_panes_their_controls(cx: &mut gpui::TestAppCo
         view.simulate_resize(gpui::size(px(width), px(720.)));
         view.run_until_parked();
         view.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            view.debug_bounds("window-menu-bar-slot").is_none(),
+            "drawn title row must not show an inline menu bar at {width}"
+        );
         let mut bounds = |selector: String| {
             view.debug_bounds(Box::leak(selector.into_boxed_str()))
                 .expect("drawn")
         };
-        let menu = bounds("window-menu-bar-slot".into());
+        let window_menu = bounds("window-menu".into());
+        assert!(window_menu.size.width > px(0.));
+        let captions = bounds("caption-controls".into());
         let split = bounds(format!("pane-split-{pane}"));
         for control in [
             bounds(format!("tab-{tab}")),
@@ -1687,8 +1696,8 @@ fn the_in_window_menu_leaves_split_panes_their_controls(cx: &mut gpui::TestAppCo
             split,
         ] {
             assert!(
-                control.right() <= menu.left(),
-                "{control:?} under the menu {menu:?} at {width}"
+                control.right() <= captions.left(),
+                "{control:?} under caption buttons {captions:?} at {width}"
             );
         }
         // The control gets its own click.
@@ -1703,6 +1712,135 @@ fn the_in_window_menu_leaves_split_panes_their_controls(cx: &mut gpui::TestAppCo
         view.simulate_keystrokes("escape");
         view.run_until_parked();
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// F10, bare Alt, and Alt+<letter> open the `≡` application menu (or matching
+/// top-level section) on Windows/Linux, arrows work, and Escape closes the
+/// menu and returns focus — across both drawn and system title bars.
+#[gpui::test]
+fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("app-menu-keys");
+    let (handle, _) = three_tabs(&root, cx);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| {
+        window.activate_window();
+        window.draw(cx).clear(cx);
+    });
+    view.run_until_parked();
+
+    let before_focus = view.update(|window, cx| window.focused(cx));
+    assert!(before_focus.is_some(), "workspace must have initial focus");
+
+    // 1. Plain F10 opens the application menu; arrows navigate; Escape closes and returns focus.
+    let f10 = gpui::Keystroke::parse("f10").unwrap();
+    let handled = handle
+        .update(&mut view, |w, window, cx| {
+            w.handle_menu_key(&f10, window, cx)
+        })
+        .unwrap();
+    assert!(handled, "F10 must open the application menu");
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let is_open = handle
+        .update(&mut view, |w, _, cx| {
+            w.active_viewer().is_some_and(|v| v.read(cx).menu_open(cx))
+        })
+        .unwrap();
+    assert!(is_open, "application menu must be open after F10");
+
+    view.simulate_keystrokes("down");
+    view.run_until_parked();
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    let is_open_after_esc = handle
+        .update(&mut view, |w, _, cx| {
+            w.active_viewer().is_some_and(|v| v.read(cx).menu_open(cx))
+        })
+        .unwrap();
+    assert!(!is_open_after_esc, "Escape must close the application menu");
+    assert_eq!(
+        view.update(|window, cx| window.focused(cx)),
+        before_focus,
+        "Escape must return focus to the previously focused control"
+    );
+
+    // 2. Bare Alt toggles the application menu open and closed.
+    let alt = gpui::Keystroke::parse("alt").unwrap();
+    let handled = handle
+        .update(&mut view, |w, window, cx| {
+            w.handle_menu_key(&alt, window, cx)
+        })
+        .unwrap();
+    assert!(handled, "bare Alt must open the application menu");
+    view.run_until_parked();
+    assert!(
+        handle
+            .update(&mut view, |w, _, cx| {
+                w.active_viewer().is_some_and(|v| v.read(cx).menu_open(cx))
+            })
+            .unwrap()
+    );
+    let handled = handle
+        .update(&mut view, |w, window, cx| {
+            w.handle_menu_key(&alt, window, cx)
+        })
+        .unwrap();
+    assert!(handled, "second bare Alt must close the application menu");
+    view.run_until_parked();
+    assert!(
+        !handle
+            .update(&mut view, |w, _, cx| {
+                w.active_viewer().is_some_and(|v| v.read(cx).menu_open(cx))
+            })
+            .unwrap()
+    );
+
+    // 3. Alt+F opens the File section directly; Escape closes and returns focus;
+    //    Alt+Left (navigation) is NOT intercepted.
+    let alt_left = gpui::Keystroke::parse("alt-left").unwrap();
+    assert!(
+        !handle
+            .update(&mut view, |w, window, cx| {
+                w.handle_menu_key(&alt_left, window, cx)
+            })
+            .unwrap(),
+        "Alt+Left must stay free for navigation history"
+    );
+    let alt_f = gpui::Keystroke::parse("alt-f").unwrap();
+    assert!(
+        handle
+            .update(&mut view, |w, window, cx| {
+                w.handle_menu_key(&alt_f, window, cx)
+            })
+            .unwrap(),
+        "Alt+F must open the File menu section"
+    );
+    view.run_until_parked();
+    assert!(
+        handle
+            .update(&mut view, |w, _, cx| {
+                w.active_viewer().is_some_and(|v| v.read(cx).menu_open(cx))
+            })
+            .unwrap()
+    );
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(
+        !handle
+            .update(&mut view, |w, _, cx| {
+                w.active_viewer().is_some_and(|v| v.read(cx).menu_open(cx))
+            })
+            .unwrap()
+    );
+    assert_eq!(
+        view.update(|window, cx| window.focused(cx)),
+        before_focus,
+        "Escape from Alt+F menu must return focus"
+    );
+
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -3781,4 +3919,58 @@ fn confirm_close_save_with_empty_note_on_clean_doc_closes_tab(cx: &mut gpui::Tes
     );
 
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn an_xfa_form_is_announced_once_until_its_notice_is_closed(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("xfa-notice");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("form.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf_catalog(
+            path.clone(),
+            page,
+            serde_json::json!({"xfaForm": "pure"}),
+        );
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |workspace, _, _| {
+            workspace.agent_tabs().1.remove(0).3.clone()
+        })
+        .unwrap();
+    let notice = |cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            viewer
+                .read(cx)
+                .collect_toasts("tab-1", &viewer, cx)
+                .into_iter()
+                .find(|item| item.id == "viewer-xfa-tab-1")
+        })
+    };
+    let item = notice(cx).expect("a pure XFA form is announced");
+    assert_eq!(item.lifetime, crate::ui::ToastLifetime::Persistent);
+    let description = cx.update(|cx| {
+        cx.global::<Settings>()
+            .active
+            .strings
+            .text("errors.file.xfaFormUnsupportedDescription")
+            .to_owned()
+    });
+    assert_eq!(item.description.as_deref(), Some(description.as_str()));
+
+    let dismiss = item.on_dismiss.expect("the notice can be closed");
+    handle
+        .update(cx, |_, window, cx| dismiss(window, cx))
+        .unwrap();
+    assert!(notice(cx).is_none(), "a closed notice stays closed");
 }

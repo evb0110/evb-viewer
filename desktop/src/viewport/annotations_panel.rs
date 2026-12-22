@@ -19,11 +19,11 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, TooltipExt as _},
+    ui::{self, TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    SharedString, Window, div, prelude::*, px, svg,
+    AnyElement, Bounds, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Role, SharedString, Window, div, prelude::*, px, svg,
 };
 use serde_json::json;
 
@@ -132,12 +132,26 @@ impl Viewer {
             .unwrap_or_default();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
+        let palette = if active.dark {
+            &tokens::DARK
+        } else {
+            &tokens::LIGHT
+        };
         let scale = active.scale();
         let labels = active.strings.clone();
 
-        let tools = self.annotations_tools_section(sidebar_width, scale, theme, &labels, cx);
+        let tools =
+            self.annotations_tools_section(sidebar_width, scale, theme, palette, &labels, cx);
         let list = self.notes_element(cx);
-        let inspector = self.annotations_inspector_section(scale, theme, &labels, window, cx);
+        let inspector = self.annotations_inspector_section(
+            sidebar_width,
+            scale,
+            theme,
+            palette,
+            &labels,
+            window,
+            cx,
+        );
 
         div()
             .id("annotations-panel")
@@ -167,32 +181,42 @@ impl Viewer {
         sidebar_width: f32,
         scale: f32,
         theme: Theme,
+        palette: &'static tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let inner_width = (sidebar_width - 16.0 * scale).max(0.0);
+        let inner_width = (sidebar_width - 2.0 * tokens::SIDEBAR_CONTENT_PADDING * scale).max(0.0);
         // Stable `@container (max-width: 12rem)` switches 6 columns -> 4 columns.
-        let cols = if inner_width <= 192.0 * scale { 4 } else { 6 };
+        let cols: usize = if inner_width <= 192.0 * scale { 4 } else { 6 };
+        let can_annotate = self.can_annotate() && !self.editor.blocked();
         let can_edit = self.editable() && !self.editor.blocked();
         let current_tool = self.editor.tool;
-        let button_height = px(28.0 * scale);
-        let icon_size = px(15.0 * scale);
+        // Measured from `PdfAnnotationToolbar.vue`: width 100% of column, height --app-control-height-md (36 px),
+        // icon --app-space-14xl (17.6 px), gap --app-space-sm (4 px).
+        let grid_gap = tokens::SPACE_SM * scale;
+        let cell_width = ((inner_width - (cols.saturating_sub(1)) as f32 * grid_gap) / cols as f32)
+            .max(tokens::CONTROL_HEIGHT_XS * scale);
+        let button_height = px(tokens::CONTROL_HEIGHT_MD * scale);
+        let icon_size = px(tokens::SPACE_14XL * scale);
+        let button_radius = px(tokens::CONTROL_RADIUS * scale);
 
         let mut rows = Vec::new();
         for chunk in PANEL_TOOLS.chunks(cols) {
-            let mut row = div().flex().items_center().gap_1().w_full();
+            let mut row = div().flex().items_center().gap(px(grid_gap)).w_full();
             for &(id, tool, label_key, icon) in chunk {
                 let is_active = current_tool == tool;
-                let disabled = tool.is_some() && !can_edit;
+                let disabled = tool.is_some() && !can_annotate;
                 let label = labels.text(label_key).to_owned();
                 let entity = cx.entity();
                 let btn = ui::IconButton::new(id, icon, label)
+                    .width(px(cell_width))
                     .height(button_height)
                     .icon_size(icon_size)
+                    .radius(button_radius)
                     .selected(is_active)
                     .disabled(disabled)
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, window, cx| {
                         entity.update(cx, |viewer, cx| {
                             if let Some(t) = tool {
                                 viewer.arm(t, cx);
@@ -204,9 +228,20 @@ impl Viewer {
                                 viewer.record(json!({"event": "tool", "tool": "None"}));
                                 cx.notify();
                             }
+                            let target = viewer.focus_handle(cx);
+                            window.focus(&target, cx);
                         });
                     });
-                row = row.child(div().flex_1().min_w_0().flex().justify_center().child(btn));
+                let btn_slot = div()
+                    .when(id == "annotation-tool-select", |el| {
+                        el.debug_selector(|| "annotation-tool-select-slot".into())
+                    })
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .justify_center()
+                    .child(btn);
+                row = row.child(btn_slot);
             }
             rows.push(row);
         }
@@ -217,7 +252,7 @@ impl Viewer {
             .aria_label(labels.text("annotations.annotations").to_owned())
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(grid_gap))
             .children(rows);
 
         let keeps_every_tool = self.keep_every_tool(cx);
@@ -232,6 +267,7 @@ impl Viewer {
             keep_active_disabled,
             scale,
             theme,
+            palette,
             cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                 if !keep_active_disabled {
                     Settings::set_preference(
@@ -261,6 +297,7 @@ impl Viewer {
             false,
             scale,
             theme,
+            palette,
             cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                 Settings::set_preference(PreferenceEdit::PenTabletMode(pen_tablet_next), cx);
                 viewer.record(json!({
@@ -302,16 +339,14 @@ impl Viewer {
             .flex_none()
             .flex()
             .flex_col()
-            .gap_1()
-            .pb_1()
-            .border_b_1()
-            .border_color(theme.border)
+            .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
+            .pb(px(tokens::SPACE_SM * scale))
             .child(tool_grid)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0 * scale))
+                    .gap(px(1.0 * scale))
                     .child(keep_active_row)
                     .child(pen_tablet_row)
                     .child(whiteboard_actions),
@@ -329,10 +364,12 @@ impl Viewer {
         disabled: bool,
         scale: f32,
         theme: Theme,
+        palette: &'static tokens::Palette,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> AnyElement {
-        let box_size = px(14.0 * scale);
-        let check_size = px(10.0 * scale);
+        let box_size = px(tokens::ICON_SIZE_XS * scale);
+        let check_size = px(tokens::CONTROL_ICON_2XS * scale);
+        let unchecked_border: Hsla = gpui::rgba(palette.border_accented).into();
         div()
             .id(id)
             .role(Role::CheckBox)
@@ -346,12 +383,13 @@ impl Viewer {
             .when_some(tooltip_text, |el, tip| el.app_tooltip(tip, ""))
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(tokens::SPACE_XL * scale))
             .min_w_0()
-            .px_1()
-            .py(px(2.0 * scale))
+            .px(px(2.0 * scale))
+            .py(px(1.0 * scale))
             .rounded_sm()
-            .text_xs()
+            .text_size(px(tokens::SIDEBAR_ROW_FONT_SIZE * scale))
+            .font_weight(FontWeight::MEDIUM)
             .when(!disabled, |el| {
                 el.keyboard_control(theme)
                     .cursor_pointer()
@@ -371,9 +409,13 @@ impl Viewer {
                 div()
                     .flex_none()
                     .size(box_size)
-                    .rounded(px(3.0))
+                    .rounded(px(tokens::RADIUS_XS * scale))
                     .border_1()
-                    .border_color(if checked { theme.primary } else { theme.border })
+                    .border_color(if checked {
+                        theme.primary
+                    } else {
+                        unchecked_border
+                    })
                     .when(checked, |b| b.bg(theme.primary))
                     .flex()
                     .items_center()
@@ -408,11 +450,12 @@ impl Viewer {
             .aria_label(label.clone())
             .flex()
             .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .text_xs()
+            .gap(px(tokens::SPACE_MD * scale))
+            .px(px(2.0 * scale))
+            .py(px(2.0 * scale))
+            .rounded(px(tokens::CONTROL_RADIUS * scale))
+            .text_size(px(tokens::SIDEBAR_ROW_FONT_SIZE * scale))
+            .font_weight(FontWeight::MEDIUM)
             .when(!disabled, |el| {
                 el.keyboard_control(theme)
                     .cursor_pointer()
@@ -432,22 +475,25 @@ impl Viewer {
                 svg()
                     .path(icon)
                     .flex_none()
-                    .size(px(13.0 * scale))
+                    .size(px(tokens::ICON_SIZE_SM * scale))
                     .text_color(if disabled { theme.muted } else { theme.text }),
             )
             .child(label)
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn annotations_inspector_section(
         &mut self,
+        sidebar_width: f32,
         scale: f32,
         theme: Theme,
+        palette: &'static tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // When placing an image, the image strip owns rotation/apply/cancel until Track A (d).
+        // When placing an image, the on-page image controls own rotation/apply/cancel.
         let controls = if self.editor.image.is_some() {
             None
         } else {
@@ -471,7 +517,16 @@ impl Viewer {
         {
             entry.render(theme, cx).into_any_element()
         } else if let Some(controls) = controls {
-            self.annotations_inspector_controls(controls, scale, theme, labels, window, cx)
+            self.annotations_inspector_controls(
+                controls,
+                sidebar_width,
+                scale,
+                theme,
+                palette,
+                labels,
+                window,
+                cx,
+            )
         } else {
             let has_annotations = self
                 .document
@@ -528,20 +583,23 @@ impl Viewer {
             }))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted)
+                    .text_color(theme.text)
                     .child(heading),
             )
             .child(body)
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn annotations_inspector_controls(
         &mut self,
         controls: Controls,
+        sidebar_width: f32,
         scale: f32,
         theme: Theme,
+        palette: &'static tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -556,48 +614,158 @@ impl Viewer {
         }
 
         let mut rows: Vec<AnyElement> = Vec::new();
+        let step_bg: Hsla = gpui::rgba(palette.bg_muted).into();
+        let step_hover_bg: Hsla = gpui::rgba(palette.control_active_hover_bg).into();
+        let swatch_border: Hsla = {
+            let mut c: Hsla = gpui::rgba(palette.pdf_color_swatch_border).into();
+            c.a = 0.45;
+            c
+        };
+        let sidebar_bg: Hsla = gpui::rgba(palette.sidebar_bg).into();
 
         if controls.has_color {
             let current = self.current_color(cx).map(str::to_owned);
             let color_prefix = labels.text("annotationProperties.color").to_owned();
-            let mut swatch_row = div().flex().flex_wrap().items_center().gap(px(3.0 * scale));
+            // Measured from `PdfAnnotationStyleEditor.vue`:
+            // 10 rounded-square cells (`--app-annotation-color-control-size` = 24 px max),
+            // `gap: --app-space-xs` (3.2 px); below `14.5rem` (232 px) wraps at fixed 24 px with 4 px gap.
+            let inspector_inner =
+                (sidebar_width - 2.0 * tokens::SIDEBAR_CONTENT_PADDING * scale).max(0.0);
+            let narrow = inspector_inner <= 232.0 * scale;
+            let swatch_gap = if narrow {
+                tokens::SPACE_SM * scale
+            } else {
+                tokens::SPACE_XS * scale
+            };
+            let swatch_size = if narrow {
+                tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale
+            } else {
+                ((inspector_inner - 9.0 * swatch_gap) / 10.0)
+                    .clamp(18.0 * scale, tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale)
+            };
+            let swatch_radius = tokens::CONTROL_RADIUS * scale;
+            let inner_radius = (swatch_radius - 1.5 * scale).max(2.0);
+            let mut swatch_row = div().flex().flex_wrap().items_center().gap(px(swatch_gap));
             for color in SWATCHES {
                 let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
                 let picked = current
                     .as_deref()
                     .is_some_and(|c| c.eq_ignore_ascii_case(color));
                 let swatch_label = format!("{color_prefix} {color}");
-                swatch_row = swatch_row.child(
-                    div()
-                        .id(SharedString::from(format!("panel-swatch-{color}")))
-                        .role(Role::Button)
-                        .keyboard_swatch(theme)
-                        .aria_label(swatch_label.clone())
-                        .aria_selected(picked)
-                        .app_tooltip(swatch_label, "")
-                        .flex_none()
-                        .size(px(16.0 * scale))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(if picked { theme.text } else { theme.border })
-                        .bg(gpui::rgb(rgb))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                            window.prevent_default()
-                        })
-                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                            viewer.pick_color(color, cx);
-                        })),
-                );
+                let swatch_el = div()
+                    .id(SharedString::from(format!("panel-swatch-{color}")))
+                    .when(color == SWATCHES[0], |el| {
+                        el.debug_selector(|| "panel-swatch-first".into())
+                    })
+                    .role(Role::Button)
+                    .keyboard_swatch(theme)
+                    .aria_label(swatch_label.clone())
+                    .aria_selected(picked)
+                    .app_tooltip(swatch_label, "")
+                    .flex_none()
+                    .size(px(swatch_size))
+                    .cursor_pointer()
+                    .when(picked, |el| {
+                        el.rounded(px(swatch_radius + 1.0))
+                            .border_2()
+                            .border_color(theme.text)
+                            .bg(sidebar_bg)
+                            .p(px(1.0))
+                            .child(
+                                div()
+                                    .size_full()
+                                    .rounded(px(inner_radius))
+                                    .bg(gpui::rgb(rgb)),
+                            )
+                    })
+                    .when(!picked, |el| {
+                        el.rounded(px(swatch_radius))
+                            .border_1()
+                            .border_color(swatch_border)
+                            .bg(gpui::rgb(rgb))
+                    })
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default()
+                    })
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                        viewer.pick_color(color, cx);
+                    }));
+                swatch_row = swatch_row.child(swatch_el);
             }
-            swatch_row =
-                swatch_row.child(Self::custom_swatch(false, current.as_deref(), theme, cx));
+            // Reserved 10th cell: when the active colour is outside the 9 presets,
+            // Stable shows it filled and selected at the end; clicking opens ColorPicker.
+            let custom_active = current
+                .as_deref()
+                .filter(|c| !SWATCHES.iter().any(|s| s.eq_ignore_ascii_case(c)));
+            let custom_rgb =
+                custom_active.and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
+            let initial_custom = current.clone().unwrap_or_default();
+            let custom_label = format!("{color_prefix} {}", custom_active.unwrap_or("#rrggbb"));
+            let custom_el = div()
+                .id("style-color-custom")
+                .when(custom_rgb.is_some(), |el| {
+                    el.debug_selector(|| "panel-swatch-custom-active".into())
+                })
+                .role(Role::Button)
+                .keyboard_swatch(theme)
+                .aria_label(custom_label.clone())
+                .aria_selected(custom_rgb.is_some())
+                .app_tooltip(custom_label, "")
+                .flex_none()
+                .size(px(swatch_size))
+                .cursor_pointer()
+                .when_some(custom_rgb, |el, rgb| {
+                    el.rounded(px(swatch_radius + 1.0))
+                        .border_2()
+                        .border_color(theme.text)
+                        .bg(sidebar_bg)
+                        .p(px(1.0))
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded(px(inner_radius))
+                                .bg(gpui::rgb(rgb)),
+                        )
+                })
+                .when(custom_rgb.is_none(), |el| {
+                    el.rounded(px(swatch_radius))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(step_bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .hover(|s| s.bg(step_hover_bg))
+                        .child("…")
+                })
+                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                    window.prevent_default()
+                })
+                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    viewer.open_style_color(Property::Color, &initial_custom, window, cx);
+                }));
+            let viewer_swatch = cx.entity();
+            swatch_row = swatch_row
+                .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                    if let Some(&custom) = bounds.last() {
+                        viewer_swatch.update(cx, |v, _| {
+                            v.style_buttons.push(("style-color-custom", custom));
+                        });
+                    }
+                })
+                .child(custom_el);
             rows.push(swatch_row.into_any_element());
         }
 
         let mixed_label = labels.text("annotations.mixedValues").to_owned();
-        let step_size = px(24.0 * scale);
-        let step_icon = px(12.0 * scale);
+        // Measured from `.style-step-button`: --app-annotation-action-size (28 px) filled square.
+        let step_size = px(tokens::ANNOTATION_ACTION_SIZE * scale);
+        let step_icon = px(tokens::ICON_SIZE_XS * scale);
+        let step_radius = px(tokens::CONTROL_RADIUS * scale);
+        let label_size = px(tokens::TEXT_SIZE_SECONDARY * scale);
+        let meta_size = px(tokens::TEXT_SIZE_META * scale);
 
         for &(stepper, current, setting) in &controls.steppers {
             let name = labels
@@ -624,6 +792,10 @@ impl Viewer {
                 )
                 .size(step_size)
                 .icon_size(step_icon)
+                .radius(step_radius)
+                .bg(step_bg)
+                .hover_bg(step_hover_bg)
+                .hover_fg(theme.primary)
                 .disabled(live_value <= stepper.min + 1e-6)
                 .on_click(move |_, _, cx| {
                     less_entity.update(cx, |viewer, cx| viewer.step_style(less_id, cx));
@@ -635,31 +807,66 @@ impl Viewer {
                 )
                 .size(step_size)
                 .icon_size(step_icon)
+                .radius(step_radius)
+                .bg(step_bg)
+                .hover_bg(step_hover_bg)
+                .hover_fg(theme.primary)
                 .disabled(live_value >= stepper.max - 1e-6)
                 .on_click(move |_, _, cx| {
                     more_entity.update(cx, |viewer, cx| viewer.step_style(more_id, cx));
                 });
+                let less_slot = div()
+                    .when(less_id == "style-width-less", |el| {
+                        el.debug_selector(|| "panel-style-step-btn".into())
+                    })
+                    .child(less_btn);
+                let slider_id = if stepper.percent {
+                    "style-opacity-slider"
+                } else {
+                    "style-width-slider"
+                };
+                let bounds_entity = cx.entity();
                 rows.push(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(2.0 * scale))
+                        .gap(px(tokens::SPACE_SM * scale))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap_2()
-                                .text_xs()
-                                .child(div().text_color(theme.muted).child(name.clone()))
-                                .child(div().text_color(theme.text).child(shown)),
+                                .gap(px(tokens::SPACE_MD * scale))
+                                .child(
+                                    div()
+                                        .text_size(label_size)
+                                        .text_color(theme.muted)
+                                        .child(name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(meta_size)
+                                        .text_color(theme.text)
+                                        .child(shown),
+                                ),
                         )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1()
-                                .child(less_btn)
+                                .gap(px(tokens::SPACE_XL * scale))
+                                .on_children_prepainted(
+                                    move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                                        bounds_entity.update(cx, |v, _| {
+                                            v.style_buttons.extend(
+                                                [less_id, slider_id, more_id]
+                                                    .into_iter()
+                                                    .zip(bounds),
+                                            );
+                                        });
+                                    },
+                                )
+                                .child(less_slot)
                                 .child(
                                     div()
                                         .flex_1()
@@ -685,6 +892,10 @@ impl Viewer {
                 )
                 .size(step_size)
                 .icon_size(step_icon)
+                .radius(step_radius)
+                .bg(step_bg)
+                .hover_bg(step_hover_bg)
+                .hover_fg(theme.primary)
                 .disabled(!current.mixed && current.value <= stepper.min + 1e-6)
                 .on_click(move |_, _, cx| {
                     less_entity.update(cx, |viewer, cx| viewer.step_style(less_id, cx));
@@ -696,6 +907,10 @@ impl Viewer {
                 )
                 .size(step_size)
                 .icon_size(step_icon)
+                .radius(step_radius)
+                .bg(step_bg)
+                .hover_bg(step_hover_bg)
+                .hover_fg(theme.primary)
                 .disabled(!current.mixed && current.value >= stepper.max - 1e-6)
                 .on_click(move |_, _, cx| {
                     more_entity.update(cx, |viewer, cx| viewer.step_style(more_id, cx));
@@ -706,39 +921,61 @@ impl Viewer {
                     .keyboard_control(theme)
                     .aria_label(name.clone())
                     .cursor_text()
-                    .min_w(px(40.0 * scale))
-                    .px_1()
-                    .py(px(2.0))
-                    .rounded_sm()
+                    .min_w(px(48.0 * scale))
+                    .h(step_size)
+                    .px(px(tokens::SPACE_LG * scale))
+                    .rounded(step_radius)
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.elevated)
-                    .text_xs()
+                    .text_size(meta_size)
                     .text_color(if current.mixed {
                         theme.muted
                     } else {
                         theme.text
                     })
                     .flex()
+                    .items_center()
                     .justify_center()
                     .child(shown)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                         viewer.edit_style_number(stepper, current, window, cx);
                     }));
+                let input_id = if stepper.percent {
+                    "style-opacity-input"
+                } else {
+                    "style-width-input"
+                };
+                let bounds_entity = cx.entity();
                 let mut block = div().flex().flex_col().gap_1().child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .text_xs()
-                        .child(div().text_color(theme.muted).child(name))
+                        .child(
+                            div()
+                                .text_size(label_size)
+                                .text_color(theme.muted)
+                                .child(name),
+                        )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(px(tokens::SPACE_SM * scale))
+                                .on_children_prepainted(
+                                    move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                                        bounds_entity.update(cx, |v, _| {
+                                            v.style_buttons.extend(
+                                                [less_id, input_id, more_id]
+                                                    .into_iter()
+                                                    .zip(bounds),
+                                            );
+                                        });
+                                    },
+                                )
                                 .child(less_btn)
                                 .child(value_btn)
                                 .child(more_btn),
@@ -784,17 +1021,26 @@ impl Viewer {
                     },
                     "",
                 )
-                .size(px(22.0 * scale))
-                .rounded_sm()
+                .size(step_size)
+                .p(px(tokens::SPACE_3XS * scale))
+                .rounded(step_radius)
                 .border_1()
                 .border_color(theme.border)
+                .bg(theme.elevated)
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .when_some(rgb, |el, rgb| el.bg(gpui::rgb(rgb)))
+                .when_some(rgb, |el, rgb| {
+                    el.child(
+                        div()
+                            .size_full()
+                            .rounded(px(tokens::RADIUS_XS * scale))
+                            .bg(gpui::rgb(rgb)),
+                    )
+                })
                 .when(rgb.is_none(), |el| {
-                    el.bg(theme.elevated).child(
+                    el.child(
                         div()
                             .text_xs()
                             .text_color(theme.muted)
@@ -811,26 +1057,46 @@ impl Viewer {
                 .keyboard_control(theme)
                 .aria_label(no_fill_label.clone())
                 .aria_selected(none)
-                .px_2()
-                .py(px(2.0 * scale))
-                .rounded_sm()
+                .h(step_size)
+                .px(px(tokens::SPACE_3XL * scale))
+                .rounded(step_radius)
                 .border_1()
                 .border_color(if none { theme.primary } else { theme.border })
                 .when(none, |el| el.bg(theme.selected).text_color(theme.primary))
                 .when(!none, |el| {
-                    el.text_color(theme.text).hover(|s| s.bg(theme.hover))
+                    el.bg(theme.elevated)
+                        .text_color(theme.text)
+                        .hover(|s| s.bg(theme.hover))
                 })
-                .text_xs()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(meta_size)
                 .cursor_pointer()
                 .child(no_fill_label)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.pick_fill(None, cx)));
 
-            let mut fill_controls = div().flex().items_center().gap_1().child(fill_well);
+            let fill_bounds_entity = cx.entity();
+            let mut fill_controls = div()
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_SM * scale))
+                .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                    fill_bounds_entity.update(cx, |v, _| {
+                        if let Some(&well) = bounds.first() {
+                            v.style_buttons.push(("style-fill-custom", well));
+                        }
+                        if let Some(&none_rect) = bounds.last() {
+                            v.style_buttons.push(("style-fill-none", none_rect));
+                        }
+                    });
+                })
+                .child(fill_well);
             if current.mixed {
                 fill_controls = fill_controls.child(
                     div()
-                        .text_xs()
+                        .text_size(meta_size)
                         .text_color(theme.muted)
                         .child(mixed_label.clone()),
                 );
@@ -843,8 +1109,12 @@ impl Viewer {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .text_xs()
-                    .child(div().text_color(theme.muted).child(fill_label))
+                    .child(
+                        div()
+                            .text_size(label_size)
+                            .text_color(theme.muted)
+                            .child(fill_label),
+                    )
                     .child(fill_controls)
                     .into_any_element(),
             );
@@ -865,6 +1135,10 @@ impl Viewer {
             )
             .size(step_size)
             .icon_size(step_icon)
+            .radius(step_radius)
+            .bg(step_bg)
+            .hover_bg(step_hover_bg)
+            .hover_fg(theme.primary)
             .disabled(!turn.fits)
             .on_click(move |_, _, cx| {
                 ccw_entity.update(cx, |viewer, cx| viewer.step_style(TURN_LEFT.0, cx));
@@ -876,19 +1150,24 @@ impl Viewer {
             )
             .size(step_size)
             .icon_size(step_icon)
+            .radius(step_radius)
+            .bg(step_bg)
+            .hover_bg(step_hover_bg)
+            .hover_fg(theme.primary)
             .disabled(!turn.fits)
             .on_click(move |_, _, cx| {
                 cw_entity.update(cx, |viewer, cx| viewer.step_style(TURN_RIGHT.0, cx));
             });
+            let turn_bounds_entity = cx.entity();
             rows.push(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .text_xs()
                     .child(
                         div()
+                            .text_size(label_size)
                             .text_color(theme.muted)
                             .child(labels.text("annotations.rotation").to_owned()),
                     )
@@ -896,13 +1175,21 @@ impl Viewer {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap(px(tokens::SPACE_SM * scale))
+                            .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                                turn_bounds_entity.update(cx, |v, _| {
+                                    v.style_buttons.extend(
+                                        [TURN_LEFT.0, "", TURN_RIGHT.0].into_iter().zip(bounds),
+                                    );
+                                });
+                            })
                             .child(ccw_btn)
                             .child(
                                 div()
                                     .min_w(px(32.0 * scale))
                                     .flex()
                                     .justify_center()
+                                    .text_size(label_size)
                                     .text_color(theme.text)
                                     .child(shown),
                             )
@@ -927,16 +1214,48 @@ impl Viewer {
                 options,
                 current_preset,
             )
+            .equal_widths(true)
             .on_change(move |id, _, cx| {
                 entity.update(cx, |viewer, cx| viewer.apply_draw_preset(id, cx));
             });
+            let preset_bounds_entity = cx.entity();
             rows.push(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .child(div().text_xs().text_color(theme.muted).child(pen_label))
-                    .child(segmented)
+                    .gap(px(tokens::SPACE_SM * scale))
+                    .child(
+                        div()
+                            .text_size(label_size)
+                            .text_color(theme.muted)
+                            .child(pen_label),
+                    )
+                    .child(
+                        div()
+                            .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                                if let Some(&bar) = bounds.first() {
+                                    let seg_w = bar.size.width / 3.0;
+                                    preset_bounds_entity.update(cx, |v, _| {
+                                        for (idx, (id, _, _, _)) in
+                                            DRAW_PRESETS.into_iter().enumerate()
+                                        {
+                                            let origin = gpui::point(
+                                                bar.origin.x + seg_w * idx as f32,
+                                                bar.origin.y,
+                                            );
+                                            v.style_buttons.push((
+                                                id,
+                                                Bounds::new(
+                                                    origin,
+                                                    gpui::size(seg_w, bar.size.height),
+                                                ),
+                                            ));
+                                        }
+                                    });
+                                }
+                            })
+                            .child(segmented),
+                    )
                     .into_any_element(),
             );
         }
@@ -944,7 +1263,7 @@ impl Viewer {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0 * scale))
+            .gap(px(tokens::SPACE_3XL * scale))
             .children(rows)
             .into_any_element()
     }
@@ -963,7 +1282,7 @@ mod tests {
         styles::{Property, Target},
         tab::{Panel, tests::editable_tab},
     };
-    use gpui::{px, size};
+    use gpui::{Focusable, px, size};
     use serde_json::json;
     use std::fs;
 
@@ -1080,18 +1399,6 @@ mod tests {
                 sidebar_after.origin, sidebar_before.origin,
                 "arming {tool:?} from Annotations tab must not move the sidebar"
             );
-            assert!(
-                cx.read(|cx| !view.read(cx).editor.tools_shown()),
-                "arming {tool:?} while Annotations tab is open must not open the top edit strip"
-            );
-            cx.update(|window, cx| {
-                view.update(cx, |viewer, cx| {
-                    assert!(
-                        viewer.style_strip(window, cx).is_none(),
-                        "floating style strip must stay hidden while Annotations tab is open"
-                    );
-                });
-            });
         }
 
         // The image actions and text field remain on the page with the panel open.
@@ -1469,6 +1776,103 @@ mod tests {
         assert_eq!(ops[0]["operation"], "insert");
         assert_eq!(ops[0]["after"], 4);
         assert_eq!(ops[0]["whiteboard"], true);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotations_panel_visual_metrics_match_stable_css(cx: &mut gpui::TestAppContext) {
+        use crate::ui::tokens;
+        let (dir, view, cx) = editable_tab("annotations-panel-metrics", cx);
+        cx.simulate_resize(size(px(1024.0), px(700.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.arm(Tool::Draw, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        // Only one count: sidebar header must not render a duplicate count on Annotations tab.
+        assert!(
+            cx.debug_bounds("sidebar-header-summary").is_none(),
+            "Annotations tab header must not render a second count summary"
+        );
+
+        // Tool button height matches Stable --app-control-height-md (36 px).
+        let tool_slot = cx
+            .debug_bounds("annotation-tool-select-slot")
+            .expect("tool button slot bounds");
+        assert!(
+            (f32::from(tool_slot.size.height) - tokens::CONTROL_HEIGHT_MD).abs() <= 1.0,
+            "tool button height must match Stable 36 px, got {:?}",
+            tool_slot.size.height
+        );
+
+        // Colour swatches are Stable-sized (~22-24 px), not tiny 16 px circles.
+        let swatch = cx
+            .debug_bounds("panel-swatch-first")
+            .expect("first swatch bounds");
+        assert!(
+            f32::from(swatch.size.width) >= 20.0 && f32::from(swatch.size.height) >= 20.0,
+            "colour swatch must match Stable ~22-24 px rounded square, got {:?}",
+            swatch.size
+        );
+
+        // Slider +/- step buttons match Stable --app-annotation-action-size (28 px).
+        let step = cx
+            .debug_bounds("panel-style-step-btn")
+            .expect("slider step button bounds");
+        assert!(
+            (f32::from(step.size.width) - tokens::ANNOTATION_ACTION_SIZE).abs() <= 1.0
+                && (f32::from(step.size.height) - tokens::ANNOTATION_ACTION_SIZE).abs() <= 1.0,
+            "slider step button must match Stable 28 px square, got {:?}",
+            step.size
+        );
+
+        // Custom colour outside the 9 presets shows as a selected swatch at the end.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| viewer.pick_color("#09a570", cx));
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("panel-swatch-custom-active").is_some(),
+            "active custom colour outside the presets must render as a selected end swatch"
+        );
+
+        // Opening Annotations tab must not steal keyboard focus into "Search annotations...",
+        // so single-key shortcuts and Escape continue to work immediately.
+        let search_focused = cx.update(|window, cx| {
+            view.read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .and_then(|s| s.notes_query.as_ref())
+                .is_some_and(|q| q.read(cx).field().focus_handle(cx).is_focused(window))
+        });
+        assert!(
+            !search_focused,
+            "opening Annotations panel must not autofocus Search annotations field"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).editor.tool),
+            None,
+            "Escape after opening Annotations panel must disarm the active tool"
+        );
+
+        // Shared sidebar panel heading matches Stable --app-text-size-title-lg (21.6 px, line-height 1.25).
+        let title_bounds = cx
+            .debug_bounds("sidebar-header-title")
+            .expect("sidebar header title bounds");
+        assert!(
+            f32::from(title_bounds.size.height) >= 24.0,
+            "sidebar heading must use Stable title-lg (21.6 px), got height {:?}",
+            title_bounds.size.height
+        );
+
         let _ = fs::remove_dir_all(dir);
     }
 }

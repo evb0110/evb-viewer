@@ -77,6 +77,10 @@ impl Viewer {
     }
 
     fn floating_note(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let note_notice_key = match self.editor.feedback_state().0 {
+            Some(key @ ("noteWindow.writeNote" | "noteWindow.saving")) => Some(key),
+            _ => None,
+        };
         let draft = self.editor.draft.as_mut()?;
         let doc = self.document.as_ref()?;
         let pane = self.page_hitbox.as_ref()?.bounds;
@@ -122,6 +126,7 @@ impl Viewer {
             .unwrap_or_else(|| active.strings.text("noteWindow.noDate").to_owned());
         let details = format!("{author} · {date}");
         let view = cx.entity();
+        let note_notice = note_notice_key.map(|key| active.strings.text(key).to_owned());
         let note = div()
             .on_children_prepainted(move |bounds, _, cx| {
                 view.update(cx, |viewer, _| {
@@ -176,7 +181,18 @@ impl Viewer {
                     ),
             )
             .child(draft.field.clone())
-            .child(Self::note_actions(draft, cx));
+            .child(Self::note_actions(draft, cx))
+            .when_some(note_notice, |el, message| {
+                el.child(
+                    div()
+                        .id("note-window-status")
+                        .role(Role::Status)
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .truncate()
+                        .child(message),
+                )
+            });
         Some(
             div()
                 .size_full()

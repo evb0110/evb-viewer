@@ -6,7 +6,7 @@
 //! button, and makes the free strip space move the window. On Linux, the
 //! outer `gpui_component::Root` already owns the client-decorated frame
 //! (`window_border()`), its shadow inset and its resize hit zones.
-use super::tokens;
+use super::{tokens, tooltip::TooltipExt as _};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     AnyElement, App, Decorations, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -82,61 +82,21 @@ impl Frame {
     }
 
     /// The space the title row keeps at its start and end for the system's
-    /// controls, the window menu button, any Windows/Linux in-window menu bar
-    /// (`menu_bar_width`), and the free drag space.
-    pub fn reserve(self, window: &Window, menu_bar_width: Pixels) -> (Pixels, Pixels) {
+    /// controls, the window menu button, and the free drag space.
+    pub fn reserve(self, window: &Window) -> (Pixels, Pixels) {
         if !self.drawn(window) {
             return (px(0.), px(0.));
         }
-        reserve_for_platform(
-            cfg!(target_os = "macos"),
-            caption_buttons(window),
-            menu_bar_width,
-        )
+        reserve_for_platform(cfg!(target_os = "macos"), caption_buttons(window))
     }
 }
 
-fn reserve_for_platform(macos: bool, buttons: usize, menu_bar_width: Pixels) -> (Pixels, Pixels) {
+fn reserve_for_platform(macos: bool, buttons: usize) -> (Pixels, Pixels) {
     if macos {
         (px(TRAFFIC_LIGHT_SPACE), px(DRAG_SPACE))
     } else {
-        (
-            px(ROW),
-            px(buttons as f32 * CAPTION_BUTTON + DRAG_SPACE) + menu_bar_width.max(px(0.)),
-        )
+        (px(ROW), px(buttons as f32 * CAPTION_BUTTON + DRAG_SPACE))
     }
-}
-
-/// An in-window menu bar (C4, Track E) mounted in the drawn title row on
-/// Windows and Linux immediately before the caption buttons. Its `width` is
-/// added to `Frame::reserve`'s end space so top-pane tabs and the free drag
-/// handle stop before the bar.
-pub struct MenuBarSlot {
-    pub element: AnyElement,
-    pub width: Pixels,
-}
-
-impl MenuBarSlot {
-    /// Constructs a slot entry for Track E's C4 Windows/Linux menu bar.
-    #[allow(dead_code)]
-    pub fn new(width: Pixels, element: impl IntoElement) -> Self {
-        Self {
-            element: element.into_any_element(),
-            width: width.max(px(0.)),
-        }
-    }
-}
-
-/// Builds the Windows/Linux in-window menu bar for the drawn title row.
-/// Returns `None` on macOS (which uses the system menu bar) and when the
-/// system title bar is chosen.
-pub fn menu_bar_slot(
-    theme: Theme,
-    room: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<MenuBarSlot> {
-    super::menu_bar::slot(theme, room, window, cx)
 }
 
 /// The caption buttons a drawn Windows or Linux row shows.
@@ -325,6 +285,7 @@ pub fn caption_controls(
     Some(
         div()
             .id("caption-controls")
+            .debug_selector(|| "caption-controls".to_owned())
             .flex()
             .h(px(ROW))
             .bg(theme.tab_bar)
@@ -335,23 +296,27 @@ pub fn caption_controls(
 
 /// Stable's `WindowMenuButton`: the application menu at the row's start on
 /// Windows and Linux, where no menu bar shows.
+/// `bounds` records the painted button rectangle so keyboard triggers (`F10`,
+/// bare `Alt`, `Alt+<letter>`) anchor directly beneath it.
 /// `open` receives the button's bounds, for the menu to open under it.
 pub fn window_menu_button(
     theme: Theme,
     labels: &Labels,
+    bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     open: impl Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static,
 ) -> Option<AnyElement> {
     if cfg!(target_os = "macos") {
         return None;
     }
-    let bounds = Rc::new(Cell::new(gpui::Bounds::default()));
     let painted = bounds.clone();
     Some(
         div()
             .id("window-menu")
+            .debug_selector(|| "window-menu".to_owned())
             .relative()
             .role(Role::Button)
             .aria_label(labels.menu.clone())
+            .app_tooltip(labels.menu.clone(), "F10")
             .occlude()
             .flex()
             .items_center()
@@ -405,27 +370,18 @@ mod tests {
     }
 
     #[test]
-    fn menu_bar_slot_width_joins_the_non_macos_end_reserve() {
+    fn title_row_reserve_matches_platform_controls() {
         let base_end = px(3. * CAPTION_BUTTON + DRAG_SPACE);
-        assert_eq!(reserve_for_platform(false, 3, px(0.)), (px(ROW), base_end));
+        assert_eq!(reserve_for_platform(false, 3), (px(ROW), base_end));
         assert_eq!(
-            reserve_for_platform(false, 3, px(240.)),
-            (px(ROW), base_end + px(240.))
+            reserve_for_platform(false, 1),
+            (px(ROW), px(CAPTION_BUTTON + DRAG_SPACE))
         );
-        // Negative widths never shrink the caption-button reserve.
+        // macOS reserves space for the traffic lights at start and drag space at end.
         assert_eq!(
-            reserve_for_platform(false, 3, px(-20.)),
-            (px(ROW), base_end)
-        );
-        // macOS keeps the system menu bar, so the slot width never changes its reserve.
-        assert_eq!(
-            reserve_for_platform(true, 0, px(240.)),
+            reserve_for_platform(true, 0),
             (px(TRAFFIC_LIGHT_SPACE), px(DRAG_SPACE))
         );
-        let slot = MenuBarSlot::new(px(-10.), div());
-        assert_eq!(slot.width, px(0.));
-        let slot = MenuBarSlot::new(px(180.), div());
-        assert_eq!(slot.width, px(180.));
     }
 
     #[test]

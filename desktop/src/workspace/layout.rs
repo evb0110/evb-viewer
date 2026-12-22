@@ -217,21 +217,6 @@ impl Node {
         }
     }
 
-    /// How much of `width` the top pane at the right end takes, sashes excluded.
-    /// Its strip is where the title row keeps the window's end controls.
-    pub fn top_right_width(&self, width: f32) -> f32 {
-        match self {
-            Self::Leaf { .. } => width,
-            Self::Split {
-                orientation: Orientation::Horizontal,
-                ratio,
-                second,
-                ..
-            } => second.top_right_width(width * (1. - Self::shown_ratio(*ratio)) - SASH),
-            Self::Split { first, .. } => first.top_right_width(width),
-        }
-    }
-
     /// The share the first side shows: a restored ratio is clamped as a drag would.
     pub fn shown_ratio(ratio: f64) -> f32 {
         if ratio.is_finite() {
@@ -271,14 +256,6 @@ mod tests {
             unreachable!()
         };
         assert!(matches!(**second, Node::Split { ratio, .. } if ratio == MIN_RATIO));
-    }
-
-    #[test]
-    fn the_menu_room_is_the_top_right_panes_width() {
-        let side_by_side = Node::leaf("a").split("a", "b", Direction::Right, "s1");
-        assert_eq!(side_by_side.top_right_width(964.), 478.);
-        let stacked = Node::leaf("a").split("a", "b", Direction::Down, "s1");
-        assert_eq!(stacked.top_right_width(964.), 964.);
     }
 
     #[test]
