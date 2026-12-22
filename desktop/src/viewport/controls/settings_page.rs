@@ -12,10 +12,7 @@ use crate::{
     shell::{
         catalog::LANGUAGES,
         commands::shortcut_reference,
-        settings::{
-            PenPressure, PerformanceMode, PreferenceEdit, Settings, TabMemoryPolicy, ViewMode,
-            ZOOMS,
-        },
+        settings::{PerformanceMode, PreferenceEdit, Settings, TabMemoryPolicy, ViewMode, ZOOMS},
         theme::{KeyboardControl, Theme},
     },
     ui::{self, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _, tokens},
@@ -211,20 +208,6 @@ fn tab_memory_options(cx: &App) -> Vec<SelectOption<TabMemoryPolicy>> {
         .collect()
 }
 
-fn pen_pressure_options(cx: &App) -> Vec<SelectOption<PenPressure>> {
-    PenPressure::ALL
-        .into_iter()
-        .map(|pressure| {
-            let label = match pressure {
-                PenPressure::Off => text(cx, "settings.penPressureOff"),
-                PenPressure::Normal => text(cx, "settings.penPressureNormal"),
-                PenPressure::Strong => text(cx, "settings.penPressureStrong"),
-            };
-            SelectOption::new(pressure, label)
-        })
-        .collect()
-}
-
 fn performance_mode_options(cx: &App) -> Vec<SelectOption<PerformanceMode>> {
     PerformanceMode::ALL
         .into_iter()
@@ -248,7 +231,6 @@ pub(super) struct SettingsPage {
     pub view_mode: Entity<ui::Select<ViewMode>>,
     pub scroll_mode: Entity<ui::Select<bool>>,
     pub tab_memory: Entity<ui::Select<TabMemoryPolicy>>,
-    pub pen_pressure: Entity<ui::Select<PenPressure>>,
     pub performance_mode: Entity<ui::Select<PerformanceMode>>,
     /// One focus handle per annotation colour, for the radio group's arrow keys.
     swatches: [FocusHandle; SWATCHES.len()],
@@ -271,7 +253,6 @@ impl SettingsPage {
         let view_mode_val = active.default_view_mode;
         let scroll_mode_val = active.continuous;
         let tab_memory_val = active.tab_memory_policy;
-        let pen_pressure_val = active.pen_pressure;
         let performance_mode_val = active.performance_mode;
 
         let search_label = text(cx, "settings.search");
@@ -289,7 +270,6 @@ impl SettingsPage {
         let view_mode = ui::Select::new(view_mode_options(cx), Some(view_mode_val), cx);
         let scroll_mode = ui::Select::new(scroll_mode_options(cx), Some(scroll_mode_val), cx);
         let tab_memory = ui::Select::new(tab_memory_options(cx), Some(tab_memory_val), cx);
-        let pen_pressure = ui::Select::new(pen_pressure_options(cx), Some(pen_pressure_val), cx);
         let performance_mode =
             ui::Select::new(performance_mode_options(cx), Some(performance_mode_val), cx);
 
@@ -340,14 +320,6 @@ impl SettingsPage {
             },
         ));
         subscriptions.push(cx.subscribe(
-            &pen_pressure,
-            |_, _, event: &ui::SelectChanged<PenPressure>, cx| {
-                if can_edit_settings(cx) {
-                    Settings::set_preference(PreferenceEdit::PenPressure(event.0), cx);
-                }
-            },
-        ));
-        subscriptions.push(cx.subscribe(
             &performance_mode,
             |_, _, event: &ui::SelectChanged<PerformanceMode>, cx| {
                 if can_edit_settings(cx) {
@@ -373,7 +345,6 @@ impl SettingsPage {
             view_mode,
             scroll_mode,
             tab_memory,
-            pen_pressure,
             performance_mode,
             swatches: std::array::from_fn(|_| cx.focus_handle()),
             scroll: ScrollHandle::new(),
@@ -406,7 +377,6 @@ impl SettingsPage {
         let view_mode_val = active.default_view_mode;
         let scroll_mode_val = active.continuous;
         let tab_memory_val = active.tab_memory_policy;
-        let pen_pressure_val = active.pen_pressure;
         let performance_mode_val = active.performance_mode;
 
         if lang_idx != self.synced_language {
@@ -415,7 +385,6 @@ impl SettingsPage {
             let next_view = view_mode_options(cx);
             let next_scroll = scroll_mode_options(cx);
             let next_mem = tab_memory_options(cx);
-            let next_pen = pen_pressure_options(cx);
             let next_perf = performance_mode_options(cx);
             self.zoom.update(cx, |s, cx| s.set_options(next_zoom, cx));
             self.view_mode
@@ -424,8 +393,6 @@ impl SettingsPage {
                 .update(cx, |s, cx| s.set_options(next_scroll, cx));
             self.tab_memory
                 .update(cx, |s, cx| s.set_options(next_mem, cx));
-            self.pen_pressure
-                .update(cx, |s, cx| s.set_options(next_pen, cx));
             self.performance_mode
                 .update(cx, |s, cx| s.set_options(next_perf, cx));
         }
@@ -440,8 +407,6 @@ impl SettingsPage {
             .update(cx, |s, cx| s.set_selected(Some(scroll_mode_val), cx));
         self.tab_memory
             .update(cx, |s, cx| s.set_selected(Some(tab_memory_val), cx));
-        self.pen_pressure
-            .update(cx, |s, cx| s.set_selected(Some(pen_pressure_val), cx));
         self.performance_mode
             .update(cx, |s, cx| s.set_selected(Some(performance_mode_val), cx));
     }
@@ -1198,7 +1163,7 @@ impl Viewer {
 
         // Switch row matching Stable's `AppSwitch size="sm"` rows (`ui::Switch`):
         // `offset = true` aligns into the right control column (General / Viewer Defaults);
-        // `offset = false` sits flush-left with optional help text underneath (Save / Pen / Assistant).
+        // `offset = false` sits flush-left.
         let switch_row = |control: ui::Switch, offset: bool| -> AnyElement {
             let control = div().flex_1().min_w_0().child(control);
             if offset && two_col {
@@ -1217,6 +1182,23 @@ impl Viewer {
             }
         };
 
+        let switch_with_help = |control: ui::Switch, help: String| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(tokens::SPACE_XS * scale))
+                .child(control)
+                .child(
+                    div()
+                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                        .text_color(theme.muted)
+                        .whitespace_normal()
+                        .child(help),
+                )
+                .into_any_element()
+        };
+
         // Flat hairline-divided section matching `.app-inspector-section.settings-band`
         // (`settings-panel-shared.css` & `main.css:1154`).
         let section_band = |id: &'static str, title: String, rows: Vec<AnyElement>| {
@@ -1224,7 +1206,11 @@ impl Viewer {
                 .id(id)
                 .flex()
                 .flex_col()
-                .gap(px(tokens::SPACE_9XL * scale))
+                .gap(px(if id == "settings-section-about" {
+                    tokens::SPACE_SM * scale
+                } else {
+                    tokens::SPACE_9XL * scale
+                }))
                 .w_full()
                 .max_w(px(tokens::CONTENT_WIDTH_LG * scale))
                 .py(px(tokens::SPACE_15XL * scale))
@@ -1235,6 +1221,7 @@ impl Viewer {
                         .aria_label(title.clone())
                         .font_family(display_font)
                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
+                        .line_height(relative(tokens::LINE_HEIGHT_SNUG))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(theme.strong)
                         .child(title),
@@ -1423,25 +1410,6 @@ impl Viewer {
             ));
         }
 
-        let eq_label = t("zoom.equalizePageWidths");
-        if matches_query(&query, &[&viewer_title, &eq_label]) {
-            viewer_rows.push(switch_row(
-                ui::Switch::new("settings-equalize-widths", active.equalize_page_widths)
-                    .size(SwitchSize::Sm)
-                    .label(eq_label)
-                    .disabled(!editable)
-                    .on_change(move |checked, _, cx| {
-                        if can_edit_settings(cx) {
-                            Settings::set_preference(
-                                PreferenceEdit::EqualizePageWidths(checked),
-                                cx,
-                            );
-                        }
-                    }),
-                true,
-            ));
-        }
-
         let color_label = t("settings.defaultAnnotationColor");
         if matches_query(&query, &[&viewer_title, &color_label]) {
             let selected_ix = SWATCHES
@@ -1568,11 +1536,10 @@ impl Viewer {
         let opt_label = t("settings.optimizePdfOnSaveAs");
         let opt_desc = t("settings.optimizePdfOnSaveAsDescription");
         if matches_query(&query, &[&save_title, &opt_label, &opt_desc]) {
-            save_rows.push(switch_row(
+            save_rows.push(switch_with_help(
                 ui::Switch::new("settings-optimize-save-as", active.optimize_pdf_on_save_as)
                     .size(SwitchSize::Sm)
                     .label(opt_label)
-                    .description(opt_desc)
                     .disabled(!editable)
                     .on_change(move |checked, _, cx| {
                         if can_edit_settings(cx) {
@@ -1582,20 +1549,19 @@ impl Viewer {
                             );
                         }
                     }),
-                false,
+                opt_desc,
             ));
         }
         let unenc_label = t("settings.suppressUnencryptedSaveNotice");
         let unenc_desc = t("settings.suppressUnencryptedSaveNoticeDescription");
         if matches_query(&query, &[&save_title, &unenc_label, &unenc_desc]) {
-            save_rows.push(switch_row(
+            save_rows.push(switch_with_help(
                 ui::Switch::new(
                     "settings-suppress-unencrypted",
                     active.suppress_unencrypted_save_notice,
                 )
                 .size(SwitchSize::Sm)
                 .label(unenc_label)
-                .description(unenc_desc)
                 .disabled(!editable)
                 .on_change(move |checked, _, cx| {
                     if can_edit_settings(cx) {
@@ -1605,7 +1571,7 @@ impl Viewer {
                         );
                     }
                 }),
-                false,
+                unenc_desc,
             ));
         }
         if !save_rows.is_empty() {
@@ -1618,35 +1584,18 @@ impl Viewer {
         let pen_mode_label = t("annotations.penTabletMode");
         let pen_mode_desc = t("annotations.penTabletModeDescription");
         if matches_query(&query, &[&pen_title, &pen_mode_label, &pen_mode_desc]) {
-            pen_rows.push(switch_row(
+            pen_rows.push(switch_with_help(
                 ui::Switch::new("settings-pen-tablet-mode", active.pen_tablet_mode)
                     .size(SwitchSize::Sm)
                     .label(pen_mode_label)
-                    .description(pen_mode_desc)
                     .disabled(!editable)
                     .on_change(move |checked, _, cx| {
                         if can_edit_settings(cx) {
                             Settings::set_preference(PreferenceEdit::PenTabletMode(checked), cx);
                         }
                     }),
-                false,
+                pen_mode_desc,
             ));
-        }
-        let pen_pressure_label = t("settings.penPressure");
-        if matches_choices(
-            &query,
-            &[&pen_title, &pen_pressure_label],
-            &pen_pressure_options(cx),
-        ) {
-            let control = ui::select(
-                &page.pen_pressure,
-                "settings-pen-pressure",
-                pen_pressure_label.clone(),
-                cx,
-            )
-            .disabled(!editable)
-            .into_any_element();
-            pen_rows.push(form_row(pen_pressure_label, control, None));
         }
         if !pen_rows.is_empty() {
             sections.push(section_band("settings-section-pen", pen_title, pen_rows));
@@ -2721,10 +2670,6 @@ mod tests {
             "settings.suppressUnencryptedSaveNotice",
             "settings.suppressUnencryptedSaveNoticeDescription",
             "settings.penTablet",
-            "settings.penPressure",
-            "settings.penPressureOff",
-            "settings.penPressureNormal",
-            "settings.penPressureStrong",
             "settings.performance",
             "settings.performanceDescription",
             "settings.performanceMode",
@@ -2770,7 +2715,6 @@ mod tests {
             "zoom.singlePage",
             "zoom.facingPages",
             "zoom.facingWithFirstSingle",
-            "zoom.equalizePageWidths",
             "toolbar.save",
             "toolbar.settings",
             "dialogs.combineFiles",
