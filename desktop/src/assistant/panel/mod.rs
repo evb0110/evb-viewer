@@ -602,6 +602,6 @@ fn mount_with_state(
             )
             .when_some(lightbox_el, |el, overlay| el.child(overlay))
             .into_any_element(),
-        px(panel_width + 4.0),
+        window.pixel_snap(px(panel_width)) + window.pixel_snap(px(4.0)),
     ))
 }

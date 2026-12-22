@@ -1334,7 +1334,7 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(if self.scan.narrow {
+            .w(px(if self.scan_narrow() {
                 NARROW_PAGE_LIST
             } else {
                 self.scan.page_list_width
@@ -1342,7 +1342,7 @@ impl Viewer {
             .h_full()
             .min_h_0()
             .bg(theme.chrome)
-            .when(self.scan.narrow, |el| {
+            .when(self.scan_narrow(), |el| {
                 el.border_r_1().border_color(theme.border)
             })
             .child(header)

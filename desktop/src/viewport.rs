@@ -772,7 +772,7 @@ pub struct Viewer {
     pane: gpui::Size<Pixels>,
     /// The zoom and page the toolbar shows.
     #[cfg(test)]
-    drawn_place: String,
+    drawn_place: (String, (f64, f64)),
     /// Shared 300 ms reveal-delay trackers so fast loads and saves never flash indicators.
     opening_delay: DelayedLoading,
     busy_loading: DelayedLoading,
@@ -1001,7 +1001,7 @@ impl Viewer {
             export: Default::default(),
             pane: Default::default(),
             #[cfg(test)]
-            drawn_place: String::new(),
+            drawn_place: Default::default(),
             opening_delay: DelayedLoading::default(),
             busy_loading: DelayedLoading::default(),
             notes_loading: DelayedLoading::default(),
@@ -2804,24 +2804,26 @@ impl Viewer {
         if self.document.is_none() || self.pane.width <= px(0.0) {
             return;
         }
-        let area = self.shown_area(cx);
-        let near = |a: f64, b: f64| (a - b).abs() <= 1.0;
-        if area.0 > 0.0
-            && area.1 > 0.0
-            && !(near(area.0, self.viewport.0) && near(area.1, self.viewport.1))
-        {
+        let area = self.shown_area(window, cx);
+        // The sums are of 32-bit floats: less than a hundredth of a pixel is the same size.
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        let same = near(area.0, self.viewport.0) && near(area.1, self.viewport.1);
+        if area.0 > 0.0 && area.1 > 0.0 && !same {
             self.geometry = Some(self.fit(area, window.scale_factor()));
         }
     }
 
     /// The page area of the frame being drawn, from the pane's size.
-    fn shown_area(&self, cx: &gpui::App) -> (f64, f64) {
-        let mut height = f32::from(self.pane.height);
+    fn shown_area(&self, window: &Window, cx: &gpui::App) -> (f64, f64) {
+        let mut height = self.pane.height;
         if self.review_stacked(cx) {
             // The text review below takes half, after its top line.
-            height = (height - 1.0) / 2.0;
+            height = window.pixel_snap((height - window.pixel_snap(px(1.0))) / 2.0);
         }
-        (f64::from(self.page_width(cx)), f64::from(height))
+        (
+            f64::from(self.page_width(window, cx)),
+            f64::from(f32::from(height)),
+        )
     }
 
     /// Lays out the page area, plans and requests tiles, and returns what
@@ -4509,7 +4511,7 @@ impl Render for Viewer {
         let review_stacked = self.review_stacked(cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);
-        let djvu_banner = self.djvu_banner(cx);
+        let djvu_banner = self.djvu_banner(window, cx);
         if djvu_banner.is_none() {
             self.sidebar_bounds.remove("djvu-banner-convert");
             self.sidebar_bounds.remove("djvu-banner-dismiss");
@@ -4945,7 +4947,9 @@ impl Viewer {
         }
         self.sync_inline_editors(window, cx);
         #[cfg(test)]
-        self.drawn_place.clear();
+        {
+            self.drawn_place = Default::default();
+        }
         if self.scan_open() && self.shared().is_some() {
             let bar = self.scan_toolbar_element(cx);
             let menu = self.controls.menu_layer(cx);
@@ -4954,7 +4958,10 @@ impl Viewer {
         self.fit_before_toolbar(window, cx);
         #[cfg(test)]
         {
-            self.drawn_place = format!("{} page {}", self.zoom_label(), self.page);
+            self.drawn_place = (
+                format!("{} page {}", self.zoom_label(), self.page),
+                self.viewport,
+            );
         }
         let bar = self.header(toolbar_width, window, cx);
         let zoom_popover = self.zoom_popover_layer(window, cx);
@@ -4984,8 +4991,9 @@ impl Viewer {
 
     /// The zoom and page the toolbar shows, the page area they are for, and the measured one.
     #[cfg(test)]
-    pub(crate) fn drawn_place(&self, cx: &gpui::App) -> (String, (f64, f64), (f64, f64)) {
-        (self.drawn_place.clone(), self.shown_area(cx), self.viewport)
+    pub(crate) fn drawn_place(&self) -> (String, (f64, f64), (f64, f64)) {
+        let (place, area) = self.drawn_place.clone();
+        (place, area, self.viewport)
     }
 
     #[cfg(test)]

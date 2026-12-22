@@ -443,14 +443,17 @@ impl Viewer {
             && width < REVIEW_STACK_BREAKPOINT * cx.global::<Settings>().active.scale()
     }
 
-    /// The width of the pages beside a docked sidebar and text review.
-    pub(super) fn page_width(&self, cx: &App) -> f32 {
-        let reading = self.reading_width(cx);
-        if !self.review.open || self.review_stacked(cx) {
-            reading
+    /// The width of the pages beside a docked sidebar and text review, as the layout rounds it.
+    pub(super) fn page_width(&self, window: &Window, cx: &App) -> f32 {
+        let [sidebar, sidebar_sash] = self.docked_widths(cx);
+        let [review, review_sash] = if self.review.open && !self.review_stacked(cx) {
+            [self.review_effective_width(cx), REVIEW_SASH_WIDTH]
         } else {
-            reading - self.review_effective_width(cx) - REVIEW_SASH_WIDTH
-        }
+            [0.0; 2]
+        };
+        let beside = [sidebar, sidebar_sash, review, review_sash];
+        let beside: Pixels = beside.iter().map(|w| window.pixel_snap(px(*w))).sum();
+        f32::from(self.pane.width - beside)
     }
 
     pub(super) fn review_effective_width(&self, cx: &App) -> f32 {

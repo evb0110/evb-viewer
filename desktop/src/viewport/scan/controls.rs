@@ -3153,7 +3153,7 @@ impl Viewer {
             .bg(theme.chrome)
             .border_color(theme.border)
             .map(|el| {
-                if self.scan.narrow {
+                if self.scan_narrow() {
                     el.flex_1()
                         .w_full()
                         .min_h(px(NARROW_SETTINGS_HEIGHT))
@@ -3205,7 +3205,7 @@ impl Viewer {
             .scan_current_preview()
             .and_then(|shown| shown.outputs.first().map(|o| o.mode));
 
-        let stacked_rows = self.scan.narrow || self.scan.settings_width < 304.0;
+        let stacked_rows = self.scan_narrow() || self.scan.settings_width < 304.0;
         let has_doc_overrides = *options != Options::default();
 
         let matched_size_summary = options
@@ -3234,8 +3234,8 @@ impl Viewer {
             .flex()
             .flex_col()
             .w(s(tokens::SCAN_DETAILS_WIDTH) - px(2.0))
-            .when(self.scan.workspace_width > 0.0, |body| {
-                body.max_w(px(self.scan.workspace_width) - s(2.0 * tokens::SPACE_3XL) - px(2.0))
+            .when(self.pane.width > px(0.0), |body| {
+                body.max_w(self.pane.width - s(2.0 * tokens::SPACE_3XL) - px(2.0))
             })
             .p(s(tokens::SPACE_12XL))
             .gap(s(tokens::SPACE_9XL))
@@ -4356,7 +4356,7 @@ impl Viewer {
             }
         }
 
-        let stacked_rows = is_multi || self.scan.narrow || self.scan.settings_width < 304.0;
+        let stacked_rows = is_multi || self.scan_narrow() || self.scan.settings_width < 304.0;
 
         // --- 3. Output override (matches Stable order: Output -> Layout -> Crop and size) ---
         if !lossless {

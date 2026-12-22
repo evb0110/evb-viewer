@@ -91,9 +91,10 @@ pub type Root = gpui_component::Root;
 pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
     let margin = gpui_component::window_paddings(window);
     let viewport = window.viewport_size();
+    let snap = |margin| window.pixel_snap(margin);
     gpui::size(
-        viewport.width - margin.left - margin.right,
-        viewport.height - margin.top - margin.bottom,
+        viewport.width - snap(margin.left) - snap(margin.right),
+        viewport.height - snap(margin.top) - snap(margin.bottom),
     )
 }
 
