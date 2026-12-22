@@ -14,7 +14,7 @@ pub mod directory;
 pub mod drill;
 pub mod fsio;
 pub mod guard;
-mod installed;
+pub(crate) mod installed;
 pub mod kept_notices;
 pub mod lease;
 pub mod manifest;

@@ -16,6 +16,12 @@ use std::{
 
 const OWNER: &str = ".evb-app-temp-owner.json";
 
+/// Available bytes on the volume holding `path` (or its nearest existing ancestor).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn available_space(path: &Path) -> io::Result<u64> {
+    space::available(path)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Owner {
