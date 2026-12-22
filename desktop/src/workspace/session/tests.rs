@@ -1139,6 +1139,81 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hidden.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let grant = crate::application::grant::Grant::acquire(path.clone()).unwrap();
+    let _reader = cx.update(|cx| {
+        let mut options = test_session(cx);
+        options.memory = Some(1 << 30);
+        let stored = Stored {
+            directories: BTreeMap::new(),
+            workspace: checkpoint::Workspace {
+                version: 1,
+                captured_at: 0,
+                active_pane_id: Some("pane".into()),
+                active_tab_id: Some("blank".into()),
+                layout: None,
+                panes: vec![checkpoint::PaneState {
+                    pane_id: "pane".into(),
+                    tab_ids: vec!["blank".into(), "hidden".into()],
+                    active_tab_id: Some("blank".into()),
+                }],
+                tabs: vec![
+                    checkpoint::TabState::blank("blank".into(), Some("pane".into())),
+                    checkpoint::TabState {
+                        tab_id: "hidden".into(),
+                        pane_id: Some("pane".into()),
+                        source_ref: Some(path.to_string_lossy().into_owned()),
+                        current_page: Some(3),
+                        zoom: Some(1.25),
+                        zoom_mode: Some("custom".into()),
+                        continuous_scroll: Some(false),
+                        ..Default::default()
+                    },
+                ],
+                not_reopened: None,
+                restoring: false,
+            },
+        };
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let reader = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path, vec![page; 4]);
+        let seeds = window::seeds(&stored, &BTreeMap::new(), &BTreeMap::new(), cx);
+        let _mapped = window::open_restored(options, "window".into(), stored, seeds, cx);
+        reader
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let hidden = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[1].3.clone());
+    cx.read(|cx| {
+        let viewer = hidden.read(cx);
+        assert!(viewer.is_cold() && viewer.owner().is_none());
+        assert!(viewer.shows(&grant, cx));
+    });
+
+    handle
+        .update(cx, |workspace, window, cx| {
+            assert!(workspace.activate_tab("hidden", window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = hidden.read(cx);
+        assert!(viewer.opened_ok());
+        let state = viewer.checkpoint_tab("hidden", "pane", cx);
+        assert_eq!((state.current_page, state.zoom), (Some(3), Some(1.25)));
+    });
+}
+
 /// W45: a dirty tab goes through the existing close-prompt flow (`prepare_close`)
 /// for Cancel, Don't Save and Save instead of silently discarding edits.
 #[gpui::test]

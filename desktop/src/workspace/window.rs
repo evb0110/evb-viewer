@@ -500,7 +500,7 @@ pub fn open_restored(
     options: Options,
     id: String,
     stored: Stored,
-    seeds: Vec<Seed>,
+    mut seeds: Vec<Seed>,
     cx: &mut App,
 ) -> oneshot::Receiver<()> {
     let workspace = &stored.workspace;
@@ -519,6 +519,20 @@ pub fn open_restored(
         workspace.active_pane_id.as_deref(),
     )
     .unwrap_or_else(Model::new);
+    if !session::needs_activation_inspection(cx) {
+        for (seed, tab) in seeds.iter_mut().zip(&workspace.tabs) {
+            if seed.notice.is_none()
+                && seed.tab.shared.is_none()
+                && tab.has_document()
+                && tab.requires_save_as_on_first_save != Some(true)
+                && model
+                    .pane_of(&tab.tab_id)
+                    .is_some_and(|pane| pane.active.as_deref() != Some(&tab.tab_id))
+            {
+                seed.tab.cold_checkpoint = Some(tab.clone());
+            }
+        }
+    }
     let notices = workspace.not_reopened.clone().unwrap_or_default();
     let task = open_window(cx, |window, cx| {
         let mut workspace = WorkspaceWindow::new(options, model, seeds, None, Some(id), window, cx);
@@ -668,7 +682,11 @@ impl WorkspaceWindow {
             }
             let id = workspace.add(seed, restored, window, cx);
             if restored && has_document {
-                workspace.restoring.insert(id.clone());
+                if workspace.tabs[&id].read(cx).is_cold() {
+                    session::restored_tab(&id, true, cx);
+                } else {
+                    workspace.restoring.insert(id);
+                }
             }
         }
         // A restored pane whose tabs could not come back keeps a blank tab of its own.
@@ -694,6 +712,9 @@ impl WorkspaceWindow {
         }
         if workspace.model.tabs().is_empty() {
             workspace.add(Seed::blank(), false, window, cx);
+        }
+        if restored {
+            workspace.reconcile_tab_lifecycle(cx);
         }
         workspace.focus_active(window, cx);
         workspace.sync_chrome(window, cx);

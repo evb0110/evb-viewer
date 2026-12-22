@@ -79,6 +79,8 @@ pub struct TabSeed {
     pub shared: Option<Entity<SharedDocument>>,
     pub view: Option<ViewState>,
     pub note: Option<NoteDraft>,
+    /// A clean hidden restore may defer opening this checkpoint on the constrained tier.
+    pub cold_checkpoint: Option<TabState>,
     /// Cloned visible painted tiles from the source pane (split or tab move)
     /// so Frame 1 shows real content with zero blank flash or opening indicator.
     pub stand_ins: Vec<(crate::tiles::TileKey, std::sync::Arc<gpui::RenderImage>)>,
@@ -469,6 +471,7 @@ impl Viewer {
             shared,
             view,
             note,
+            cold_checkpoint,
             stand_ins,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
@@ -476,6 +479,28 @@ impl Viewer {
             Some(shared) => Some(shared.read(cx).view_path()),
             None => path,
         };
+        if super::pool_tier(cx) == Tier::Constrained
+            && let (Some(checkpoint), Some(path), Some(view)) = (cold_checkpoint, &path, &view)
+            && path.is_file()
+        {
+            viewer.tab.cold = Some(ColdTab {
+                path: path.clone(),
+                view: view.clone(),
+                selection: Default::default(),
+                title: checkpoint.file_name.clone().unwrap_or_else(|| {
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
+                }),
+                is_djvu: checkpoint.is_djvu,
+                zoom_scale: checkpoint.zoom.unwrap_or(1.0),
+            });
+            viewer.tab.restoring = Some(checkpoint);
+            viewer.tab.from_disk = from_disk;
+            viewer.tab.settled = true;
+            return viewer;
+        }
         if let Some(view) = &view {
             viewer.tab.history = view.history.clone();
         }
@@ -557,7 +582,6 @@ impl Viewer {
     }
 
     /// Whether this tab is currently released under the W22 tab memory policy.
-    #[cfg(test)]
     pub fn is_cold(&self) -> bool {
         self.tab.cold.is_some()
     }
@@ -643,6 +667,9 @@ impl Viewer {
         let zoom = cold.zoom_scale;
         self.tab.history = cold.view.history.clone();
         self.tab.pending_view = Some(cold.view);
+        if self.tab.restoring.is_some() {
+            self.tab.settled = false;
+        }
         self.rail.selection = cold.selection;
         self.ledger.set_hidden(false);
         self.record(json!({"event": "tab-resumed-cold", "page": page, "zoom": zoom}));
@@ -663,6 +690,9 @@ impl Viewer {
     pub fn shows(&self, grant: &crate::application::grant::Grant, cx: &gpui::App) -> bool {
         if let Some(shared) = self.owner() {
             return shared.read(cx).shows(grant);
+        }
+        if let Some(cold) = &self.tab.cold {
+            return crate::store::fsio::same_file(&cold.path, &grant.path);
         }
         !self.tab.settled
             && self
