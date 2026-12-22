@@ -1336,6 +1336,9 @@ jobs:
             fi
             cargo test --locked --offline --target "$TARGET" "${pkg_args[@]}"
           fi
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then
+            EVB_APP_VERSION=0.1.699 cargo test --locked --offline --target "$TARGET" -p evb-updater --features fixture --test windows_handoff -- real_selector_rechecks_the_build_version_and_independent_rest_digest
+          fi
 
       - name: D09 dependency tree report
         if: ${{ matrix.mode == 'clippy' || (matrix.mode == 'full' && matrix.target != 'x86_64-pc-windows-msvc') }}
