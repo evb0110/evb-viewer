@@ -71,12 +71,12 @@ impl Entry {
         self.timestamp
     }
 
-    /// Use the shortest trailing directory that distinguishes two equal
-    /// basenames. The display text never participates in opening a file.
+    /// Show the last two directories, extending the suffix for equal
+    /// basenames when needed. The display text never participates in opening a file.
     pub fn location(&self, entries: &[Self]) -> String {
         let path = Path::new(&self.original_path);
         let parent = path.parent().unwrap_or(path);
-        for ancestor in parent.ancestors().skip(1) {
+        for ancestor in parent.ancestors().skip(2) {
             let suffix = parent.strip_prefix(ancestor).unwrap();
             if !entries.iter().any(|other| {
                 other.file_name == self.file_name
@@ -85,10 +85,14 @@ impl Entry {
                         .parent()
                         .is_some_and(|p| p.ends_with(suffix))
             }) {
-                return suffix.to_string_lossy().into_owned();
+                return suffix
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
             }
         }
-        parent.to_string_lossy().into_owned()
+        parent
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/")
     }
 }
 
@@ -467,16 +471,26 @@ mod tests {
     #[test]
     fn missing_history_entries_are_removed_by_exact_path_only() {
         let dir = tempfile::tempdir().unwrap();
-        let first = dir.path().join("first").join("same.pdf");
-        let second = dir.path().join("second").join("same.pdf");
+        let first = dir.path().join("first/Fixtures/Synthetic PDFs/same.pdf");
+        let second = dir.path().join("second/Fixtures/Synthetic PDFs/same.pdf");
         let mut recent = Recent::load(Some(dir.path()), false).unwrap();
         for file in [&first, &second] {
-            fs::create_dir(file.parent().unwrap()).unwrap();
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, "present").unwrap();
             recent.opened(file).unwrap();
         }
-        assert_eq!(recent.entries()[0].location(recent.entries()), "second");
-        assert_eq!(recent.entries()[1].location(recent.entries()), "first");
+        assert_eq!(
+            recent.entries()[0].location(&recent.entries()[..1]),
+            "Fixtures/Synthetic PDFs"
+        );
+        assert_eq!(
+            recent.entries()[0].location(recent.entries()),
+            "second/Fixtures/Synthetic PDFs"
+        );
+        assert_eq!(
+            recent.entries()[1].location(recent.entries()),
+            "first/Fixtures/Synthetic PDFs"
+        );
         assert!(recent.remember(&second, view(7)).unwrap());
         assert!(!recent.remove_missing(&first).unwrap());
         fs::remove_file(&first).unwrap();

@@ -234,6 +234,7 @@ pub(super) struct Controls {
     equalize_notice: Option<equalize::EqualizeNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
+    recent_scroll: gpui::ScrollHandle,
     /// Persistent focus handle for the status-bar update control so keyboard
     /// focus is preserved across idle/checking/available/ready swaps.
     update_status_focus: FocusHandle,
@@ -270,6 +271,7 @@ impl Controls {
             task_manager_page: None,
             equalize_notice: None,
             recent_search: None,
+            recent_scroll: gpui::ScrollHandle::new(),
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
             pane_width: 0.0,
@@ -499,6 +501,7 @@ impl Viewer {
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
         self.controls.recent_search = None;
+        self.controls.recent_scroll = gpui::ScrollHandle::new();
         self.defaults(cx);
         self.scroll = Default::default();
         self.rotation = 0;

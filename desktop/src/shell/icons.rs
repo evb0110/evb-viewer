@@ -1,6 +1,7 @@
 //! Phosphor 2.1.1 from the app icon set. See desktop/assets/phosphor/LICENSE.
 pub fn svg(name: &str) -> Option<&'static [u8]> {
     Some(match name {
+        "ph:folder" => include_bytes!("../../assets/phosphor/folder.svg"),
         "ph:folder-open" => include_bytes!("../../assets/phosphor/folder-open.svg"),
         "ph:scan" => include_bytes!("../../assets/phosphor/scan.svg"),
         "ph:printer" => include_bytes!("../../assets/phosphor/printer.svg"),
