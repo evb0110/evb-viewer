@@ -16,12 +16,14 @@ use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, ElementId, Entity,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Pixels, Point, RenderOnce, Role, SharedString, StatefulInteractiveElement,
-    Styled, Window, anchored, canvas, deferred, div, point, px, rgba,
+    Styled, Subscription, Window, anchored, canvas, deferred, div, point, px, rgba,
 };
 use std::{cell::Cell, rc::Rc};
 
 const POPOVER_PRIORITY: usize = 100;
-const POPOVER_MARGIN: f32 = 8.0;
+/// 8 px at 1.0x, matching Stable `AppPopover.vue` (`sideOffset: 8, collisionPadding: 8`).
+const POPOVER_OFFSET_DEFAULT: f32 = SPACE_3XL;
+const POPOVER_MARGIN: f32 = SPACE_3XL;
 
 /// Which edge of the trigger the popover opens beside.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +54,7 @@ pub struct Popover {
     content_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
+    focus_out: Option<Subscription>,
 }
 
 impl EventEmitter<PopoverClosed> for Popover {}
@@ -69,6 +72,7 @@ impl Popover {
             content_focus: cx.focus_handle(),
             return_focus: None,
             trigger_bounds: Rc::new(Cell::new(Bounds::default())),
+            focus_out: None,
         })
     }
 
@@ -82,6 +86,22 @@ impl Popover {
         }
         self.return_focus = window.focused(cx);
         self.open = true;
+        self.focus_out =
+            Some(
+                cx.on_focus_out(&self.content_focus, window, |this, _, window, cx| {
+                    if !this.open {
+                        return;
+                    }
+                    // Let a pointer click on the trigger toggle via its own click handler
+                    // instead of closing on mouse-down and reopening on mouse-up.
+                    if !window.last_input_was_keyboard()
+                        && this.trigger_bounds.get().contains(&window.mouse_position())
+                    {
+                        return;
+                    }
+                    this.close(false, window, cx);
+                }),
+            );
         dismiss_active_tooltips(cx);
         window.focus(&self.content_focus, cx);
         cx.notify();
@@ -92,6 +112,7 @@ impl Popover {
             return;
         }
         self.open = false;
+        self.focus_out = None;
         let previous = self.return_focus.take();
         if restore_focus && let Some(handle) = previous {
             window.focus(&handle, cx);
@@ -126,7 +147,7 @@ pub fn popover(
         content: content.into_any_element(),
         side: PopoverSide::Bottom,
         align: PopoverAlign::Start,
-        offset: px(SPACE_3XL),
+        offset: None,
         role: Role::Dialog,
         disabled: false,
     }
@@ -142,7 +163,7 @@ pub struct PopoverElement {
     content: AnyElement,
     side: PopoverSide,
     align: PopoverAlign,
-    offset: Pixels,
+    offset: Option<Pixels>,
     role: Role,
     disabled: bool,
 }
@@ -159,7 +180,7 @@ impl PopoverElement {
     }
 
     pub fn offset(mut self, offset: Pixels) -> Self {
-        self.offset = offset;
+        self.offset = Some(offset);
         self
     }
 
@@ -211,9 +232,10 @@ fn anchor_position_and_corner(
             point(trigger.origin.x - offset, trigger.origin.y),
             Anchor::TopRight,
         ),
-        (PopoverSide::Left, PopoverAlign::Center) => {
-            (point(trigger.origin.x - offset, center_y), Anchor::TopRight)
-        }
+        (PopoverSide::Left, PopoverAlign::Center) => (
+            point(trigger.origin.x - offset, center_y),
+            Anchor::RightCenter,
+        ),
         (PopoverSide::Left, PopoverAlign::End) => (
             point(trigger.origin.x - offset, trigger.bottom()),
             Anchor::BottomRight,
@@ -222,9 +244,10 @@ fn anchor_position_and_corner(
             point(trigger.right() + offset, trigger.origin.y),
             Anchor::TopLeft,
         ),
-        (PopoverSide::Right, PopoverAlign::Center) => {
-            (point(trigger.right() + offset, center_y), Anchor::TopLeft)
-        }
+        (PopoverSide::Right, PopoverAlign::Center) => (
+            point(trigger.right() + offset, center_y),
+            Anchor::LeftCenter,
+        ),
         (PopoverSide::Right, PopoverAlign::End) => (
             point(trigger.right() + offset, trigger.bottom()),
             Anchor::BottomLeft,
@@ -234,11 +257,16 @@ fn anchor_position_and_corner(
 
 impl RenderOnce for PopoverElement {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let dark = cx
+        let (dark, scale) = cx
             .try_global::<Settings>()
-            .is_some_and(|settings| settings.active.dark);
+            .map_or((false, 1.0), |settings| {
+                (settings.active.dark, settings.active.scale())
+            });
         let theme = Theme::new(dark);
         let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let offset = self
+            .offset
+            .unwrap_or_else(|| px(POPOVER_OFFSET_DEFAULT * scale));
 
         let read = self.entity.read(cx);
         let is_open = read.open && !self.disabled;
@@ -262,7 +290,7 @@ impl RenderOnce for PopoverElement {
 
         if is_open {
             let (anchor_pos, anchor_corner) =
-                anchor_position_and_corner(trigger_bounds, self.side, self.align, self.offset);
+                anchor_position_and_corner(trigger_bounds, self.side, self.align, offset);
             let dismiss_entity = self.entity.clone();
             let dismiss_bounds = trigger_bounds_cell.clone();
             let key_entity = self.entity.clone();
@@ -286,7 +314,7 @@ impl RenderOnce for PopoverElement {
                 .aria_label(self.label)
                 .track_focus(&content_focus)
                 .occlude()
-                .rounded(px(RADIUS_MD))
+                .rounded(px(RADIUS_MD * scale))
                 .bg(theme.overlay)
                 .border_1()
                 .border_color(theme.border)
@@ -310,7 +338,7 @@ impl RenderOnce for PopoverElement {
                     anchored()
                         .position(anchor_pos)
                         .anchor(anchor_corner)
-                        .snap_to_window_with_margin(px(POPOVER_MARGIN))
+                        .snap_to_window_with_margin(px(POPOVER_MARGIN * scale))
                         .child(surface),
                 )
                 .with_priority(POPOVER_PRIORITY),
@@ -423,5 +451,124 @@ mod tests {
         cx.run_until_parked();
         assert!(!view.read_with(&cx, |h, cx| h.popover.read(cx).is_open()));
         assert_eq!(view.read_with(&cx, |h, _| h.closed_count), 2);
+    }
+
+    #[test]
+    fn left_and_right_center_use_center_anchors() {
+        let trigger = Bounds::new(point(px(100.), px(100.)), size(px(40.), px(32.)));
+        assert_eq!(
+            anchor_position_and_corner(trigger, PopoverSide::Left, PopoverAlign::Center, px(8.)),
+            (point(px(92.), px(116.)), Anchor::RightCenter)
+        );
+        assert_eq!(
+            anchor_position_and_corner(trigger, PopoverSide::Right, PopoverAlign::Center, px(8.)),
+            (point(px(148.), px(116.)), Anchor::LeftCenter)
+        );
+    }
+
+    struct PopoverTabHarness {
+        popover: Entity<Popover>,
+        trigger_focus: FocusHandle,
+        inside_focus: FocusHandle,
+        outside_focus: FocusHandle,
+    }
+
+    impl Render for PopoverTabHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let pop = self.popover.clone();
+            let trigger = div()
+                .id("tab-trigger")
+                .debug_selector(|| "tab-trigger".into())
+                .track_focus(&self.trigger_focus)
+                .on_click(move |_, window, cx| {
+                    pop.update(cx, |p, cx| p.toggle(window, cx));
+                })
+                .child("Open");
+            let inside = div()
+                .id("tab-inside")
+                .debug_selector(|| "tab-inside".into())
+                .track_focus(&self.inside_focus)
+                .child("Inside");
+            let outside = div()
+                .id("tab-outside")
+                .debug_selector(|| "tab-outside".into())
+                .track_focus(&self.outside_focus)
+                .child("Outside");
+
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .p(px(16.))
+                .size_full()
+                .on_key_down(|event: &KeyDownEvent, window, cx| {
+                    let m = event.keystroke.modifiers;
+                    if event.keystroke.key == "tab"
+                        && !m.control
+                        && !m.platform
+                        && !m.alt
+                        && !m.function
+                    {
+                        if m.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                })
+                .child(popover(
+                    &self.popover,
+                    "tab-pop",
+                    "Tab details",
+                    trigger,
+                    div().p(px(8.)).child(inside),
+                    cx,
+                ))
+                .child(outside)
+        }
+    }
+
+    #[gpui::test]
+    fn tab_stays_open_inside_popover_and_closes_when_focus_leaves(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let handle = cx.open_window(size(px(320.), px(220.)), |_, cx| PopoverTabHarness {
+            popover: Popover::new(cx),
+            trigger_focus: cx.focus_handle().tab_stop(true),
+            inside_focus: cx.focus_handle().tab_stop(true),
+            outside_focus: cx.focus_handle().tab_stop(true),
+        });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.update(|window, _| window.activate_window());
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // Open popover -> focuses content root.
+        let trigger = cx.debug_bounds("tab-trigger").unwrap();
+        cx.simulate_click(trigger.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view.read_with(&cx, |h, cx| h.popover.read(cx).is_open()));
+
+        // Moving focus to a control inside the popover keeps it open.
+        cx.update(|window, cx| {
+            let inside = view.read(cx).inside_focus.clone();
+            window.focus(&inside, cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(&cx, |h, cx| h.popover.read(cx).is_open()));
+
+        // Pressing Tab moves focus out of the popover and closes it (matching Stable).
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert!(!view.read_with(&cx, |h, cx| h.popover.read(cx).is_open()));
+        assert!(cx.update(|window, cx| !view.read(cx).inside_focus.is_focused(window)));
     }
 }

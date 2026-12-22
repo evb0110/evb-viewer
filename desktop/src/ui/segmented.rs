@@ -209,7 +209,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     .rounded(px(CONTROL_RADIUS))
                     .bg(theme.chrome)
             })
-            .when(group_disabled, |el| el.opacity(OPACITY_DISABLED));
+            .when(group_disabled, |el| {
+                el.opacity(OPACITY_DISABLED)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            });
 
         let option_count = self.options.len();
         let all_options = self.options;
@@ -267,6 +270,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     gpui::Toggled::True
                 } else {
                     gpui::Toggled::False
+                })
+                .when(item_disabled, |el| {
+                    el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
                 .track_focus(&handle)
                 .relative()
