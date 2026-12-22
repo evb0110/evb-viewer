@@ -653,6 +653,12 @@ impl Field {
         self
     }
 
+    /// The 12 px text of Stable's `size="xs"` inputs.
+    pub fn compact(mut self) -> Self {
+        self.font_size = tokens::FONT_SIZE_XS;
+        self
+    }
+
     /// Whether an IME composition preedit is currently active.
     #[allow(dead_code)]
     pub fn is_composing(&self) -> bool {

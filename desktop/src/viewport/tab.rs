@@ -1634,6 +1634,12 @@ impl Viewer {
             .then(|| self.render_sidebar_numbering(can_number, cx))
             .flatten()
             .unzip();
+        let opening_field = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|sidebar| sidebar.numbering.as_ref())
+            .map(|numbering| numbering.opening_field().clone());
         let scroll = self
             .tab
             .sidebar
@@ -1685,8 +1691,8 @@ impl Viewer {
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if open { theme.primary } else { theme.text })
                                         .truncate()
                                         .child(
@@ -1742,15 +1748,7 @@ impl Viewer {
                                     .gap_1()
                                     .child(
                                         div().text_xs().text_color(theme.muted).truncate().child(
-                                            match opening_page {
-                                                Some(p) => format!(
-                                                    "{}: {p}",
-                                                    strings.text("pageNumbering.openingPage")
-                                                ),
-                                                None => strings
-                                                    .text("pageNumbering.openingPage")
-                                                    .to_owned(),
-                                            },
+                                            strings.text("pageNumbering.openingPage").to_owned(),
                                         ),
                                     )
                                     .when(opening_page.is_some(), |row| {
@@ -1780,37 +1778,17 @@ impl Viewer {
                                         )
                                     }),
                             )
-                            .child(
-                                div()
-                                    .id("sidebar-opening-page-set")
-                                    .role(Role::Button)
-                                    .keyboard_control(theme)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .text_xs()
-                                    .text_color(theme.text)
-                                    .hover(move |s| s.bg(theme.hover))
-                                    .cursor_pointer()
-                                    .child(format!(
-                                        "{} ({})",
-                                        strings.text("pageNumbering.openingPage"),
-                                        self.page
-                                    ))
-                                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                        viewer.run_action(
-                                            Action::SetOpeningPage,
-                                            Origin::Toolbar,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
+                            .children(opening_field.map(|field| {
+                                crate::ui::number_field(
+                                    &field,
+                                    "sidebar-opening-page",
+                                    strings.text("pageNumbering.openingPage").to_owned(),
+                                    strings.text("common.decrement").to_owned(),
+                                    strings.text("common.increment").to_owned(),
+                                    cx,
+                                )
+                                .compact()
+                            }))
                             .flex_none()
                             .px_1(),
                     )
