@@ -144,6 +144,7 @@ pub struct ToastItem {
     pub lifetime: ToastLifetime,
     pub dismissible: bool,
     pub spinning: bool,
+    pub progress_percent: Option<u8>,
     pub actions: Vec<ToastAction>,
     /// Called once when explicitly dismissed (individually or via Dismiss all).
     pub on_dismiss: Option<WindowCallback>,
@@ -170,6 +171,7 @@ impl ToastItem {
             },
             dismissible: true,
             spinning: false,
+            progress_percent: None,
             actions: Vec::new(),
             on_dismiss: None,
             on_expire: None,
@@ -236,6 +238,7 @@ impl ToastItem {
         self.lifetime.hash(&mut hasher);
         self.dismissible.hash(&mut hasher);
         self.spinning.hash(&mut hasher);
+        self.progress_percent.hash(&mut hasher);
         for action in &self.actions {
             action.id.hash(&mut hasher);
             action.label.hash(&mut hasher);
@@ -754,10 +757,17 @@ impl Render for ToastHost {
                     ToastTone::Warning => tone_colors.2,
                     ToastTone::Error => tone_colors.3,
                 };
-                let progress = entry
-                    .remaining
-                    .zip(item.lifetime.duration())
-                    .map(|(left, total)| (left.as_secs_f32() / total.as_secs_f32()).clamp(0., 1.));
+                let progress = item
+                    .progress_percent
+                    .map(|percent| f32::from(percent) / 100.)
+                    .or_else(|| {
+                        entry
+                            .remaining
+                            .zip(item.lifetime.duration())
+                            .map(|(left, total)| {
+                                (left.as_secs_f32() / total.as_secs_f32()).clamp(0., 1.)
+                            })
+                    });
                 let aria_text = match &item.description {
                     Some(desc) => SharedString::from(format!("{}. {}", item.title, desc)),
                     None => item.title.clone(),

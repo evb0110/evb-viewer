@@ -1210,6 +1210,7 @@ impl Viewer {
             };
             (edits, shared.generation, shared.view_path(), moved)
         };
+        self.invalidate_optimize(cx);
         let was_editable = self.editable();
         if let Some(document) = &mut self.document {
             document.project(edits);
