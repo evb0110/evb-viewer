@@ -75,8 +75,16 @@ pub(super) enum CanvasChoice {
     AddNoteToSelection {
         generation: u64,
     },
-    InsertImageFromFile,
-    PasteImageFromClipboard,
+    InsertImageFromFile {
+        page: usize,
+        page_point: [f64; 2],
+        generation: u64,
+    },
+    PasteImageFromClipboard {
+        page: usize,
+        page_point: [f64; 2],
+        generation: u64,
+    },
 }
 
 impl CanvasChoice {
@@ -93,8 +101,8 @@ impl CanvasChoice {
             Self::MarkupSelection(action) => action.descriptor().0,
             Self::AddNoteHere { .. } => "add-note-here",
             Self::AddNoteToSelection { .. } => "add-note-to-selection",
-            Self::InsertImageFromFile => "insert-image-from-file",
-            Self::PasteImageFromClipboard => "paste-image-from-clipboard",
+            Self::InsertImageFromFile { .. } => "insert-image-from-file",
+            Self::PasteImageFromClipboard { .. } => "paste-image-from-clipboard",
         }
     }
 }
@@ -476,7 +484,11 @@ impl Viewer {
             ));
             entries.push(
                 ui::MenuItem::new(
-                    Choice::Canvas(CanvasChoice::InsertImageFromFile),
+                    Choice::Canvas(CanvasChoice::InsertImageFromFile {
+                        page: hit.page,
+                        page_point: hit.page_point,
+                        generation,
+                    }),
                     strings.text("contextMenu.insertImageFromFile"),
                 )
                 .icon("ph:image")
@@ -485,7 +497,11 @@ impl Viewer {
             );
             entries.push(
                 ui::MenuItem::new(
-                    Choice::Canvas(CanvasChoice::PasteImageFromClipboard),
+                    Choice::Canvas(CanvasChoice::PasteImageFromClipboard {
+                        page: hit.page,
+                        page_point: hit.page_point,
+                        generation,
+                    }),
                     strings.text("contextMenu.pasteImageFromClipboard"),
                 )
                 .icon("ph:clipboard-text")
@@ -632,12 +648,25 @@ impl Viewer {
                 }
                 self.comment_selection(window, cx);
             }
-            CanvasChoice::InsertImageFromFile => {
-                let target = self.document.as_ref().map(|doc| doc.id);
-                self.dispatch(Action::Image, Origin::Menu, target, window, cx);
+            CanvasChoice::InsertImageFromFile {
+                page,
+                page_point,
+                generation,
+            } => {
+                if !self.targets_current(generation, cx) {
+                    return;
+                }
+                self.pick_image_at(Some((page, page_point)), cx);
             }
-            CanvasChoice::PasteImageFromClipboard => {
-                self.paste_image(cx);
+            CanvasChoice::PasteImageFromClipboard {
+                page,
+                page_point,
+                generation,
+            } => {
+                if !self.targets_current(generation, cx) {
+                    return;
+                }
+                self.paste_image_at(Some((page, page_point)), cx);
             }
         }
         cx.notify();
@@ -1141,6 +1170,84 @@ mod tests {
             });
             cx.run_until_parked();
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn context_menu_paste_image_accepts_webp_and_places_at_clicked_page_and_point(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("context-paste-webp", cx);
+        let mut webp = Vec::new();
+        image::RgbaImage::from_pixel(64, 48, image::Rgba([16, 140, 220, 255]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut webp),
+                image::ImageFormat::WebP,
+            )
+            .unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Webp,
+            webp,
+        )));
+
+        let click_pdf = [180.0, 620.0];
+        let (insert_choice, paste_choice) = cx.update(|window, cx| {
+            view.update(cx, |viewer, _| {
+                let page_count = viewer.document.as_ref().unwrap().pages.len();
+                assert!(page_count >= 2, "sample fixture should have >= 2 pages");
+                viewer.page = 1;
+                let generation = viewer.shown_generation();
+                let insert = Choice::Canvas(CanvasChoice::InsertImageFromFile {
+                    page: 2,
+                    page_point: click_pdf,
+                    generation,
+                });
+                let paste = Choice::Canvas(CanvasChoice::PasteImageFromClipboard {
+                    page: 2,
+                    page_point: click_pdf,
+                    generation,
+                });
+                let _ = window;
+                (insert, paste)
+            })
+        });
+        assert_eq!(
+            match &insert_choice {
+                Choice::Canvas(c) => c.name(),
+                _ => "",
+            },
+            "insert-image-from-file"
+        );
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.chosen(paste_choice, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let draft = viewer
+                .editor
+                .image
+                .as_ref()
+                .expect("WebP clipboard paste must create placement draft");
+            assert_eq!(
+                draft.page_index, 1,
+                "context-menu paste on page 2 must target page 2 even when current page is 1"
+            );
+            assert_eq!(draft.fields["image"]["mimeType"], "image/png");
+            let page2 = viewer.document.as_ref().unwrap().pages[1];
+            let frame = crate::pilot_edit::kinds::handles::Frame::of(draft, page2).unwrap();
+            let [mx, my] = crate::pilot_edit::geometry::marker_point(page2, click_pdf);
+            assert!(
+                (frame.rect.left + frame.rect.width * 0.5 - mx).abs() < 1e-5
+                    && (frame.rect.top + frame.rect.height * 0.5 - my).abs() < 1e-5,
+                "pasted image must centre at clicked point ({mx}, {my}), got {:?}",
+                frame.rect
+            );
+        });
         let _ = fs::remove_dir_all(dir);
     }
 }
