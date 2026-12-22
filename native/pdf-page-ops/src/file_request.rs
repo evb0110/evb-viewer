@@ -83,6 +83,14 @@ pub trait FileRequestIo: Clone {
         0
     }
 
+    /// Whether a picture too large for the page's cache stays decoded for the
+    /// next tile. Such a host calls [`release_held_tile_pictures`] when no
+    /// further tile follows.
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn holds_tile_picture(&self) -> bool {
+        false
+    }
+
     /// Only a desktop host opts in to validating and drawing larger pictures in bands.
     #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
     fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {
@@ -117,6 +125,26 @@ pub trait FileRequestIo: Clone {
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub fn release_prepared_tile_pages() {
     PREPARED_PAGES.take();
+}
+
+/// Frees the oversized pictures kept for the next tile, but no page.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub fn release_held_tile_pictures() {
+    let pages = PREPARED_PAGES.take();
+    for (_, page) in &pages {
+        page.hold_oversized_picture(false);
+    }
+    PREPARED_PAGES.set(pages);
+}
+
+/// Bytes this thread's prepared tile pages retain, for tests of their limit.
+#[doc(hidden)]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub fn prepared_tile_page_bytes() -> usize {
+    let pages = PREPARED_PAGES.take();
+    let bytes = pages.iter().map(|(_, page)| page.retained_bytes()).sum();
+    PREPARED_PAGES.set(pages);
+    bytes
 }
 
 /// Fonts and raster scratch are not part of a page's retained bytes, so small
@@ -416,6 +444,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                         .position(|(old, _)| Some(old) == key.as_ref())
                         .map(|index| pages.remove(index).1)
                         .and_then(|mut page| page.reuse_with_image_budget(&images).then_some(page));
+                    // Only one oversized picture is ever decoded at a time.
+                    for (_, page) in &pages {
+                        page.hold_oversized_picture(false);
+                    }
                     if cached.is_none() {
                         trim_prepared_pages(&mut pages, limit, 0);
                     }
@@ -429,6 +461,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                         },
                     )
                 };
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                if self.host.holds_tile_picture() && key.is_some() {
+                    page.hold_oversized_picture(true);
+                }
                 let background = if tile.opaque {
                     TileBackground::OpaqueWhite
                 } else {

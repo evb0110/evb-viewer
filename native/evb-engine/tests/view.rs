@@ -442,6 +442,41 @@ fn the_prepared_page_key_boundary_and_interned_appearances() {
     assert_eq!(replies[9].payload, replies[1].payload);
 }
 
+/// Session input that stays open for a while after its last request.
+struct Pause<'a>(&'a [u8]);
+
+impl std::io::Read for Pause<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.0.is_empty() {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        self.0.read(buffer)
+    }
+}
+
+#[test]
+fn an_oversized_picture_stays_decoded_for_a_run_of_tiles_only() {
+    let scratch = Scratch::new("oversized");
+    let pdf = scratch.0.join("scans.pdf");
+    // The 36 MB picture alone is over the 32 MiB cache of this host.
+    let picture = 6000 * 6000;
+    fs::write(&pdf, scan_pdf(&[(6000, 6000), (6000, 6000)])).unwrap();
+    let bytes = evb_pdf_page_ops::prepared_tile_page_bytes;
+    let tile = |generation, page| render(generation, page, (64, 64), 0.5, PLAIN);
+    let first = [open(&pdf, "r"), tile(1, 1), tile(2, 1)];
+    let run = view(&first);
+    assert_eq!(run[2].header["reused"], true);
+    assert_eq!(run[1].payload, run[2].payload);
+    assert!(bytes() > picture, "the next tile must not decode it again");
+
+    // The next page's picture replaces it. A quiet moment frees both.
+    view(&[open(&pdf, "r"), tile(1, 1), tile(2, 2)]);
+    assert!((picture..2 * picture).contains(&bytes()));
+    let input = first.join("\n") + "\n";
+    serve(std::io::BufReader::new(Pause(input.as_bytes())), Vec::new()).unwrap();
+    assert!((1..picture).contains(&bytes()), "the page itself stays");
+}
+
 /// Pages that each show one gray picture of the given size.
 fn scan_pdf(sizes: &[(usize, usize)]) -> Vec<u8> {
     use std::io::Write as _;

@@ -9,8 +9,8 @@ mod djvu;
 use crate::{djvu_read::DjvuReadTask, Result};
 use evb_native_support::{NativeError, NativeErrorCode, NativeErrorEnvelope};
 use evb_pdf_page_ops::{
-    release_prepared_tile_pages, FileOperation, FileReport, FileRequest, FileRequestIo,
-    FileRequestRunner,
+    release_held_tile_pictures, release_prepared_tile_pages, FileOperation, FileReport,
+    FileRequest, FileRequestIo, FileRequestRunner,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{value::RawValue, Value};
@@ -28,7 +28,7 @@ use std::{
         mpsc, Arc,
     },
     thread,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 /// A tile slice names an interned appearance document as `sha256:<hex>` in
@@ -37,6 +37,9 @@ const INTERNED: &str = "sha256:";
 /// Viewer data and slices are buffered so a failed read never sends a partial
 /// payload. Larger replies are refused.
 const MAX_READ_BYTES: usize = 256 << 20;
+/// A picture too large for the page's cache stays decoded between tiles that
+/// follow each other closely. Longer than any gap within one view's tiles.
+const PICTURE_HOLD: Duration = Duration::from_millis(250);
 
 #[derive(Deserialize)]
 #[serde(
@@ -462,6 +465,10 @@ impl FileRequestIo for &Host<'_> {
         self.pages_bytes
     }
 
+    fn holds_tile_picture(&self) -> bool {
+        true
+    }
+
     fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {
         self.images.clone().unwrap_or_default()
     }
@@ -580,7 +587,15 @@ pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
                 }
             }
         });
-        while let Ok(incoming) = rx.recv() {
+        loop {
+            let incoming = match rx.recv_timeout(PICTURE_HOLD) {
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    release_held_tile_pictures();
+                    rx.recv().ok()
+                }
+                incoming => incoming.ok(),
+            };
+            let Some(incoming) = incoming else { break };
             let (request, open_ack) = match incoming {
                 Incoming::IoError(error) => return Err(error),
                 Incoming::Request(request, ack) => (request, ack),
