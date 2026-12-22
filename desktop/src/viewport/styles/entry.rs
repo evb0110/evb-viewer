@@ -24,9 +24,18 @@ impl Property {
     }
 }
 
+enum NumberTarget {
+    LabelDraft(String),
+    Selected(Vec<String>),
+}
+
 enum EntryControl {
     Color(Entity<ui::ColorPicker>),
-    Number { field: Entity<Field>, invalid: bool },
+    Number {
+        field: Entity<Field>,
+        target: NumberTarget,
+        invalid: bool,
+    },
 }
 
 pub(in crate::viewport) struct StyleEntry {
@@ -36,6 +45,15 @@ pub(in crate::viewport) struct StyleEntry {
 }
 
 impl Viewer {
+    fn commit_open_style_number(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.editor.style_entry.take() else {
+            return;
+        };
+        if matches!(entry.control, EntryControl::Number { .. }) {
+            let _ = entry.apply_number(self, cx);
+        }
+    }
+
     pub(in crate::viewport) fn edit_style_number(
         &mut self,
         stepper: Stepper,
@@ -43,6 +61,12 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.commit_open_style_number(cx);
+        let target = if let Some(draft) = self.editor.label_draft() {
+            NumberTarget::LabelDraft(draft.id().to_owned())
+        } else {
+            NumberTarget::Selected(self.editor.selected.clone())
+        };
         let initial = if current.mixed {
             String::new()
         } else if stepper.percent {
@@ -63,13 +87,14 @@ impl Viewer {
         });
         let focus = field.focus_handle(cx);
         let blur = cx.on_blur(&focus, window, |viewer, _, cx| {
-            viewer.editor.style_entry = None;
+            viewer.commit_open_style_number(cx);
             cx.notify();
         });
         self.editor.style_entry = Some(StyleEntry {
             property: Property::Number(stepper),
             control: EntryControl::Number {
                 field,
+                target,
                 invalid: false,
             },
             _subscriptions: vec![blur],
@@ -85,6 +110,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.commit_open_style_number(cx);
         let picker = ui::ColorPicker::new((!initial.is_empty()).then_some(initial), window, cx);
         let container_focus = picker.focus_handle(cx);
         let focus_out = cx.on_focus_out(&container_focus, window, |viewer, _, _, cx| {
@@ -133,7 +159,7 @@ impl Viewer {
             return;
         };
         if apply && !entry.apply_number(self, cx) {
-            if let EntryControl::Number { field, invalid } = &mut entry.control {
+            if let EntryControl::Number { field, invalid, .. } = &mut entry.control {
                 *invalid = true;
                 field.update(cx, |field, cx| field.select_everything(window, cx));
             }
@@ -148,7 +174,7 @@ impl Viewer {
 
 impl StyleEntry {
     fn apply_number(&self, viewer: &mut Viewer, cx: &mut Context<Viewer>) -> bool {
-        let (Property::Number(stepper), EntryControl::Number { field, .. }) =
+        let (Property::Number(stepper), EntryControl::Number { field, target, .. }) =
             (self.property, &self.control)
         else {
             return true;
@@ -158,11 +184,21 @@ impl StyleEntry {
             return false;
         };
         let value = if stepper.percent { value / 100. } else { value };
-        viewer.restyle(
-            stepper.field,
-            json!(value.clamp(stepper.min, stepper.max)),
-            cx,
-        );
+        let clamped = json!(value.clamp(stepper.min, stepper.max));
+        match target {
+            NumberTarget::LabelDraft(id) => {
+                if viewer
+                    .editor
+                    .label_draft()
+                    .is_some_and(|draft| draft.id() == id)
+                {
+                    viewer.restyle_label(stepper.field, clamped, cx);
+                }
+            }
+            NumberTarget::Selected(ids) => {
+                viewer.restyle_ids(ids, stepper.field, clamped, cx);
+            }
+        }
         true
     }
 
@@ -179,7 +215,7 @@ impl StyleEntry {
                 },
                 cx,
             )),
-            EntryControl::Number { field, invalid } => {
+            EntryControl::Number { field, invalid, .. } => {
                 let hint = match self.property {
                     Property::Number(stepper) if stepper.percent => "0–100".to_owned(),
                     Property::Number(stepper) => format!("{}–{}", stepper.min, stepper.max),
