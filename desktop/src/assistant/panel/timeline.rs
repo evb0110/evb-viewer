@@ -25,9 +25,11 @@ pub(super) enum ErrorAction {
 }
 
 /// Classifies a `Notice` into a timeline error card (with Change model or Retry)
-/// vs a neutral status notice (`assistant.interrupted`, future `freshContext`).
+/// vs a neutral status notice (`assistant.interrupted`, `dialogs.agentAssistant.freshContext`).
 pub(super) fn classify_error_notice(notice: &Notice, rendered: &str) -> Option<ErrorAction> {
-    if !notice.key.starts_with("dialogs.agentAssistant.") {
+    if !notice.key.starts_with("dialogs.agentAssistant.")
+        || notice.key == "dialogs.agentAssistant.freshContext"
+    {
         return None;
     }
     if matches!(

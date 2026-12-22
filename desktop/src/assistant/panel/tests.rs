@@ -1058,6 +1058,11 @@ fn error_notice_classification_matches_stable() {
     // Non-error status notices render as muted notices, not error cards.
     let interrupted = Notice::new("assistant.interrupted", &[]);
     assert_eq!(classify_error_notice(&interrupted, "Interrupted"), None);
+    let fresh_context = Notice::new("dialogs.agentAssistant.freshContext", &[]);
+    assert_eq!(
+        classify_error_notice(&fresh_context, "Started a fresh conversation."),
+        None
+    );
 }
 
 #[gpui::test]
