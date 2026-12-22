@@ -220,13 +220,14 @@ pub fn same_file(left: &Path, right: &Path) -> bool {
 
 /// `isNoHardLinkError`: what `link` reports on a volume without hard links (FAT32, exFAT, some shares) or
 /// across volumes: EXDEV, ENOTSUP, EOPNOTSUPP, EPERM, EMLINK, EISDIR, and the Windows errors Node maps to them.
+/// Also ENOSYS: FUSE drives without a link call answer it.
 fn is_no_hard_link(error: &io::Error) -> bool {
     let codes: &[i32] = if cfg!(windows) {
         &[1, 5, 17, 50, 1142]
     } else if cfg!(target_vendor = "apple") {
-        &[1, 18, 21, 31, 45, 102]
+        &[1, 18, 21, 31, 45, 78, 102]
     } else {
-        &[1, 18, 21, 31, 95]
+        &[1, 18, 21, 31, 38, 95]
     };
     error
         .raw_os_error()

@@ -567,29 +567,35 @@ fn moving_to_a_missing_name_without_hard_links_never_replaces() {
 
 #[test]
 fn save_as_works_when_the_volume_lacks_hard_links_and_exclusive_rename() {
-    let fixture = Fixture::new("save-as-rename-fallback");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let target = fixture.files.join("Copy.pdf");
-    let mut doc = fixture.open_from(&book);
-    hooks::on("move-hard-link", || {
-        let cross_device = if cfg!(windows) { 17 } else { 18 };
-        Err(io::Error::from_raw_os_error(cross_device))
-    });
-    hooks::on("move-exclusive-rename", || {
-        let unsupported = if cfg!(windows) { 50 } else { 22 };
-        Err(io::Error::from_raw_os_error(unsupported))
-    });
-    let result = doc.save(SaveOptions {
-        commit: Some(Mutation::new(Change::Append(EDIT_A))),
-        save_as: Some(&target),
-        save_as_expected: super::publication::Expected::Missing,
-        ..SaveOptions::default()
-    });
-    hooks::clear();
+    #[cfg(windows)]
+    let link_errors = [17];
+    // Cross-device, and a FUSE drive without a link call.
+    #[cfg(not(windows))]
+    let link_errors = [libc::EXDEV, libc::ENOSYS];
+    for link_error in link_errors {
+        let fixture = Fixture::new(&format!("save-as-rename-fallback-{link_error}"));
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let target = fixture.files.join("Copy.pdf");
+        let mut doc = fixture.open_from(&book);
+        hooks::on("move-hard-link", move || {
+            Err(io::Error::from_raw_os_error(link_error))
+        });
+        hooks::on("move-exclusive-rename", || {
+            let unsupported = if cfg!(windows) { 50 } else { 22 };
+            Err(io::Error::from_raw_os_error(unsupported))
+        });
+        let result = doc.save(SaveOptions {
+            commit: Some(Mutation::new(Change::Append(EDIT_A))),
+            save_as: Some(&target),
+            save_as_expected: super::publication::Expected::Missing,
+            ..SaveOptions::default()
+        });
+        hooks::clear();
 
-    assert_saved(&result.unwrap());
-    assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
-    assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+        assert_saved(&result.unwrap());
+        assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+        assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+    }
 }
 
 #[test]
