@@ -249,6 +249,7 @@ pub fn job_budget_for_mode(
 
 /// Computes the `cores` and `memoryMb` budget passed to one `evb-engine run`
 /// process among `active_jobs` in `PerformanceMode::Auto`.
+#[cfg(test)]
 pub fn job_budget_for(
     logical_cpus: usize,
     available_ram_bytes: Option<u64>,
