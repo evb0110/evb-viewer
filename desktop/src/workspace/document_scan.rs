@@ -902,7 +902,15 @@ mod tests {
                 edits.import(vec![], &revision).unwrap();
                 doc.edits = Some(edits);
                 let ticket = doc
-                    .begin_save(Some(&saved_as), &revision, [].into(), false, cx)
+                    .begin_save(
+                        crate::workspace::document::FailedSave::SaveAs {
+                            path: saved_as.clone(),
+                            fact: None,
+                        },
+                        &revision,
+                        [].into(),
+                        cx,
+                    )
                     .unwrap()
                     .unwrap();
                 doc.finish_save(ticket.run(), cx).unwrap();

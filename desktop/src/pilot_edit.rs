@@ -2171,6 +2171,7 @@ impl SaveTicket {
             && let Err(error) = DocumentDirectory::check_save_as_target("pdf", path)
         {
             return SaveDone {
+                scan_hashes: Default::default(),
                 pending,
                 outcome: Outcome::Unwritten,
                 result: Err(store_error(error)),
