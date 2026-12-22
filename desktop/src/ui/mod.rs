@@ -41,7 +41,10 @@ pub use toast::{
     ToastAction, ToastHost, ToastItem, ToastLabels, ToastLifetime, ToastTone, toast_layer,
 };
 #[allow(unused_imports)]
-pub use tooltip::{TOOLTIP_DELAY, TooltipExt, dismiss_active_tooltips};
+pub use tooltip::{
+    TOOLTIP_DELAY, TooltipExt, arm_tooltips, dismiss_active_tooltips, is_dismissed,
+    note_tooltip_overlay,
+};
 
 use crate::shell::{catalog::LANGUAGES, settings::Settings, theme::Theme as Colors};
 use gpui::{AnyView, App, Context, Entity, KeyBinding, Window, px};

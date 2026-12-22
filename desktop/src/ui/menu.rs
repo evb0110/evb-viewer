@@ -209,7 +209,7 @@ impl Drop for Shown {
 }
 
 /// Whether a menu is open in `cx`, so a tooltip stays hidden behind it (Stable hides it).
-pub(super) fn any_open(cx: &App) -> bool {
+pub fn any_open(cx: &App) -> bool {
     cx.try_global::<OpenMenus>()
         .is_some_and(|open| open.0.get() > 0)
 }
