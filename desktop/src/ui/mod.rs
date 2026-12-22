@@ -27,7 +27,7 @@ pub use checkbox::{Checkbox, CheckboxColor, CheckboxSize, CheckboxState, Checkbo
 #[allow(unused_imports)]
 pub use choice::{
     Badge, BadgeSize, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup,
-    RadioCardVariant, RadioGroup, RadioIndicator,
+    RadioCardVariant, RadioGroup, RadioIndicator, RadioOrientation,
 };
 pub use color_picker::{
     ColorCancelled, ColorChanged, ColorCommitted, ColorPicker, ColorPickerLabels, color_picker,
