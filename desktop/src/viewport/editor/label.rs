@@ -125,6 +125,7 @@ impl Viewer {
         if let Some(draft) = &self.editor.draft
             && !draft.note.sticky_note()
             && !draft.field.read(cx).is_composing()
+            && self.accepts_input()
             && self.editor.style_entry.is_none()
             && !self.controls.menu_open(cx)
         {

@@ -915,6 +915,86 @@ fn inline_label_replaces_only_the_edited_appearance_until_escape(cx: &mut gpui::
 }
 
 #[gpui::test]
+fn closing_the_tab_asks_before_committing_an_inline_label(cx: &mut gpui::TestAppContext) {
+    use crate::workspace::close::{Confirmations, Decision, Scope};
+
+    let (dir, view, cx) = editable_tab("label-close", cx);
+    cx.update(|window, _| window.activate_window());
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
+    cx.run_until_parked();
+    cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
+    cx.simulate_input("Still editing");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(
+            view.read(cx)
+                .editor
+                .draft_focus(cx)
+                .unwrap()
+                .is_focused(window)
+        );
+        view.update(cx, |viewer, cx| {
+            assert_eq!(
+                viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
+                Decision::Prompted
+            );
+        })
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.dialog_kind(), Some("confirm-close"));
+        assert_eq!(viewer.editor.feedback_state(), (None, ""));
+        assert!(!viewer.editor.busy());
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.dialog_kind(), None);
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Still editing");
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| view.read(cx).editor.composing()));
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_refused_draft_keeps_its_text_and_shows_the_error_without_a_strip(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("draft-refusal", cx);
+    for tool in [Tool::Text, Tool::Note] {
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(tool, cx)));
+        cx.run_until_parked();
+        cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
+        cx.simulate_input("Keep this draft");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.feedback("Could not save this draft");
+                assert_eq!(viewer.note_draft(cx).unwrap().text, "Keep this draft");
+                assert!(
+                    viewer
+                        .collect_toasts("tab-1", &cx.entity(), cx)
+                        .iter()
+                        .any(|item| item.title.as_ref() == "Could not save this draft"),
+                    "{tool:?} has no visible error"
+                );
+                viewer.cancel_note(window, cx);
+            })
+        });
+        cx.run_until_parked();
+        clean(&view, cx);
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn inline_label_escape_discards_text_and_an_empty_click_away_closes_without_history(
     cx: &mut gpui::TestAppContext,
 ) {
