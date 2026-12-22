@@ -124,7 +124,7 @@ impl ThumbnailReveal {
     }
 
     /// Resolves which visible pages (given in top-to-bottom reading order as
-    /// `(page, has_image)`) should paint on this frame, plus an optional remaining
+    /// `(page, ready)`) should paint on this frame, plus an optional remaining
     /// hold delay to schedule a wake-up notification when the batch window ends.
     pub(super) fn resolve(
         &mut self,
@@ -1972,6 +1972,7 @@ impl Viewer {
                                 .map(|item| {
                                     let ready = item.key.as_ref().is_some_and(|key| {
                                         document.tiles.thumbnail_image(key).is_some()
+                                            || document.tiles.thumbnail_failed(key)
                                     });
                                     (item.page, ready)
                                 })
@@ -3342,6 +3343,26 @@ mod tests {
                 item_bounds.right()
             );
         }
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, _| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.tiles.lost_in_flight(&mut viewer.ledger);
+                doc.tiles.release_hidden(&mut viewer.ledger);
+                for item in viewer.rail.items.iter().filter(|item| item.page != 4) {
+                    let key = item.key.clone().unwrap();
+                    let image = Arc::new(gpui::RenderImage::new([image::Frame::new(
+                        image::RgbaImage::from_pixel(2, 2, image::Rgba([235, 235, 235, 255])),
+                    )]));
+                    assert!(
+                        doc.tiles
+                            .insert_cached_thumbnail(key, image, &mut viewer.ledger)
+                    );
+                }
+            });
+            window.refresh();
+            let _ = window.draw(cx);
+            assert!(!view.read(cx).rail.reveal.last_revealed_visible.contains(&5));
+        });
         // Fail the portrait thumbnail 3 times so its retry control renders inside the picture's offset.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
@@ -3349,12 +3370,18 @@ mod tests {
                     .key
                     .clone()
                     .expect("portrait thumbnail key");
+                let visible: Vec<_> = viewer
+                    .rail
+                    .items
+                    .iter()
+                    .filter_map(|item| item.key.clone())
+                    .collect();
                 let ledger = &mut viewer.ledger;
                 let doc = viewer.document.as_mut().unwrap();
                 for attempt in 1..=3u64 {
                     doc.tiles.plan_with_rail(
                         Vec::new(),
-                        vec![key.clone()],
+                        visible.clone(),
                         Vec::new(),
                         Vec::new(),
                         ledger,
@@ -3372,6 +3399,11 @@ mod tests {
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
+        cx.update(|_, cx| {
+            let rail = &view.read(cx).rail;
+            assert_eq!(rail.reveal.last_revealed_visible, [1, 2, 3, 4, 5]);
+            assert_eq!(rail.blank_rows(), 1);
+        });
         let retry_4 = cx.debug_bounds("thumb-retry-4").expect("retry 4 bounds");
         assert!(
             retry_4.right() <= portrait_bounds.right() - px(1.5),
