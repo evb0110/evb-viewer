@@ -1577,6 +1577,7 @@ impl Viewer {
                     "ph:caret-right"
                 };
                 let toggle_focus = eq.expand_focus[cat.kind as usize].clone();
+                let toggle_focused = toggle_focus.is_focused(window);
                 card = card.child(
                     div()
                         .id(("equalize-cat-expand", cat_idx))
@@ -1585,30 +1586,21 @@ impl Viewer {
                         .aria_label(toggle_label.clone())
                         .flex()
                         .items_center()
+                        .self_start()
                         .gap(pad(tokens::SPACE_SM))
+                        .px(pad(tokens::SPACE_SM))
+                        .py(pad(2.))
+                        .rounded(pad(tokens::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(if toggle_focused {
+                            theme.ring
+                        } else {
+                            gpui::transparent_black()
+                        })
                         .cursor_pointer()
                         .text_size(pad(tokens::FONT_SIZE_XS))
                         .text_color(theme.primary)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_key_down({
-                            let view = view.clone();
-                            move |event: &gpui::KeyDownEvent, _, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                    && !event.keystroke.modifiers.modified()
-                                    && !event.is_held
-                                {
-                                    view.update(cx, |viewer, cx| {
-                                        if let Some(eq) = viewer.equalize_dialog()
-                                            && let Some(cat) = eq.categories.get_mut(cat_idx)
-                                        {
-                                            cat.expanded = !cat.expanded;
-                                        }
-                                        cx.notify();
-                                    });
-                                    cx.stop_propagation();
-                                }
-                            }
-                        })
                         .on_click({
                             let view = view.clone();
                             move |_: &ClickEvent, _, cx| {
