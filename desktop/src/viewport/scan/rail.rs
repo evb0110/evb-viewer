@@ -886,8 +886,7 @@ impl Viewer {
                                         .flex()
                                         .items_center()
                                         .child(
-                                            svg()
-                                                .path("ph:circle-notch")
+                                            crate::ui::motion::icon("ph:circle-notch")
                                                 .size(s(tokens::ICON_SIZE_XS))
                                                 .text_color(theme.primary)
                                                 .flex_none(),

@@ -301,8 +301,7 @@ impl RenderOnce for WorkGroupTrigger {
                     .justify_center()
                     .size(px(tokens::ICON_SIZE_XS))
                     .child(
-                        svg()
-                            .path(self.summary_icon)
+                        crate::ui::motion::icon(self.summary_icon)
                             .size(px(tokens::ICON_SIZE_XS))
                             .flex_none()
                             .text_color(self.summary_icon_color),
@@ -409,8 +408,7 @@ pub(super) fn render_work_group(
                         .min_h(px(tokens::SPACE_16XL))
                         .gap(px(tokens::SPACE_LG))
                         .child(
-                            svg()
-                                .path(desc.state.icon())
+                            crate::ui::motion::icon(desc.state.icon())
                                 .size(px(tokens::ICON_SIZE_XS))
                                 .flex_none()
                                 .text_color(icon_color),

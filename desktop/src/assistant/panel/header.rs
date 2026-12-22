@@ -303,8 +303,7 @@ pub(super) fn render_provider_banner(
                     .text_size(px(tokens::TEXT_SIZE_BODY_SM))
                     .text_color(theme.muted)
                     .child(
-                        svg()
-                            .path("ph:circle-notch")
+                        crate::ui::motion::icon("ph:circle-notch")
                             .size(px(tokens::ICON_SIZE_XS))
                             .flex_none()
                             .text_color(theme.muted),

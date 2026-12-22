@@ -9,15 +9,13 @@ use crate::{
     ui::{tokens, tooltip::TooltipExt as _},
 };
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Entity, FontWeight,
-    HighlightStyle, Hsla, IntoElement, MouseButton, Role, SharedString, StyledText, Transformation,
-    canvas, div, percentage, prelude::*, px, rgba, svg,
+    AnyElement, ClickEvent, Context, Entity, FontWeight, HighlightStyle, Hsla, IntoElement,
+    MouseButton, Role, SharedString, StyledText, canvas, div, prelude::*, px, rgba, svg,
 };
 use serde_json::json;
 use std::{
     collections::{BTreeSet, HashSet},
     ops::Range,
-    time::Duration,
 };
 use unicode_bidi::{BidiClass, bidi_class};
 
@@ -428,18 +426,10 @@ impl Viewer {
             )
             .when(found.searching, |header| {
                 header.child(
-                    svg()
-                        .path("ph:circle-notch")
+                    crate::ui::motion::icon("ph:circle-notch")
                         .size(px(14. * scale))
                         .flex_none()
-                        .text_color(theme.muted)
-                        .with_animation(
-                            "search-spinner",
-                            Animation::new(Duration::from_secs(1)).repeat(),
-                            |icon, delta| {
-                                icon.with_transformation(Transformation::rotate(percentage(delta)))
-                            },
-                        ),
+                        .text_color(theme.muted),
                 )
             })
             .when_some(progress, |header, (scanned, total)| {

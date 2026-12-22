@@ -8,9 +8,25 @@
 use super::tokens::{DURATION_MENU, DURATION_OVERLAY, EASE_OUT};
 use gpui::{
     Animation, AnimationElement, AnimationExt as _, App, Div, ElementId, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Styled, div,
+    IntoElement, ParentElement as _, Pixels, Styled, Svg, TimedTransformation, Transformation, div,
+    svg,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
+
+/// An icon by its name in the set. The loading circle turns, as Stable's `app-spin`: GPUI
+/// moves it in the picture it already has, so no view renders again for it, and it keeps its
+/// angle whatever changes around it.
+pub fn icon(name: &'static str) -> Svg {
+    let icon = svg().path(name);
+    if name != "ph:circle-notch" {
+        return icon;
+    }
+    // Each step presents the whole window again: 30 a second look smooth at this size.
+    icon.with_timed_transformation(
+        TimedTransformation::rotation(Duration::from_secs(1), Transformation::default())
+            .with_max_fps(30.),
+    )
+}
 
 /// Fades in a menu, popover, select list or tooltip. `id` must be new for each opening that
 /// can follow another without a frame between them.
@@ -297,6 +313,51 @@ mod tests {
             assert!(opacities.borrow().is_sorted());
             assert_eq!(cx.debug_bounds("surface").unwrap(), first);
             assert_eq!(frames(&mut cx, &renders), 0, "no frame at rest");
+        }
+    }
+
+    /// Counts its renders, with the loading circle in it.
+    struct Loading(Rc<Cell<usize>>);
+
+    impl Render for Loading {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            icon("ph:circle-notch")
+                .size(px(16.))
+                .text_color(gpui::red())
+        }
+    }
+
+    #[gpui::test]
+    fn the_loading_circle_turns_without_rendering_its_view_again(cx: &mut TestAppContext) {
+        let renders = Rc::new(Cell::new(0));
+        let count = renders.clone();
+        let handle = cx.open_window(size(px(100.), px(100.)), |_, _| Loading(count));
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.run_until_parked();
+        assert_eq!(frames(&mut cx, &renders), 0);
+    }
+
+    #[test]
+    fn every_loading_circle_comes_from_the_turning_icon() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // Its name may stand in a table; the element comes from `icon`.
+        let still = [".path", "::svg"].map(|call| format!("{call}(\"ph:circle-notch\")"));
+        let mut folders = vec![root];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|kind| kind == "rs") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    assert!(
+                        !still.iter().any(|call| source.contains(call)),
+                        "{} draws a loading circle that stands still",
+                        path.display()
+                    );
+                }
+            }
         }
     }
 }

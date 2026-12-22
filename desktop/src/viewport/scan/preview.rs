@@ -2252,8 +2252,7 @@ impl Viewer {
                 .gap(px(tokens::SPACE_5XL * scale))
                 .p(px(tokens::SPACE_12XL * scale))
                 .child(
-                    svg()
-                        .path("ph:circle-notch")
+                    crate::ui::motion::icon("ph:circle-notch")
                         .size(px(tokens::CONTROL_ICON_LG * scale))
                         .flex_none()
                         .text_color(theme.muted),

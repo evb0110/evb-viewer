@@ -1524,8 +1524,7 @@ fn render_picker_content(
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM))
                         .text_color(theme.muted)
                         .child(
-                            svg()
-                                .path("ph:circle-notch")
+                            crate::ui::motion::icon("ph:circle-notch")
                                 .size(px(tokens::ICON_SIZE_XS))
                                 .text_color(theme.muted),
                         )
