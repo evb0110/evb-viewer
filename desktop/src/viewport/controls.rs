@@ -785,8 +785,15 @@ impl Viewer {
         self.controls.menu_open(cx)
     }
 
+    fn select_first_menu_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((menu, _)) = &self.controls.menu {
+            menu.update(cx, |menu, cx| menu.select_first(window, cx));
+        }
+    }
+
     /// Toggles the `≡` application menu from keyboard (`F10` / bare `Alt`),
-    /// closing and restoring focus if already open.
+    /// closing and restoring focus if already open. Marks the first row so
+    /// `Right` / `Enter` work immediately without pressing `Down` first.
     pub(crate) fn toggle_app_menu_from(
         &mut self,
         button: gpui::Bounds<gpui::Pixels>,
@@ -797,6 +804,7 @@ impl Viewer {
             self.close_menu(window, cx);
         } else {
             self.app_menu_from(button, window, cx);
+            self.select_first_menu_row(window, cx);
         }
     }
 
@@ -843,6 +851,7 @@ impl Viewer {
             window,
             cx,
         );
+        self.select_first_menu_row(window, cx);
         true
     }
 
