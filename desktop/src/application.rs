@@ -229,6 +229,10 @@ impl Global for Workspace {}
 #[cfg(test)]
 pub(crate) fn queued_for_test(cx: &App) -> Vec<PathBuf> {
     let queue = &cx.global::<Workspace>().queue;
+    assert!(
+        queue.items.iter().all(|request| !request.started),
+        "a queue-only workspace test started a filesystem probe"
+    );
     queue.items.iter().map(|item| item.path.clone()).collect()
 }
 
@@ -242,7 +246,12 @@ pub(crate) fn present_for_test(cx: &mut App) {
 #[cfg(test)]
 pub(crate) fn install_test_workspace(cx: &mut App) {
     cx.set_global(Workspace {
-        queue: Queue::default(),
+        // These tests inspect submitted paths. Occupy the probe slots so a
+        // filesystem thread cannot wake GPUI's single-threaded test scheduler.
+        queue: Queue {
+            probing: MAX_FILES,
+            ..Queue::default()
+        },
         initial_frame: None,
         presenting: true,
     });
