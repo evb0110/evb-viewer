@@ -23,7 +23,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Role, SharedString, Window, div, prelude::*, px, svg,
+    MouseDownEvent, PathBuilder, Pixels, Role, SharedString, Window, canvas, div, point,
+    prelude::*, px, rgba, svg,
 };
 use serde_json::json;
 
@@ -104,28 +105,78 @@ const PANEL_TOOLS: [(&str, Option<Tool>, &str, &str); 12] = [
     ),
 ];
 
-fn format_stepper_value(stepper: Stepper, value: f64, mixed: bool, mixed_label: &str) -> String {
+fn format_stepper_value(
+    stepper: Stepper,
+    value: f64,
+    mixed: bool,
+    mixed_label: &str,
+    decimal_sep: &str,
+) -> String {
     if mixed {
         mixed_label.to_owned()
     } else if stepper.percent {
-        format!("{}%", (value * 100.).round())
-    } else if value.fract() == 0. {
-        format!("{value:.0}")
+        format!(
+            "{}%",
+            ui::format_localized_number((value * 100.).round(), 0, decimal_sep)
+        )
     } else {
-        format!("{value:.1}")
+        ui::format_localized_number(value, 1, decimal_sep)
     }
 }
 
-fn format_selected_number(stepper: Stepper, value: f64, mixed: bool, mixed_label: &str) -> String {
-    if mixed {
-        mixed_label.to_owned()
-    } else if stepper.percent {
-        format!("{}", (value * 100.).round())
-    } else if value.fract() == 0. {
-        format!("{value:.0}")
-    } else {
-        format!("{value:.1}")
-    }
+/// Stable `PdfAnnotationFillControl.vue`: diagonal slash over muted background for
+/// empty/no-fill, and 135-degree diagonal split for mixed fill values.
+fn fill_well_state_canvas(
+    mixed: bool,
+    bg_muted: Hsla,
+    bg_accented: Hsla,
+    text_muted: Hsla,
+    scale: f32,
+) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            if bounds.size.width <= px(2.) || bounds.size.height <= px(2.) {
+                return;
+            }
+            if mixed {
+                let mut upper = PathBuilder::fill();
+                upper.move_to(point(bounds.left(), bounds.top()));
+                upper.line_to(point(bounds.right(), bounds.top()));
+                upper.line_to(point(bounds.left(), bounds.bottom()));
+                upper.close();
+                if let Ok(path) = upper.build() {
+                    window.paint_path(path, bg_accented);
+                }
+                let mut lower = PathBuilder::fill();
+                lower.move_to(point(bounds.right(), bounds.top()));
+                lower.line_to(point(bounds.right(), bounds.bottom()));
+                lower.line_to(point(bounds.left(), bounds.bottom()));
+                lower.close();
+                if let Ok(path) = lower.build() {
+                    window.paint_path(path, text_muted);
+                }
+            } else {
+                let mut bg = PathBuilder::fill();
+                bg.move_to(point(bounds.left(), bounds.top()));
+                bg.line_to(point(bounds.right(), bounds.top()));
+                bg.line_to(point(bounds.right(), bounds.bottom()));
+                bg.line_to(point(bounds.left(), bounds.bottom()));
+                bg.close();
+                if let Ok(path) = bg.build() {
+                    window.paint_path(path, bg_muted);
+                }
+                let mut slash = PathBuilder::stroke(px(1.5 * scale));
+                slash.move_to(point(bounds.left(), bounds.bottom()));
+                slash.line_to(point(bounds.right(), bounds.top()));
+                if let Ok(path) = slash.build() {
+                    window.paint_path(path, text_muted);
+                }
+            }
+        },
+    )
+    .size_full()
+    .into_any_element()
 }
 
 impl Viewer {
@@ -538,11 +589,7 @@ impl Viewer {
         };
         let heading = labels.text(heading_key).to_owned();
 
-        let body = if self.editor.image.is_none()
-            && let Some(entry) = &self.editor.style_entry
-        {
-            entry.render(theme, cx).into_any_element()
-        } else if let Some(controls) = controls {
+        let body = if let Some(controls) = controls {
             self.annotations_inspector_controls(
                 controls,
                 sidebar_width,
@@ -554,6 +601,7 @@ impl Viewer {
                 cx,
             )
         } else {
+            self.retain_style_numbers(&[]);
             let has_annotations = self
                 .document
                 .as_ref()
@@ -632,6 +680,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if controls.read_only {
+            self.retain_style_numbers(&[]);
             return div()
                 .debug_selector(|| "annotation-read-only-notice".into())
                 .text_xs()
@@ -639,6 +688,13 @@ impl Viewer {
                 .child(labels.text("annotations.readOnlyBorderStyle").to_owned())
                 .into_any_element();
         }
+        let active_number_fields: Vec<&'static str> = controls
+            .steppers
+            .iter()
+            .filter_map(|(stepper, _, setting)| setting.is_none().then_some(stepper.field))
+            .collect();
+        self.retain_style_numbers(&active_number_fields);
+        let decimal_sep = labels.decimal_separator();
 
         let mut rows: Vec<AnyElement> = Vec::new();
         let step_bg: Hsla = gpui::rgba(palette.bg_muted).into();
@@ -771,8 +827,31 @@ impl Viewer {
                     window.prevent_default()
                 })
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.open_style_color(Property::Color, &initial_custom, window, cx);
+                    let already_open = viewer
+                        .editor
+                        .color_popover
+                        .as_ref()
+                        .is_some_and(|p| p.read(cx).is_open());
+                    if already_open {
+                        if let Some(p) = viewer.editor.color_popover.clone() {
+                            p.update(cx, |p, cx| p.close(true, window, cx));
+                        }
+                    } else {
+                        viewer.open_style_color(Property::Color, &initial_custom, window, cx);
+                    }
                 }));
+            let color_popover = self.ensure_style_popover(Property::Color, cx);
+            let color_popover_content = self.style_color_popover_content(Property::Color, cx);
+            let custom_trigger = ui::popover(
+                &color_popover,
+                "style-color-popover",
+                color_prefix,
+                custom_el,
+                color_popover_content,
+                cx,
+            )
+            .side(ui::PopoverSide::Bottom)
+            .align(ui::PopoverAlign::End);
             let viewer_swatch = cx.entity();
             swatch_row = swatch_row
                 .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
@@ -782,7 +861,7 @@ impl Viewer {
                         });
                     }
                 })
-                .child(custom_el);
+                .child(custom_trigger);
             rows.push(swatch_row.into_any_element());
         }
 
@@ -807,7 +886,8 @@ impl Viewer {
                     let v = f64::from(slider.read(cx).value(cx));
                     if stepper.percent { v / 100. } else { v }
                 };
-                let shown = format_stepper_value(stepper, live_value, false, &mixed_label);
+                let shown =
+                    format_stepper_value(stepper, live_value, false, &mixed_label, decimal_sep);
                 let less_id = stepper.less.0;
                 let more_id = stepper.more.0;
                 let less_entity = entity.clone();
@@ -905,52 +985,54 @@ impl Viewer {
                         .into_any_element(),
                 );
             } else {
-                // Selected annotation: inline label + plain right-aligned numeric input
-                // (`.annotation-property-number` in `PdfAnnotationStyleEditor.vue`).
+                // Selected annotation: inline label + Track H `ui::NumberField` right in its
+                // own row (`.annotation-property-number` in `PdfAnnotationStyleEditor.vue`),
+                // never replacing the rest of the inspector.
                 let field_label = labels.text(stepper.label).to_owned();
-                let shown =
-                    format_selected_number(stepper, current.value, current.mixed, &mixed_label);
-                let input_bg: Hsla = gpui::rgba(palette.bg).into();
-                let value_btn = div()
-                    .id(SharedString::from(format!("panel-{}", stepper.field)))
-                    .debug_selector(move || {
-                        if stepper.percent {
-                            "panel-selected-opacity-input".into()
-                        } else {
-                            "panel-selected-width-input".into()
-                        }
-                    })
-                    .role(Role::Button)
-                    .keyboard_control(theme)
-                    .aria_label(field_label.clone())
-                    .cursor_text()
-                    .w(px(tokens::ANNOTATION_PROPERTY_INPUT_WIDTH * scale))
-                    .h(step_size)
-                    .px(px(tokens::SPACE_LG * scale))
-                    .rounded(step_radius)
-                    .border_1()
-                    .border_color(theme.border)
-                    .hover(move |s| s.border_color(theme.primary))
-                    .bg(input_bg)
-                    .text_size(meta_size)
-                    .text_color(if current.mixed {
-                        theme.muted
-                    } else {
-                        theme.text
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .child(shown)
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        viewer.edit_style_number(stepper, current, window, cx);
-                    }));
+                let number_entity = self.style_number_field(stepper, current, window, cx);
                 let input_id = if stepper.percent {
                     "style-opacity-input"
                 } else {
                     "style-width-input"
                 };
+                let debug_id = if stepper.percent {
+                    "panel-selected-opacity-input"
+                } else {
+                    "panel-selected-width-input"
+                };
+                let mut num_el = ui::number_field(
+                    &number_entity,
+                    SharedString::from(format!("panel-{}", stepper.field)),
+                    field_label.clone(),
+                    labels.text(stepper.less.1).to_owned(),
+                    labels.text(stepper.more.1).to_owned(),
+                    cx,
+                )
+                .density(ui::NumberDensity::Compact)
+                .steppers(false)
+                .width(px(tokens::ANNOTATION_PROPERTY_INPUT_WIDTH * scale));
+                if current.mixed {
+                    num_el = num_el.placeholder(mixed_label.clone());
+                }
+                let field_slot = div()
+                    .debug_selector(move || debug_id.into())
+                    .capture_action(cx.listener(
+                        |viewer, _: &crate::field::CommitSearch, window, cx| {
+                            let target = viewer.focus_handle(cx);
+                            cx.defer_in(window, move |_, window, cx| {
+                                window.focus(&target, cx);
+                            });
+                        },
+                    ))
+                    .capture_action(cx.listener(
+                        |viewer, _: &crate::field::CancelSearch, window, cx| {
+                            let target = viewer.focus_handle(cx);
+                            cx.defer_in(window, move |_, window, cx| {
+                                window.focus(&target, cx);
+                            });
+                        },
+                    ))
+                    .child(num_el);
                 let bounds_entity = cx.entity();
                 let mut block = div().flex().flex_col().gap_1().child(
                     div()
@@ -975,7 +1057,7 @@ impl Viewer {
                                         }
                                     },
                                 )
-                                .child(value_btn),
+                                .child(field_slot),
                         ),
                 );
                 if let Some(hint_key) = stepper.hint {
@@ -1005,8 +1087,11 @@ impl Viewer {
             };
             let initial_fill = selected.unwrap_or("").to_owned();
             let rgb = selected.and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
+            let bg_muted: Hsla = rgba(palette.bg_muted).into();
+            let bg_accented: Hsla = rgba(palette.bg_accented).into();
             let fill_well = div()
                 .id("annotation-fill-well")
+                .debug_selector(|| "annotation-fill-well".into())
                 .role(Role::Button)
                 .keyboard_swatch(theme)
                 .aria_label(fill_label.clone())
@@ -1039,15 +1124,45 @@ impl Viewer {
                 .when(rgb.is_none(), |el| {
                     el.child(
                         div()
-                            .text_xs()
-                            .text_color(theme.muted)
-                            .child(if current.mixed { "—" } else { "∅" }),
+                            .size_full()
+                            .rounded(px(tokens::RADIUS_XS * scale))
+                            .overflow_hidden()
+                            .child(fill_well_state_canvas(
+                                current.mixed,
+                                bg_muted,
+                                bg_accented,
+                                theme.muted,
+                                scale,
+                            )),
                     )
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.open_style_color(Property::Fill, &initial_fill, window, cx);
+                    let already_open = viewer
+                        .editor
+                        .fill_popover
+                        .as_ref()
+                        .is_some_and(|p| p.read(cx).is_open());
+                    if already_open {
+                        if let Some(p) = viewer.editor.fill_popover.clone() {
+                            p.update(cx, |p, cx| p.close(true, window, cx));
+                        }
+                    } else {
+                        viewer.open_style_color(Property::Fill, &initial_fill, window, cx);
+                    }
                 }));
+            let fill_popover = self.ensure_style_popover(Property::Fill, cx);
+            let fill_popover_content = self.style_color_popover_content(Property::Fill, cx);
+            let fill_trigger = ui::popover(
+                &fill_popover,
+                "style-fill-popover",
+                fill_label.clone(),
+                fill_well,
+                fill_popover_content,
+                cx,
+            )
+            .side(ui::PopoverSide::Bottom)
+            .align(ui::PopoverAlign::End);
             let no_fill_btn = div()
                 .id("panel-style-fill-none")
                 .role(Role::Button)
@@ -1089,7 +1204,7 @@ impl Viewer {
                         }
                     });
                 })
-                .child(fill_well);
+                .child(fill_trigger);
             if current.mixed {
                 fill_controls = fill_controls.child(
                     div()
@@ -1120,7 +1235,7 @@ impl Viewer {
         if let Some(turn) = &controls.turn {
             let shown = turn
                 .angle
-                .map(|n| format!("{n}°"))
+                .map(|n| format!("{}°", ui::format_localized_number(n, 2, decimal_sep)))
                 .unwrap_or_else(|| mixed_label.clone());
             let entity = cx.entity();
             let ccw_entity = entity.clone();
@@ -1747,6 +1862,72 @@ mod tests {
                 );
             });
         });
+
+        // Editing width in place keeps swatches, opacity, and fill visible without replacing the inspector.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.disarm();
+                viewer.editor.select(Some(rect_id.clone()));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let swatches_before = cx
+            .debug_bounds("panel-swatch-first")
+            .expect("swatches visible");
+        let opacity_before = cx
+            .debug_bounds("panel-selected-opacity-input")
+            .expect("opacity input visible");
+        let fill_before = cx
+            .debug_bounds("annotation-fill-well")
+            .expect("fill well visible");
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let controls = viewer.style_controls(cx).expect("rect controls");
+                let (stepper, current, _) = controls.steppers[0];
+                viewer.edit_style_number(stepper, current, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            cx.debug_bounds("panel-swatch-first"),
+            Some(swatches_before),
+            "inline numeric editing must not hide or shift swatches"
+        );
+        assert_eq!(
+            cx.debug_bounds("panel-selected-opacity-input"),
+            Some(opacity_before),
+            "inline numeric editing must not hide or shift opacity row"
+        );
+        assert_eq!(
+            cx.debug_bounds("annotation-fill-well"),
+            Some(fill_before),
+            "inline numeric editing must not hide or shift fill well"
+        );
+
+        // Opening custom color picker uses floating Popover and leaves the inspector visible.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_style_color(Property::Color, "#ef4444", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("style-color-popover-content").is_some(),
+            "custom color picker must open inside ui::Popover"
+        );
+        assert_eq!(
+            cx.debug_bounds("panel-swatch-first"),
+            Some(swatches_before),
+            "opening color popover must keep the inspector visible in place"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("style-color-popover-content").is_none());
 
         let _ = fs::remove_dir_all(dir);
     }

@@ -1119,6 +1119,43 @@ pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
         });
         rows.push((label, keys));
     }
+    // Stable's document-first shortcut order (`app/constants/shortcuts.ts`),
+    // followed by the remaining desktop shortcuts in binding order.
+    const SHORTCUT_ORDER: &[&str] = &[
+        "toolbar.openPdf",
+        "toolbar.save",
+        "toolbar.saveAs",
+        "menu.find",
+        "toolbar.navigateBack",
+        "toolbar.navigateForward",
+        "zoom.fitWidth",
+        "zoom.fitHeight",
+        "zoom.zoomIn",
+        "zoom.zoomOut",
+        "settings.actualSize",
+        "menu.cut",
+        "menu.copy",
+        "menu.paste",
+        "menu.selectAll",
+        "menu.maximizePane",
+        "annotations.penTabletMode",
+        "menu.newWhiteboard",
+        "toolbar.print",
+        "pageDropdown.goToPage",
+        "toolbar.undo",
+        "toolbar.redo",
+        "toolbar.exportDocx",
+        "annotations.createNotes",
+        "toolbar.toggleSidebar",
+        "search.nextMatch",
+        "search.previousMatch",
+    ];
+    rows.sort_by_key(|(label, _)| {
+        SHORTCUT_ORDER
+            .iter()
+            .position(|&candidate| candidate == *label)
+            .unwrap_or(usize::MAX)
+    });
     rows
 }
 

@@ -1379,6 +1379,7 @@ export default {
         title: 'Печать',
         dialogDescription: 'Выберите страницы и макет перед открытием системного диалога печати.',
         action: 'Печать...',
+        printerLabel: 'Принтер',
         scopeLabel: 'Страницы',
         scopeAll: 'Все страницы ({count})',
         scopeCurrent: 'Текущая страница ({page})',

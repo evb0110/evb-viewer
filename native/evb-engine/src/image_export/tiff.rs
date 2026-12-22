@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 
 const HEADER: &[u8] = b"MM\x00*\x00\x00\x00\x08";
-const ROWS: u32 = 64;
+pub(super) const ROWS: u32 = 64;
 const FIELDS: u16 = 15;
 const DIRECTORY: u32 = 2 + 12 * FIELDS as u32 + 4;
 
@@ -15,6 +15,85 @@ const DIRECTORY: u32 = 2 + 12 * FIELDS as u32 + 4;
 struct Strips {
     size: RasterSize,
     lengths: Vec<u32>,
+}
+
+pub(super) struct StripEncoder {
+    size: RasterSize,
+    single: bool,
+    lengths: Vec<u32>,
+    data: Vec<u8>,
+    pending: Vec<u8>,
+}
+
+impl StripEncoder {
+    pub(super) fn new(size: RasterSize, single: bool) -> Self {
+        Self {
+            size,
+            single,
+            lengths: Vec::new(),
+            data: Vec::new(),
+            pending: Vec::new(),
+        }
+    }
+
+    pub(super) fn push_rgba_rows(&mut self, rgba: &[u8]) -> Result<()> {
+        let row = self.size.width as usize * 4;
+        let strip_bytes = row * ROWS as usize;
+        if self.pending.is_empty() && rgba.len() >= strip_bytes {
+            let full = (rgba.len() / strip_bytes) * strip_bytes;
+            for chunk in rgba[..full].chunks_exact(strip_bytes) {
+                let strip =
+                    encode_tiff_rgba_strip_deflate(self.size.width as usize, ROWS as usize, chunk)?;
+                self.lengths.push(strip.len().try_into()?);
+                self.data.extend_from_slice(&strip);
+            }
+            if full < rgba.len() {
+                self.pending.extend_from_slice(&rgba[full..]);
+            }
+            return Ok(());
+        }
+        self.pending.extend_from_slice(rgba);
+        while self.pending.len() >= strip_bytes {
+            let strip = encode_tiff_rgba_strip_deflate(
+                self.size.width as usize,
+                ROWS as usize,
+                &self.pending[..strip_bytes],
+            )?;
+            self.lengths.push(strip.len().try_into()?);
+            self.data.extend_from_slice(&strip);
+            self.pending.drain(..strip_bytes);
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self) -> Result<Vec<u8>> {
+        let row = self.size.width as usize * 4;
+        if !self.pending.is_empty() {
+            let rows = self.pending.len() / row;
+            let strip =
+                encode_tiff_rgba_strip_deflate(self.size.width as usize, rows, &self.pending)?;
+            self.lengths.push(strip.len().try_into()?);
+            self.data.extend_from_slice(&strip);
+            self.pending.clear();
+        }
+        if !self.data.len().is_multiple_of(2) {
+            self.data.push(0);
+        }
+        let strips = Strips {
+            size: self.size,
+            lengths: self.lengths,
+        };
+        let mut bytes = Vec::new();
+        if self.single {
+            bytes.extend_from_slice(HEADER);
+            strips.write(&mut bytes, HEADER.len() as u32, 0)?;
+        } else {
+            serde_json::to_writer(&mut bytes, &strips)?;
+            bytes.push(b'\n');
+        }
+        bytes.extend_from_slice(&self.data);
+        Ok(bytes)
+    }
 }
 
 pub(super) struct Frame {
@@ -25,28 +104,9 @@ pub(super) struct Frame {
 }
 
 pub(super) fn encode(size: RasterSize, rgba: &[u8], single: bool) -> Result<Vec<u8>> {
-    let row = size.width as usize * 4;
-    let mut lengths = Vec::new();
-    let mut data = Vec::new();
-    for rows in rgba.chunks(row * ROWS as usize) {
-        let strip = encode_tiff_rgba_strip_deflate(size.width as usize, rows.len() / row, rows)?;
-        lengths.push(strip.len().try_into()?);
-        data.extend_from_slice(&strip);
-    }
-    if data.len() % 2 != 0 {
-        data.push(0);
-    }
-    let strips = Strips { size, lengths };
-    let mut bytes = Vec::new();
-    if single {
-        bytes.extend_from_slice(HEADER);
-        strips.write(&mut bytes, HEADER.len() as u32, 0)?;
-    } else {
-        serde_json::to_writer(&mut bytes, &strips)?;
-        bytes.push(b'\n');
-    }
-    bytes.extend_from_slice(&data);
-    Ok(bytes)
+    let mut encoder = StripEncoder::new(size, single);
+    encoder.push_rgba_rows(rgba)?;
+    encoder.finish()
 }
 
 impl Frame {

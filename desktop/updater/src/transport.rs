@@ -2,6 +2,7 @@
 //! each route names the single hop it accepts, and every read is bounded.
 
 use std::io::{Read, Write};
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -67,6 +68,8 @@ pub(crate) enum TransportError {
     Redirect(String),
     /// A body longer or shorter than its bound, or a wrong Content-Length.
     Length(String),
+    /// The caller cancelled the transfer.
+    Cancelled,
 }
 
 impl std::fmt::Display for TransportError {
@@ -75,6 +78,7 @@ impl std::fmt::Display for TransportError {
             Self::Unavailable(message) | Self::Redirect(message) | Self::Length(message) => {
                 formatter.write_str(message)
             }
+            Self::Cancelled => formatter.write_str("transfer cancelled"),
         }
     }
 }
@@ -171,15 +175,24 @@ impl Transport {
     }
 
     /// Streams exactly `expected` bytes into `sink`. Only HTTP 200 is accepted.
+    /// Calls `progress` on every chunk (with `Some(percent)` when whole
+    /// percentage advances and `None` otherwise) and aborts immediately when
+    /// `progress` returns `ControlFlow::Break(())`.
     pub fn download(
         &self,
         url: &str,
         route: Route<'_>,
         expected: u64,
         sink: &mut dyn Write,
-        mut progress: impl FnMut(u8),
+        mut progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
     ) -> Result<(), TransportError> {
+        if progress(None).is_break() {
+            return Err(TransportError::Cancelled);
+        }
         let mut response = self.call(url, route, &[], DOWNLOAD_TIMEOUT)?;
+        if progress(None).is_break() {
+            return Err(TransportError::Cancelled);
+        }
         let status = response.status().as_u16();
         if status != 200 {
             return Err(TransportError::Unavailable(format!(
@@ -198,6 +211,9 @@ impl Transport {
         let mut received = 0_u64;
         let mut reported = 0;
         loop {
+            if progress(None).is_break() {
+                return Err(TransportError::Cancelled);
+            }
             let read = reader
                 .read(&mut buffer)
                 .map_err(|error| TransportError::Unavailable(format!("{url}: {error}")))?;
@@ -213,11 +229,17 @@ impl Transport {
             sink.write_all(&buffer[..read])
                 .map_err(|error| TransportError::Unavailable(format!("writing {url}: {error}")))?;
             // The authenticated asset size is bounded to 1 GiB. Report only
-            // whole percentage changes, even on a fragmented connection.
+            // whole percentage changes, even on a fragmented connection, while
+            // checking cancellation on every read chunk.
             let percent = (received * 100 / expected) as u8;
-            if percent > reported {
+            let tick = if percent > reported {
                 reported = percent;
-                progress(percent);
+                Some(percent)
+            } else {
+                None
+            };
+            if progress(tick).is_break() {
+                return Err(TransportError::Cancelled);
             }
         }
         if received != expected {

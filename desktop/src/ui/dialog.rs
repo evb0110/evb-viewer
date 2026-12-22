@@ -195,6 +195,7 @@ impl Dialog {
     }
 
     /// Keep the tighter spacing and caller-owned focus cues of non-AppModal panels.
+    #[cfg(test)]
     pub fn panel_layout(mut self) -> Self {
         self.panel_layout = true;
         self.close_ring = false;

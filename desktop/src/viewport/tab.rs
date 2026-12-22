@@ -2275,10 +2275,12 @@ pub(super) mod tests {
         });
         install(cx, None, None);
         cx.update(crate::field::install);
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (host, cx) = cx.add_window_view(|window, cx| {
             let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), edits, cx));
-            test_tab("editing", shared, &grant, window, cx)
+            let viewer = cx.new(|cx| test_tab("editing", shared, &grant, window, cx));
+            crate::viewport::chrome::ChromeViewerHost::new(viewer, window, cx)
         });
+        let view = cx.update(|_, cx| host.read(cx).viewer());
         cx.refresh().unwrap();
         cx.run_until_parked();
         (dir, view, cx)
@@ -2633,6 +2635,34 @@ pub(super) mod tests {
         drop(shared);
         let directory = DocumentDirectory::open(&store, &id).unwrap();
         assert_eq!(directory.drafts().unwrap(), Some(original));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_gone_recent_file_is_a_titled_warning_as_in_stable(cx: &mut TestAppContext) {
+        let dir = crate::store::testing::scratch("gone-recent-toast");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        install(cx, Some(dir.clone()), None);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, None, cx));
+            test_tab("gone", shared, &grant, window, cx)
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                let gone = Some(dir.join("gone.pdf"));
+                v.open_error("errors.recent.notFoundDescription", gone, cx);
+                let toast = v.notice(cx).unwrap();
+                assert_eq!(toast.tone, crate::ui::toast::ToastTone::Warning);
+                assert_eq!(toast.title.as_ref(), "Recent file is no longer available");
+                assert_eq!(
+                    toast.description.as_deref(),
+                    Some("\"\u{2068}gone.pdf\u{2069}\" could not be found and was removed from recent files")
+                );
+            })
+        });
         fs::remove_dir_all(dir).unwrap();
     }
 

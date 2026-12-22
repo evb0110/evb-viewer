@@ -389,9 +389,27 @@ impl Field {
         }
     }
 
+    /// Updates the typography of a frameless Text Review paragraph field.
+    pub(crate) fn set_paragraph_typography(&mut self, font_size: f32, line_height: f32) {
+        if (self.font_size - font_size).abs() > f32::EPSILON
+            || (self.line_height - line_height).abs() > f32::EPSILON
+        {
+            self.font_size = font_size;
+            self.line_height = line_height;
+            self.layout = None;
+            self.laid_out.clear();
+            self.goal_x = None;
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn layout_width(&self) -> f32 {
         self.width
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paragraph_metrics(&self) -> (bool, usize, f32, f32) {
+        (self.bare, self.head, self.font_size, self.line_height)
     }
 
     /// A FreeText field occupies the content area inside the PDF label.
@@ -517,11 +535,17 @@ impl Field {
     }
 
     /// A paragraph of the text review, named `label` for assistive technology.
+    /// Frameless (`bare`), auto-sized to its full wrapped line count, starting
+    /// at the top of the paragraph with body typography (`WorkspaceTextReview.vue`).
     pub fn paragraph(text: &str, label: String, width: f32, cx: &mut Context<Self>) -> Self {
         let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Paragraph, width);
         field.text = text.to_owned();
-        field.head = field.text.len();
-        field.anchor = field.head;
+        field.head = 0;
+        field.anchor = 0;
+        field.first_line = 0;
+        field.bare = true;
+        field.font_size = tokens::TEXT_SIZE_CONTROL;
+        field.line_height = (tokens::TEXT_SIZE_CONTROL * 1.7).round();
         field.label = Some(label);
         field
     }
@@ -1375,6 +1399,9 @@ impl Field {
     /// can query new text before its first paint, so use the same calculation
     /// for both sets of coordinates.
     fn first_visible(&self, layout: &Layout<Piece>) -> usize {
+        if self.mode == Mode::Paragraph {
+            return 0;
+        }
         let visible_lines = self.effective_visible_lines(layout.lines.len());
         let caret = layout.line_for(self.head, self.affinity);
         self.first_line.clamp(
@@ -2446,12 +2473,14 @@ impl Element for FieldElement {
         } else {
             style.size.width = px(field.width).into();
         }
-        let visible_lines = if field.max_visible_lines.is_some() {
+        let lines = if field.mode == Mode::Paragraph {
+            field.layout(window).lines.len().max(1)
+        } else if field.max_visible_lines.is_some() {
             field.effective_visible_lines(field.layout(window).lines.len())
         } else {
             field.visible_lines
         };
-        style.size.height = px(field.line_height * visible_lines as f32).into();
+        style.size.height = px(field.line_height * lines as f32).into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -2509,8 +2538,12 @@ impl Element for FieldElement {
             cx,
         );
         let line_top = |line| bounds.top() + px(line_y(line, self.first_line, line_height));
-        let visible_lines = field.effective_visible_lines(layout.lines.len());
-        let visible = self.first_line..self.first_line + visible_lines;
+        let visible_count = if field.mode == Mode::Paragraph {
+            layout.lines.len().max(1)
+        } else {
+            field.effective_visible_lines(layout.lines.len())
+        };
+        let visible = self.first_line..self.first_line + visible_count;
         for (line, left, right) in layout.selection_rects(&selection) {
             if !visible.contains(&line) {
                 continue;
@@ -2528,7 +2561,7 @@ impl Element for FieldElement {
             .iter()
             .enumerate()
             .skip(self.first_line)
-            .take(visible_lines)
+            .take(visible_count)
         {
             for run in &line.runs {
                 for part in &run.payload.parts {
