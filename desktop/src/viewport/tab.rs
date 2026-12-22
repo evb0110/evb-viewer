@@ -569,6 +569,7 @@ impl Viewer {
     /// Whether this tab must stay warm and cannot be released to cold (W22).
     pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
+            || self.editor.composing()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
             || self.exporting()
@@ -720,11 +721,7 @@ impl Viewer {
     }
 
     pub fn unsaved(&self, cx: &gpui::App) -> bool {
-        self.editor.composing() || self.shared().is_some_and(|shared| shared.read(cx).dirty())
-    }
-
-    pub(crate) fn is_composing(&self) -> bool {
-        self.editor.composing()
+        self.has_unsaved_note(cx) || self.shared().is_some_and(|shared| shared.read(cx).dirty())
     }
 
     #[cfg(test)]
@@ -2162,7 +2159,7 @@ pub(super) mod tests {
         user_unit: 1.,
     };
 
-    fn install(
+    pub(crate) fn install(
         cx: &mut TestAppContext,
         profile: Option<PathBuf>,
         store: Option<crate::store::Store>,

@@ -283,8 +283,10 @@ fn draft_commands_drop_an_empty_label_and_commit_before_a_tool_or_page_turn(
             let empty = NoteDraft::new(0, PAGE, [20., 80., 200., 120.], 22.).unwrap();
             viewer.edit_draft(empty, window, cx);
             let focus = viewer.focus_state(window, cx);
+            assert!(!viewer.unsaved(cx));
+            assert!(!focus.dirty);
+            assert!(!Action::Reader(Command::Save).state(focus).enabled);
             for action in [
-                Action::Reader(Command::Save),
                 Action::Reader(Command::PageNavigation),
                 Action::NextPage,
                 Action::Draw,
@@ -294,10 +296,17 @@ fn draft_commands_drop_an_empty_label_and_commit_before_a_tool_or_page_turn(
                 assert!(action.state(focus).enabled, "{action:?}");
             }
             assert!(!Action::PreviousPage.state(focus).enabled);
-            viewer.run_action(Action::Reader(Command::Save), Origin::Menu, window, cx);
+            viewer.run_action(Action::Find, Origin::Menu, window, cx);
             assert!(!viewer.unsaved(cx));
+            assert!(!viewer.editor.composing());
             assert_eq!(viewer.editor.last_publish_target, None);
             viewer.edit_draft(sticky("Before drawing"), window, cx);
+            assert!(viewer.unsaved(cx));
+            assert!(
+                Action::Reader(Command::Save)
+                    .state(viewer.focus_state(window, cx))
+                    .enabled
+            );
             viewer.run_action(Action::Draw, Origin::Menu, window, cx);
             assert_eq!(viewer.editor.tool, Some(Tool::Draw));
             assert!(!viewer.editor.composing());
@@ -489,4 +498,262 @@ fn draft_commands_cancel_a_close_if_submission_is_already_busy(cx: &mut gpui::Te
     cx.run_until_parked();
     assert!(cancelled.get(), "a pending close still waits for a Save");
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn open_note_and_label_unsaved_tracks_real_changes_undo_style_place_and_backup(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::grant::Grant;
+    use crate::history::annotations::{Entity, Identity, Kind};
+    use crate::store::{Store, directory::DocumentDirectory};
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::document::SharedDocument;
+    use gpui::AppContext as _;
+    use serde_json::json;
+
+    let dir = crate::store::testing::scratch("open-note-unsaved");
+    let path = dir.join("sample.pdf");
+    fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let grant = Grant::acquire(path.clone()).unwrap();
+    let store = Store::open(&dir.join("store")).unwrap();
+    let revision = crate::engine::file_revision(&path).unwrap();
+
+    let saved_note = Entity {
+        identity: Identity {
+            id: "saved-note-1".into(),
+            pdf_ref: Some("pdf-note-1".into()),
+        },
+        kind: Kind::Note,
+        page_index: 0,
+        revision: 0,
+        persisted_revision: 0,
+        deleted: false,
+        author: Some("Reviewer".into()),
+        materialized: false,
+        fields: json!({
+            "contents": "Original note",
+            "position": { "left": 0.1, "top": 0.15, "width": 0.04, "height": 0.04 },
+            "color": "#ffd400",
+            "open": false,
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    };
+    let saved_label = Entity {
+        identity: Identity {
+            id: "saved-label-1".into(),
+            pdf_ref: Some("pdf-label-1".into()),
+        },
+        kind: Kind::TextBox,
+        page_index: 0,
+        revision: 0,
+        persisted_revision: 0,
+        deleted: false,
+        author: Some("Reviewer".into()),
+        materialized: false,
+        fields: json!({
+            "text": "Original label",
+            "rect": { "left": 0.1, "top": 0.3, "width": 0.3, "height": 0.08 },
+            "fontSize": 14.0,
+            "color": "#111827",
+            "rotation": 0,
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    };
+    let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+    edits
+        .import(vec![saved_note.clone(), saved_label.clone()], &revision)
+        .unwrap();
+    install(cx, Some(dir.clone()), Some(store.clone()));
+    cx.update(crate::field::install);
+    let (shared, view, cx) = {
+        let shared = cx.update(|cx| {
+            let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
+            crate::workspace::session::register(&shared, cx);
+            shared
+        });
+        let (view, cx) =
+            cx.add_window_view(|window, cx| test_tab("tab-1", shared.clone(), &grant, window, cx));
+        (shared, view, cx)
+    };
+    let undo_key = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+    let save = Action::Reader(Command::Save);
+
+    // 1. Opening an existing sticky note for reading is NOT unsaved and writes no crash draft.
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |viewer, cx| {
+            let draft = NoteDraft::editing(&saved_note).unwrap();
+            viewer.edit_draft(draft, window, cx);
+            let focus = viewer.focus_state(window, cx);
+            assert!(viewer.editor.composing());
+            assert!(
+                !viewer.unsaved(cx),
+                "opening saved note must not mark tab unsaved"
+            );
+            assert!(
+                !focus.dirty,
+                "status bar must not show Save changes for unchanged note"
+            );
+            assert!(!save.state(focus).enabled);
+            assert!(!shared.read(cx).unsaved());
+            assert!(!crate::workspace::session::unsaved(cx));
+        });
+    });
+    let mut flushed = cx.update(|_, cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(flushed.try_recv().unwrap(), Some(true));
+    assert!(
+        cx.read(|cx| shared.read(cx).directory().is_none()),
+        "reading an unchanged note must not create a crash-recovery directory"
+    );
+
+    // 2. Typing into the open note marks it unsaved and persists a crash backup.
+    cx.simulate_input(" edited");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        let focus = viewer.focus_state(window, cx);
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Original note edited");
+        assert!(viewer.unsaved(cx));
+        assert!(focus.dirty);
+        assert!(save.state(focus).enabled);
+        assert!(shared.read(cx).unsaved());
+        assert!(crate::workspace::session::unsaved(cx));
+    });
+    let mut flushed = cx.update(|_, cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(flushed.try_recv().unwrap(), Some(true));
+    let dir_id = cx
+        .read(|cx| shared.read(cx).directory())
+        .expect("half-typed note must persist a crash-recovery directory");
+    assert!(
+        DocumentDirectory::open(&store, &dir_id)
+            .unwrap()
+            .snapshot()
+            .drafts
+            .is_some(),
+        "crash backup must store half-typed note draft"
+    );
+
+    // 3. Undoing the typing back to the original text makes it unchanged again and clears backup.
+    cx.simulate_keystrokes(undo_key);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        let focus = viewer.focus_state(window, cx);
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Original note");
+        assert!(
+            !viewer.unsaved(cx),
+            "undoing back to saved text must clear unsaved"
+        );
+        assert!(!focus.dirty);
+        assert!(!save.state(focus).enabled);
+        assert!(!shared.read(cx).unsaved());
+        assert!(!crate::workspace::session::unsaved(cx));
+    });
+    let mut flushed = cx.update(|_, cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(flushed.try_recv().unwrap(), Some(true));
+    assert!(
+        DocumentDirectory::open(&store, &dir_id)
+            .unwrap()
+            .snapshot()
+            .drafts
+            .is_none(),
+        "undoing back to saved text must clear the stored crash draft"
+    );
+
+    // 4. Reopened FreeText label: unchanged is clean; style or place change marks unsaved.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.cancel_note(window, cx);
+            let draft = NoteDraft::editing(&saved_label).unwrap();
+            viewer.edit_draft(draft, window, cx);
+            assert!(!viewer.unsaved(cx));
+            viewer.pick_color("#ef4444", cx);
+            assert!(
+                viewer.unsaved(cx),
+                "colour change on open label must be unsaved"
+            );
+            viewer.pick_color("#111827", cx);
+            assert!(
+                !viewer.unsaved(cx),
+                "restoring saved colour must clear unsaved"
+            );
+            viewer.restyle_label("fontSize", json!(20.0), cx);
+            assert!(
+                viewer.unsaved(cx),
+                "fontSize change on open label must be unsaved"
+            );
+            viewer.restyle_label("fontSize", json!(14.0), cx);
+            assert!(
+                !viewer.unsaved(cx),
+                "restoring saved fontSize must clear unsaved"
+            );
+            viewer.restyle_label(
+                "rect",
+                json!({ "left": 0.25, "top": 0.4, "width": 0.3, "height": 0.08 }),
+                cx,
+            );
+            assert!(viewer.unsaved(cx), "moving open label must be unsaved");
+            viewer.cancel_note(window, cx);
+            assert!(!viewer.unsaved(cx));
+        });
+    });
+
+    // 5. New sticky note is clean while empty, unsaved when typed, clean again after undo.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let draft = NoteDraft::sticky(0, PAGE, [80., 160.], "#ffd400").unwrap();
+            viewer.edit_draft(draft, window, cx);
+            assert!(!viewer.unsaved(cx), "empty new note must not be unsaved");
+            assert!(!shared.read(cx).unsaved());
+        });
+    });
+    cx.simulate_input("Fresh");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(view.read(cx).unsaved(cx));
+        assert!(shared.read(cx).unsaved());
+    });
+    cx.simulate_keystrokes(undo_key);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(!view.read(cx).unsaved(cx));
+        assert!(!shared.read(cx).unsaved());
+    });
+
+    // 6. Save still commits and publishes half-typed text.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.cancel_note(window, cx);
+            let draft = NoteDraft::editing(&saved_note).unwrap();
+            viewer.edit_draft(draft, window, cx);
+        });
+    });
+    cx.simulate_input(" saved");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.run_action(save, Origin::Keyboard, window, cx);
+            assert_eq!(viewer.editor.last_publish_target, Some(None));
+            let edits = viewer.edit_snapshot().unwrap().1;
+            assert_eq!(
+                edits.get("saved-note-1").unwrap().fields["contents"],
+                "Original note saved"
+            );
+        });
+    });
+    cx.run_until_parked();
+
+    let _ = fs::remove_dir_all(dir);
 }
