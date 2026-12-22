@@ -2,6 +2,7 @@
 //! keyboard. Labels and enabled states are projected on every render.
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
+use crate::engine::XfaForm;
 use crate::shell::{
     commands::Focus,
     icons, reveal, status,
@@ -1447,6 +1448,34 @@ impl Viewer {
     ) -> Vec<ToastItem> {
         let mut items = Vec::new();
         let weak = viewer.downgrade();
+
+        // Stable's XFA notice: it stays until closed or the document goes.
+        if let Some(document) = &self.document
+            && let Some(form) = document.xfa_form()
+            && self.controls.xfa_dismissed.as_ref() != Some(&document.path)
+        {
+            let path = document.path.clone();
+            let dismiss_viewer = weak.clone();
+            let description = match form {
+                XfaForm::Pure => "errors.file.xfaFormUnsupportedDescription",
+                XfaForm::Hybrid => "errors.file.xfaHybridFormUnsupportedDescription",
+            };
+            items.push(
+                ToastItem::new(
+                    format!("viewer-xfa-{tab_id}"),
+                    ToastTone::Warning,
+                    text(cx, "errors.file.xfaFormUnsupportedTitle"),
+                )
+                .description(text(cx, description))
+                .lifetime(ToastLifetime::Persistent)
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                        viewer.controls.xfa_dismissed = Some(path.clone());
+                        cx.notify();
+                    });
+                }),
+            );
+        }
 
         if let Some((key, path)) = &self.controls.error {
             let retry = if !key.starts_with("errors.recent.") {

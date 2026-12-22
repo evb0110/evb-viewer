@@ -193,6 +193,8 @@ pub(super) struct Controls {
     /// Persistent focus handle for the status-bar update control so keyboard
     /// focus is preserved across idle/checking/available/ready swaps.
     update_status_focus: FocusHandle,
+    /// The document whose XFA notice the reader closed: it is told once per open.
+    pub(super) xfa_dismissed: Option<PathBuf>,
 }
 
 impl Controls {
@@ -214,6 +216,7 @@ impl Controls {
             combine_page: None,
             recent_search: None,
             update_status_focus: cx.focus_handle(),
+            xfa_dismissed: None,
         }
     }
 

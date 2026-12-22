@@ -665,6 +665,58 @@ fn p3_01_catalog_needs_rendering_reads_by_range_across_xref_forms_and_empty_pass
 }
 
 #[test]
+fn catalog_read_classifies_xfa_forms_as_stable_does() {
+    let path = temp_path("catalog-xfa", "pdf");
+    let _cleanup = Cleanup(vec![path.clone()]);
+    let form = |catalog_extra: &str, extra_objects: &[(u32, &[u8])]| {
+        let mut objects = base_objects(catalog_extra);
+        objects.extend(extra_objects.iter().map(|(id, body)| (*id, body.to_vec())));
+        fs::write(&path, build_pdf(&objects, 1, "")).unwrap();
+        let output = requests::run(Op::ReadCatalog, &[&path], None, 0, &[], b"");
+        assert!(output.is_ok());
+        serde_json::from_slice::<Value>(&output.data).unwrap()["xfaForm"].clone()
+    };
+    assert_eq!(form("", &[]), Value::Null);
+    assert_eq!(form("/AcroForm << /Fields [] >>", &[]), Value::Null);
+    assert_eq!(form("/AcroForm << /XFA (<xdp/>) >>", &[]), "pure");
+    assert_eq!(
+        form("/AcroForm << /Fields [] /XFA (<xdp/>) >>", &[]),
+        "pure"
+    );
+    let field: &[u8] = b"<< /FT /Tx /T (a) >>";
+    assert_eq!(
+        form(
+            "/AcroForm 5 0 R",
+            &[
+                (5, b"<< /Fields 6 0 R /XFA 7 0 R >>"),
+                (6, b"[8 0 R]"),
+                (7, b"<< /Length 6 >>\nstream\n<xdp/>\nendstream"),
+                (8, field),
+            ]
+        ),
+        "hybrid"
+    );
+    assert_eq!(
+        form(
+            "/NeedsRendering 6 0 R /AcroForm << /Fields [5 0 R] /XFA (<xdp/>) >>",
+            &[(5, field), (6, b"true")]
+        ),
+        "pure"
+    );
+    // A signature-only field graph is followed to its leaves.
+    assert_eq!(
+        form(
+            "/AcroForm << /SigFlags 1 /Fields [5 0 R] /XFA (<xdp/>) >>",
+            &[
+                (5, b"<< /FT /Sig /Kids [6 0 R] >>"),
+                (6, b"<< /Parent 5 0 R /Rect [0 0 0 0] >>")
+            ]
+        ),
+        "pure"
+    );
+}
+
+#[test]
 fn p3_02_acro_form_fields_reads_by_range_across_xref_forms_and_empty_password_encryption() {
     let path = temp_path("acro-form-fields", "pdf");
     let encrypted_path = temp_path("acro-form-fields-empty-pw", "pdf");
