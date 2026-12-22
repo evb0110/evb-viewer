@@ -66,6 +66,7 @@ pub(super) fn guide(
     let dark = active.dark;
     let scale = active.scale();
     let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let mono = crate::ui::mono_font(cx);
     let primary_fg: Hsla = rgba(palette.primary_fg).into();
     let primary_hover: Hsla = rgba(palette.primary_hover).into();
     let warning_color: Hsla = rgba(palette.warning).into();
@@ -123,7 +124,7 @@ pub(super) fn guide(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .font_family(tokens::FONT_MONO[0])
+                    .font_family(mono)
                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                     .text_color(theme.text)
                     .whitespace_normal()
@@ -537,7 +538,7 @@ pub(super) fn guide(
                                 div()
                                     .w(px(tokens::SPACE_12XL * scale))
                                     .flex_none()
-                                    .font_family(tokens::FONT_MONO[0])
+                                    .font_family(mono)
                                     .child(format!("{}.", step_idx + 1)),
                             )
                             .child(div().flex_1().min_w_0().whitespace_normal().child(t(key)))
@@ -561,7 +562,7 @@ pub(super) fn guide(
                         .border_1()
                         .border_color(theme.border)
                         .bg(theme.elevated)
-                        .font_family(tokens::FONT_MONO[0])
+                        .font_family(mono)
                         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                         .text_color(theme.text)
                         .whitespace_normal()

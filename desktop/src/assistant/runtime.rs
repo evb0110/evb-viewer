@@ -742,6 +742,85 @@ pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Result<(), sec
     Ok(())
 }
 
+/// Persists updated environment entries for one provider instance in
+/// `<profile>/assistant/providers.json` while preserving all other fields
+/// (such as binary path, launch arguments, custom models, and account folders).
+/// Secret values are never written to JSON; callers store them via `store_secret`.
+pub fn save_instance_environment(
+    instance: &Instance,
+    entries: Vec<providers::EnvEntry>,
+    cx: &mut App,
+) -> Result<(), String> {
+    let profile = cx.global::<Assistant>().profile.clone();
+    if let Some(profile) = profile {
+        let dir = profile.join("assistant");
+        let path = dir.join("providers.json");
+        let mut root: serde_json::Value = match std::fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str(&raw).map_err(|e| format!("providers.json: {e}"))?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                serde_json::json!({ "version": 1, "instances": [] })
+            }
+            Err(err) => return Err(format!("providers.json: {err}")),
+        };
+        let Some(obj) = root.as_object_mut() else {
+            return Err("providers.json root must be an object".into());
+        };
+        obj.entry("version").or_insert_with(|| serde_json::json!(1));
+        let instances = obj
+            .entry("instances")
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()
+            .ok_or_else(|| "providers.json instances must be an array".to_owned())?;
+
+        let serialized_env: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|entry| {
+                let mut map = serde_json::Map::new();
+                map.insert("name".into(), serde_json::Value::String(entry.name.clone()));
+                map.insert("secret".into(), serde_json::Value::Bool(entry.secret));
+                if !entry.secret
+                    && let Some(val) = &entry.value
+                {
+                    map.insert("value".into(), serde_json::Value::String(val.clone()));
+                }
+                serde_json::Value::Object(map)
+            })
+            .collect();
+
+        if let Some(existing) = instances
+            .iter_mut()
+            .find(|item| item.get("id").and_then(|v| v.as_str()) == Some(instance.id.as_str()))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            existing.insert(
+                "environment".into(),
+                serde_json::Value::Array(serialized_env),
+            );
+        } else {
+            instances.push(serde_json::json!({
+                "id": instance.id,
+                "driver": instance.driver.id(),
+                "displayName": instance.display_name,
+                "enabled": instance.enabled,
+                "environment": serialized_env,
+            }));
+        }
+
+        std::fs::create_dir_all(&dir).map_err(|e| format!("providers.json: {e}"))?;
+        let bytes = serde_json::to_vec_pretty(&root).map_err(|e| format!("providers.json: {e}"))?;
+        crate::store::fsio::write_atomic(&path, &bytes)
+            .map_err(|e| format!("providers.json: {e}"))?;
+        load_instances(cx);
+        refresh_secrets(&instance.id, cx);
+    } else if let Some(list) = cx.global_mut::<Assistant>().instances.as_mut()
+        && let Some(item) = list.iter_mut().find(|i| i.id == instance.id)
+    {
+        item.environment = entries;
+    }
+    cx.refresh_windows();
+    Ok(())
+}
+
 /// The provider instances, read from `providers.json` once per panel use.
 pub fn load_instances(cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();

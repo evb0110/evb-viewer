@@ -11,10 +11,11 @@ use crate::{
         self,
         codex_registration::{self, State as Registration},
         models::Model,
-        providers::{Driver, Instance},
+        providers::{Driver, EnvEntry, Instance},
         runtime::{self, Assistant, Catalog},
         secrets::Secret,
     },
+    field::Field,
     shell::{
         catalog::Strings,
         settings::{PreferenceEdit, Settings},
@@ -22,12 +23,13 @@ use crate::{
     },
     ui::{
         self, Badge, BadgeSize, BadgeTone, BadgeVariant, CaretSide, Disclosure, IconButton, Switch,
-        SwitchSize, TooltipExt as _, tokens,
+        SwitchSize, TooltipExt as _, mono_font, tokens,
     },
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    Role, SharedString, Subscription, Toggled, Window, div, prelude::*, px, relative, rgba, svg,
+    Role, ScrollHandle, SharedString, Subscription, Toggled, Window, div, point, prelude::*, px,
+    relative, rgba, svg,
 };
 
 /// Minimum main-column logical width for the side-by-side provider rail and detail pane.
@@ -53,13 +55,29 @@ pub(super) struct AssistantSectionLayout {
     pub(super) display_font: &'static str,
 }
 
+/// Bounded height for the side-by-side Providers split pane so the left provider
+/// rail stays pinned while the right detail pane scrolls Runtime/Environment/Models.
+const PROVIDER_SPLIT_HEIGHT: f32 = 580.0;
+
+/// Draft row created by clicking `+ Add variable` in a provider's Environment section.
+pub(super) struct EnvDraft {
+    pub(super) instance_id: String,
+    pub(super) name: Entity<Field>,
+    pub(super) value: Entity<Field>,
+    pub(super) secret: bool,
+}
+
 /// UI state owned by `SettingsPage` for the Assistant provider split-pane manager.
 pub(super) struct AssistantSettingsState {
     pub(super) selected_instance_id: Option<String>,
     pub(super) models_expanded: bool,
     pub(super) model_filter: Entity<ui::SearchField>,
-    /// Last credential-store error shown in the reserved alert slot for one instance.
+    /// Last credential-store or env validation error shown in the reserved alert slot.
     pub(super) secret_feedback: Option<(String, String)>,
+    /// Active `+ Add variable` inline draft row, if open for the selected instance.
+    pub(super) env_draft: Option<EnvDraft>,
+    pub(super) rail_scroll: ScrollHandle,
+    pub(super) detail_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -76,6 +94,9 @@ impl AssistantSettingsState {
                 models_expanded: true,
                 model_filter,
                 secret_feedback: None,
+                env_draft: None,
+                rail_scroll: ScrollHandle::new(),
+                detail_scroll: ScrollHandle::new(),
                 _subscriptions: vec![sub],
             }
         })
@@ -92,6 +113,8 @@ impl AssistantSettingsState {
         }
         self.selected_instance_id = Some(id.clone());
         self.secret_feedback = None;
+        self.env_draft = None;
+        self.detail_scroll.set_offset(point(px(0.), px(0.)));
         self.model_filter
             .update(cx, |field, cx| field.set_text("", window, cx));
         if cx.has_global::<Assistant>() {
@@ -105,6 +128,21 @@ impl AssistantSettingsState {
                 runtime::refresh_secrets(&id, cx);
             }
         }
+        cx.notify();
+    }
+
+    pub(super) fn begin_add_env(&mut self, instance_id: String, cx: &mut Context<Self>) {
+        let name_label = text(cx, "assistant.environmentName");
+        let value_label = text(cx, "assistant.environmentValue");
+        let name = cx.new(|cx| Field::inline_search("", name_label, cx));
+        let value = cx.new(|cx| Field::inline_search("", value_label, cx));
+        self.secret_feedback = None;
+        self.env_draft = Some(EnvDraft {
+            instance_id,
+            name,
+            value,
+            secret: false,
+        });
         cx.notify();
     }
 }
@@ -1010,26 +1048,17 @@ fn render_assistant_band(
             .child(error)
     });
 
-    let mut rail = div()
-        .id("settings-assistant-rail")
-        .debug_selector(|| "settings-assistant-rail".into())
+    let mut rail_content = div()
+        .id("settings-assistant-rail-list")
         .role(Role::List)
         .aria_label(strings.text("assistant.providers").to_owned())
         .flex()
         .flex_col()
-        .min_w_0()
-        .when(split, |d| {
-            d.w(px(tokens::ASSISTANT_PROVIDER_RAIL_WIDTH * scale))
-                .flex_none()
-                .border_r_1()
-                .border_color(theme.border)
-        })
-        .when(!split, |d| {
-            d.w_full().border_b_1().border_color(theme.border)
-        });
+        .w_full()
+        .min_w_0();
 
     if instances.is_empty() {
-        rail = rail.child(
+        rail_content = rail_content.child(
             div()
                 .px(px(tokens::SPACE_9XL * scale))
                 .py(px(tokens::SPACE_9XL * scale))
@@ -1082,7 +1111,7 @@ fn render_assistant_band(
             };
             let key_select = select_action.clone();
 
-            rail = rail.child(
+            rail_content = rail_content.child(
                 div()
                     .id(("settings-provider-row", idx))
                     .debug_selector(move || row_debug.clone())
@@ -1197,7 +1226,7 @@ fn render_assistant_band(
     } else {
         layout.main_width
     };
-    let detail = render_provider_detail(
+    let detail_inner = render_provider_detail(
         state,
         selected_instance,
         &instances,
@@ -1206,10 +1235,95 @@ fn render_assistant_band(
         cx,
     );
 
+    let (rail_scroll, detail_scroll) = {
+        let s = state.read(cx);
+        (s.rail_scroll.clone(), s.detail_scroll.clone())
+    };
+    let (rail, detail) = if split {
+        let rail_pane = ui::vertical_scrollbar(
+            div()
+                .debug_selector(|| "settings-assistant-rail".into())
+                .relative()
+                .w(px(tokens::ASSISTANT_PROVIDER_RAIL_WIDTH * scale))
+                .flex_none()
+                .h_full()
+                .min_h_0()
+                .overflow_hidden()
+                .border_r_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .id("settings-assistant-rail-scroll")
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .track_scroll(&rail_scroll)
+                        .child(rail_content.flex_none().h_auto().min_h_full()),
+                ),
+            &rail_scroll,
+        )
+        .into_any_element();
+        let detail_pane = ui::vertical_scrollbar(
+            div()
+                .debug_selector(|| "settings-assistant-detail".into())
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .min_h_0()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("settings-assistant-detail-scroll")
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .track_scroll(&detail_scroll)
+                        .child(
+                            div()
+                                .flex_none()
+                                .w_full()
+                                .min_w_0()
+                                .h_auto()
+                                .min_h_full()
+                                .child(detail_inner),
+                        ),
+                ),
+            &detail_scroll,
+        )
+        .into_any_element();
+        (rail_pane, detail_pane)
+    } else {
+        let rail_pane = div()
+            .id("settings-assistant-rail")
+            .debug_selector(|| "settings-assistant-rail".into())
+            .w_full()
+            .min_w_0()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(rail_content)
+            .into_any_element();
+        let detail_pane = div()
+            .debug_selector(|| "settings-assistant-detail".into())
+            .flex_1()
+            .min_w_0()
+            .w_full()
+            .child(detail_inner)
+            .into_any_element();
+        (rail_pane, detail_pane)
+    };
+
     let split_host = div()
         .id("settings-assistant-split")
         .flex()
-        .when(split, |d| d.flex_row().items_stretch())
+        .when(split, |d| {
+            d.flex_row()
+                .items_stretch()
+                .h(px(PROVIDER_SPLIT_HEIGHT * scale))
+                .overflow_hidden()
+        })
         .when(!split, |d| d.flex_col())
         .w_full()
         .min_w_0()
@@ -1257,11 +1371,11 @@ fn render_provider_detail(
     let active = &cx.global::<Settings>().active;
     let dark = active.dark;
     let strings = &active.strings;
+    let mono = mono_font(cx);
 
     let Some(instance) = instance else {
         return div()
-            .id("settings-assistant-detail")
-            .debug_selector(|| "settings-assistant-detail".into())
+            .id("settings-assistant-detail-empty")
             .flex_1()
             .min_w_0()
             .p(px(tokens::SPACE_12XL * scale))
@@ -1443,7 +1557,7 @@ fn render_provider_detail(
             .border_1()
             .border_color(theme.border)
             .bg(theme.elevated)
-            .font_family(tokens::FONT_MONO[0])
+            .font_family(mono)
             .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
             .text_color(if row.is_default {
                 theme.muted
@@ -1524,7 +1638,7 @@ fn render_provider_detail(
         );
     }
 
-    // Environment & Secrets section.
+    // Environment & Secrets section (+ Add variable + interactive list).
     let feedback_text = state
         .read(cx)
         .secret_feedback
@@ -1532,6 +1646,8 @@ fn render_provider_detail(
         .filter(|(id, _)| id == &instance.id)
         .map(|(_, msg)| msg.clone())
         .unwrap_or_default();
+    let add_env_state = state.clone();
+    let add_env_instance = instance.id.clone();
     let mut env_section = div()
         .id("settings-provider-environment")
         .flex()
@@ -1550,24 +1666,47 @@ fn render_provider_detail(
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap(px(tokens::SPACE_3XS * scale))
+                .flex_wrap()
+                .items_start()
+                .justify_between()
+                .gap(px(tokens::SPACE_6XL * scale))
                 .child(
                     div()
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(strings.text("assistant.environmentVariables").to_owned()),
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(tokens::SPACE_3XS * scale))
+                        .child(
+                            div()
+                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .child(strings.text("assistant.environmentVariables").to_owned()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                                .text_color(theme.muted)
+                                .whitespace_normal()
+                                .child(strings.text("assistant.environmentDescription").to_owned()),
+                        ),
                 )
-                .child(
-                    div()
-                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                        .text_color(theme.muted)
-                        .whitespace_normal()
-                        .child(strings.text("assistant.environmentDescription").to_owned()),
-                ),
+                .child(compact_button(
+                    "settings-env-add",
+                    "settings-env-add".into(),
+                    "ph:plus",
+                    strings.text("assistant.addEnvironment").to_owned(),
+                    !layout.editable,
+                    layout,
+                    move |_, cx| {
+                        add_env_state.update(cx, |s, cx| {
+                            s.begin_add_env(add_env_instance.clone(), cx);
+                        });
+                    },
+                )),
         )
-        // Reserved line height so credential feedback never shifts rows below it.
+        // Reserved line height so credential/validation feedback never shifts rows below it.
         .child(
             div()
                 .id("settings-provider-secret-feedback")
@@ -1582,6 +1721,47 @@ fn render_provider_detail(
         );
 
     for (idx, entry) in instance.environment.iter().enumerate() {
+        let remove_instance_obj = instance.clone();
+        let remove_entry_name = entry.name.clone();
+        let remove_entry_secret = entry.secret;
+        let remove_state = state.clone();
+        let remove_aria = format!(
+            "{} {}",
+            strings.text("assistant.removeEnvironment"),
+            entry.name
+        );
+
+        let remove_btn = IconButton::new(("settings-env-remove", idx), "ph:x", remove_aria)
+            .size(px(tokens::CONTROL_HEIGHT_XS * scale))
+            .icon_size(px(tokens::ICON_SIZE_XS * scale))
+            .icon_color(theme.error)
+            .border_color(theme.border)
+            .disabled(!layout.editable)
+            .on_click(move |_, _, cx| {
+                if !cx.has_global::<Assistant>() {
+                    return;
+                }
+                if remove_entry_secret {
+                    let _ = runtime::revoke_secret(&remove_instance_obj.id, &remove_entry_name, cx);
+                }
+                let remaining: Vec<EnvEntry> = remove_instance_obj
+                    .environment
+                    .iter()
+                    .filter(|e| e.name != remove_entry_name)
+                    .cloned()
+                    .collect();
+                match runtime::save_instance_environment(&remove_instance_obj, remaining, cx) {
+                    Ok(()) => remove_state.update(cx, |s, cx| {
+                        s.secret_feedback = None;
+                        cx.notify();
+                    }),
+                    Err(err) => remove_state.update(cx, |s, cx| {
+                        s.secret_feedback = Some((remove_instance_obj.id.clone(), err));
+                        cx.notify();
+                    }),
+                }
+            });
+
         let row_body = if entry.secret {
             let secret_state = secrets
                 .and_then(|list| list.iter().find(|(name, _)| name == &entry.name))
@@ -1608,14 +1788,6 @@ fn render_provider_detail(
             let paste_instance = instance.id.clone();
             let paste_name = entry.name.clone();
             let paste_state = state.clone();
-            let revoke_instance = instance.id.clone();
-            let revoke_name = entry.name.clone();
-            let revoke_state = state.clone();
-            let remove_aria = format!(
-                "{} {}",
-                strings.text("assistant.removeEnvironment"),
-                entry.name
-            );
 
             div()
                 .flex()
@@ -1671,31 +1843,7 @@ fn render_provider_detail(
                             },
                         )),
                 )
-                .child(
-                    IconButton::new(("settings-secret-revoke", idx), "ph:trash", remove_aria)
-                        .size(px(tokens::CONTROL_HEIGHT_XS * scale))
-                        .icon_size(px(tokens::ICON_SIZE_XS * scale))
-                        .icon_color(theme.error)
-                        .border_color(theme.border)
-                        .disabled(!layout.editable)
-                        .on_click(move |_, _, cx| {
-                            if !cx.has_global::<Assistant>() {
-                                return;
-                            }
-                            match runtime::revoke_secret(&revoke_instance, &revoke_name, cx) {
-                                Ok(()) => revoke_state.update(cx, |s, cx| {
-                                    s.secret_feedback = None;
-                                    cx.notify();
-                                }),
-                                Err(failure) => revoke_state.update(cx, |s, cx| {
-                                    s.secret_feedback =
-                                        Some((revoke_instance.clone(), failure.to_string()));
-                                    cx.notify();
-                                }),
-                            }
-                            cx.refresh_windows();
-                        }),
-                )
+                .child(remove_btn)
                 .into_any_element()
         } else {
             div()
@@ -1713,18 +1861,20 @@ fn render_provider_detail(
                 .child(
                     div()
                         .min_w_0()
-                        .font_family(tokens::FONT_MONO[0])
+                        .font_family(mono)
                         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                         .text_color(theme.muted)
                         .whitespace_normal()
                         .child(entry.value.clone().unwrap_or_default()),
                 )
+                .child(remove_btn)
                 .into_any_element()
         };
 
         env_section = env_section.child(
             div()
                 .id(("settings-env-row", idx))
+                .debug_selector(move || format!("settings-env-row-{idx}"))
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -1736,7 +1886,7 @@ fn render_provider_detail(
                 })
                 .child(
                     div()
-                        .font_family(tokens::FONT_MONO[0])
+                        .font_family(mono)
                         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
@@ -1746,7 +1896,195 @@ fn render_provider_detail(
         );
     }
 
+    // Inline `+ Add variable` draft row matching `SettingsAgentInstanceCard.vue`.
+    if let Some(draft) = state
+        .read(cx)
+        .env_draft
+        .as_ref()
+        .filter(|d| d.instance_id == instance.id)
+    {
+        let name_field = draft.name.clone();
+        let value_field = draft.value.clone();
+        let is_secret = draft.secret;
+        let toggle_state = state.clone();
+        let cancel_state = state.clone();
+        let save_state = state.clone();
+        let save_instance = instance.clone();
+        let save_name_field = name_field.clone();
+        let save_value_field = value_field.clone();
+
+        env_section = env_section.child(
+            div()
+                .id("settings-env-draft-row")
+                .debug_selector(|| "settings-env-draft-row".into())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens::SPACE_SM * scale))
+                .pt(px(tokens::SPACE_3XL * scale))
+                .when(!instance.environment.is_empty(), |d| {
+                    d.border_t_1().border_color(theme.border.opacity(0.55))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(144.0 * scale))
+                        .child(ui::text_field(
+                            &name_field,
+                            "settings-env-draft-name",
+                            "VARIABLE_NAME",
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(176.0 * scale))
+                        .child(ui::text_field(
+                            &value_field,
+                            "settings-env-draft-value",
+                            strings.text("assistant.environmentValue").to_owned(),
+                            cx,
+                        )),
+                )
+                .child(
+                    IconButton::new(
+                        "settings-env-draft-secret",
+                        if is_secret { "ph:lock" } else { "ph:lock-open" },
+                        strings.text(if is_secret {
+                            "assistant.sensitiveStored"
+                        } else {
+                            "assistant.plainText"
+                        }),
+                    )
+                    .size(px(tokens::CONTROL_HEIGHT_XS * scale))
+                    .icon_size(px(tokens::ICON_SIZE_XS * scale))
+                    .icon_color(if is_secret {
+                        theme.primary
+                    } else {
+                        theme.muted
+                    })
+                    .border_color(theme.border)
+                    .on_click(move |_, _, cx| {
+                        toggle_state.update(cx, |s, cx| {
+                            if let Some(d) = s.env_draft.as_mut() {
+                                d.secret = !d.secret;
+                                cx.notify();
+                            }
+                        });
+                    }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "settings-env-draft-save".into())
+                        .child(
+                            IconButton::new(
+                                "settings-env-draft-save",
+                                "ph:check",
+                                strings.text("assistant.addEnvironment").to_owned(),
+                            )
+                            .size(px(tokens::CONTROL_HEIGHT_XS * scale))
+                            .icon_size(px(tokens::ICON_SIZE_XS * scale))
+                            .icon_color(theme.success)
+                            .border_color(theme.border)
+                            .on_click(move |_, _, cx| {
+                                if !cx.has_global::<Assistant>() {
+                                    return;
+                                }
+                                let raw_name = save_name_field.read(cx).text().trim().to_owned();
+                                let raw_value = save_value_field.read(cx).text().trim().to_owned();
+                                if raw_name.is_empty()
+                                    || raw_name.contains(char::is_whitespace)
+                                    || raw_name.contains('=')
+                                {
+                                    save_state.update(cx, |s, cx| {
+                                        s.secret_feedback = Some((
+                                            save_instance.id.clone(),
+                                            text(cx, "assistant.environmentName"),
+                                        ));
+                                        cx.notify();
+                                    });
+                                    return;
+                                }
+                                if save_instance
+                                    .environment
+                                    .iter()
+                                    .any(|e| e.name.eq_ignore_ascii_case(&raw_name))
+                                {
+                                    save_state.update(cx, |s, cx| {
+                                        s.secret_feedback = Some((
+                                            save_instance.id.clone(),
+                                            format!("{raw_name}: duplicate"),
+                                        ));
+                                        cx.notify();
+                                    });
+                                    return;
+                                }
+                                let mut next = save_instance.environment.clone();
+                                next.push(EnvEntry {
+                                    name: raw_name.clone(),
+                                    secret: is_secret,
+                                    value: (!is_secret).then_some(raw_value.clone()),
+                                    legacy_blob: false,
+                                });
+                                if let Err(err) =
+                                    runtime::save_instance_environment(&save_instance, next, cx)
+                                {
+                                    save_state.update(cx, |s, cx| {
+                                        s.secret_feedback = Some((save_instance.id.clone(), err));
+                                        cx.notify();
+                                    });
+                                    return;
+                                }
+                                if is_secret
+                                    && !raw_value.is_empty()
+                                    && let Err(failure) = runtime::store_secret(
+                                        &save_instance.id,
+                                        &raw_name,
+                                        &raw_value,
+                                        cx,
+                                    )
+                                {
+                                    save_state.update(cx, |s, cx| {
+                                        s.secret_feedback =
+                                            Some((save_instance.id.clone(), failure.to_string()));
+                                        cx.notify();
+                                    });
+                                    return;
+                                }
+                                save_state.update(cx, |s, cx| {
+                                    s.secret_feedback = None;
+                                    s.env_draft = None;
+                                    cx.notify();
+                                });
+                            }),
+                        ),
+                )
+                .child(
+                    IconButton::new(
+                        "settings-env-draft-cancel",
+                        "ph:x",
+                        strings.text("common.cancel").to_owned(),
+                    )
+                    .size(px(tokens::CONTROL_HEIGHT_XS * scale))
+                    .icon_size(px(tokens::ICON_SIZE_XS * scale))
+                    .icon_color(theme.error)
+                    .border_color(theme.border)
+                    .on_click(move |_, _, cx| {
+                        cancel_state.update(cx, |s, cx| {
+                            s.env_draft = None;
+                            s.secret_feedback = None;
+                            cx.notify();
+                        });
+                    }),
+                ),
+        );
+    }
+
     // Models section (collapsible Disclosure + filterable list + custom/hidden badges).
+    // The total model count sits once in the Disclosure header badge; extra summary
+    // text renders only when favorites or hidden models add detail beyond the total.
     let reported: &[Model] = match catalog {
         Some(Catalog::Ready(models)) => models.as_slice(),
         _ => &[],
@@ -1755,31 +2093,34 @@ fn render_provider_detail(
     let total_models = all_models.len();
     let favorite_count = all_models.iter().filter(|m| m.is_favorite).count();
     let hidden_count = all_models.iter().filter(|m| m.is_hidden).count();
-    let mut summary_parts = vec![strings.count("assistant.modelCount", total_models)];
+    let mut extra_summary_parts = Vec::new();
     if favorite_count > 0 {
-        summary_parts.push(strings.count("assistant.favoriteCount", favorite_count));
+        extra_summary_parts.push(strings.count("assistant.favoriteCount", favorite_count));
     }
     if hidden_count > 0 {
-        summary_parts.push(
+        extra_summary_parts.push(
             strings
                 .text("assistant.hiddenCount")
                 .replace("{count}", &hidden_count.to_string()),
         );
     }
-    let models_summary = summary_parts.join(" · ");
 
     let models_expanded = state.read(cx).models_expanded;
     let model_filter = state.read(cx).model_filter.clone();
     let filter_query = model_filter.read(cx).text(cx).to_owned();
     let filtered_models = filter_models(&all_models, &filter_query);
 
-    let mut models_body: Vec<AnyElement> = vec![
-        div()
-            .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-            .text_color(theme.muted)
-            .child(models_summary)
-            .into_any_element(),
-    ];
+    let mut models_body: Vec<AnyElement> = Vec::new();
+    if !extra_summary_parts.is_empty() {
+        models_body.push(
+            div()
+                .debug_selector(|| "settings-models-extra-summary".into())
+                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                .text_color(theme.muted)
+                .child(extra_summary_parts.join(" · "))
+                .into_any_element(),
+        );
+    }
 
     if total_models > 8 || !filter_query.trim().is_empty() {
         models_body.push(
@@ -1855,7 +2196,7 @@ fn render_provider_detail(
                             .when(show_slug, |d| {
                                 d.child(
                                     div()
-                                        .font_family(tokens::FONT_MONO[0])
+                                        .font_family(mono)
                                         .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
                                         .text_color(theme.dimmed)
                                         .child(model.id),
@@ -1919,11 +2260,10 @@ fn render_provider_detail(
         );
 
     div()
-        .id("settings-assistant-detail")
-        .debug_selector(|| "settings-assistant-detail".into())
+        .id("settings-assistant-detail-body")
         .flex()
         .flex_col()
-        .flex_1()
+        .w_full()
         .min_w_0()
         .gap(px(tokens::SPACE_10XL * scale))
         .p(px(tokens::SPACE_12XL * scale))
@@ -1942,6 +2282,7 @@ fn render_mcp_band(layout: AssistantSectionLayout, cx: &App) -> AnyElement {
     let theme = layout.theme;
     let scale = layout.scale;
     let mcp = mcp_presentation(active.agent_mcp, theme, dark, cx);
+    let mono_font_name = mono_font(cx);
     let title = strings.text("settings.agentMcp").to_owned();
 
     let (primary_label, primary_icon, primary_solid) = if mcp.needs_repair {
@@ -2116,7 +2457,7 @@ fn render_mcp_band(layout: AssistantSectionLayout, cx: &App) -> AnyElement {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .when(mono, |d| d.font_family(tokens::FONT_MONO[0]))
+                    .when(mono, |d| d.font_family(mono_font_name))
                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                     .text_color(theme.text)
                     .whitespace_normal()
@@ -2451,7 +2792,11 @@ mod tests {
             "assistant.environment",
             "assistant.environmentVariables",
             "assistant.environmentDescription",
+            "assistant.addEnvironment",
+            "assistant.environmentName",
+            "assistant.environmentValue",
             "assistant.removeEnvironment",
+            "common.cancel",
             "assistant.modelsSection",
             "assistant.filterModels",
             "assistant.customModelTag",
@@ -2636,6 +2981,110 @@ mod tests {
         assert!(
             f32::from(value.right()) <= f32::from(detail.right()) + 1.0,
             "runtime value box must stay inside detail pane: value={value:?} detail={detail:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn add_variable_draft_saves_new_env_row_and_avoids_duplicate_models_count(
+        cx: &mut TestAppContext,
+    ) {
+        let (host, mut cx) = setup_host(cx);
+        // Clear hidden models so only total model count applies: no duplicate summary line below header.
+        cx.update(|_, cx| {
+            let assistant = cx.global_mut::<Assistant>();
+            if let Some(instances) = assistant.instances.as_mut()
+                && let Some(first) = instances.first_mut()
+            {
+                first.hidden_models.clear();
+            }
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("settings-models-extra-summary").is_none(),
+            "Models section must not duplicate the model count when no favorites/hidden exist"
+        );
+
+        // Scroll the detail pane down to Environment & Models: the left Providers rail
+        // must stay pinned at identical bounds while the detail pane scrolls independently.
+        let rail_before = cx.debug_bounds("settings-assistant-rail").unwrap();
+        let codex_row_before = cx.debug_bounds("settings-provider-row-codex").unwrap();
+        cx.update(|window, cx| {
+            host.read(cx)
+                .state
+                .read(cx)
+                .detail_scroll
+                .scroll_to_bottom();
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(
+            cx.debug_bounds("settings-assistant-rail").unwrap(),
+            rail_before,
+            "sticky Providers rail container must stay pinned while detail pane scrolls"
+        );
+        assert_eq!(
+            cx.debug_bounds("settings-provider-row-codex").unwrap(),
+            codex_row_before,
+            "sticky Providers rail rows must stay visible while detail pane scrolls"
+        );
+
+        // Clicking + Add variable opens the draft row; saving appends the new entry to the instance.
+        let add_btn = cx
+            .debug_bounds("settings-env-add")
+            .expect("+ Add variable button should render");
+        cx.simulate_click(add_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            host.read(cx)
+                .state
+                .read(cx)
+                .detail_scroll
+                .scroll_to_bottom();
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("settings-env-draft-row").is_some(),
+            "draft row should mount after clicking + Add variable"
+        );
+
+        cx.update(|window, cx| {
+            let state = host.read(cx).state.clone();
+            let draft = state.read(cx).env_draft.as_ref().unwrap();
+            let name_field = draft.name.clone();
+            let value_field = draft.value.clone();
+            name_field.update(cx, |f, cx| f.set_text("CUSTOM_API_HOST", window, cx));
+            value_field.update(cx, |f, cx| f.set_text("https://local.test", window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            host.read(cx)
+                .state
+                .read(cx)
+                .detail_scroll
+                .scroll_to_bottom();
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let save_btn = cx
+            .debug_bounds("settings-env-draft-save")
+            .expect("draft save button should render");
+        cx.simulate_click(save_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let saved_names: Vec<String> = cx.update(|_, cx| {
+            cx.global::<Assistant>().instances.as_ref().unwrap()[0]
+                .environment
+                .iter()
+                .map(|e| e.name.clone())
+                .collect()
+        });
+        assert!(
+            saved_names.iter().any(|n| n == "CUSTOM_API_HOST"),
+            "saved env list should include CUSTOM_API_HOST: {saved_names:?}"
         );
     }
 
