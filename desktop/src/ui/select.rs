@@ -1149,7 +1149,7 @@ mod tests {
             }
         }
 
-        cx.update(|cx| crate::ui::install(cx));
+        cx.update(crate::ui::install);
         let output = cx.update(|cx| {
             Select::new(
                 vec![
