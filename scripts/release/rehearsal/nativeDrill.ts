@@ -154,6 +154,9 @@ async function rehearse(directory: string, commit: string, signing: NodeJS.Proce
             await buildLeg({ identity: 'rehearsal', version, commit }, out, stage, signing, {
                 EVB_REHEARSAL_ORIGIN: feed.httpsOrigin,
                 EVB_REHEARSAL_CA_DER: feed.tls.caDerPath,
+                // The drill proves install and update behavior of throwaway
+                // builds. Only the published package needs full optimization.
+                EVB_FAST_PAYLOAD: '1',
             });
             const delivered = await verifyHostRelease(feed, target, tag, stage);
             console.log(JSON.stringify({ target, tag, commit, delivered }));
