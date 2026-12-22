@@ -324,13 +324,64 @@ pub(super) struct ZoneDrag {
     pub(super) rotation: u16,
 }
 
+/// Which preview stage view is active (`PreviewShell.vue` `viewMode`).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) enum PreviewViewMode {
+    #[default]
+    Cleaned,
+    Original,
+}
+
+/// Active tab of the right-hand settings panel (`ScanCleanupSettingsPanel.vue`).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) enum SettingsTab {
+    #[default]
+    Document,
+    Page,
+}
+
+/// Which workspace sash is currently being dragged.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum PanelResize {
+    PageList,
+    Settings,
+}
+
 pub(super) struct Workspace {
     open: bool,
     focus: Option<FocusHandle>,
     /// Whether the pane is under `NARROW_PANE`, as measured at the last frame.
     narrow: bool,
+    /// Last measured workspace width in logical pixels for panel sash clamping.
+    workspace_width: f32,
+    /// User-resized widths matching Stable (`useScanCleanupPanelWidths.ts`).
+    page_list_width: f32,
+    settings_width: f32,
+    /// Active panel sash resize drag: `(which, pointer_start_x, start_width)`.
+    resizing_panel: Option<(PanelResize, f32, f32)>,
     row: usize,
     page: u32,
+    /// Active preview mode (`Cleaned` vs `Original`) and temporary Hold-C original peek.
+    preview_view_mode: PreviewViewMode,
+    compare_original_held: bool,
+    /// Whether the manual zone editor bar/overlay is toggled on.
+    zone_editing: bool,
+    /// Whether the cleaned preview draws the dashed margin boundary guide.
+    margin_boundary_visible: bool,
+    /// Active Settings panel tab (`Document` vs `Page`).
+    settings_tab: SettingsTab,
+    /// Whether all four document/page margin inputs stay linked.
+    margins_linked: bool,
+    /// Whether the `Advanced` disclosure on the Document tab is expanded.
+    advanced_open: bool,
+    /// Whether the `Technical details` disclosure on the Page tab is expanded.
+    technical_details_open: bool,
+    /// Activity meter details popover owned by `mod.rs`.
+    activity_popover: Option<gpui::Entity<crate::ui::Popover>>,
+    /// Preview-private UI state owned by `preview.rs`.
+    preview_ui: preview::PreviewUiState,
+    /// Settings-panel-private GPUI control entities owned by `controls.rs`.
+    controls_ui: Option<controls::ScanControlsUi>,
     /// Selected 1-based page numbers for multi-page bulk editing (PR-S06).
     selected: BTreeSet<u32>,
     /// Anchor page for Shift+click range selection.
@@ -390,8 +441,23 @@ impl Default for Workspace {
             open: false,
             focus: None,
             narrow: false,
+            workspace_width: 0.0,
+            page_list_width: 224.0,
+            settings_width: 320.0,
+            resizing_panel: None,
             row: 0,
             page: 0,
+            preview_view_mode: PreviewViewMode::Cleaned,
+            compare_original_held: false,
+            zone_editing: false,
+            margin_boundary_visible: false,
+            settings_tab: SettingsTab::Document,
+            margins_linked: true,
+            advanced_open: false,
+            technical_details_open: false,
+            activity_popover: None,
+            preview_ui: preview::PreviewUiState::default(),
+            controls_ui: None,
             selected: BTreeSet::new(),
             anchor: None,
             scope: EditScope::Page,
@@ -1234,41 +1300,31 @@ fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> 
 }
 
 #[cfg(test)]
-#[allow(unused_imports)]
-use crate::scan::{
-    findings,
-    job::{self, Layout},
-    review::PageRunState,
-    settings::{
-        AUTO_DEWARP_DEPTH_MAX, AUTO_DEWARP_DEPTH_MIN, Binarization, MANUAL_SKEW_MAX_DEGREES,
-        MANUAL_SKEW_MIN_DEGREES,
-    },
-};
-#[cfg(test)]
-#[allow(unused_imports)]
-use controls::{ScopeValue, cycle, resolve_mixed, step_dewarp_depth, step_manual_skew};
-#[cfg(test)]
-#[allow(unused_imports)]
-use gpui::{Modifiers, MouseMoveEvent, MouseUpEvent, point, size};
-#[cfg(test)]
-#[allow(unused_imports)]
-use overlays::{MIN_BOX, alignment_from_normalized, clamp_split_x, zone_bounds_from_drag};
-#[cfg(test)]
-#[allow(unused_imports)]
-use preview::{
-    PREVIEW_ZOOM_MAX, clamp_preview_pan, clamp_preview_zoom, detail_area, detail_tile_geometry,
-    fit_with_shared_scale, image_of, placed, quantize_viewport, visible_detail_viewport,
-};
-#[cfg(test)]
-#[allow(unused_imports)]
-use rail::{
-    SCAN_RAIL_GAP, scan_rail_count_badge, scan_rail_displayed_pages, scan_rail_exclude_targets,
-    scan_rail_row_summary,
-};
-
-#[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        controls::{ScopeValue, cycle, resolve_mixed, step_dewarp_depth, step_manual_skew},
+        overlays::{MIN_BOX, alignment_from_normalized, clamp_split_x, zone_bounds_from_drag},
+        preview::{
+            PREVIEW_ZOOM_MAX, clamp_preview_pan, clamp_preview_zoom, detail_area,
+            detail_tile_geometry, fit_with_shared_scale, image_of, placed, quantize_viewport,
+            visible_detail_viewport,
+        },
+        rail::{
+            SCAN_RAIL_GAP, scan_rail_count_badge, scan_rail_displayed_pages,
+            scan_rail_exclude_targets, scan_rail_row_summary,
+        },
+        *,
+    };
+    use crate::scan::{
+        findings,
+        job::{self, Layout},
+        review::PageRunState,
+        settings::{
+            AUTO_DEWARP_DEPTH_MAX, AUTO_DEWARP_DEPTH_MIN, Binarization, MANUAL_SKEW_MAX_DEGREES,
+            MANUAL_SKEW_MIN_DEGREES,
+        },
+    };
+    use gpui::{Modifiers, MouseMoveEvent, MouseUpEvent, point, size};
 
     const PAGE: Area = Area {
         x: 0.0,

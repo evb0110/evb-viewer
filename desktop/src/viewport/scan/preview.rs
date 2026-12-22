@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
 pub(super) const NARROW_PREVIEW_HEIGHT: f32 = 256.;
+/// A preview starts once the choices rest this long, so a run of steps renders once.
 pub(super) const SETTLE: Duration = Duration::from_millis(200);
 /// Zoomed high-DPI detail tile debounce over the retained base preview (PR-S12).
 pub(super) const DETAIL_SETTLE: Duration = Duration::from_millis(250);
@@ -31,6 +32,10 @@ pub(super) const PREVIEW_CACHE_LIMIT: usize = 24;
 pub(super) const PREVIEW_ZOOM_MIN: f32 = 1.0;
 pub(super) const PREVIEW_ZOOM_MAX: f32 = 4.0;
 pub(super) const PREVIEW_ZOOM_STEP: f32 = 0.25;
+
+/// Preview-private UI state owned by `preview.rs`.
+#[derive(Default)]
+pub(super) struct PreviewUiState {}
 
 pub(super) fn clamp_preview_zoom(zoom: f32) -> f32 {
     if !zoom.is_finite() {

@@ -23,6 +23,7 @@ use std::collections::BTreeSet;
 
 pub(super) const PAGE_LIST: f32 = 176.;
 pub(super) const NARROW_PAGE_LIST: f32 = 128.;
+/// Virtualized thumbnail rail geometry constants (PR-S14).
 pub(super) const SCAN_RAIL_MARGIN: f32 = 8.0;
 pub(super) const SCAN_RAIL_GAP: f32 = 12.0;
 pub(super) const SCAN_RAIL_LABEL_HEIGHT: f32 = 42.0;

@@ -29,9 +29,14 @@ use std::sync::Arc;
 
 pub(super) const RAIL: f32 = 320.;
 pub(super) const NARROW_SETTINGS_HEIGHT: f32 = 192.;
+/// Manual deskew step size in degrees (`Act::PageSkew`, PR-S09).
 pub(super) const SKEW_STEP_DEGREES: f64 = 0.5;
 /// Keyboard step for auto-dewarp depth (`Act::DewarpDepth`, PR-S09).
 pub(super) const DEWARP_DEPTH_STEP: f64 = 0.5;
+
+/// Settings-panel-private GPUI control entities owned by `controls.rs`.
+#[derive(Default)]
+pub(super) struct ScanControlsUi {}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ScopeValue<T> {
