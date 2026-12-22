@@ -1619,12 +1619,37 @@ impl WorkspaceWindow {
         let labels = toast_labels(cx);
         let mut items = Vec::new();
         let mut seen_tabs = BTreeSet::new();
+        let mut seen_documents = BTreeSet::new();
         for pane in &self.model.panes {
             if let Some(tab) = pane.active.as_ref()
                 && seen_tabs.insert(tab.clone())
                 && let Some(viewer) = self.tabs.get(tab)
             {
-                items.extend(viewer.read(cx).collect_toasts(tab, viewer, cx));
+                let view = viewer.read(cx);
+                items.extend(view.collect_toasts(tab, viewer, cx));
+                if view.ocr_dialog_open()
+                    && let Some(doc) = view.shared()
+                {
+                    seen_documents.insert(doc.entity_id());
+                }
+            }
+        }
+        for tab in seen_tabs.iter().chain(self.tabs.keys()) {
+            if let Some(viewer) = self.tabs.get(tab)
+                && let Some(doc) = viewer.read(cx).shared()
+                && seen_documents.insert(doc.entity_id())
+            {
+                let workspace = cx.weak_entity();
+                let tab = tab.clone();
+                let target = viewer.downgrade();
+                items.extend(viewer.read(cx).ocr_toast(
+                    move |window, cx| {
+                        let _ = workspace
+                            .update(cx, |workspace, cx| workspace.activate_tab(&tab, window, cx));
+                        let _ = target.update(cx, |viewer, cx| viewer.open_ocr(window, cx));
+                    },
+                    cx,
+                ));
             }
         }
         let updates_dialog_open = self
