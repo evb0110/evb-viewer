@@ -179,19 +179,15 @@ pub(crate) fn match_byte_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     if needle.is_empty() || text.is_empty() {
         return Vec::new();
     }
-    // Map each lowercased character back to its original UTF-8 byte span so
-    // non-ASCII scripts (RTL Hebrew/Arabic/Syriac, Cyrillic, Greek) never
-    // slice mid-codepoint.
-    let mut lowered = String::with_capacity(text.len());
-    let mut map: Vec<(usize, usize)> = Vec::new();
+    // Lowercase the whole string as the filter does. A final Σ becomes ς
+    // in context, with the same UTF-8 length as σ. Per-character lengths
+    // still map expansions such as İ to the original byte span.
+    let lowered = text.to_lowercase();
+    let mut map = Vec::with_capacity(lowered.len());
     for (orig_start, ch) in text.char_indices() {
         let orig_end = orig_start + ch.len_utf8();
         for low in ch.to_lowercase() {
-            let low_len = low.len_utf8();
-            lowered.push(low);
-            for _ in 0..low_len {
-                map.push((orig_start, orig_end));
-            }
+            map.extend(std::iter::repeat_n((orig_start, orig_end), low.len_utf8()));
         }
     }
     let mut ranges = Vec::new();
@@ -1872,6 +1868,25 @@ mod tests {
         let rtl_ranges = match_byte_ranges(text, "שלום");
         assert_eq!(rtl_ranges.len(), 1);
         assert_eq!(&text[rtl_ranges[0].clone()], "שלום");
+    }
+
+    #[test]
+    fn annotation_highlights_follow_the_filter_for_final_sigma_and_expanded_letters() {
+        let text = "İXabcX · ΟΔΟΣ · İİ";
+        let note = entity("note", 0, Kind::Note, json!({"contents": text}));
+        let found = row(&note, 0);
+        for (query, expected) in [
+            ("οδος", vec!["ΟΔΟΣ"]),
+            ("x", vec!["X", "X"]),
+            ("i", vec!["İ", "İ", "İ"]),
+        ] {
+            assert!(matches(&found, query, "note", &Strings::default()));
+            let painted: Vec<_> = match_byte_ranges(text, query)
+                .into_iter()
+                .map(|range| &text[range])
+                .collect();
+            assert_eq!(painted, expected);
+        }
     }
 
     #[gpui::test]
