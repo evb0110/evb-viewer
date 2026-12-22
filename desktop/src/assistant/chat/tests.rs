@@ -455,6 +455,55 @@ fn a_changed_instance_stops_its_turn_and_a_deleted_one_its_conversation() {
     }
 }
 
+/// A conversation that goes while its provider starts takes its message along,
+/// and a chat started right after in the same tab is not cancelled with it.
+#[test]
+fn a_conversation_discarded_while_its_provider_starts_sends_nothing() {
+    let ends: [fn(&mut Chats, &Key); 4] = [
+        |chats, key| chats.discard(key),
+        |chats, _| chats.retain_documents(&|_| false),
+        |chats, key| chats.retire_instance(&key.instance, true),
+        |chats, _| chats.shutdown(),
+    ];
+    for (case, end) in ends.into_iter().enumerate() {
+        let mut rig = rig("");
+        let key = rig.key("codex", "tab-a");
+        let codex = instance("codex", Driver::Codex);
+        let guard = rig.guard("tab-a");
+        rig.chats
+            .send(&key, &codex, 1, guard, say("discarded", None))
+            .unwrap();
+        assert_eq!(rig.chats.get(&key).unwrap().status, Status::Starting);
+        end(&mut rig.chats, &key);
+        let guard = rig.guard("tab-a");
+        rig.chats
+            .send(&key, &codex, 1, guard, say("kept", None))
+            .unwrap();
+        rig.settle(&key);
+        assert!(rig.last(&key).ends_with("you said: kept"), "case {case}");
+        let kept = rig.chats.get(&key).unwrap().process_id().unwrap();
+        // Both providers were started; only the new chat's one stays.
+        let launched = |rig: &Rig| -> Vec<u32> {
+            let records = rig.records();
+            let launches = records.iter().filter(|r| r["mode"].is_string());
+            launches
+                .map(|r| r["pid"].as_u64().unwrap() as u32)
+                .collect()
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while launched(&rig).len() < 2 {
+            assert!(Instant::now() < deadline, "case {case}: one start only");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for pid in launched(&rig) {
+            assert!(pid == kept || gone(pid), "case {case}: a provider survived");
+        }
+        let turns = noted(&rig.records(), "turn/start").len();
+        assert_eq!(turns, 1, "case {case}");
+        rig.chats.shutdown();
+    }
+}
+
 #[test]
 fn ending_the_process_keeps_the_waiting_message_and_the_next_one_resumes() {
     let mut rig = rig("");

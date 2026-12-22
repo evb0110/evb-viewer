@@ -783,6 +783,10 @@ impl Chats {
     pub fn discard(&mut self, key: &Key) {
         if let Some(conversation) = self.conversations.remove(key) {
             self.scopes.revoke_session(&conversation.session_key);
+            // A start still running sends nothing and drops the session it made.
+            conversation
+                .cancel
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             let process = conversation.process;
             thread::spawn(move || {
                 if let Some(mut session) = process.lock().unwrap().take() {
@@ -874,6 +878,9 @@ impl Chats {
         for key in keys {
             if let Some(conversation) = self.conversations.remove(&key) {
                 self.scopes.revoke_session(&conversation.session_key);
+                conversation
+                    .cancel
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
                 if let Some(mut session) = conversation.process.lock().unwrap().take() {
                     session.stop();
                 }
