@@ -72,6 +72,9 @@ struct Row {
     page_y_ratio: Option<f64>,
     external_action: Option<ExternalAction>,
     children: bool,
+    bold: bool,
+    italic: bool,
+    color: Option<gpui::Rgba>,
 }
 
 /// Cached page-to-bookmark lookup matching Stable's `createBookmarkPageIndex`.
@@ -167,7 +170,10 @@ impl PageIndex {
 struct OutlineCache {
     source_key: (u64, u64),
     tree: Vec<Value>,
-    collapsed_snapshot: BTreeSet<Path>,
+    /// Every entry with children.
+    parents: BTreeSet<Path>,
+    /// What `Outline::collapsed` and `rows` were derived from.
+    shown_for: (DisplayMode, BTreeSet<Path>, BTreeSet<Path>),
     rows: Arc<Vec<Row>>,
     page_index: PageIndex,
 }
@@ -175,10 +181,13 @@ struct OutlineCache {
 /// The panel's own state, kept with the tab's sidebar.
 pub(super) struct Outline {
     pub selected: Option<Path>,
-    pub collapsed: BTreeSet<Path>,
+    /// The entries shown closed, derived from `display`, `expanded` and the current page.
+    collapsed: BTreeSet<Path>,
     pub rename: Option<RenameState>,
     /// The view the reader last chose.
     display: DisplayMode,
+    /// Branches the reader opened by hand (Stable's `expandedIds`).
+    expanded: BTreeSet<Path>,
     pub scroll: UniformListScrollHandle,
     /// Stable's bookmark Edit Mode (`DocumentBookmarkToolbar.vue`): off in read mode,
     /// where right-click does nothing; on when editing bookmarks and opening the outline menu.
@@ -191,6 +200,13 @@ pub(super) struct Outline {
     cache: Option<OutlineCache>,
 }
 
+impl Outline {
+    /// Drops the branches opened by hand, when their paths no longer mean the same entries.
+    pub(super) fn forget_opened(&mut self) {
+        self.expanded.clear();
+    }
+}
+
 impl Default for Outline {
     fn default() -> Self {
         Self {
@@ -198,6 +214,7 @@ impl Default for Outline {
             collapsed: BTreeSet::new(),
             rename: None,
             display: DisplayMode::default(),
+            expanded: BTreeSet::new(),
             scroll: UniformListScrollHandle::new(),
             edit_mode: false,
             active: None,
@@ -207,7 +224,7 @@ impl Default for Outline {
     }
 }
 
-/// A structural edit applied by this panel, used to remap `collapsed` paths (SB-B4).
+/// A structural edit applied by this panel, used to remap opened paths (SB-B4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum EditOp {
     Add { inserted: Path },
@@ -218,9 +235,8 @@ pub(super) enum EditOp {
     Outdent { from: Path, to: Path },
 }
 
-/// Remaps collapsed paths through one local edit so the user's open/collapsed branches survive
-/// edits (SB-B4).
-pub(super) fn remap_collapsed(collapsed: &BTreeSet<Path>, op: &EditOp) -> BTreeSet<Path> {
+/// Remaps a set of paths through one local edit so opened branches survive edits (SB-B4).
+pub(super) fn remap_paths(collapsed: &BTreeSet<Path>, op: &EditOp) -> BTreeSet<Path> {
     let mut out = BTreeSet::new();
     match op {
         EditOp::Rename => return collapsed.clone(),
@@ -542,6 +558,11 @@ fn relocate_identity(items: &[Value], id: &BookmarkIdentity) -> Option<Path> {
     }
 }
 
+/// The paths of the entries above `path`.
+fn ancestors(path: &[usize]) -> impl Iterator<Item = Path> + '_ {
+    (1..path.len()).map(|len| path[..len].to_vec())
+}
+
 /// Collects every path in `items` that has at least one child.
 fn all_parent_paths(items: &[Value]) -> BTreeSet<Path> {
     fn walk(items: &[Value], prefix: &mut Path, out: &mut BTreeSet<Path>) {
@@ -581,6 +602,11 @@ fn rows(items: &[Value], collapsed: &BTreeSet<Path>) -> Vec<Row> {
                 page_y_ratio: page.and_then(|_| page_y_ratio(item)),
                 external_action,
                 children: !kids.is_empty(),
+                bold: item["bold"].as_bool().unwrap_or(false),
+                italic: item["italic"].as_bool().unwrap_or(false),
+                color: item["color"]
+                    .as_str()
+                    .and_then(|color| gpui::Rgba::try_from(color.trim()).ok()),
             });
             if !collapsed.contains(prefix) {
                 walk(kids, prefix, collapsed, out);
@@ -923,7 +949,7 @@ impl Viewer {
                 outline.selected = None;
                 outline.rename = None;
                 outline.active = None;
-                outline.collapsed.clear();
+                outline.expanded.clear();
                 outline.display = DisplayMode::default();
             } else if tree_changed && !was_local {
                 // External outline edit (Undo/Redo, linked view, or agent MCP):
@@ -943,11 +969,9 @@ impl Viewer {
                 } else {
                     outline.selected = None;
                 }
-                // Keep only collapsed paths that still name a parent node in the new tree.
+                // Keep only opened paths that still name a parent node in the new tree.
                 let valid_parents = all_parent_paths(&items);
-                outline
-                    .collapsed
-                    .retain(|path| valid_parents.contains(path));
+                outline.expanded.retain(|path| valid_parents.contains(path));
                 if outline
                     .active
                     .as_ref()
@@ -959,12 +983,12 @@ impl Viewer {
 
             if tree_changed || outline.cache.is_none() || doc_changed {
                 let page_index = PageIndex::build(&items);
-                let shown = Arc::new(rows(&items, &outline.collapsed));
                 outline.cache = Some(OutlineCache {
                     source_key,
+                    parents: all_parent_paths(&items),
                     tree: items,
-                    collapsed_snapshot: outline.collapsed.clone(),
-                    rows: shown,
+                    shown_for: Default::default(),
+                    rows: Default::default(),
                     page_index,
                 });
             } else if let Some(cache) = outline.cache.as_mut() {
@@ -974,13 +998,32 @@ impl Viewer {
         }
 
         let cache = outline.cache.as_mut()?;
-        if cache.collapsed_snapshot != outline.collapsed {
-            cache.rows = Arc::new(rows(&cache.tree, &outline.collapsed));
-            cache.collapsed_snapshot = outline.collapsed.clone();
-        }
         let active_paths = cache
             .page_index
             .active_path_set(page, outline.active.as_ref());
+        // A pending rename stays in view even when the page moves on.
+        let mut current = active_paths.clone();
+        if let Some(rename) = &outline.rename {
+            current.extend(ancestors(&rename.path));
+        }
+        let shown_for = (outline.display, outline.expanded.clone(), current);
+        if cache.rows.is_empty() || cache.shown_for != shown_for {
+            let (display, expanded, current) = &shown_for;
+            outline.collapsed = cache
+                .parents
+                .iter()
+                .filter(|path| match display {
+                    DisplayMode::ExpandAll => false,
+                    DisplayMode::ExpandCurrentPath => {
+                        !current.contains(*path) && !expanded.contains(*path)
+                    }
+                    DisplayMode::TopLevelOnly => !expanded.contains(*path),
+                })
+                .cloned()
+                .collect();
+            cache.rows = Arc::new(rows(&cache.tree, &outline.collapsed));
+            cache.shown_for = shown_for;
+        }
         Some((cache.rows.clone(), active_paths, is_djvu))
     }
 
@@ -1030,8 +1073,11 @@ impl Viewer {
                 self.commit_edits(edits, cx);
                 if let Some(outline) = self.outline() {
                     outline.selected = outcome.selected.clone();
-                    // Remap collapsed paths through the edit instead of expanding everything (SB-B4).
-                    outline.collapsed = remap_collapsed(&outline.collapsed, &outcome.op);
+                    // Opened branches follow the edit (SB-B4), and its result stays in view.
+                    outline.expanded = remap_paths(&outline.expanded, &outcome.op);
+                    if let Some(path) = &outcome.selected {
+                        outline.expanded.extend(ancestors(path));
+                    }
                     outline.local_source_key = Some((doc_id, new_gen));
                 }
                 self.scroll_selected_bookmark_into_view();
@@ -1184,9 +1230,6 @@ impl Viewer {
                 });
             }
             AddChild => {
-                if let Some(outline) = self.outline() {
-                    outline.collapsed.remove(&path);
-                }
                 self.edit_outline("add-child", cx, |items| {
                     edit::add_child(items, &path, new_entry(&title, page))
                 });
@@ -1283,40 +1326,48 @@ impl Viewer {
         cx.notify();
     }
 
-    fn toggle_collapsed(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if let Some(outline) = self.outline()
-            && !outline.collapsed.remove(path)
-        {
-            outline.collapsed.insert(path.clone());
-        }
-        cx.notify();
-    }
-
-    fn set_display_mode(&mut self, mode: DisplayMode, cx: &mut Context<Self>) {
-        let Some((_, active_paths, _)) = self.sync_outline() else {
-            return;
-        };
+    /// Opens or closes one branch. As in Stable, that hands expansion to the reader: what
+    /// shows open now stays open, and only this branch changes.
+    fn set_expanded(&mut self, path: &Path, open: bool, cx: &mut Context<Self>) {
+        let _ = self.sync_outline();
         let Some(outline) = self.outline() else {
             return;
         };
         let Some(cache) = outline.cache.as_ref() else {
             return;
         };
-        let parents = all_parent_paths(&cache.tree);
+        if outline.collapsed.contains(path) != open {
+            return;
+        }
+        let mut expanded: BTreeSet<Path> = cache
+            .parents
+            .difference(&outline.collapsed)
+            .cloned()
+            .collect();
+        if open {
+            expanded.insert(path.clone());
+        } else {
+            expanded.remove(path);
+        }
+        outline.display = DisplayMode::TopLevelOnly;
+        outline.expanded = expanded;
+        cx.notify();
+    }
+
+    fn toggle_collapsed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let open = self
+            .outline()
+            .is_some_and(|outline| outline.collapsed.contains(path));
+        self.set_expanded(path, open, cx);
+    }
+
+    fn set_display_mode(&mut self, mode: DisplayMode, cx: &mut Context<Self>) {
+        let Some(outline) = self.outline() else {
+            return;
+        };
         outline.display = mode;
-        match mode {
-            DisplayMode::TopLevelOnly => {
-                outline.collapsed = parents;
-            }
-            DisplayMode::ExpandAll => {
-                outline.collapsed.clear();
-            }
-            DisplayMode::ExpandCurrentPath => {
-                outline.collapsed = parents
-                    .into_iter()
-                    .filter(|path| !active_paths.contains(path))
-                    .collect();
-            }
+        if mode == DisplayMode::TopLevelOnly {
+            outline.expanded.clear();
         }
         cx.notify();
     }
@@ -1416,13 +1467,8 @@ impl Viewer {
                 if let Some(row) = current
                     .and_then(|i| shown.get(i))
                     .filter(|row| row.children)
-                    && let Some(outline) = self.outline()
                 {
-                    if key == "left" {
-                        outline.collapsed.insert(row.path.clone());
-                    } else {
-                        outline.collapsed.remove(&row.path);
-                    }
+                    self.set_expanded(&row.path.clone(), key == "right", cx);
                 }
             }
             "enter" if !m.modified() => {
@@ -1854,7 +1900,16 @@ impl Viewer {
                             let entry = match renaming {
                                 Some(field) => entry.child(field),
                                 None => entry.child(
-                                    div().flex_1().min_w_0().truncate().child(row.title.clone()),
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .when(row.bold, |d| {
+                                            d.font_weight(gpui::FontWeight::SEMIBOLD)
+                                        })
+                                        .when(row.italic, |d| d.italic())
+                                        .when_some(row.color, |d, color| d.text_color(color))
+                                        .child(row.title.clone()),
                                 ),
                             };
                             let indent = (16. * row.depth as f32).min(80.);
@@ -2033,27 +2088,27 @@ mod tests {
 
         // Insert after A ([0]) -> shifts B to [2] and C to [3].
         let out = edit::add(&mut items, Some(&[0]), new_entry("Inserted", 0)).unwrap();
-        collapsed = remap_collapsed(&collapsed, &out.op);
+        collapsed = remap_paths(&collapsed, &out.op);
         assert_eq!(collapsed, BTreeSet::from([vec![2], vec![3]]));
 
         // Move B ([2]) up to [1] -> swaps [2] with [1].
         let out = edit::shift(&mut items, &[2], false).unwrap();
-        collapsed = remap_collapsed(&collapsed, &out.op);
+        collapsed = remap_paths(&collapsed, &out.op);
         assert_eq!(collapsed, BTreeSet::from([vec![1], vec![3]]));
 
         // Indent B ([1]) under A ([0]) -> B becomes [0, 1], C shifts from [3] to [2].
         let out = edit::indent(&mut items, &[1]).unwrap();
-        collapsed = remap_collapsed(&collapsed, &out.op);
+        collapsed = remap_paths(&collapsed, &out.op);
         assert_eq!(collapsed, BTreeSet::from([vec![0, 1], vec![2]]));
 
         // Outdent B ([0, 1]) -> B becomes [1], C shifts from [2] to [3].
         let out = edit::outdent(&mut items, &[0, 1]).unwrap();
-        collapsed = remap_collapsed(&collapsed, &out.op);
+        collapsed = remap_paths(&collapsed, &out.op);
         assert_eq!(collapsed, BTreeSet::from([vec![1], vec![3]]));
 
         // Remove Inserted ([2]) -> B stays [1], C shifts back to [2].
         let out = edit::remove(&mut items, &[2]).unwrap();
-        collapsed = remap_collapsed(&collapsed, &out.op);
+        collapsed = remap_paths(&collapsed, &out.op);
         assert_eq!(collapsed, BTreeSet::from([vec![1], vec![2]]));
     }
 
@@ -2133,6 +2188,55 @@ mod tests {
         assert_eq!(relocate_identity(&[parent("b")], &target), None);
         let target = capture_identity(&[parent("a"), parent("a")], &[0]).unwrap();
         assert_eq!(relocate_identity(&[parent("a")], &target), None);
+    }
+
+    #[gpui::test]
+    fn the_outline_opens_on_the_current_path_as_stable_does(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("bookmarks-opening", cx);
+        let branch = |title: &str, page: u64| {
+            json!({"title": title, "pageIndex": page, "bold": true, "italic": true,
+                "color": "#1d4ed8",
+                "items": [{"title": format!("{title}.1"), "pageIndex": page, "items": []}]})
+        };
+        cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                shared.edits.as_mut().expect("edits").import_metadata(
+                    crate::history::metadata::Metadata {
+                        bookmarks: Some(vec![branch("A", 0), branch("B", 1)]),
+                        ..Default::default()
+                    },
+                );
+                cx.notify();
+            });
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let titles = |viewer: &mut Viewer| {
+                    let (rows, _, _) = viewer.sync_outline().expect("outline");
+                    rows.iter().map(|r| r.title.clone()).collect::<Vec<_>>()
+                };
+                assert_eq!(titles(viewer), ["A", "A.1", "B"]);
+                let (rows, _, _) = viewer.sync_outline().expect("outline");
+                assert!(rows[0].bold && rows[0].italic && rows[0].color.is_some());
+                viewer.page = 2;
+                assert_eq!(titles(viewer), ["A", "B", "B.1"]);
+                // Opening a branch by hand keeps it, and what was open, on any page.
+                viewer.toggle_collapsed(&vec![0], cx);
+                viewer.page = 1;
+                assert_eq!(titles(viewer), ["A", "A.1", "B", "B.1"]);
+                viewer.set_display_mode(DisplayMode::TopLevelOnly, cx);
+                assert_eq!(titles(viewer), ["A", "B"]);
+                viewer.set_display_mode(DisplayMode::ExpandAll, cx);
+                assert_eq!(titles(viewer), ["A", "A.1", "B", "B.1"]);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
