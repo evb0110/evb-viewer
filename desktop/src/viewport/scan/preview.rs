@@ -1629,6 +1629,8 @@ impl Viewer {
                         draft: true,
                     });
                 }
+                let show_original_boxes =
+                    options.preserve_original_quality || self.scan.drag.is_some();
                 let (original_image, (orig_w, orig_h)) = (shown.original.clone(), shown.turned);
                 let zoom = self.scan.zoom;
                 let pan = self.scan.pan;
@@ -1680,6 +1682,7 @@ impl Viewer {
                                     window,
                                     fitted,
                                     &boxes,
+                                    show_original_boxes,
                                     cutter_paint,
                                     &zones_paint,
                                     overlay_colors,

@@ -219,31 +219,6 @@ fn paint_dashed_rect_outline(
     }
 }
 
-fn paint_dashed_vertical_line(
-    window: &mut Window,
-    x_center: f32,
-    y_top: f32,
-    height: f32,
-    thickness: f32,
-    pattern: (f32, f32),
-    color: Hsla,
-) {
-    let (dash, gap) = pattern;
-    let step = (dash + gap).max(1.0);
-    let mut dy = 0.0_f32;
-    while dy < height {
-        let seg = dash.min(height - dy);
-        window.paint_quad(fill_quad(
-            Bounds::new(
-                point(px(x_center - thickness * 0.5), px(y_top + dy)),
-                size(px(thickness), px(seg)),
-            ),
-            color,
-        ));
-        dy += step;
-    }
-}
-
 /// Paints a soft drop shadow and crisp white paper surface behind `fitted` (`uniform-canvas`).
 pub(super) fn paint_paper_backdrop(window: &mut Window, fitted: Bounds<Pixels>, dark: bool) {
     let (ox, oy) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
@@ -283,13 +258,14 @@ pub(super) fn paint_paper_border(window: &mut Window, fitted: Bounds<Pixels>, bo
     paint_rect_outline(window, fitted, 1.0, border_color);
 }
 
-/// Paints Stable-styled overlays onto the Original preview canvas: dimmed scrim outside content
-/// boxes, 2px primary content box frames with 8 corner/edge handles (manual vs auto distinction),
-/// spread cutter line with centered grab pill, and manual picture/fill zone rectangles.
+/// Paints Stable-styled overlays onto the Original preview canvas: optional dimmed scrim and
+/// content box handles (lossless mode or active box drag), Stable's solid vertical spread cutter
+/// with centered 6-dot grab pill, and manual picture/fill zone rectangles.
 pub(super) fn paint_original_overlays(
     window: &mut Window,
     fitted: Bounds<Pixels>,
     boxes: &[BoxOverlay],
+    show_boxes: bool,
     cutter: Option<(f64, bool)>,
     zones: &[ZoneOverlay],
     colors: OverlayColors,
@@ -306,143 +282,106 @@ pub(super) fn paint_original_overlays(
         )
     };
 
-    // 1. Dimmed scrim outside each content box within its half region.
-    let scrim: Hsla = rgba(0x17181638).into();
-    for item in boxes {
-        let reg = item.region;
-        let bx = item.area;
-        let reg_r = reg.x + reg.w;
-        let reg_b = reg.y + reg.h;
-        let bx_r = (bx.x + bx.w).clamp(reg.x, reg_r);
-        let bx_b = (bx.y + bx.h).clamp(reg.y, reg_b);
-        let bx_l = bx.x.clamp(reg.x, reg_r);
-        let bx_t = bx.y.clamp(reg.y, reg_b);
-        let strips = [
-            // Top strip across full region width
-            Area {
-                x: reg.x,
-                y: reg.y,
-                w: reg.w,
-                h: (bx_t - reg.y).max(0.0),
-            },
-            // Bottom strip across full region width
-            Area {
-                x: reg.x,
-                y: bx_b,
-                w: reg.w,
-                h: (reg_b - bx_b).max(0.0),
-            },
-            // Left strip beside box
-            Area {
-                x: reg.x,
-                y: bx_t,
-                w: (bx_l - reg.x).max(0.0),
-                h: (bx_b - bx_t).max(0.0),
-            },
-            // Right strip beside box
-            Area {
-                x: bx_r,
-                y: bx_t,
-                w: (reg_r - bx_r).max(0.0),
-                h: (bx_b - bx_t).max(0.0),
-            },
-        ];
-        for strip in strips {
-            if strip.w > 1e-4 && strip.h > 1e-4 {
-                window.paint_quad(fill_quad(to_bounds(strip), scrim));
+    if show_boxes {
+        // 1. Dimmed scrim outside each content box within its half region.
+        let scrim: Hsla = rgba(0x17181638).into();
+        for item in boxes {
+            let reg = item.region;
+            let bx = item.area;
+            let reg_r = reg.x + reg.w;
+            let reg_b = reg.y + reg.h;
+            let bx_r = (bx.x + bx.w).clamp(reg.x, reg_r);
+            let bx_b = (bx.y + bx.h).clamp(reg.y, reg_b);
+            let bx_l = bx.x.clamp(reg.x, reg_r);
+            let bx_t = bx.y.clamp(reg.y, reg_b);
+            let strips = [
+                // Top strip across full region width
+                Area {
+                    x: reg.x,
+                    y: reg.y,
+                    w: reg.w,
+                    h: (bx_t - reg.y).max(0.0),
+                },
+                // Bottom strip across full region width
+                Area {
+                    x: reg.x,
+                    y: bx_b,
+                    w: reg.w,
+                    h: (reg_b - bx_b).max(0.0),
+                },
+                // Left strip beside box
+                Area {
+                    x: reg.x,
+                    y: bx_t,
+                    w: (bx_l - reg.x).max(0.0),
+                    h: (bx_b - bx_t).max(0.0),
+                },
+                // Right strip beside box
+                Area {
+                    x: bx_r,
+                    y: bx_t,
+                    w: (reg_r - bx_r).max(0.0),
+                    h: (bx_b - bx_t).max(0.0),
+                },
+            ];
+            for strip in strips {
+                if strip.w > 1e-4 && strip.h > 1e-4 {
+                    window.paint_quad(fill_quad(to_bounds(strip), scrim));
+                }
             }
         }
-    }
 
-    // 2. Content box border + 8 corner/edge handles (manual solid primary vs auto white-core).
-    for item in boxes {
-        let b = to_bounds(item.area);
-        let stroke = if item.manual || item.dragging {
-            colors.primary
-        } else {
-            colors.primary.opacity(0.72)
-        };
-        paint_rect_outline(window, b, 2.0, stroke);
-        let (bl, bt) = (f32::from(b.origin.x), f32::from(b.origin.y));
-        let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
-        let handle_points = [
-            (bl, bt),
-            (bl + bw * 0.5, bt),
-            (bl + bw, bt),
-            (bl + bw, bt + bh * 0.5),
-            (bl + bw, bt + bh),
-            (bl + bw * 0.5, bt + bh),
-            (bl, bt + bh),
-            (bl, bt + bh * 0.5),
-        ];
-        for (hx, hy) in handle_points {
-            if item.manual || item.dragging {
-                // Solid 8px primary handle with crisp 1px paper contrast outline.
-                window.paint_quad(fill_quad(
-                    Bounds::new(point(px(hx - 5.0), px(hy - 5.0)), size(px(10.0), px(10.0))),
-                    colors.page,
-                ));
-                window.paint_quad(fill_quad(
-                    Bounds::new(point(px(hx - 4.0), px(hy - 4.0)), size(px(8.0), px(8.0))),
-                    colors.primary,
-                ));
+        // 2. Content box border + 8 corner/edge handles (manual solid primary vs auto white-core).
+        for item in boxes {
+            let b = to_bounds(item.area);
+            let stroke = if item.manual || item.dragging {
+                colors.primary
             } else {
-                // Auto box: crisp 8px white-filled handle with primary border.
-                window.paint_quad(fill_quad(
-                    Bounds::new(point(px(hx - 4.0), px(hy - 4.0)), size(px(8.0), px(8.0))),
-                    stroke,
-                ));
-                window.paint_quad(fill_quad(
-                    Bounds::new(point(px(hx - 2.5), px(hy - 2.5)), size(px(5.0), px(5.0))),
-                    colors.page,
-                ));
+                colors.primary.opacity(0.72)
+            };
+            paint_rect_outline(window, b, 2.0, stroke);
+            let (bl, bt) = (f32::from(b.origin.x), f32::from(b.origin.y));
+            let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+            let handle_points = [
+                (bl, bt),
+                (bl + bw * 0.5, bt),
+                (bl + bw, bt),
+                (bl + bw, bt + bh * 0.5),
+                (bl + bw, bt + bh),
+                (bl + bw * 0.5, bt + bh),
+                (bl, bt + bh),
+                (bl, bt + bh * 0.5),
+            ];
+            for (hx, hy) in handle_points {
+                if item.manual || item.dragging {
+                    // Solid 8px primary handle with crisp 1px paper contrast outline.
+                    window.paint_quad(fill_quad(
+                        Bounds::new(point(px(hx - 5.0), px(hy - 5.0)), size(px(10.0), px(10.0))),
+                        colors.page,
+                    ));
+                    window.paint_quad(fill_quad(
+                        Bounds::new(point(px(hx - 4.0), px(hy - 4.0)), size(px(8.0), px(8.0))),
+                        colors.primary,
+                    ));
+                } else {
+                    // Auto box: crisp 8px white-filled handle with primary border.
+                    window.paint_quad(fill_quad(
+                        Bounds::new(point(px(hx - 4.0), px(hy - 4.0)), size(px(8.0), px(8.0))),
+                        stroke,
+                    ));
+                    window.paint_quad(fill_quad(
+                        Bounds::new(point(px(hx - 2.5), px(hy - 2.5)), size(px(5.0), px(5.0))),
+                        colors.page,
+                    ));
+                }
             }
         }
     }
 
     // 3. Vertical spread cutter line and centered grab pill (`CutterOverlay.vue`).
-    if let Some((cut_x, manual)) = cutter {
+    if let Some((cut_x, _manual)) = cutter {
         let cx_f = x + cut_x as f32 * w;
-        let line_color = colors.primary;
-        // Contrast halo behind the line (`box-shadow: 0 0 0 1px var(--app-bg)`).
-        window.paint_quad(fill_quad(
-            Bounds::new(point(px(cx_f - 2.5), px(y)), size(px(5.0), px(h))),
-            colors.chrome.opacity(0.85),
-        ));
-        if manual {
-            window.paint_quad(fill_quad(
-                Bounds::new(point(px(cx_f - 1.5), px(y)), size(px(3.0), px(h))),
-                line_color,
-            ));
-        } else {
-            paint_dashed_vertical_line(window, cx_f, y, h, 2.5, (8.0, 5.0), line_color);
-        }
-        // Centered grab pill (`16px x 28px`, 6-dot vertical grip).
-        let pill_w = 16.0_f32;
-        let pill_h = 28.0_f32;
-        let pill_x = cx_f - pill_w * 0.5;
-        let pill_y = y + h * 0.5 - pill_h * 0.5;
-        window.paint_quad(fill_quad(
-            Bounds::new(point(px(pill_x), px(pill_y)), size(px(pill_w), px(pill_h))),
-            line_color,
-        ));
-        window.paint_quad(fill_quad(
-            Bounds::new(
-                point(px(pill_x + 1.5), px(pill_y + 1.5)),
-                size(px(pill_w - 3.0), px(pill_h - 3.0)),
-            ),
-            colors.chrome,
-        ));
-        for row in 0..3 {
-            for col in 0..2 {
-                let dot_x = cx_f - 3.0 + col as f32 * 4.0;
-                let dot_y = pill_y + 8.0 + row as f32 * 5.0;
-                window.paint_quad(fill_quad(
-                    Bounds::new(point(px(dot_x), px(dot_y)), size(px(2.0), px(2.0))),
-                    line_color,
-                ));
-            }
-        }
+        paint_spread_cutter(window, fitted, cx_f, colors);
     }
 
     // 4. Manual picture & fill zone rectangles (`ZoneEditorOverlay.vue`).
@@ -580,15 +519,15 @@ pub(super) fn paint_spread_cutter(
         line_color,
     ));
 
-    // Centered rounded grab pill (`24px x 18px`, 6-dot vertical grip).
-    let pill_w = 24.0_f32;
-    let pill_h = 18.0_f32;
+    // Centered vertical rounded grab pill (`16px x 26px`, 6-dot vertical grip, matching CutterOverlay.vue).
+    let pill_w = 16.0_f32;
+    let pill_h = 26.0_f32;
     let cy_f = f32::from(combined.origin.y) + ch * 0.5;
     let pill_x = seam_x - pill_w * 0.5;
     let pill_y = cy_f - pill_h * 0.5;
     window.paint_quad(quad(
         Bounds::new(point(px(pill_x), px(pill_y)), size(px(pill_w), px(pill_h))),
-        Corners::all(px(6.0)),
+        Corners::all(px(5.0)),
         colors.chrome,
         Edges::all(px(1.5)),
         line_color,
@@ -596,7 +535,7 @@ pub(super) fn paint_spread_cutter(
     ));
     for row in 0..3 {
         for col in 0..2 {
-            let dot_x = seam_x - 3.5 + col as f32 * 5.0;
+            let dot_x = seam_x - 3.0 + col as f32 * 4.0;
             let dot_y = cy_f - 5.0 + row as f32 * 4.0;
             window.paint_quad(
                 fill_quad(

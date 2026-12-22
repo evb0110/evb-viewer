@@ -151,9 +151,7 @@ pub(super) struct ScanControlsUi {
     page_margin_bottom: Entity<NumberField>,
     page_margin_left: Entity<NumberField>,
     page_margin_right: Entity<NumberField>,
-    page_placement_full_popover: Entity<Popover>,
-    page_placement_left_popover: Entity<Popover>,
-    page_placement_right_popover: Entity<Popover>,
+    page_placement_popover: Entity<Popover>,
     apply_scope_popover: Entity<Popover>,
 
     // Sync snapshots to avoid redundant edits or clobbering active typing
@@ -168,6 +166,7 @@ pub(super) struct ScanControlsUi {
     synced_page_key: (u32, EditScope, Vec<u32>),
     synced_page_layout: Option<PageLayout>,
     synced_page_output: Option<Option<OutputMode>>,
+    synced_page_inherited_output: Option<OutputMode>,
     synced_page_skew: Option<f64>,
     synced_page_margin_linked: Option<f64>,
     synced_page_margin_sides: [Option<f64>; 4],
@@ -200,9 +199,7 @@ struct ControlsHandles {
     page_margin_bottom: Entity<NumberField>,
     page_margin_left: Entity<NumberField>,
     page_margin_right: Entity<NumberField>,
-    page_placement_full_popover: Entity<Popover>,
-    page_placement_left_popover: Entity<Popover>,
-    page_placement_right_popover: Entity<Popover>,
+    page_placement_popover: Entity<Popover>,
     apply_scope_popover: Entity<Popover>,
 }
 
@@ -232,20 +229,8 @@ impl ScanControlsUi {
             page_margin_bottom: self.page_margin_bottom.clone(),
             page_margin_left: self.page_margin_left.clone(),
             page_margin_right: self.page_margin_right.clone(),
-            page_placement_full_popover: self.page_placement_full_popover.clone(),
-            page_placement_left_popover: self.page_placement_left_popover.clone(),
-            page_placement_right_popover: self.page_placement_right_popover.clone(),
+            page_placement_popover: self.page_placement_popover.clone(),
             apply_scope_popover: self.apply_scope_popover.clone(),
-        }
-    }
-}
-
-impl ControlsHandles {
-    fn page_placement_popover(&self, half: Half) -> Entity<Popover> {
-        match half {
-            Half::Full => self.page_placement_full_popover.clone(),
-            Half::Left => self.page_placement_left_popover.clone(),
-            Half::Right => self.page_placement_right_popover.clone(),
         }
     }
 }
@@ -658,18 +643,17 @@ fn page_layout_options(strings: &Strings) -> Vec<SelectOption<PageLayout>> {
 }
 
 fn page_output_options(
-    doc_mode: OutputMode,
+    inherited_mode: Option<OutputMode>,
     strings: &Strings,
 ) -> Vec<SelectOption<Option<OutputMode>>> {
-    let follow_label = if doc_mode == OutputMode::Auto {
-        strings
-            .text("scanCleanup.pages.outputModeFollowDocument")
-            .to_owned()
-    } else {
-        fill(
+    let follow_label = match inherited_mode {
+        Some(mode) if mode != OutputMode::Auto => fill(
             strings.text("scanCleanup.pages.outputModeFollowDocumentWithMode"),
-            &[("mode", strings.text(short_mode_key(doc_mode)).to_owned())],
-        )
+            &[("mode", strings.text(output_key(mode)).to_owned())],
+        ),
+        _ => strings
+            .text("scanCleanup.pages.outputModeFollowDocument")
+            .to_owned(),
     };
     let mut items = vec![SelectOption::new(None, follow_label)];
     for &mode in &OutputMode::ALL[1..] {
@@ -1356,9 +1340,25 @@ impl Viewer {
                 ScopeValue::Uniform(v) => Some(v),
                 ScopeValue::Mixed | ScopeValue::Empty => None,
             };
+        let page_inherited_output = if page_key.2.len() >= 2 {
+            (options.output_mode != OutputMode::Auto).then_some(options.output_mode)
+        } else if options.output_mode != OutputMode::Auto {
+            Some(options.output_mode)
+        } else {
+            self.shared().and_then(|shared| {
+                let doc = shared.read(cx);
+                doc.scan
+                    .current(doc.generation)
+                    .and_then(|r| r.page(self.scan.page))
+                    .and_then(|rec| rec.recommended)
+            })
+        };
         let page_skew_val =
             match resolve_mixed(scope_overrides.iter().map(|p| p.manual_skew_degrees)) {
-                ScopeValue::Uniform(v) => v,
+                ScopeValue::Uniform(Some(v)) => Some(v),
+                // Match Stable's `manualSkewEntryValue`: show neutral `0` when automatic
+                // so the field never duplicates "Automatic" and stepping starts from 0°.
+                ScopeValue::Uniform(None) => Some(0.0),
                 ScopeValue::Mixed | ScopeValue::Empty => None,
             };
         let page_margin_linked_val = match resolve_mixed(
@@ -1443,7 +1443,7 @@ impl Viewer {
 
             let page_layout = Select::new(page_layout_options(&strings), page_layout_val, cx);
             let page_output = Select::new(
-                page_output_options(options.output_mode, &strings),
+                page_output_options(page_inherited_output, &strings),
                 page_output_val,
                 cx,
             );
@@ -1483,9 +1483,7 @@ impl Viewer {
                 strings.text(Side::Right.margin_key()),
                 cx,
             );
-            let page_placement_full_popover = Popover::new(cx);
-            let page_placement_left_popover = Popover::new(cx);
-            let page_placement_right_popover = Popover::new(cx);
+            let page_placement_popover = Popover::new(cx);
             let apply_scope_popover = Popover::new(cx);
 
             let mut subs = Vec::new();
@@ -1640,6 +1638,16 @@ impl Viewer {
                     let next = val.map(|v| {
                         round_tenth(v.clamp(MANUAL_SKEW_MIN_DEGREES, MANUAL_SKEW_MAX_DEGREES))
                     });
+                    // Match Stable's `emitManualSkew`: blurring an automatic page without
+                    // changing its displayed baseline (0°) must not write a manual override.
+                    let unchanged = viewer
+                        .scan
+                        .controls_ui
+                        .as_ref()
+                        .is_some_and(|ui| ui.synced_page_skew == next);
+                    if unchanged {
+                        return;
+                    }
                     if let Some(ui) = viewer.scan.controls_ui.as_mut() {
                         ui.synced_page_skew = next;
                     }
@@ -1718,9 +1726,7 @@ impl Viewer {
                 page_margin_bottom,
                 page_margin_left,
                 page_margin_right,
-                page_placement_full_popover,
-                page_placement_left_popover,
-                page_placement_right_popover,
+                page_placement_popover,
                 apply_scope_popover,
                 synced_language: lang,
                 synced_doc_output: doc_output_choice,
@@ -1733,6 +1739,7 @@ impl Viewer {
                 synced_page_key: page_key,
                 synced_page_layout: page_layout_val,
                 synced_page_output: page_output_val,
+                synced_page_inherited_output: page_inherited_output,
                 synced_page_skew: page_skew_val,
                 synced_page_margin_linked: page_margin_linked_val,
                 synced_page_margin_sides: page_margin_side_vals,
@@ -1792,9 +1799,13 @@ impl Viewer {
             ui.page_skew
                 .update(cx, |f, cx| f.set_value(page_skew_val, None, cx));
         }
-        if lang_changed || doc_output_mode_changed {
+        if lang_changed
+            || doc_output_mode_changed
+            || ui.synced_page_inherited_output != page_inherited_output
+        {
             ui.synced_doc_output_mode = options.output_mode;
-            let next_page_output = page_output_options(options.output_mode, &strings);
+            ui.synced_page_inherited_output = page_inherited_output;
+            let next_page_output = page_output_options(page_inherited_output, &strings);
             ui.page_output
                 .update(cx, |s, cx| s.set_options(next_page_output, cx));
         }
@@ -4173,9 +4184,21 @@ impl Viewer {
                 let review = &doc.scan;
                 let records = review.current(doc.generation);
                 let record = records.and_then(|r| r.page(page)).cloned();
+                let sig = matched_size_signature(options);
                 let size = options
                     .match_page_size
-                    .then(|| records.and_then(|r| r.size_review(page)).cloned())
+                    .then(|| {
+                        self.scan
+                            .preview_ui
+                            .matched_size_review(doc.generation, &sig)
+                            .and_then(|rev| rev.entry_for(page))
+                            .filter(|entry| {
+                                !page_override.excluded
+                                    && page_override.manual_content_boxes.get(entry.half).is_none()
+                            })
+                            .or_else(|| records.and_then(|r| r.size_review_for(page, options)))
+                            .cloned()
+                    })
                     .flatten();
                 let acked = review.acknowledged_size_pages.contains(&page);
                 let running = review.run.is_some() || review.has_queued_run();
@@ -4266,7 +4289,7 @@ impl Viewer {
                 .then(|| {
                     current_record.as_ref().and_then(|rec| {
                         let rec_mode = rec.recommended?;
-                        let mode_label = t(short_mode_key(rec_mode));
+                        let mode_label = t(output_key(rec_mode));
                         match rec.reason.as_deref().and_then(mode_reason_key) {
                             Some(reason_key) => Some(format!("{mode_label} · {}", t(reason_key))),
                             None => Some(mode_label),
@@ -4469,13 +4492,13 @@ impl Viewer {
                 inc_label.clone(),
                 cx,
             )
-            .unit_suffix("°")
             .placeholder(if skew_mixed {
                 mixed_label.clone()
             } else {
-                t("scanCleanup.settings.automatic")
+                String::new()
             })
             .compact()
+            .width(s(124.0))
             .decrement_disabled(skew_mixed)
             .increment_disabled(skew_mixed)
             .into_any_element();
@@ -4737,94 +4760,91 @@ impl Viewer {
                 .filter(|shown| !shown.outputs.is_empty())
                 .map(|shown| shown.outputs.iter().map(|o| o.half).collect())
                 .unwrap_or_else(|| vec![Half::Full]);
-            let show_half_suffix = placement_halves.len() > 1;
-            let mut placement_block = div().flex().flex_col().gap(s(tokens::SPACE_3XL));
-            for half in placement_halves {
-                let effective_scope = resolve_mixed(scope_overrides.iter().map(|p| {
+            let effective_scope = resolve_mixed(scope_overrides.iter().flat_map(|p| {
+                placement_halves.iter().map(|&half| {
                     p.placement_overrides
                         .get(half)
                         .copied()
                         .unwrap_or(options.page_alignment)
-                }));
-                let p_mixed = matches!(effective_scope, ScopeValue::Mixed);
-                let p_selected = match effective_scope {
-                    ScopeValue::Uniform(a) => Some(a),
-                    ScopeValue::Mixed | ScopeValue::Empty => None,
-                };
-                let p_overridden = scope_overrides
+                })
+            }));
+            let p_mixed = matches!(effective_scope, ScopeValue::Mixed);
+            let p_selected = match effective_scope {
+                ScopeValue::Uniform(a) => Some(a),
+                ScopeValue::Mixed | ScopeValue::Empty => None,
+            };
+            let p_overridden = scope_overrides.iter().any(|p| {
+                placement_halves
                     .iter()
-                    .any(|p| p.placement_overrides.get(half).is_some());
-                let label = if show_half_suffix {
-                    format!(
-                        "{} · {}",
-                        t("scanCleanup.settings.contentPlacement"),
-                        t(half_key(half))
-                    )
-                } else {
-                    t("scanCleanup.settings.contentPlacement")
-                };
-                let id_prefix = match half {
-                    Half::Full => "scan-page-place-full",
-                    Half::Left => "scan-page-place-left",
-                    Half::Right => "scan-page-place-right",
-                };
-                let viewer_p_reset = cx.entity();
-                let viewer_p_choose = cx.entity();
-                let choose_cb: AlignmentCallback = Arc::new(move |alignment, _, cx| {
-                    viewer_p_choose.update(cx, |viewer, cx| {
-                        viewer.scan_edit_scope(
-                            |p| p.placement_overrides.set(half, Some(alignment)),
-                            cx,
-                        );
-                    });
+                    .any(|&half| p.placement_overrides.get(half).is_some())
+            });
+            let label = t("scanCleanup.settings.contentPlacement");
+            let id_prefix = "scan-page-place-full";
+            let halves_reset = placement_halves.clone();
+            let halves_choose = placement_halves;
+            let viewer_p_reset = cx.entity();
+            let viewer_p_choose = cx.entity();
+            let choose_cb: AlignmentCallback = Arc::new(move |alignment, _, cx| {
+                let halves = halves_choose.clone();
+                viewer_p_choose.update(cx, |viewer, cx| {
+                    viewer.scan_edit_scope(
+                        |p| {
+                            for &half in &halves {
+                                p.placement_overrides.set(half, Some(alignment));
+                            }
+                        },
+                        cx,
+                    );
                 });
-                let pop = handles.page_placement_popover(half);
-                let ink_dewarp_hint = !p_mixed
-                    && p_selected == Some(Alignment::Ink)
-                    && options.auto_dewarp
-                    && !lossless;
+            });
+            let pop = handles.page_placement_popover.clone();
+            let ink_dewarp_hint =
+                !p_mixed && p_selected == Some(Alignment::Ink) && options.auto_dewarp && !lossless;
 
-                placement_block = placement_block.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(s(tokens::SPACE_MD))
-                        .child(setting_label(
-                            id_prefix,
-                            label.clone(),
-                            false,
-                            p_overridden,
-                            p_mixed,
-                            true,
-                            Some(Box::new(move |_, _, cx| {
-                                viewer_p_reset.update(cx, |viewer, cx| {
-                                    viewer.scan_edit_scope(
-                                        |p| p.placement_overrides.set(half, None),
-                                        cx,
-                                    );
-                                });
-                            })),
-                            strings,
-                            theme,
-                            scale,
-                        ))
-                        .child(placement_picker(
-                            &pop, id_prefix, label, p_selected, p_mixed, false, choose_cb, strings,
-                            theme, dark, scale, cx,
-                        ))
-                        .when(ink_dewarp_hint, |el| {
-                            el.child(
-                                div()
-                                    .text_size(s(tokens::TEXT_SIZE_KICKER))
-                                    .line_height(relative(tokens::LINE_HEIGHT_BODY))
-                                    .text_color(theme.muted)
-                                    .whitespace_normal()
-                                    .child(t("scanCleanup.settings.inkNeedsContentBoxes")),
-                            )
-                        }),
-                );
-            }
-            crop_size_section = crop_size_section.child(placement_block);
+            crop_size_section = crop_size_section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(tokens::SPACE_MD))
+                    .child(setting_label(
+                        id_prefix,
+                        label.clone(),
+                        false,
+                        p_overridden,
+                        p_mixed,
+                        true,
+                        Some(Box::new(move |_, _, cx| {
+                            let halves = halves_reset.clone();
+                            viewer_p_reset.update(cx, |viewer, cx| {
+                                viewer.scan_edit_scope(
+                                    |p| {
+                                        for &half in &halves {
+                                            p.placement_overrides.set(half, None);
+                                        }
+                                    },
+                                    cx,
+                                );
+                            });
+                        })),
+                        strings,
+                        theme,
+                        scale,
+                    ))
+                    .child(placement_picker(
+                        &pop, id_prefix, label, p_selected, p_mixed, false, choose_cb, strings,
+                        theme, dark, scale, cx,
+                    ))
+                    .when(ink_dewarp_hint, |el| {
+                        el.child(
+                            div()
+                                .text_size(s(tokens::TEXT_SIZE_KICKER))
+                                .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                                .text_color(theme.muted)
+                                .whitespace_normal()
+                                .child(t("scanCleanup.settings.inkNeedsContentBoxes")),
+                        )
+                    }),
+            );
         }
 
         root = root.child(crop_size_section);
