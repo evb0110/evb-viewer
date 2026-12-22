@@ -4355,10 +4355,9 @@ impl Viewer {
             let default_output = defaults.output_mode_override;
             let viewer_out_reset = cx.entity();
 
-            let page_auto_output_note = (!is_multi
-                && !output_mixed
-                && page_override.output_mode_override.is_none()
-                && options.output_mode == OutputMode::Auto)
+            let show_auto_output_note =
+                !output_mixed && page_override.output_mode_override.is_none();
+            let page_auto_output_note = (!is_multi && options.output_mode == OutputMode::Auto)
                 .then(|| {
                     current_record.as_ref().and_then(|rec| {
                         let rec_mode = rec.recommended?;
@@ -4404,11 +4403,13 @@ impl Viewer {
                             t("scanCleanup.output.pageLabel"),
                             cx,
                         )
+                        .wrap_trigger_label()
                         .placeholder(mixed_label.clone()),
                     )
                     .when_some(page_auto_output_note, |el, note| {
                         el.child(
                             div()
+                                .when(!show_auto_output_note, |el| el.invisible())
                                 .text_size(s(tokens::TEXT_SIZE_KICKER))
                                 .line_height(relative(tokens::LINE_HEIGHT_BODY))
                                 .text_color(theme.muted)

@@ -243,6 +243,7 @@ pub fn select<T: Clone + PartialEq + 'static>(
         compact: false,
         fit_content: false,
         borderless: false,
+        wrap_trigger_label: false,
     }
 }
 
@@ -257,9 +258,16 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
     compact: bool,
     fit_content: bool,
     borderless: bool,
+    wrap_trigger_label: bool,
 }
 
 impl<T: Clone + PartialEq + 'static> SelectElement<T> {
+    /// Wrap the trigger label and reserve room for every option.
+    pub fn wrap_trigger_label(mut self) -> Self {
+        self.wrap_trigger_label = true;
+        self
+    }
+
     /// Stable's `size="xs"` trigger, for dense sidebar forms.
     pub fn compact(mut self) -> Self {
         self.compact = true;
@@ -447,7 +455,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                             el.when_else(
                                 self.fit_content,
                                 |el| el.whitespace_nowrap(),
-                                |el| el.flex_1().truncate(),
+                                |el| {
+                                    el.flex_1()
+                                        .when(!self.wrap_trigger_label, |el| el.truncate())
+                                },
                             )
                             .text_size(px(if self.compact {
                                 FONT_SIZE_XS
@@ -461,7 +472,23 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     } else {
                         theme.strong
                     })
-                    .child(display_text),
+                    .when_else(
+                        self.wrap_trigger_label,
+                        |el| {
+                            el.grid()
+                                .grid_cols(1)
+                                .items_center()
+                                .children(options.iter().map(|opt| {
+                                    div()
+                                        .col_start(1)
+                                        .row_start(1)
+                                        .invisible()
+                                        .child(opt.label.clone())
+                                }))
+                                .child(div().col_start(1).row_start(1).child(display_text.clone()))
+                        },
+                        |el| el.child(display_text.clone()),
+                    ),
             )
             .child(
                 svg()
@@ -1108,6 +1135,48 @@ mod tests {
         cx.update(|_, cx| {
             Settings::set_preference(PreferenceEdit::UiScale(2), cx);
         });
+    }
+
+    #[gpui::test]
+    fn wrapped_trigger_keeps_its_height_when_a_short_option_is_selected(cx: &mut TestAppContext) {
+        struct OutputSelect(Entity<Select<&'static str>>);
+
+        impl Render for OutputSelect {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(230.))
+                    .child(select(&self.0, "page-output", "Output", cx).wrap_trigger_label())
+            }
+        }
+
+        cx.update(crate::ui::install);
+        let output = cx.update(|cx| {
+            Select::new(
+                vec![
+                    SelectOption::new("inherit", "Dokumenteinstellung übernehmen · Farbe"),
+                    SelectOption::new("color", "Farbe"),
+                ],
+                Some("inherit"),
+                cx,
+            )
+        });
+        let view = output.clone();
+        let window = cx.open_window(size(px(360.), px(320.)), move |_, _| OutputSelect(view));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let before = output.read_with(&cx, |s, _| s.trigger_bounds.get());
+        assert!(before.size.height > px(CONTROL_HEIGHT_SM));
+
+        cx.simulate_click(before.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            output.read_with(&cx, |s, _| s.selected().copied()),
+            Some("color")
+        );
+        assert_eq!(output.read_with(&cx, |s, _| s.trigger_bounds.get()), before);
     }
 
     #[gpui::test]
