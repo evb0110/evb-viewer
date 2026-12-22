@@ -103,11 +103,19 @@ type WindowCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 /// App-scoped callback invoked when a timed toast expires.
 type AppCallback = Rc<dyn Fn(&mut App)>;
 
+#[derive(Clone, Copy, Hash)]
+enum ToastActionStyle {
+    Outline,
+    Primary,
+    Soft,
+}
+
 /// An actionable button inside a toast (e.g. Retry, Save As, Show in Folder).
 pub struct ToastAction {
     pub id: SharedString,
     pub label: SharedString,
-    pub primary: bool,
+    style: ToastActionStyle,
+    pub icon: Option<&'static str>,
     pub on_click: WindowCallback,
 }
 
@@ -120,13 +128,29 @@ impl ToastAction {
         Self {
             id: id.into(),
             label: label.into(),
-            primary: false,
+            style: ToastActionStyle::Outline,
+            icon: None,
             on_click: Rc::new(on_click),
         }
     }
 
     pub fn primary(mut self) -> Self {
-        self.primary = true;
+        self.style = ToastActionStyle::Primary;
+        self
+    }
+
+    #[cfg(test)]
+    pub fn is_primary(&self) -> bool {
+        matches!(self.style, ToastActionStyle::Primary)
+    }
+
+    pub fn soft(mut self) -> Self {
+        self.style = ToastActionStyle::Soft;
+        self
+    }
+
+    pub fn icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
         self
     }
 }
@@ -145,6 +169,7 @@ pub struct ToastItem {
     pub dismissible: bool,
     pub spinning: bool,
     pub progress_percent: Option<u8>,
+    pub show_status_icon: bool,
     pub actions: Vec<ToastAction>,
     /// Called once when explicitly dismissed (individually or via Dismiss all).
     pub on_dismiss: Option<WindowCallback>,
@@ -172,6 +197,7 @@ impl ToastItem {
             dismissible: true,
             spinning: false,
             progress_percent: None,
+            show_status_icon: true,
             actions: Vec::new(),
             on_dismiss: None,
             on_expire: None,
@@ -239,10 +265,12 @@ impl ToastItem {
         self.dismissible.hash(&mut hasher);
         self.spinning.hash(&mut hasher);
         self.progress_percent.hash(&mut hasher);
+        self.show_status_icon.hash(&mut hasher);
         for action in &self.actions {
             action.id.hash(&mut hasher);
             action.label.hash(&mut hasher);
-            action.primary.hash(&mut hasher);
+            action.style.hash(&mut hasher);
+            action.icon.hash(&mut hasher);
         }
         hasher.finish()
     }
@@ -783,7 +811,6 @@ impl Render for ToastHost {
                     .map(|action| {
                         let on_click = action.on_click.clone();
                         let action_label = action.label.clone();
-                        let primary = action.primary;
                         div()
                             .id(SharedString::from(format!(
                                 "toast-action-{}-{}",
@@ -797,27 +824,39 @@ impl Render for ToastHost {
                             .items_center()
                             .gap(px(tokens::SPACE_SM))
                             .px(px(tokens::SPACE_3XL))
-                            .py(px(tokens::SPACE_XS))
+                            .h(px(tokens::CONTROL_HEIGHT_XS))
                             .rounded(px(tokens::RADIUS_SM))
                             .text_xs()
                             .border_1()
-                            .when(primary, |btn| {
-                                btn.border_color(primary_bg)
+                            .map(|btn| match action.style {
+                                ToastActionStyle::Primary => btn
+                                    .border_color(primary_bg)
                                     .bg(primary_bg)
                                     .text_color(primary_fg)
-                                    .hover(move |s| s.opacity(0.9))
-                            })
-                            .when(!primary, |btn| {
-                                btn.border_color(border_default)
+                                    .hover(move |s| s.opacity(0.9)),
+                                ToastActionStyle::Soft => btn
+                                    .border_color(gpui::transparent_black())
+                                    .bg(primary_bg.opacity(0.10))
+                                    .text_color(primary_bg)
+                                    .hover(move |s| s.bg(primary_bg.opacity(0.15))),
+                                ToastActionStyle::Outline => btn
+                                    .border_color(border_default)
                                     .bg(popover_bg)
                                     .text_color(popover_fg)
-                                    .hover(move |s| s.bg(theme.hover))
+                                    .hover(move |s| s.bg(theme.hover)),
                             })
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
                             .on_click(move |_: &ClickEvent, window, cx| {
                                 on_click(window, cx);
+                            })
+                            .when_some(action.icon, |btn, icon| {
+                                btn.child(
+                                    Icon::empty()
+                                        .with_size(Size::Size(px(tokens::CONTROL_ICON_SM)))
+                                        .path(icon),
+                                )
                             })
                             .child(action_label)
                             .into_any_element()
@@ -843,7 +882,7 @@ impl Render for ToastHost {
                             .items_center()
                             .gap(px(tokens::SPACE_SM))
                             .px(px(tokens::SPACE_3XL))
-                            .py(px(tokens::SPACE_XS))
+                            .h(px(tokens::CONTROL_HEIGHT_XS))
                             .rounded(px(tokens::RADIUS_SM))
                             .border_1()
                             .border_color(border_default)
@@ -946,7 +985,7 @@ impl Render for ToastHost {
                         }))
                         .child(
                             Icon::empty()
-                                .with_size(Size::Size(px(tokens::CONTROL_ICON_XS)))
+                                .with_size(Size::Size(px(tokens::CONTROL_ICON_MD)))
                                 .path("ph:x"),
                         )
                 });
@@ -969,7 +1008,7 @@ impl Render for ToastHost {
                     .bg(popover_bg)
                     .text_color(popover_fg)
                     .shadow(shadows.clone())
-                    .child(
+                    .children((item.spinning || item.show_status_icon).then(|| {
                         div()
                             .flex_none()
                             .pt(px(tokens::SPACE_3XS))
@@ -981,11 +1020,11 @@ impl Render for ToastHost {
                                     .into_any_element()
                             } else {
                                 Icon::empty()
-                                    .with_size(Size::Size(px(tokens::CONTROL_ICON_SM)))
+                                    .with_size(Size::Size(px(tokens::TOOLBAR_ICON_SIZE)))
                                     .path(item.tone.icon())
                                     .into_any_element()
-                            }),
-                    )
+                            })
+                    }))
                     .child(
                         div()
                             .id(SharedString::from(format!("toast-body-{id}")))
