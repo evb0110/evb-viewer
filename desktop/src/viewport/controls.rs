@@ -385,7 +385,6 @@ impl Viewer {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn dialog_kind(&self) -> Option<&'static str> {
         self.controls.dialog_kind()
     }
@@ -730,10 +729,81 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.controls.app_menu_at = Some(ui::MenuAnchor::Below(button));
+        let anchor = if button.size.width > gpui::px(0.) && button.size.height > gpui::px(0.) {
+            ui::MenuAnchor::Below(button)
+        } else {
+            ui::MenuAnchor::Point(gpui::point(gpui::px(0.), gpui::px(0.)))
+        };
+        self.controls.app_menu_at = Some(anchor);
         let target = self.document.as_ref().map(|doc| doc.id);
         self.dispatch(Action::Menu, Origin::Platform, target, window, cx);
         self.controls.app_menu_at = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn menu_open(&self, cx: &App) -> bool {
+        self.controls.menu_open(cx)
+    }
+
+    /// Toggles the `≡` application menu from keyboard (`F10` / bare `Alt`),
+    /// closing and restoring focus if already open.
+    pub(crate) fn toggle_app_menu_from(
+        &mut self,
+        button: gpui::Bounds<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.controls.menu_open(cx) {
+            self.close_menu(window, cx);
+        } else {
+            self.app_menu_from(button, window, cx);
+        }
+    }
+
+    /// Opens the matching top-level application menu section for `Alt+<letter>`
+    /// (e.g. `Alt+F` -> File, `Alt+V` -> View) anchored under `≡`. Returns
+    /// `true` if a top-level menu matched.
+    pub(crate) fn open_app_menu_section_by_key(
+        &mut self,
+        letter: char,
+        button: gpui::Bounds<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let want = letter.to_lowercase().next();
+        let Some(want) = want else {
+            return false;
+        };
+        let entries = self.app_menu_entries(window, cx);
+        let matched = entries.into_iter().find_map(|entry| match entry {
+            ui::MenuEntry::Submenu { label, entries, .. }
+                if label
+                    .chars()
+                    .find(|c| c.is_alphabetic())
+                    .and_then(|c| c.to_lowercase().next())
+                    == Some(want) =>
+            {
+                Some((label.to_string(), entries))
+            }
+            _ => None,
+        });
+        let Some((label, section_entries)) = matched else {
+            return false;
+        };
+        let anchor = if button.size.width > gpui::px(0.) && button.size.height > gpui::px(0.) {
+            ui::MenuAnchor::Below(button)
+        } else {
+            ui::MenuAnchor::Point(gpui::point(gpui::px(0.), gpui::px(0.)))
+        };
+        self.open_menu(
+            label,
+            section_entries,
+            anchor,
+            ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH,
+            window,
+            cx,
+        );
+        true
     }
 
     #[cfg(test)]

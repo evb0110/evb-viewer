@@ -8,7 +8,6 @@ pub mod dialog;
 pub mod icon_button;
 pub mod markdown;
 pub mod menu;
-pub mod menu_bar;
 pub mod search_field;
 pub mod segmented;
 pub mod select;
@@ -128,7 +127,6 @@ pub fn install(cx: &mut App) {
     gpui_component::set_icon_resolver(cx, |path, _| library_icon(path).map(Into::into));
     sync(cx);
     cx.observe_global::<Settings>(sync).detach();
-    menu_bar::install(cx);
 }
 
 /// The Phosphor icon drawn for a library component's own icon (D32: its Lucide set never
