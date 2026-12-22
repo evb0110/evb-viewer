@@ -768,6 +768,8 @@ pub struct Viewer {
     pane_visible: bool,
     /// G08: whether the pages on screen came to rest, and why not.
     health: health::Health,
+    /// The pane this view fills, set by its host before each render.
+    pane: gpui::Size<Pixels>,
     /// First layout in prepaint populated a previously-zero `viewport`, so one
     /// follow-up render is needed for the toolbar zoom label to leave `"–"`.
     needs_chrome_sync: bool,
@@ -997,6 +999,7 @@ impl Viewer {
             review: Default::default(),
             scan: Default::default(),
             export: Default::default(),
+            pane: Default::default(),
             needs_chrome_sync: false,
             opening_delay: DelayedLoading::default(),
             busy_loading: DelayedLoading::default(),
@@ -4477,7 +4480,7 @@ impl Render for Viewer {
         let review_stacked = self.review_stacked(cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);
-        let djvu_banner = self.djvu_banner(window, cx);
+        let djvu_banner = self.djvu_banner(cx);
         if djvu_banner.is_none() {
             self.sidebar_bounds.remove("djvu-banner-convert");
             self.sidebar_bounds.remove("djvu-banner-dismiss");
@@ -4589,7 +4592,6 @@ impl Render for Viewer {
                             entity.update(cx, |viewer, cx| {
                                 viewer.page_hitbox = Some(page);
                                 viewer.scroll_selection(bounds, window);
-                                viewer.sync_djvu_banner_width(f32::from(bounds.size.width), cx);
                                 let frame = viewer.prepare(
                                     bounds,
                                     scale_factor,
@@ -4849,60 +4851,28 @@ impl Render for Viewer {
             )
             .child(match scan {
                 Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
-                None => {
-                    let body_entity = cx.entity();
-                    let reading_entity = cx.entity();
-                    div()
-                        .relative()
-                        .flex()
-                        .flex_row()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            canvas(
-                                move |bounds: Bounds<Pixels>, _, cx| {
-                                    body_entity.update(cx, |viewer, cx| {
-                                        let width = f32::from(bounds.size.width);
-                                        viewer.record_sidebar_pane_width(width, cx);
-                                    });
-                                },
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .size_full(),
-                        )
-                        .children(sidebar_docked)
-                        .child(
-                            div()
-                                .id("reading-area")
-                                .relative()
-                                .flex()
-                                .flex_1()
-                                .min_w_0()
-                                .min_h_0()
-                                .h_full()
-                                .when(review_stacked, |el| el.flex_col())
-                                .when(!review_stacked, |el| el.flex_row())
-                                .child(
-                                    canvas(
-                                        move |bounds: Bounds<Pixels>, _, cx| {
-                                            reading_entity.update(cx, |viewer, cx| {
-                                                viewer.sync_review_pane_width(
-                                                    f32::from(bounds.size.width),
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                        |_, _, _, _| {},
-                                    )
-                                    .absolute()
-                                    .size_full(),
-                                )
-                                .child(area)
-                                .children(review),
-                        )
-                        .children(sidebar_overlay)
-                }
+                None => div()
+                    .relative()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .children(sidebar_docked)
+                    .child(
+                        div()
+                            .id("reading-area")
+                            .relative()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .h_full()
+                            .when(review_stacked, |el| el.flex_col())
+                            .when(!review_stacked, |el| el.flex_row())
+                            .child(area)
+                            .children(review),
+                    )
+                    .children(sidebar_overlay),
             })
             .children(hint)
             .children(modal)
@@ -4964,6 +4934,29 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn render_count(&self) -> usize {
         self.render_count.get()
+    }
+
+    /// Shows the open document as a DjVu file, which needs no engine here.
+    #[cfg(test)]
+    pub(crate) fn become_djvu_for_test(&mut self, cx: &mut Context<Self>) {
+        let size = crate::engine::DjvuPageSize {
+            width: 1200,
+            height: 1600,
+            dpi: 150,
+            rotation: 0,
+        };
+        let (source, pages) = crate::viewport_djvu::Djvu::new(crate::engine::DjvuDocument {
+            epoch: 1,
+            page_count: 1,
+            doc_type: "single".into(),
+            pages: vec![Some(size)],
+        })
+        .unwrap();
+        let document = self.document.as_mut().unwrap();
+        document.source = Source::Djvu(source);
+        document.pages = pages;
+        document.pages_generation += 1;
+        cx.notify();
     }
 
     #[cfg(test)]

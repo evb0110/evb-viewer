@@ -353,8 +353,6 @@ pub(super) struct Sidebar {
     numbering_scroll: gpui::ScrollHandle,
     /// Inline Number Pages form state when expanded in `Panel::Pages`.
     pub numbering: Option<super::controls::numbering::SidebarNumbering>,
-    /// Last measured viewer body width (logical pixels) for the 548 px dock threshold.
-    pub pane_width: f32,
 }
 
 impl Sidebar {
@@ -376,7 +374,6 @@ impl Sidebar {
             numbering_open: false,
             numbering_scroll: Default::default(),
             numbering: None,
-            pane_width: 0.0,
         }
     }
 }
@@ -1697,55 +1694,34 @@ impl Viewer {
         cx.notify();
     }
 
+    /// The host hands over the pane's size before it renders the view, so the first frame after
+    /// a split, a resize or a closed panel is laid out for the size it is drawn at.
+    pub(crate) fn set_pane(&mut self, pane: gpui::Size<Pixels>) {
+        self.pane = pane;
+    }
+
+    /// The pane's width, or the window's for a view without a host.
     pub(super) fn effective_pane_width(&self, window: &Window) -> f32 {
-        let viewport_width = f32::from(window.viewport_size().width);
-        if self.controls.pane_width > 0.0 {
-            self.controls.pane_width.min(viewport_width)
+        let width = f32::from(self.pane.width);
+        if width > 0.0 {
+            width
         } else {
-            viewport_width
+            f32::from(window.viewport_size().width)
         }
     }
 
-    pub(super) fn record_sidebar_pane_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        if width > 0.0 && (self.controls.pane_width - width).abs() >= 1.0 {
-            self.controls.pane_width = width;
-            if self.document.is_none()
-                || self.is_settings_page()
-                || self.is_combine_page()
-                || self.is_task_manager_page()
-            {
-                let entity = cx.entity();
-                cx.defer(move |cx| {
-                    entity.update(cx, |_, cx| cx.notify());
-                });
-            }
+    /// The width beside a docked sidebar, for the pages and the text review.
+    pub(super) fn reading_width(&self, cx: &gpui::App) -> f32 {
+        let pane = f32::from(self.pane.width);
+        let Some(sidebar) = self.tab.sidebar.as_ref().filter(|sidebar| sidebar.open) else {
+            return pane;
+        };
+        if sidebar_is_overlay(pane) {
+            return pane;
         }
         let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
-        let persisted =
-            (active.sidebar_width as f32).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
-        if let Some(sidebar) = self.tab.sidebar.as_mut()
-            && (sidebar.pane_width - width).abs() >= 1.0
-        {
-            let old_width = sidebar.pane_width;
-            let logical = sidebar
-                .live_width
-                .unwrap_or(persisted)
-                .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
-            let was_overlay = old_width > 0.0 && sidebar_is_overlay(old_width);
-            let old_docked = docked_sidebar_width(logical, old_width, scale);
-            let new_docked = docked_sidebar_width(logical, width, scale);
-            sidebar.pane_width = width;
-            if sidebar.open
-                && (was_overlay != sidebar_is_overlay(width)
-                    || (old_docked - new_docked).abs() >= 0.5)
-            {
-                let entity = cx.entity();
-                cx.defer(move |cx| {
-                    entity.update(cx, |_, cx| cx.notify());
-                });
-            }
-        }
+        let logical = sidebar.live_width.unwrap_or(active.sidebar_width as f32);
+        pane - docked_sidebar_width(logical, pane, active.scale()) - SIDEBAR_SASH_WIDTH
     }
 
     pub(super) fn sidebar_dragging(&self) -> bool {
@@ -1756,6 +1732,7 @@ impl Viewer {
     }
 
     pub(super) fn move_sidebar_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let pane_width = f32::from(self.pane.width);
         let Some(sidebar) = self.tab.sidebar.as_mut() else {
             return;
         };
@@ -1764,9 +1741,8 @@ impl Viewer {
         };
         let scale = cx.global::<Settings>().active.scale().max(0.5);
         let delta = f32::from(event.position.x - start_x) / scale;
-        let max_logical = if sidebar.pane_width >= SIDEBAR_DOCK_THRESHOLD {
-            let max_px =
-                (sidebar.pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - SIDEBAR_SASH_WIDTH).max(0.0);
+        let max_logical = if pane_width >= SIDEBAR_DOCK_THRESHOLD {
+            let max_px = (pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - SIDEBAR_SASH_WIDTH).max(0.0);
             (max_px / scale).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32)
         } else {
             SIDEBAR_WIDTH_MAX as f32
@@ -2009,6 +1985,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Option<AnyElement>, Option<AnyElement>) {
+        let pane_width = self.effective_pane_width(window);
         let Some(sidebar) = self.tab.sidebar.as_mut().filter(|s| s.open) else {
             self.rail.hide();
             self.clear_note_bounds();
@@ -2016,12 +1993,6 @@ impl Viewer {
         };
         let panel = sidebar.panel;
         let numbering_open = sidebar.numbering_open;
-        let viewport_width = f32::from(window.viewport_size().width);
-        let pane_width = if sidebar.pane_width > 0.0 {
-            sidebar.pane_width.min(viewport_width)
-        } else {
-            viewport_width
-        };
         let overlay = sidebar_is_overlay(pane_width);
         let live_width = sidebar.live_width;
         let dragging = sidebar.dragging.is_some();
@@ -4431,13 +4402,11 @@ pub(super) mod tests {
                 );
 
                 // Docked vs overlay follows 548 px pane threshold.
-                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-                sidebar.pane_width = 500.0;
+                viewer.set_pane(gpui::size(px(500.), px(700.)));
                 let (docked, overlay) = viewer.sidebar_elements(window, cx);
                 assert!(docked.is_none() && overlay.is_some());
 
-                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-                sidebar.pane_width = 600.0;
+                viewer.set_pane(gpui::size(px(600.), px(700.)));
                 let (docked, overlay) = viewer.sidebar_elements(window, cx);
                 assert!(docked.is_some() && overlay.is_none());
             });

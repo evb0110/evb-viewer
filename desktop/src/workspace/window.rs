@@ -9,6 +9,8 @@
 //!   source keeps its tab, its document and its edits, and says so.
 //!
 //! A window whose only tab moved away closes (`shouldCloseSourceWindowAfterTransfer`).
+#[cfg(test)]
+mod first_frame;
 pub(crate) mod teardown;
 
 use super::{
@@ -457,6 +459,15 @@ fn pane_title_row_reserve_end(
     } else {
         px(0.)
     }
+}
+
+/// The length a split shares between its two sides, and the first side's share of `length`.
+fn split_share(ratio: f64, length: f32) -> (f64, f32) {
+    let available = f64::from(length - SASH).max(0.0);
+    (
+        available,
+        Node::clamp_ratio_for_size(ratio, available) as f32,
+    )
 }
 
 fn window_options(frame: Frame, cx: &App) -> WindowOptions {
@@ -3600,6 +3611,7 @@ impl WorkspaceWindow {
     fn top_strips_element(
         &self,
         node: &Node,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -3612,21 +3624,17 @@ impl WorkspaceWindow {
                 orientation: Orientation::Vertical,
                 first,
                 ..
-            } => self.top_strips_element(first, window, cx),
+            } => self.top_strips_element(first, width, window, cx),
             Node::Split {
-                id,
                 orientation: Orientation::Horizontal,
                 ratio,
                 first,
                 second,
+                ..
             } => {
                 let theme = Theme::new(cx.global::<Settings>().active.dark);
-                let available_size = self
-                    .split_bounds
-                    .get(id)
-                    .map(|(_, b)| (f64::from(b.size.width) - f64::from(SASH)).max(0.0))
-                    .unwrap_or(0.0);
-                let share = Node::clamp_ratio_for_size(*ratio, available_size) as f32;
+                let (_, share) = split_share(*ratio, width);
+                let first_width = width * share;
                 div()
                     .flex()
                     .flex_row()
@@ -3636,15 +3644,15 @@ impl WorkspaceWindow {
                         div()
                             .w(relative(share))
                             .min_w_0()
-                            .child(self.top_strips_element(first, window, cx)),
+                            .child(self.top_strips_element(first, first_width, window, cx)),
                     )
                     .child(div().flex_none().w(px(SASH)).bg(theme.border))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.top_strips_element(second, window, cx)),
-                    )
+                    .child(div().flex_1().min_w_0().child(self.top_strips_element(
+                        second,
+                        width - first_width - SASH,
+                        window,
+                        cx,
+                    )))
                     .into_any_element()
             }
         }
@@ -4212,7 +4220,13 @@ impl WorkspaceWindow {
         strip.into_any_element()
     }
 
-    fn pane_element(&self, pane: &Pane, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn pane_element(
+        &self,
+        pane: &Pane,
+        mut size: gpui::Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // Focus can enter the reader without a mouse event. Keep the focused
         // control in place while changing panes.
         let workspace = cx.weak_entity();
@@ -4233,6 +4247,7 @@ impl WorkspaceWindow {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let strings = settings.active.strings.clone();
+        let settings_scale = settings.active.scale();
         let (top, _, _) = self.shown_layout(window).edges(&pane.id);
         // Top-edge panes render their tab strips above the shared toolbar (Row 0);
         // lower panes in vertical splits keep their own strip above their content.
@@ -4240,9 +4255,13 @@ impl WorkspaceWindow {
             (!top && !shell::fullscreen(window)).then(|| self.pane_strip(pane, window, cx));
         let pane_id = pane.id.clone();
         let capture_pane_id = pane.id.clone();
+        if lower_strip.is_some() {
+            size.height -= px((chrome::ROW * settings_scale).round());
+        }
         let content = pane.active.as_ref().and_then(|tab| {
             if !self.moving(tab) {
                 return self.tabs.get(tab).map(|viewer| {
+                    viewer.update(cx, |viewer, _| viewer.set_pane(size));
                     // GPUI rebuilds accessibility nodes during prepaint only.
                     if window.is_a11y_active() {
                         viewer.clone().into_any_element()
@@ -4503,10 +4522,17 @@ impl WorkspaceWindow {
         self.sync_context(cx);
     }
 
-    fn node_element(&self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// `size` is what `node` fills: every split and view is laid out for the frame it is in.
+    fn node_element(
+        &self,
+        node: &Node,
+        size: gpui::Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match node {
             Node::Leaf { pane_id } => match self.model.pane(pane_id) {
-                Some(pane) => self.pane_element(&pane.clone(), window, cx),
+                Some(pane) => self.pane_element(&pane.clone(), size, window, cx),
                 None => div().into_any_element(),
             },
             Node::Split {
@@ -4518,19 +4544,16 @@ impl WorkspaceWindow {
             } => {
                 let theme = Theme::new(cx.global::<Settings>().active.dark);
                 let horizontal = *orientation == Orientation::Horizontal;
-                let available_size = self
-                    .split_bounds
-                    .get(id)
-                    .map(|(_, b)| {
-                        let axis = if horizontal {
-                            f64::from(b.size.width)
-                        } else {
-                            f64::from(b.size.height)
-                        };
-                        (axis - f64::from(SASH)).max(0.0)
-                    })
-                    .unwrap_or(0.0);
-                let share = Node::clamp_ratio_for_size(*ratio, available_size) as f32;
+                let axis = if horizontal { size.width } else { size.height };
+                let (available_size, share) = split_share(*ratio, f32::from(axis));
+                let (mut first_size, mut second_size) = (size, size);
+                if horizontal {
+                    first_size.width = axis * share;
+                    second_size.width = axis - first_size.width - px(SASH);
+                } else {
+                    first_size.height = axis * share;
+                    second_size.height = axis - first_size.height - px(SASH);
+                }
                 let entity = cx.entity();
                 let split = id.clone();
                 let orientation = *orientation;
@@ -4551,12 +4574,13 @@ impl WorkspaceWindow {
                     .when(!horizontal, |d| d.h(relative(share)).w_full())
                     .min_w_0()
                     .min_h_0()
-                    .child(self.node_element(first, window, cx));
-                let second = div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(self.node_element(second, window, cx));
+                    .child(self.node_element(first, first_size, window, cx));
+                let second = div().flex_1().min_w_0().min_h_0().child(self.node_element(
+                    second,
+                    second_size,
+                    window,
+                    cx,
+                ));
                 let drag = id.clone();
                 let key_split = id.clone();
                 let current_ratio = *ratio;
@@ -4595,18 +4619,6 @@ impl WorkspaceWindow {
                     .on_key_down(cx.listener(
                         move |workspace, event: &gpui::KeyDownEvent, _, cx| {
                             let m = event.keystroke.modifiers;
-                            let available_size = workspace
-                                .split_bounds
-                                .get(&key_split)
-                                .map(|(_, b)| {
-                                    let axis = if horizontal {
-                                        f64::from(b.size.width)
-                                    } else {
-                                        f64::from(b.size.height)
-                                    };
-                                    (axis - f64::from(SASH)).max(0.0)
-                                })
-                                .unwrap_or(0.0);
                             let next = Node::step_ratio_for_key(
                                 current_ratio,
                                 available_size,
@@ -4640,6 +4652,8 @@ impl WorkspaceWindow {
 
 impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        first_frame::record(window, cx);
         self.sync_title(window, cx);
         self.reconcile_maximized_pane();
         self.tab_focuses.retain(|id, _| self.tabs.contains_key(id));
@@ -4688,6 +4702,18 @@ impl Render for WorkspaceWindow {
                 .child(div().flex_1().min_h_0().child(panel))
                 .into_any_element()
         });
+        let mut body = ui::content_size(window);
+        body.width -= self.assistant_reserve;
+        if !zen {
+            let strip = (chrome::ROW * scale).max(if self.frame.drawn(window) {
+                chrome::ROW
+            } else {
+                0.
+            });
+            body.height -= px(strip.round()
+                + (tokens::TOOLBAR_ROW_HEIGHT * scale).round()
+                + (tokens::STATUSBAR_HEIGHT * scale).round());
+        }
         let top_strip = (!zen).then(|| {
             let drawn = self.frame.drawn(window);
             let row = (chrome::ROW * scale).max(if drawn { chrome::ROW } else { 0. });
@@ -4712,12 +4738,12 @@ impl Render for WorkspaceWindow {
                 .flex_none()
                 .w_full()
                 .min_w_0()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.top_strips_element(&layout, window, cx)),
-                )
+                .child(div().flex_1().min_w_0().child(self.top_strips_element(
+                    &layout,
+                    f32::from(body.width),
+                    window,
+                    cx,
+                )))
                 .children(assistant_stub)
         });
         let cache_chrome = !window.is_a11y_active();
@@ -5004,7 +5030,7 @@ impl Render for WorkspaceWindow {
                         .flex_1()
                         .min_w_0()
                         .size_full()
-                        .child(self.node_element(&layout, window, cx)),
+                        .child(self.node_element(&layout, body, window, cx)),
                 )
                 .children(assistant),
         )
