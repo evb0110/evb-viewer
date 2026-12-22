@@ -14,8 +14,6 @@ const JPEG_START_OF_SCAN_MARKER: u8 = 0xDA;
 
 #[derive(Debug)]
 pub struct JpegMetadata {
-    /// Decoding it buffers the coefficients of the whole picture.
-    pub progressive: bool,
     pub width: u32,
     pub height: u32,
     pub components: u8,
@@ -103,7 +101,6 @@ pub fn parse_jpeg_metadata(bytes: &[u8]) -> Result<JpegMetadata> {
     })?;
     let icc_profile = assemble_icc_profile(icc_chunks)?;
     Ok(JpegMetadata {
-        progressive: frame.progressive,
         width: frame.width,
         height: frame.height,
         components: frame.components,
@@ -114,7 +111,6 @@ pub fn parse_jpeg_metadata(bytes: &[u8]) -> Result<JpegMetadata> {
 }
 
 struct JpegFrame {
-    progressive: bool,
     orientation: u16,
     width: u32,
     height: u32,
@@ -136,7 +132,6 @@ fn walk_jpeg_metadata(
     let mut dpi = None;
     let mut orientation = 1;
     let mut dimensions = None;
-    let mut progressive = false;
     let mut frame_component_ids = None;
     let mut saw_scan = false;
     let mut pending_marker = None;
@@ -245,7 +240,6 @@ fn walk_jpeg_metadata(
                 component_ids.push(component_id);
             }
             dimensions = Some((width, height, components));
-            progressive = matches!(marker, 0xC2 | 0xC6 | 0xCA | 0xCE);
             frame_component_ids = Some(component_ids);
         }
 
@@ -257,7 +251,6 @@ fn walk_jpeg_metadata(
         return Err(format!("Unsupported JPEG component count: {components}").into());
     }
     Ok(JpegFrame {
-        progressive,
         orientation,
         width,
         height,

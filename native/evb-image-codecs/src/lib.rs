@@ -18,12 +18,6 @@ use evb_native_support::{NativeError, NativeErrorCode};
 pub use crate::jpeg::{recompress_jpeg, RecompressedJpeg};
 
 pub const DEFAULT_MAX_IMAGE_PIXELS: u64 = 80_000_000;
-/// The desktop reader caps embedded JPEGs at 64 megapixels.
-pub const MAX_PASSTHROUGH_JPEG_PIXELS: u64 = if cfg!(target_family = "wasm") {
-    DEFAULT_MAX_IMAGE_PIXELS
-} else {
-    64_000_000
-};
 pub const CM_PER_INCH: f64 = 2.54;
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
