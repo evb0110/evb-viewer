@@ -222,6 +222,7 @@ pub struct Field {
     visible_lines: usize,
     align: TextAlign,
     font_family: Option<&'static str>,
+    disabled: bool,
     read_only: bool,
 }
 
@@ -417,6 +418,114 @@ impl Field {
         field
     }
 
+    /// A frameless single-line numeric input for `ui::NumberField`, using the
+    /// monospace face so stepping digits never shifts surrounding layout.
+    #[allow(dead_code)]
+    pub(crate) fn inline_number(
+        text: &str,
+        label: String,
+        centered: bool,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut field = Self::search(text, cx).with_inline_style();
+        field.label = Some(label);
+        field.font_size = tokens::TEXT_SIZE_BODY_SM * scale;
+        field.line_height = tokens::CONTROL_LINE_HEIGHT_SM * scale;
+        field.font_family = Some(tokens::FONT_MONO[0]);
+        field.align = if centered {
+            TextAlign::Center
+        } else {
+            TextAlign::Left
+        };
+        field
+    }
+
+    /// Updates scale, density, and text alignment of an inline numeric field in place.
+    pub(crate) fn set_inline_number_layout(
+        &mut self,
+        centered: bool,
+        compact: bool,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let font_size = if compact {
+            tokens::FONT_SIZE_XS * scale
+        } else {
+            tokens::TEXT_SIZE_BODY_SM * scale
+        };
+        let line_height = if compact {
+            tokens::CONTROL_LINE_HEIGHT_XS * scale
+        } else {
+            tokens::CONTROL_LINE_HEIGHT_SM * scale
+        };
+        let align = if centered {
+            TextAlign::Center
+        } else {
+            TextAlign::Left
+        };
+        if (self.font_size - font_size).abs() > 1e-3
+            || (self.line_height - line_height).abs() > 1e-3
+            || self.align != align
+        {
+            self.font_size = font_size;
+            self.line_height = line_height;
+            self.align = align;
+            self.layout = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn needs_inline_number_layout(
+        &self,
+        centered: bool,
+        compact: bool,
+        scale: f32,
+    ) -> bool {
+        let font_size = if compact {
+            tokens::FONT_SIZE_XS * scale
+        } else {
+            tokens::TEXT_SIZE_BODY_SM * scale
+        };
+        let line_height = if compact {
+            tokens::CONTROL_LINE_HEIGHT_XS * scale
+        } else {
+            tokens::CONTROL_LINE_HEIGHT_SM * scale
+        };
+        let align = if centered {
+            TextAlign::Center
+        } else {
+            TextAlign::Left
+        };
+        (self.font_size - font_size).abs() > 1e-3
+            || (self.line_height - line_height).abs() > 1e-3
+            || self.align != align
+    }
+
+    pub(crate) fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+
+    pub(crate) fn set_disabled(
+        &mut self,
+        disabled: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.disabled == disabled {
+            return;
+        }
+        self.disabled = disabled;
+        self.focus_handle = self.focus_handle.clone().tab_stop(!disabled);
+        if disabled
+            && let Some(window) = window
+            && self.focus_handle.is_focused(window)
+        {
+            window.blur(cx);
+        }
+        cx.notify();
+    }
+
     /// Switches an existing single-line field (such as `Field::range` or
     /// `Field::search`) to the frameless 14 px / 20 px inline style used by
     /// `ui::SearchField` and `ui::text_field`.
@@ -502,6 +611,7 @@ impl Field {
             },
             align: TextAlign::Left,
             font_family: None,
+            disabled: false,
             read_only: false,
         }
     }
@@ -1022,6 +1132,9 @@ impl Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         if let Some((offset, affinity)) = self.hit(event.position) {
             self.goal_x = None;
@@ -1242,7 +1355,7 @@ impl Field {
 
 impl EntityInputHandler for Field {
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.mode != Mode::Pending && !self.read_only
+        self.mode != Mode::Pending && !self.read_only && !self.disabled
     }
 
     fn text_for_range(
@@ -1311,7 +1424,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mode == Mode::Pending || self.read_only {
+        if self.disabled || self.read_only || self.mode == Mode::Pending {
             return;
         }
         let range = range_utf16
@@ -1339,7 +1452,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mode == Mode::Pending || self.read_only {
+        if self.disabled || self.read_only || self.mode == Mode::Pending {
             return;
         }
         let range = range_utf16
@@ -1515,7 +1628,7 @@ impl Render for Field {
         if !self.inline_label() {
             self.ink = colors.text;
         }
-        let focused = self.focus_handle.is_focused(window);
+        let focused = !self.disabled && self.focus_handle.is_focused(window);
         div()
             .id(id)
             .role(
@@ -1530,10 +1643,18 @@ impl Render for Field {
             )
             .aria_label(SharedString::from(label.to_owned()))
             .aria_value(SharedString::from(self.text.clone()))
-            .key_context(context)
-            .track_focus(&self.focus_handle)
+            .when(self.disabled, |el| {
+                el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .when(!self.disabled, |el| {
+                el.key_context(context).track_focus(&self.focus_handle)
+            })
             .when_some(access.clone(), |input, access| access.attach(input, cx))
-            .cursor(CursorStyle::IBeam)
+            .cursor(if self.disabled {
+                CursorStyle::Arrow
+            } else {
+                CursorStyle::IBeam
+            })
             .on_action(cx.listener(Self::cancel_note))
             .on_action(cx.listener(Self::cancel_page))
             .on_action(cx.listener(Self::cancel_zoom))

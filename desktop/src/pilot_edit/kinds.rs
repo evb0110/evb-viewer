@@ -20,10 +20,18 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 use std::{
+    borrow::Cow,
     fs::File,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     path::Path,
 };
+
+/// Native mutation and identity-binding limits shared directly with
+/// `packages/contracts/nativePdfMutationAdmission.ts` and
+/// `packages/contracts/nativePdfIdentityBindings.ts`.
+pub(crate) mod limits {
+    include!(concat!(env!("OUT_DIR"), "/native_mutation_limits.rs"));
+}
 
 /// The shape writer's managed identity prefix; a shape's canonical id carries it.
 pub(crate) const SHAPE_PREFIX: &str = "evb-shape:";
@@ -510,54 +518,462 @@ fn push(payload: &mut Value, key: &str, value: Value) {
 }
 
 /// One saved annotation the writer deletes, found again in the bytes being edited.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Target {
     pub(super) page_index: u32,
     pub(super) object_number: u32,
     pub(super) generation_number: u16,
 }
 
-/// The engine counts collection entries, including every stroke and point, per request
-/// (`count_native_mutation_items`). Keep an annotation whole, even when the engine must
-/// reject an oversized individual shape. Only the first request carries the catalog and deletes.
-pub(super) fn batch<'a>(
-    written: &'a [Entity],
-    deletes: &[Target],
-    metadata: &Map<String, Value>,
-) -> (&'a [Entity], &'a [Entity]) {
-    const COLLECTION_ITEMS: usize = 100_000;
-    fn bookmarks(tree: &Value) -> usize {
-        tree["items"].as_array().map_or(0, |items| {
-            items.len() + items.iter().map(bookmarks).sum::<usize>()
-        })
+/// One bounded `saveMutations` slice of written annotations, deletions, and metadata.
+#[derive(Debug)]
+pub(super) struct Batch<'a> {
+    pub(super) written: &'a [Entity],
+    pub(super) deletes: &'a [Target],
+    pub(super) metadata: Map<String, Value>,
+}
+
+const MAX_CANONICAL_IDENTITY_REF: &str = "4294967295 65535 R";
+
+fn identity_entry_bytes(annotation_id: &str) -> usize {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Entry<'a> {
+        annotation_id: &'a str,
+        pdf_ref: &'static str,
     }
-    let mut items = deletes.len()
-        + usize::from(metadata.contains_key("openingPage"))
-        + metadata.get("bookmarks").map_or(0, bookmarks)
+    struct Counter(usize);
+    impl Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    let _ = serde_json::to_writer(
+        &mut counter,
+        &Entry {
+            annotation_id,
+            pdf_ref: MAX_CANONICAL_IDENTITY_REF,
+        },
+    );
+    counter.0
+}
+
+fn count_bookmark_items(items: &[Value]) -> usize {
+    items.iter().fold(0usize, |total, item| {
+        let children = item
+            .get("items")
+            .and_then(Value::as_array)
+            .map_or(0, |kids| count_bookmark_items(kids));
+        total.saturating_add(1).saturating_add(children)
+    })
+}
+
+fn split_bookmark_items(items: &[Value]) -> Vec<(Vec<Value>, Vec<u32>)> {
+    if items.is_empty() || count_bookmark_items(items) <= limits::BOOKMARK_ITEMS {
+        return vec![(items.to_vec(), Vec::new())];
+    }
+    struct Splitter {
+        chunks: Vec<(Vec<Value>, Vec<u32>)>,
+        current: Vec<Value>,
+        current_count: usize,
+    }
+    impl Splitter {
+        fn flush(&mut self, path: &[u32]) {
+            if self.current.is_empty() {
+                return;
+            }
+            self.chunks
+                .push((std::mem::take(&mut self.current), path.to_vec()));
+            self.current_count = 0;
+        }
+
+        fn emit_level(&mut self, level: &[Value], path: &[u32]) {
+            for (index, item) in level.iter().enumerate() {
+                let item_count = count_bookmark_items(std::slice::from_ref(item));
+                if item_count <= limits::BOOKMARK_ITEMS
+                    && self.current_count + item_count <= limits::BOOKMARK_ITEMS
+                {
+                    self.current.push(item.clone());
+                    self.current_count += item_count;
+                    continue;
+                }
+                if item_count <= limits::BOOKMARK_ITEMS {
+                    self.flush(path);
+                    self.current.push(item.clone());
+                    self.current_count = item_count;
+                    continue;
+                }
+                if self.current_count == limits::BOOKMARK_ITEMS {
+                    self.flush(path);
+                }
+                let mut shell = item.clone();
+                if let Value::Object(map) = &mut shell {
+                    map.insert("items".into(), Value::Array(Vec::new()));
+                }
+                self.current.push(shell);
+                self.current_count += 1;
+                self.flush(path);
+                if let Some(children) = item.get("items").and_then(Value::as_array) {
+                    let mut next_path = path.to_vec();
+                    next_path.push(index as u32);
+                    self.emit_level(children, &next_path);
+                }
+            }
+            self.flush(path);
+        }
+    }
+    let mut splitter = Splitter {
+        chunks: Vec::new(),
+        current: Vec::new(),
+        current_count: 0,
+    };
+    splitter.emit_level(items, &[]);
+    splitter.chunks
+}
+
+fn split_metadata(metadata: &Map<String, Value>) -> (Map<String, Value>, Vec<Map<String, Value>>) {
+    if metadata.is_empty() {
+        return (Map::new(), Vec::new());
+    }
+    let mut first = Map::new();
+    let mut continuations = Vec::new();
+    for (key, value) in metadata {
+        match key.as_str() {
+            "pageLabels" => {
+                if let Some(ranges) = value.get("ranges").and_then(Value::as_array)
+                    && ranges.len() > limits::PAGE_LABEL_RANGES
+                {
+                    let total_pages = value["totalPages"].clone();
+                    let chunks: Vec<&[Value]> = ranges.chunks(limits::PAGE_LABEL_RANGES).collect();
+                    let chunk_count = chunks.len();
+                    for (index, chunk) in chunks.into_iter().enumerate() {
+                        let entry = json!({
+                            "totalPages": total_pages,
+                            "ranges": chunk,
+                        });
+                        if index == 0 {
+                            first.insert(key.clone(), entry);
+                        } else {
+                            let mut cont = Map::new();
+                            cont.insert(key.clone(), entry);
+                            cont.insert(
+                                "continuation".into(),
+                                json!({
+                                    "family": "pageLabels",
+                                    "chunkIndex": index,
+                                    "chunkCount": chunk_count,
+                                }),
+                            );
+                            continuations.push(cont);
+                        }
+                    }
+                    continue;
+                }
+                first.insert(key.clone(), value.clone());
+            }
+            "bookmarks" => {
+                if let Some(items) = value.get("items").and_then(Value::as_array)
+                    && count_bookmark_items(items) > limits::BOOKMARK_ITEMS
+                {
+                    let total_pages = value["totalPages"].clone();
+                    let untitled = value["untitledLabel"].clone();
+                    let chunks = split_bookmark_items(items);
+                    let chunk_count = chunks.len();
+                    for (index, (chunk_items, path)) in chunks.into_iter().enumerate() {
+                        let entry = json!({
+                            "totalPages": total_pages,
+                            "untitledLabel": untitled,
+                            "items": chunk_items,
+                        });
+                        if index == 0 {
+                            first.insert(key.clone(), entry);
+                        } else {
+                            let mut continuation = json!({
+                                "family": "bookmarks",
+                                "chunkIndex": index,
+                                "chunkCount": chunk_count,
+                            });
+                            if !path.is_empty() {
+                                continuation["bookmarkPath"] = json!(path);
+                            }
+                            let mut cont = Map::new();
+                            cont.insert(key.clone(), entry);
+                            cont.insert("continuation".into(), continuation);
+                            continuations.push(cont);
+                        }
+                    }
+                    continue;
+                }
+                first.insert(key.clone(), value.clone());
+            }
+            _ => {
+                first.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    (first, continuations)
+}
+
+fn metadata_collection_items(metadata: &Map<String, Value>) -> usize {
+    usize::from(metadata.contains_key("openingPage"))
+        + metadata
+            .get("bookmarks")
+            .and_then(|v| v.get("items"))
+            .and_then(Value::as_array)
+            .map_or(0, |items| count_bookmark_items(items))
         + metadata
             .get("pageLabels")
-            .and_then(|v| v["ranges"].as_array())
-            .map_or(0, Vec::len);
-    for (i, entity) in written.iter().enumerate() {
-        let array = |key: &str| entity.fields.get(key).and_then(Value::as_array);
-        let cost = match entity.kind {
-            Kind::Shape => {
-                let strokes = array("strokes").into_iter().flatten();
-                1 + array("points").map_or(0, Vec::len)
-                    + strokes
-                        .map(|s| 1 + s.as_array().map_or(0, Vec::len))
-                        .sum::<usize>()
-            }
-            Kind::TextMarkup => 1 + array("quadPoints").map_or(0, Vec::len),
-            Kind::Note if entity.identity.pdf_ref.is_some() => 2, // text and geometry
-            _ => 1,
-        };
-        if items > 0 && items + cost > COLLECTION_ITEMS {
-            return written.split_at(i);
+            .and_then(|v| v.get("ranges"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len)
+}
+
+#[derive(Clone, Default)]
+struct Budget {
+    has_work: bool,
+    collection_items: usize,
+    note_text_updates: usize,
+    note_geometry_updates: usize,
+    note_creates: usize,
+    deletes: usize,
+    text_boxes: usize,
+    shapes: usize,
+    shape_points: usize,
+    markup_hints: usize,
+    markup_geometry: usize,
+    placed_images: usize,
+    placed_image_geometry_updates: usize,
+    inline_payload_bytes: usize,
+    placed_image_raw_bytes: u64,
+    placed_image_decoded_bytes: u64,
+    new_identities: usize,
+    identity_report_bytes: usize,
+}
+
+impl Budget {
+    fn with_metadata(metadata: &Map<String, Value>) -> Self {
+        Self {
+            has_work: !metadata.is_empty(),
+            collection_items: metadata_collection_items(metadata),
+            identity_report_bytes: 2,
+            ..Self::default()
         }
-        items += cost;
     }
-    (written, &[])
+
+    fn note_changes(&self) -> usize {
+        self.note_text_updates
+            .saturating_add(self.note_geometry_updates)
+            .saturating_add(self.note_creates)
+            .saturating_add(self.deletes)
+    }
+
+    fn within_limits(&self) -> bool {
+        self.collection_items <= limits::COLLECTION_ITEMS
+            && self.note_text_updates <= limits::NOTE_TEXT_UPDATES
+            && self.note_geometry_updates <= limits::NOTE_GEOMETRY_UPDATES
+            && self.note_creates <= limits::NOTE_CHANGES
+            && self.deletes <= limits::NOTE_CHANGES
+            && self.note_changes() <= limits::NOTE_CHANGES
+            && self.text_boxes <= limits::TEXT_BOXES
+            && self.shapes <= limits::SHAPES
+            && self.shape_points <= limits::SHAPE_CHUNK_POINTS
+            && self.markup_hints <= limits::MARKUP_GEOMETRY_ITEMS
+            && self.markup_geometry <= limits::MARKUP_GEOMETRY_ITEMS
+            && self.placed_images <= limits::PLACED_IMAGES
+            && self.placed_image_geometry_updates <= limits::PLACED_IMAGE_GEOMETRY_UPDATES
+            && self.inline_payload_bytes <= limits::PLACED_IMAGES_INLINE_CHUNK_BYTES
+            && self.placed_image_raw_bytes <= limits::PLACED_IMAGES_TOTAL_BYTES
+            && self.placed_image_decoded_bytes <= limits::PLACED_IMAGES_TOTAL_BYTES
+            && self.new_identities <= limits::IDENTITY_CHUNK_ITEMS
+            && self.identity_report_bytes <= limits::IDENTITY_CHUNK_BYTES
+    }
+
+    fn try_add_delete(&mut self) -> bool {
+        let mut next = self.clone();
+        next.collection_items = next.collection_items.saturating_add(1);
+        next.deletes = next.deletes.saturating_add(1);
+        if !next.within_limits() {
+            return false;
+        }
+        next.has_work = true;
+        *self = next;
+        true
+    }
+
+    fn try_add_entity(&mut self, entity: &Entity) -> bool {
+        let mut next = self.clone();
+        let array = |key: &str| entity.fields.get(key).and_then(Value::as_array);
+        let has_saved_ref = match entity.kind {
+            Kind::Note => object(entity.identity.pdf_ref.as_deref()).is_some(),
+            _ => entity.identity.pdf_ref.is_some(),
+        };
+        if !has_saved_ref {
+            let key: Cow<'_, str> = match entity.kind {
+                Kind::Shape => Cow::Owned(stable_key(&entity.identity.id)),
+                _ => Cow::Borrowed(&entity.identity.id),
+            };
+            let trimmed = key.trim();
+            if !trimmed.is_empty() {
+                let separator = usize::from(next.new_identities > 0);
+                next.new_identities = next.new_identities.saturating_add(1);
+                next.identity_report_bytes = next
+                    .identity_report_bytes
+                    .saturating_add(separator)
+                    .saturating_add(identity_entry_bytes(trimmed));
+            }
+        }
+        if let Some(recovery) = entity.fields.get("recoveryData").and_then(Value::as_str) {
+            next.inline_payload_bytes = next.inline_payload_bytes.saturating_add(recovery.len());
+        }
+        match entity.kind {
+            Kind::Note => {
+                if has_saved_ref {
+                    next.collection_items = next.collection_items.saturating_add(2);
+                    next.note_text_updates = next.note_text_updates.saturating_add(1);
+                    next.note_geometry_updates = next.note_geometry_updates.saturating_add(1);
+                } else {
+                    next.collection_items = next.collection_items.saturating_add(1);
+                    next.note_creates = next.note_creates.saturating_add(1);
+                }
+            }
+            Kind::TextBox => {
+                next.collection_items = next.collection_items.saturating_add(1);
+                next.text_boxes = next.text_boxes.saturating_add(1);
+            }
+            Kind::TextMarkup => {
+                let quads = array("quadPoints").map_or(0, Vec::len);
+                next.collection_items = next
+                    .collection_items
+                    .saturating_add(1)
+                    .saturating_add(quads);
+                next.markup_hints = next.markup_hints.saturating_add(1);
+                next.markup_geometry = next.markup_geometry.saturating_add(quads);
+            }
+            Kind::Shape => {
+                let points = array("points").map_or(0, Vec::len);
+                let strokes = array("strokes");
+                let stroke_count = strokes.map_or(0, Vec::len);
+                let stroke_points: usize = strokes
+                    .into_iter()
+                    .flatten()
+                    .map(|s| s.as_array().map_or(0, Vec::len))
+                    .sum();
+                let total_points = points.saturating_add(stroke_points);
+                next.collection_items = next
+                    .collection_items
+                    .saturating_add(1)
+                    .saturating_add(stroke_count)
+                    .saturating_add(total_points);
+                next.shapes = next.shapes.saturating_add(1);
+                next.shape_points = next.shape_points.saturating_add(total_points);
+            }
+            Kind::PlacedImage => {
+                next.collection_items = next.collection_items.saturating_add(1);
+                if has_saved_ref {
+                    next.placed_image_geometry_updates =
+                        next.placed_image_geometry_updates.saturating_add(1);
+                } else {
+                    next.placed_images = next.placed_images.saturating_add(1);
+                    if let Some(image) = entity.fields.get("image") {
+                        let inline = image
+                            .get("dataBase64")
+                            .and_then(Value::as_str)
+                            .map_or(0, str::len);
+                        let raw = image.get("byteLength").and_then(Value::as_u64).unwrap_or(0);
+                        let is_png = image
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .is_some_and(|m| m.eq_ignore_ascii_case("image/png"));
+                        let decoded = if is_png {
+                            let w = image.get("width").and_then(Value::as_u64).unwrap_or(0);
+                            let h = image.get("height").and_then(Value::as_u64).unwrap_or(0);
+                            w.saturating_mul(h).saturating_mul(4)
+                        } else {
+                            0
+                        };
+                        next.inline_payload_bytes =
+                            next.inline_payload_bytes.saturating_add(inline);
+                        next.placed_image_raw_bytes =
+                            next.placed_image_raw_bytes.saturating_add(raw);
+                        next.placed_image_decoded_bytes =
+                            next.placed_image_decoded_bytes.saturating_add(decoded);
+                    }
+                }
+            }
+        }
+        if !next.within_limits() {
+            return false;
+        }
+        next.has_work = true;
+        *self = next;
+        true
+    }
+}
+
+/// Splits `written`, `deletes`, and `metadata` into bounded `saveMutations` requests matching the
+/// native writer's per-family, byte, collection, and identity-report limits. Each annotation stays
+/// whole (even when the engine must reject an oversized individual annotation), deletes continue
+/// across batches, and catalog metadata is emitted once (with continuation chunks only when page
+/// label ranges or bookmarks exceed their single-request caps).
+pub(super) fn batches<'a>(
+    written: &'a [Entity],
+    deletes: &'a [Target],
+    metadata: &Map<String, Value>,
+) -> Vec<Batch<'a>> {
+    let (mut first_metadata, continuation_metadata) = split_metadata(metadata);
+    let mut remaining_written = written;
+    let mut remaining_deletes = deletes;
+    let mut result = Vec::new();
+    while !remaining_written.is_empty()
+        || !remaining_deletes.is_empty()
+        || !first_metadata.is_empty()
+    {
+        let batch_metadata = std::mem::take(&mut first_metadata);
+        let mut budget = Budget::with_metadata(&batch_metadata);
+        let mut delete_count = 0;
+        for _ in remaining_deletes {
+            if budget.try_add_delete() {
+                delete_count += 1;
+            } else {
+                break;
+            }
+        }
+        let (batch_deletes, rest_deletes) = remaining_deletes.split_at(delete_count);
+        remaining_deletes = rest_deletes;
+
+        let mut written_count = 0;
+        for entity in remaining_written {
+            if budget.try_add_entity(entity) {
+                written_count += 1;
+            } else {
+                if !budget.has_work {
+                    written_count = 1;
+                }
+                break;
+            }
+        }
+        let (batch_written, rest_written) = remaining_written.split_at(written_count);
+        remaining_written = rest_written;
+
+        result.push(Batch {
+            written: batch_written,
+            deletes: batch_deletes,
+            metadata: batch_metadata,
+        });
+    }
+    for metadata in continuation_metadata {
+        result.push(Batch {
+            written: &[],
+            deletes: &[],
+            metadata,
+        });
+    }
+    result
 }
 
 /// The `saveMutations` request that writes `written` and deletes `deletes` on a document of `pages`.
@@ -809,16 +1225,288 @@ mod tests {
         ink.fields
             .insert("strokes".into(), Value::Array(vec![points]));
         let entities = vec![ink; 6];
-        let (first, rest) = batch(&entities, &[], &Map::new());
-        assert_eq!((first.len(), rest.len()), (5, 1));
+        let split = batches(&entities, &[], &Map::new());
+        assert_eq!(split.len(), 2);
+        assert_eq!((split[0].written.len(), split[1].written.len()), (5, 1));
 
         let mut metadata = Map::new();
         metadata.insert(
             "openingPage".into(),
             json!({"totalPages": 1, "pageIndex": 0}),
         );
-        let (first, rest) = batch(&entities, &[], &metadata);
-        assert_eq!((first.len(), rest.len()), (4, 2));
+        let split = batches(&entities, &[], &metadata);
+        assert_eq!(split.len(), 2);
+        assert_eq!((split[0].written.len(), split[1].written.len()), (4, 2));
+        assert!(split[0].metadata.contains_key("openingPage"));
+        assert!(split[1].metadata.is_empty());
+    }
+
+    fn new_entity(kind: Kind, id: &str, fields: Value) -> Entity {
+        Entity {
+            kind,
+            identity: Identity {
+                id: id.into(),
+                pdf_ref: None,
+            },
+            page_index: 0,
+            revision: 1,
+            persisted_revision: -1,
+            deleted: false,
+            author: None,
+            materialized: false,
+            fields: fields.as_object().unwrap().clone(),
+        }
+    }
+
+    fn saved_entity(kind: Kind, id: &str, obj: u32, fields: Value) -> Entity {
+        Entity {
+            identity: Identity {
+                id: id.into(),
+                pdf_ref: Some(format!("{obj} 0 R")),
+            },
+            persisted_revision: 0,
+            ..new_entity(kind, id, fields)
+        }
+    }
+
+    fn dummy_target(obj: u32) -> Target {
+        Target {
+            page_index: 0,
+            object_number: obj,
+            generation_number: 0,
+        }
+    }
+
+    #[test]
+    fn batches_split_every_limited_family_and_deletes_at_exact_writer_caps() {
+        // Placed images: 16 fit in one batch, 17 split into 16 + 1.
+        let image_fields = json!({
+            "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+            "rotation": 0,
+            "image": {
+                "kind": "raster", "mimeType": "image/png",
+                "dataBase64": "AAAA", "byteLength": 3,
+                "sha256": "0".repeat(64), "width": 10, "height": 10,
+            },
+        });
+        let imgs: Vec<Entity> = (0..17)
+            .map(|i| new_entity(Kind::PlacedImage, &format!("img-{i}"), image_fields.clone()))
+            .collect();
+        assert_eq!(batches(&imgs[..16], &[], &Map::new()).len(), 1);
+        let split = batches(&imgs, &[], &Map::new());
+        assert_eq!(split.len(), 2);
+        assert_eq!((split[0].written.len(), split[1].written.len()), (16, 1));
+
+        // Placed images: inline byte budget (192 MiB) splits two 100 MiB base64 images.
+        let big_b64 = "A".repeat(100 * 1024 * 1024);
+        let big_img = |i| {
+            new_entity(
+                Kind::PlacedImage,
+                &format!("big-{i}"),
+                json!({
+                    "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+                    "rotation": 0,
+                    "image": {
+                        "kind": "raster", "mimeType": "image/jpeg",
+                        "dataBase64": big_b64, "byteLength": 75 * 1024 * 1024,
+                        "sha256": "0".repeat(64), "width": 100, "height": 100,
+                    },
+                }),
+            )
+        };
+        let big_imgs = vec![big_img(0), big_img(1)];
+        let split = batches(&big_imgs, &[], &Map::new());
+        assert_eq!(split.len(), 2);
+        assert_eq!((split[0].written.len(), split[1].written.len()), (1, 1));
+
+        // Placed images: decoded PNG byte budget (512 MiB) splits 9 x 4000x4000 PNGs into 8 + 1.
+        let wide_png = |i| {
+            new_entity(
+                Kind::PlacedImage,
+                &format!("png-{i}"),
+                json!({
+                    "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+                    "rotation": 0,
+                    "image": {
+                        "kind": "raster", "mimeType": "image/png",
+                        "dataBase64": "AAAA", "byteLength": 3,
+                        "sha256": "0".repeat(64), "width": 4096, "height": 4096,
+                    },
+                }),
+            )
+        };
+        let wide_pngs: Vec<Entity> = (0..9).map(wide_png).collect();
+        let split = batches(&wide_pngs, &[], &Map::new());
+        assert_eq!(split.len(), 2);
+        assert_eq!((split[0].written.len(), split[1].written.len()), (8, 1));
+
+        // Four-line highlights: 128 (512 lines) fit in one batch, 129 (516 lines) split 128 + 1.
+        let quad = json!({"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.02});
+        let hl4 = |i| {
+            new_entity(
+                Kind::TextMarkup,
+                &format!("hl-{i}"),
+                json!({
+                    "subtype": "Highlight", "contents": "", "color": "#ffdf40", "opacity": 0.5,
+                    "quadPoints": [quad, quad, quad, quad],
+                }),
+            )
+        };
+        let hls: Vec<Entity> = (0..129).map(hl4).collect();
+        assert_eq!(batches(&hls[..128], &[], &Map::new()).len(), 1);
+        let split = batches(&hls, &[], &Map::new());
+        assert_eq!(split.len(), 2);
+        assert_eq!((split[0].written.len(), split[1].written.len()), (128, 1));
+
+        // Deletions: 256 fit in one batch, 257 split 256 + 1 even with no written entities.
+        let deletes: Vec<Target> = (1..=257).map(dummy_target).collect();
+        assert_eq!(batches(&[], &deletes[..256], &Map::new()).len(), 1);
+        let split = batches(&[], &deletes, &Map::new());
+        assert_eq!(split.len(), 2);
+        assert_eq!((split[0].deletes.len(), split[1].deletes.len()), (256, 1));
+
+        // Edited saved notes cost 2 each (text + geometry): 128 fit, 129 split 128 + 1.
+        let note_fields = json!({
+            "contents": "edited", "color": "#ffcc00", "open": false,
+            "position": {"left": 0.1, "top": 0.1, "width": 0.05, "height": 0.05},
+        });
+        let edited_notes: Vec<Entity> = (1..=129)
+            .map(|i| saved_entity(Kind::Note, &format!("en-{i}"), i, note_fields.clone()))
+            .collect();
+        assert_eq!(batches(&edited_notes[..128], &[], &Map::new()).len(), 1);
+        let split = batches(&edited_notes, &[], &Map::new());
+        assert_eq!(split.len(), 2);
+        assert_eq!((split[0].written.len(), split[1].written.len()), (128, 1));
+
+        // Shared note-change cap: 255 deletes + 1 edited saved note (cost 2) splits so the note stays whole.
+        let split = batches(&edited_notes[..1], &deletes[..255], &Map::new());
+        assert_eq!(split.len(), 2);
+        assert_eq!((split[0].deletes.len(), split[0].written.len()), (255, 0));
+        assert_eq!((split[1].deletes.len(), split[1].written.len()), (0, 1));
+
+        // New notes: 256 fit, 257 split 256 + 1.
+        let new_notes: Vec<Entity> = (0..257)
+            .map(|i| new_entity(Kind::Note, &format!("nn-{i}"), note_fields.clone()))
+            .collect();
+        assert_eq!(batches(&new_notes[..256], &[], &Map::new()).len(), 1);
+        let split = batches(&new_notes, &[], &Map::new());
+        assert_eq!(split.len(), 2);
+        assert_eq!((split[0].written.len(), split[1].written.len()), (256, 1));
+
+        // Text boxes: 256 fit, 257 split 256 + 1.
+        let tb_fields = json!({
+            "text": "hello", "fontSize": 12, "color": "#111827", "rotation": 0,
+            "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.05},
+        });
+        let tbs: Vec<Entity> = (0..257)
+            .map(|i| new_entity(Kind::TextBox, &format!("tb-{i}"), tb_fields.clone()))
+            .collect();
+        assert_eq!(batches(&tbs[..256], &[], &Map::new()).len(), 1);
+        let split = batches(&tbs, &[], &Map::new());
+        assert_eq!(split.len(), 2);
+        assert_eq!((split[0].written.len(), split[1].written.len()), (256, 1));
+    }
+
+    #[test]
+    fn batches_enforce_identity_report_item_and_byte_caps_and_split_large_metadata() {
+        let shape_fields = json!({
+            "tool": "rectangle", "strokeColor": "#2563eb", "strokeWidth": 2,
+            "fill": null, "opacity": 1,
+            "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+        });
+        // 4,096 new identities with compact ids (<= 13 bytes including `evb-shape:` prefix,
+        // keeping the worst-case report under 256 KiB) fit in one batch; 4,097th splits.
+        let mut mixed: Vec<Entity> = (0..256)
+            .map(|i| {
+                new_entity(
+                    Kind::TextBox,
+                    &format!("b{i:x}"),
+                    json!({
+                        "text": "x", "fontSize": 12, "color": "#111827", "rotation": 0,
+                        "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.05},
+                    }),
+                )
+            })
+            .collect();
+        mixed.extend(
+            (0..3_841).map(|i| new_entity(Kind::Shape, &format!("{i:x}"), shape_fields.clone())),
+        );
+        assert_eq!(batches(&mixed[..4_096], &[], &Map::new()).len(), 1);
+        let split = batches(&mixed, &[], &Map::new());
+        assert_eq!(split.len(), 2);
+        assert_eq!((split[0].written.len(), split[1].written.len()), (4_096, 1));
+
+        // Long IDs hit the 256 KiB identity report byte cap well before 4,096 items.
+        let long_shapes: Vec<Entity> = (0..2_000)
+            .map(|i| {
+                new_entity(
+                    Kind::Shape,
+                    &format!("long-{i:04}-{}", "x".repeat(120)),
+                    shape_fields.clone(),
+                )
+            })
+            .collect();
+        let split = batches(&long_shapes, &[], &Map::new());
+        assert!(split.len() >= 2);
+        assert_eq!(
+            split.iter().map(|b| b.written.len()).sum::<usize>(),
+            long_shapes.len()
+        );
+
+        // Oversized pageLabels (> 2,048 ranges) and bookmarks (> 5,000 items) emit continuations.
+        let ranges: Vec<Value> = (1..=2_050)
+            .map(|p| json!({"startPage": p, "style": "D", "prefix": "", "startNumber": p}))
+            .collect();
+        let bookmarks: Vec<Value> = (0..5_002)
+            .map(|i| json!({"title": format!("B{i}"), "pageIndex": 0, "items": []}))
+            .collect();
+        let mut metadata = Map::new();
+        metadata.insert(
+            "openingPage".into(),
+            json!({"totalPages": 2_050, "pageIndex": 1}),
+        );
+        metadata.insert(
+            "pageLabels".into(),
+            json!({"totalPages": 2_050, "ranges": ranges}),
+        );
+        metadata.insert(
+            "bookmarks".into(),
+            json!({"totalPages": 2_050, "untitledLabel": "Untitled", "items": bookmarks}),
+        );
+        let split = batches(&[], &[], &metadata);
+        assert_eq!(split.len(), 3);
+        assert!(split[0].metadata.contains_key("openingPage"));
+        assert!(!split[0].metadata.contains_key("continuation"));
+        assert_eq!(
+            split[0].metadata["pageLabels"]["ranges"]
+                .as_array()
+                .unwrap()
+                .len(),
+            limits::PAGE_LABEL_RANGES
+        );
+        assert_eq!(
+            split[0].metadata["bookmarks"]["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            limits::BOOKMARK_ITEMS
+        );
+        assert_eq!(split[1].metadata["continuation"]["family"], "pageLabels");
+        assert_eq!(
+            split[1].metadata["pageLabels"]["ranges"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(split[2].metadata["continuation"]["family"], "bookmarks");
+        assert_eq!(
+            split[2].metadata["bookmarks"]["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]

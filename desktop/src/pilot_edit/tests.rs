@@ -859,3 +859,177 @@ fn new_annotations_carry_the_configured_author_into_save_payload() {
     assert_eq!(payload["shapes"]["shapes"][0]["author"], "Alice Reader");
     assert_eq!(payload["notes"][0]["author"], "Alice Reader");
 }
+
+/// Builds a JPEG whose stored pixels are the inverse of EXIF `orientation` (1..=8) applied to a
+/// canonical 60x100 portrait 4-quadrant test card (TL=Red, TR=Green, BL=Blue, BR=Yellow) with a
+/// valid EXIF APP1 orientation tag.
+pub(crate) fn exif_oriented_portrait_jpeg(orientation: u8) -> Vec<u8> {
+    use image::metadata::Orientation;
+
+    let upright = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(60, 100, |x, y| {
+        match (x >= 30, y >= 50) {
+            (false, false) => image::Rgb([235, 20, 20]), // TL: Red
+            (true, false) => image::Rgb([20, 225, 20]),  // TR: Green
+            (false, true) => image::Rgb([20, 20, 235]),  // BL: Blue
+            (true, true) => image::Rgb([235, 235, 20]),  // BR: Yellow
+        }
+    }));
+    let inverse = match orientation {
+        1 => Orientation::NoTransforms,
+        2 => Orientation::FlipHorizontal,
+        3 => Orientation::Rotate180,
+        4 => Orientation::FlipVertical,
+        5 => Orientation::Rotate90FlipH,
+        6 => Orientation::Rotate270,
+        7 => Orientation::Rotate270FlipH,
+        8 => Orientation::Rotate90,
+        _ => unreachable!(),
+    };
+    let mut stored = upright;
+    stored.apply_orientation(inverse);
+    let mut raw = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut raw, 98);
+    enc.encode_image(&stored).unwrap();
+    assert_eq!(&raw[..2], &[0xFF, 0xD8]);
+    let mut app1 = Vec::with_capacity(36);
+    app1.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x22]);
+    app1.extend_from_slice(b"Exif\0\0");
+    app1.extend_from_slice(b"II");
+    app1.extend_from_slice(&[0x2A, 0x00, 0x08, 0x00, 0x00, 0x00]);
+    app1.extend_from_slice(&[0x01, 0x00]);
+    app1.extend_from_slice(&[
+        0x12,
+        0x01,
+        0x03,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        orientation,
+        0x00,
+        0x00,
+        0x00,
+    ]);
+    app1.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+    let mut out = Vec::with_capacity(raw.len() + app1.len());
+    out.extend_from_slice(&raw[..2]);
+    out.extend_from_slice(&app1);
+    out.extend_from_slice(&raw[2..]);
+    out
+}
+
+fn assert_upright_quadrants(img: &image::RgbImage, context: &str) {
+    let (w, h) = img.dimensions();
+    assert!(
+        h > w,
+        "{context}: expected portrait output (h > w), got {w}x{h}"
+    );
+    let sample = |u: f32, v: f32| {
+        img.get_pixel((w as f32 * u) as u32, (h as f32 * v) as u32)
+            .0
+    };
+    let tl = sample(0.25, 0.25);
+    let tr = sample(0.75, 0.25);
+    let bl = sample(0.25, 0.75);
+    let br = sample(0.75, 0.75);
+    assert!(
+        tl[0] > 180 && tl[1] < 80 && tl[2] < 80,
+        "{context}: TL must be red, got {tl:?}"
+    );
+    assert!(
+        tr[1] > 180 && tr[0] < 80 && tr[2] < 80,
+        "{context}: TR must be green, got {tr:?}"
+    );
+    assert!(
+        bl[2] > 180 && bl[0] < 80 && bl[1] < 80,
+        "{context}: BL must be blue, got {bl:?}"
+    );
+    assert!(
+        br[0] > 180 && br[1] > 180 && br[2] < 80,
+        "{context}: BR must be yellow, got {br:?}"
+    );
+}
+
+#[test]
+fn placed_image_exif_orientations_preserve_plain_turns_bake_mirrored_and_fit_rotated_pages() {
+    use base64::Engine as _;
+
+    for page_rotation in [0u16, 90, 180, 270] {
+        let mut p = page();
+        p.rotation = page_rotation;
+        let (_, pw, ph) = crate::layout::page_transform(p.view_box, p.user_unit, 1., p.rotation);
+
+        for orientation in 1u8..=8 {
+            let jpeg = exif_oriented_portrait_jpeg(orientation);
+            let draft = PilotEdit::image_draft(0, p, &jpeg).unwrap();
+            let rotation = draft.fields["rotation"].as_u64().unwrap() as u16;
+            let image_obj = &draft.fields["image"];
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(image_obj["dataBase64"].as_str().unwrap())
+                .unwrap();
+
+            let expected_turn = match orientation {
+                1 => Some(0),
+                3 => Some(180),
+                6 => Some(90),
+                8 => Some(270),
+                _ => None,
+            };
+            if let Some(turn) = expected_turn {
+                assert_eq!(
+                    rotation, turn,
+                    "orientation {orientation} must start at {turn}°"
+                );
+                assert_eq!(image_obj["mimeType"], "image/jpeg");
+                assert_eq!(
+                    bytes, jpeg,
+                    "plain turn orientation {orientation} must keep original JPEG bytes"
+                );
+                // Verify raw stored pixels turned by `rotation` produce upright quadrants.
+                let mut decoded = image::load_from_memory(&bytes).unwrap();
+                decoded = match rotation {
+                    90 => decoded.rotate90(),
+                    180 => decoded.rotate180(),
+                    270 => decoded.rotate270(),
+                    _ => decoded,
+                };
+                assert_upright_quadrants(
+                    &decoded.to_rgb8(),
+                    &format!("plain orientation={orientation} page_rot={page_rotation}"),
+                );
+            } else {
+                assert_eq!(
+                    rotation, 0,
+                    "mirrored orientation {orientation} must bake to rotation 0"
+                );
+                assert_eq!(image_obj["mimeType"], "image/png");
+                let decoded = image::load_from_memory(&bytes).unwrap().to_rgb8();
+                assert_upright_quadrants(
+                    &decoded,
+                    &format!("mirrored orientation={orientation} page_rot={page_rotation}"),
+                );
+            }
+
+            // Displayed footprint fits within half the turned page and preserves portrait 60:100 ratio.
+            let frame = kinds::handles::Frame::of(&draft, p).unwrap();
+            let visible = frame.visible();
+            assert!(
+                visible.width <= 0.5 + 1e-6 && visible.height <= 0.5 + 1e-6,
+                "orientation {orientation} page_rot {page_rotation} exceeds half-page: {visible:?}"
+            );
+            assert!(
+                visible.left >= -1e-6
+                    && visible.top >= -1e-6
+                    && visible.left + visible.width <= 1.0 + 1e-6
+                    && visible.top + visible.height <= 1.0 + 1e-6,
+                "orientation {orientation} page_rot {page_rotation} out of page: {visible:?}"
+            );
+            let aspect = (visible.width * pw) / (visible.height * ph);
+            assert!(
+                (aspect - 0.6).abs() < 1e-4,
+                "orientation {orientation} page_rot {page_rotation} aspect={aspect} (expected 0.6)"
+            );
+        }
+    }
+}
