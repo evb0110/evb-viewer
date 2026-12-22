@@ -27,6 +27,27 @@ pub enum Line {
     Closed,
 }
 
+pub(super) fn receive_before(
+    lines: &mpsc::Receiver<Line>,
+    deadline: Instant,
+) -> Result<Line, mpsc::RecvTimeoutError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(mpsc::RecvTimeoutError::Timeout);
+    }
+    lines.recv_timeout(remaining)
+}
+
+#[test]
+fn expired_deadline_does_not_read_queued_output() {
+    let (sender, lines) = mpsc::channel();
+    sender.send(Line::Text("still working".into())).unwrap();
+    assert!(matches!(
+        receive_before(&lines, Instant::now()),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+}
+
 pub struct Spec<'a> {
     pub program: &'a Path,
     pub args: Vec<OsString>,
