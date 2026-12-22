@@ -277,14 +277,12 @@ fn put(record: &mut Map<String, Value>, key: &str, value: Option<Value>) {
     }
 }
 
+/// Known fields of a stored item; `None` removes one.
+type Fields<'a> = Vec<(&'a str, Option<Value>)>;
+
 /// The items of `key` rebuilt over the stored ones with the same `name`, so
 /// what else such an item holds is kept.
-fn put_items(
-    record: &mut Map<String, Value>,
-    key: &str,
-    name: &str,
-    items: Vec<(&str, Vec<(&str, Option<Value>)>)>,
-) {
+fn put_items(record: &mut Map<String, Value>, key: &str, name: &str, items: Vec<(&str, Fields)>) {
     let stored: Vec<Map<String, Value>> = record
         .get(key)
         .and_then(Value::as_array)
