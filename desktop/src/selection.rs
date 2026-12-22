@@ -19,6 +19,7 @@ use geometry::Run;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashMap, ops::Range};
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The external-link policy for PDF links and bookmarks, matching Stable's
@@ -388,4 +389,138 @@ impl Inventory {
         selected.page_match_index = Some(hit.page_match_index);
         Ok(selected)
     }
+
+    /// Maps a Text Review paragraph's `source` (with `preceding` paragraph sources before it)
+    /// onto PDF-space quads in this page's text layer, matching Stable's `useReviewHighlight.ts`
+    /// without mutating selection or search state.
+    pub fn review_paragraph_quads(&self, preceding: &[&str], source: &str) -> Vec<[f64; 8]> {
+        if let Some(bytes) = find_review_paragraph_bytes(&self.text, preceding, source)
+            && let Some(floor) = self
+                .stops
+                .partition_point(|s| s.byte <= bytes.start)
+                .checked_sub(1)
+            && let Some(ceil_stop) = self
+                .stops
+                .get(self.stops.partition_point(|s| s.byte < bytes.end))
+            && let Ok(selected) = self.select(self.stops[floor].utf16, ceil_stop.utf16)
+            && !selected.quads.is_empty()
+        {
+            return selected.quads;
+        }
+        if let Some(search) = self.search.as_ref()
+            && let Some(bytes) = find_review_paragraph_bytes(&search.text, preceding, source)
+        {
+            let start_u16 = search.text[..bytes.start].encode_utf16().count();
+            let end_u16 = start_u16 + search.text[bytes].encode_utf16().count();
+            if let Some((first, last)) = search.range(start_u16, end_u16)
+                && let Some(from) = self.item_offset(first.entry as usize, first.start as usize)
+                && let Some(to) = self.item_offset(last.entry as usize, last.end as usize)
+                && let Some(floor) = self
+                    .stops
+                    .partition_point(|s| s.utf16 <= from)
+                    .checked_sub(1)
+                && let Some(ceil_stop) =
+                    self.stops.get(self.stops.partition_point(|s| s.utf16 < to))
+                && let Ok(selected) = self.select(self.stops[floor].utf16, ceil_stop.utf16)
+            {
+                return selected.quads;
+            }
+        }
+        Vec::new()
+    }
+}
+
+fn is_review_highlight_ignored(c: char) -> bool {
+    c.is_whitespace() || c.general_category() == GeneralCategory::Format
+}
+
+fn fold_review_char(c: char) -> Option<&'static str> {
+    match c {
+        '\u{fb00}' => Some("ff"),
+        '\u{fb01}' => Some("fi"),
+        '\u{fb02}' => Some("fl"),
+        '\u{fb03}' => Some("ffi"),
+        '\u{fb04}' => Some("ffl"),
+        '\u{fb05}' | '\u{fb06}' => Some("st"),
+        '\u{17f}' => Some("s"),
+        '\u{2019}' => Some("'"),
+        _ => None,
+    }
+}
+
+fn clean_review_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_review_highlight_ignored(c) {
+            continue;
+        }
+        if let Some(folded) = fold_review_char(c) {
+            out.push_str(folded);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Finds `source` in `haystack` after stripping whitespace and Unicode format characters,
+/// advancing past `preceding` paragraphs first and falling back to the first match
+/// (matching Stable's `useReviewHighlight.ts`).
+fn find_review_paragraph_bytes(
+    haystack: &str,
+    preceding: &[&str],
+    source: &str,
+) -> Option<Range<usize>> {
+    let needle = clean_review_text(source);
+    if needle.is_empty() {
+        return None;
+    }
+    let mut cleaned = String::with_capacity(haystack.len());
+    let mut map: Vec<(usize, usize, usize)> = Vec::new();
+    for (orig_start, ch) in haystack.char_indices() {
+        if is_review_highlight_ignored(ch) {
+            continue;
+        }
+        let orig_end = orig_start + ch.len_utf8();
+        if let Some(folded) = fold_review_char(ch) {
+            for fch in folded.chars() {
+                let cleaned_start = cleaned.len();
+                cleaned.push(fch);
+                map.push((cleaned_start, orig_start, orig_end));
+            }
+        } else {
+            let cleaned_start = cleaned.len();
+            cleaned.push(ch);
+            map.push((cleaned_start, orig_start, orig_end));
+        }
+    }
+    if cleaned.is_empty() {
+        return None;
+    }
+    let mut from = 0;
+    for &previous in preceding {
+        let segment = clean_review_text(previous);
+        if segment.is_empty() {
+            continue;
+        }
+        if let Some(rel) = cleaned[from..].find(&segment) {
+            from += rel + segment.len();
+        }
+    }
+    let start_cleaned = cleaned[from..]
+        .find(&needle)
+        .map(|rel| from + rel)
+        .or_else(|| cleaned.find(&needle))?;
+    let end_cleaned = start_cleaned + needle.len();
+    let first_idx = map
+        .binary_search_by_key(&start_cleaned, |&(c, _, _)| c)
+        .ok()?;
+    let last_idx = if end_cleaned == cleaned.len() {
+        map.len() - 1
+    } else {
+        map.binary_search_by_key(&end_cleaned, |&(c, _, _)| c)
+            .ok()?
+            .checked_sub(1)?
+    };
+    Some(map[first_idx].1..map[last_idx].2)
 }

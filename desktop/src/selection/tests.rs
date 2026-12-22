@@ -924,3 +924,31 @@ fn xyz_and_fit_h_keep_the_destination_coordinate_and_normalized_uri() {
     assert_eq!(fit.fraction(page, 0), Some(0.5));
     assert_eq!(url.as_str(), "http://example.invalid/a%20b");
 }
+
+#[test]
+fn review_paragraph_quads_handles_format_chars_syriac_and_ligature_fallback() {
+    let syriac = inventory("syriac");
+    // Format characters (\u{200F} RLM, \u{00AD} soft hyphen) and whitespace are ignored.
+    let quads = syriac.review_paragraph_quads(&["\u{200F}ܫܠܡܐ"], "  ܫܠܵ\u{00AD}ܡܵܐ  ");
+    assert_eq!(quads.len(), 1);
+    assert_eq!(
+        quads,
+        syriac.select(5, 11).unwrap().quads,
+        "second Syriac line must resolve to exact PDF-space quads"
+    );
+
+    // Empty / whitespace-only / non-matching sources return no quads.
+    assert!(
+        syriac
+            .review_paragraph_quads(&[], " \t\n\u{200F} ")
+            .is_empty()
+    );
+    assert!(syriac.review_paragraph_quads(&[], "missing").is_empty());
+
+    // Ligature page: indexed search text falls back when normalized source ("office") differs
+    // from raw PDF text ("oﬃce").
+    let mut ligature = inventory("ligature");
+    ligature.index_search([0., 0., 600., 800.]);
+    let ligature_quads = ligature.review_paragraph_quads(&[], "office");
+    assert_eq!(ligature_quads, ligature.select(0, 4).unwrap().quads);
+}

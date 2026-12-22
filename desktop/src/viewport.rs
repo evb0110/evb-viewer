@@ -3993,6 +3993,11 @@ impl Render for Viewer {
             .role(Role::Document)
             .aria_label(pages)
             .when(reading, |area| area.track_focus(&self.focus))
+            .capture_any_mouse_down(cx.listener(|viewer, _, window, cx| {
+                if viewer.review_open() {
+                    viewer.clear_review_selection(false, window, cx);
+                }
+            }))
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
@@ -4122,6 +4127,7 @@ impl Render for Viewer {
                         let viewer = entity.read(cx);
                         if let Some(document) = &viewer.document {
                             viewer.paint_annotations(window, cx);
+                            viewer.paint_review_highlight(window, theme, cx);
                             document.text.paint(window, &viewer.search_marks());
                             viewer.text_pointer(window, &entity);
                             if let Source::Djvu(view) = &document.source {

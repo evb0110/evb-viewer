@@ -926,6 +926,44 @@ impl Layer {
         }
     }
 
+    /// Computes PDF-space quads for a Text Review paragraph on `page` without mutating
+    /// selection or search state.
+    pub fn review_paragraph_quads(
+        &self,
+        page: usize,
+        preceding: &[&str],
+        source: &str,
+    ) -> Vec<[f64; 8]> {
+        let Some(State::Ready(text)) = self.pages.get(&page).map(|p| &p.state) else {
+            return Vec::new();
+        };
+        text.review_paragraph_quads(preceding, source)
+    }
+
+    /// Computes window-space bounding rects (`[x0, y0, x1, y1]`) for `quads` on a placed `page`.
+    pub fn review_quad_rects(&self, page: usize, quads: &[[f64; 8]]) -> Vec<[f64; 4]> {
+        let Some(page) = self.pages.get(&page) else {
+            return Vec::new();
+        };
+        quads
+            .iter()
+            .filter_map(|quad| window_rect(page.placement, std::slice::from_ref(quad)))
+            .collect()
+    }
+
+    /// Paints transient page-space quads on `page` with a theme colour, clipped to the page.
+    pub fn paint_highlight(
+        &self,
+        window: &mut Window,
+        page: usize,
+        quads: &[[f64; 8]],
+        color: gpui::Hsla,
+    ) {
+        if let Some(page) = self.pages.get(&page) {
+            paint_at_color(window, page.placement, quads, color);
+        }
+    }
+
     fn paint_quads(&self, window: &mut Window, number: usize, quads: &[[f64; 8]], color: u32) {
         if let Some(page) = self.pages.get(&number) {
             paint_at(window, page.placement, quads, color);
@@ -1210,6 +1248,16 @@ pub(crate) const MARK: u32 = 0xffd23f5c;
 
 /// Fills page-space quads on a placed page, clipped to the page.
 pub(crate) fn paint_at(window: &mut Window, placement: Placement, quads: &[[f64; 8]], color: u32) {
+    paint_at_color(window, placement, quads, rgba(color).into());
+}
+
+/// Fills page-space quads on a placed page with an [`gpui::Hsla`] theme colour, clipped to the page.
+pub(crate) fn paint_at_color(
+    window: &mut Window,
+    placement: Placement,
+    quads: &[[f64; 8]],
+    color: gpui::Hsla,
+) {
     let Placement { matrix, bounds, .. } = placement;
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         for [x0, y0, x1, y1, x2, y2, x3, y3] in super::project(quads, matrix) {
@@ -1221,7 +1269,7 @@ pub(crate) fn paint_at(window: &mut Window, placement: Placement, quads: &[[f64;
             path.line_to(p(x2, y2));
             path.close();
             if let Ok(path) = path.build() {
-                window.paint_path(path, rgba(color));
+                window.paint_path(path, color);
             }
         }
     });

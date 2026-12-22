@@ -129,6 +129,8 @@ pub(super) struct Review {
     applying: bool,
     /// The page whose corrections were applied, to carry its paragraph directions to the new reading.
     applied: Option<Rc<Page>>,
+    draft_popover: Option<Entity<ui::Popover>>,
+    _draft_popover_obs: Option<Subscription>,
     direction_select: Option<Entity<ui::Select<Choice>>>,
     _direction_sub: Option<Subscription>,
     /// `(language_index, auto_direction_hint, selected_choice)` last synced into `direction_select`.
@@ -156,6 +158,8 @@ impl Default for Review {
             toast_seq: 0,
             applying: false,
             applied: None,
+            draft_popover: None,
+            _draft_popover_obs: None,
             direction_select: None,
             _direction_sub: None,
             direction_sync: None,
@@ -527,10 +531,14 @@ impl Viewer {
                 .get_or_insert_with(|| cx.focus_handle())
                 .clone();
             self.review.key = None;
+            self.ensure_draft_popover(cx);
             self.ensure_direction_select(cx);
             self.refresh_review(cx);
             window.focus(&focus, cx);
         } else {
+            if let Some(popover) = self.review.draft_popover.take() {
+                popover.update(cx, |popover, cx| popover.close(false, window, cx));
+            }
             if let Some((menu, _)) = self.review.copy_menu.take() {
                 menu.update(cx, |menu, cx| menu.close(window, cx));
             }
@@ -614,6 +622,17 @@ impl Viewer {
         )
     }
 
+    fn ensure_draft_popover(&mut self, cx: &mut Context<Self>) -> Entity<ui::Popover> {
+        if let Some(popover) = &self.review.draft_popover {
+            return popover.clone();
+        }
+        let popover = ui::Popover::new(cx);
+        let obs = cx.observe(&popover, |_, _, cx| cx.notify());
+        self.review.draft_popover = Some(popover.clone());
+        self.review._draft_popover_obs = Some(obs);
+        popover
+    }
+
     fn ensure_direction_select(&mut self, cx: &mut Context<Self>) -> Entity<ui::Select<Choice>> {
         if let Some(select) = &self.review.direction_select {
             return select.clone();
@@ -672,6 +691,9 @@ impl Viewer {
     }
 
     fn apply_review_direction(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        if self.review.applying {
+            return;
+        }
         let State::Ready { page, fields } = &self.review.state else {
             return;
         };
@@ -708,7 +730,12 @@ impl Viewer {
         cx.notify();
     }
 
-    fn clear_review_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn clear_review_selection(
+        &mut self,
+        focus_panel: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.review.active.is_none() {
             return;
         }
@@ -716,10 +743,14 @@ impl Viewer {
         if let Some(select) = self.review.direction_select.clone() {
             select.update(cx, |select, cx| select.close(false, window, cx));
         }
-        if self.review_typing(window, cx)
-            && let Some(focus) = self.review.focus.clone()
-        {
-            window.focus(&focus, cx);
+        if self.review_typing(window, cx) {
+            if focus_panel {
+                if let Some(focus) = self.review.focus.clone() {
+                    window.focus(&focus, cx);
+                }
+            } else {
+                window.focus(&self.focus, cx);
+            }
         }
         self.sync_direction_select(cx);
         cx.notify();
@@ -751,6 +782,7 @@ impl Viewer {
         let effective = self.review_effective_width();
         let widths = paragraph_field_widths(&draft, effective);
         self.review.laid_out_width = effective;
+        let applying = self.review.applying;
         self.review._changes.clear();
         let strings = cx.global::<Settings>().active.strings.clone();
         draft
@@ -770,6 +802,9 @@ impl Viewer {
                         Direction::Rtl => crate::text_layout::BaseDirection::Rtl,
                         Direction::Ltr => crate::text_layout::BaseDirection::Ltr,
                     };
+                    if applying {
+                        field.set_read_only(true, cx);
+                    }
                     field
                 });
                 let index = paragraph.id;
@@ -777,6 +812,9 @@ impl Viewer {
                 self.review
                     ._changes
                     .push(cx.observe(&field, move |viewer, field, cx| {
+                        if viewer.review.applying {
+                            return;
+                        }
                         let text = field.read(cx).text().to_owned();
                         let changed = viewer
                             .review_draft(&page, cx)
@@ -797,12 +835,23 @@ impl Viewer {
             .collect()
     }
 
+    fn set_review_read_only(&self, read_only: bool, cx: &mut Context<Self>) {
+        if let State::Ready { fields, .. } = &self.review.state {
+            for field in fields {
+                field.update(cx, |field, cx| field.set_read_only(read_only, cx));
+            }
+        }
+    }
+
     fn review_edit(
         &mut self,
         page: &Page,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Draft),
     ) {
+        if self.review.applying {
+            return;
+        }
         let Some(shared) = self.shared().cloned() else {
             return;
         };
@@ -840,12 +889,14 @@ impl Viewer {
             (Tool::Next, self.page < total),
         ];
         if !draft.paragraphs.is_empty() {
-            tools.push((Tool::Direction, active.is_some()));
-            tools.push((Tool::Undo, !draft.undo.is_empty()));
-            tools.push((Tool::Redo, !draft.redo.is_empty()));
+            let editable = !self.review.applying;
+            tools.push((Tool::Direction, editable && active.is_some()));
+            tools.push((Tool::Undo, editable && !draft.undo.is_empty()));
+            tools.push((Tool::Redo, editable && !draft.redo.is_empty()));
             tools.push((
                 Tool::Reset,
-                active.is_some_and(|p| p.text != p.source || p.direction != Choice::Auto),
+                editable
+                    && active.is_some_and(|p| p.text != p.source || p.direction != Choice::Auto),
             ));
             tools.push((Tool::Copy, true));
             if review::correction(page, &draft.paragraphs).is_some() {
@@ -926,12 +977,20 @@ impl Viewer {
         self.input("review", serde_json::json!({"tool": format!("{tool:?}")}));
         match tool {
             Tool::Previous if self.page > 1 => {
+                if let Some(popover) = self.review.draft_popover.as_ref() {
+                    popover.update(cx, |popover, cx| popover.close(false, window, cx));
+                }
                 self.jump(self.page - 1);
+                self.refresh_review(cx);
                 cx.notify();
                 return;
             }
             Tool::Next if self.page < self.pages().len() => {
+                if let Some(popover) = self.review.draft_popover.as_ref() {
+                    popover.update(cx, |popover, cx| popover.close(false, window, cx));
+                }
                 self.jump(self.page + 1);
+                self.refresh_review(cx);
                 cx.notify();
                 return;
             }
@@ -948,6 +1007,9 @@ impl Viewer {
         let active = self.review.active;
         match tool {
             Tool::Direction => {
+                if self.review.applying {
+                    return;
+                }
                 if active.is_some() {
                     let select = self.ensure_direction_select(cx);
                     self.sync_direction_select(cx);
@@ -955,6 +1017,9 @@ impl Viewer {
                 }
             }
             Tool::Reset | Tool::Undo | Tool::Redo => {
+                if self.review.applying {
+                    return;
+                }
                 // A click can leave focus in a paragraph whose field we are
                 // about to replace. Keep keyboard commands on the tool row.
                 if self.review_typing(window, cx)
@@ -990,6 +1055,29 @@ impl Viewer {
         cx.notify();
     }
 
+    fn begin_review_apply(&mut self, cx: &mut Context<Self>) {
+        self.review.applying = true;
+        self.set_review_read_only(true, cx);
+    }
+
+    fn finish_review_apply(
+        &mut self,
+        page: Rc<Page>,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.review.applying = false;
+        self.set_review_read_only(false, cx);
+        match result {
+            Ok(()) => {
+                self.review.applied = Some(page);
+                self.push_review_toast("textReview.applied", false);
+            }
+            Err(_) => self.push_review_toast("textReview.failed", true),
+        }
+        cx.notify();
+    }
+
     fn review_apply(&mut self, page: Rc<Page>, cx: &mut Context<Self>) {
         let Some(shared) = self.shared().cloned() else {
             return;
@@ -1003,19 +1091,11 @@ impl Viewer {
         else {
             return;
         };
-        self.review.applying = true;
+        self.begin_review_apply(cx);
         cx.spawn(async move |viewer, cx| {
             let result = task.await;
             let _ = viewer.update(cx, |viewer, cx| {
-                viewer.review.applying = false;
-                match result {
-                    Ok(()) => {
-                        viewer.review.applied = Some(page);
-                        viewer.push_review_toast("textReview.applied", false);
-                    }
-                    Err(_) => viewer.push_review_toast("textReview.failed", true),
-                }
-                cx.notify();
+                viewer.finish_review_apply(page, result, cx);
             });
         })
         .detach();
@@ -1023,9 +1103,14 @@ impl Viewer {
 
     fn review_overlay_open(&self, cx: &App) -> bool {
         self.review
-            .copy_menu
+            .draft_popover
             .as_ref()
-            .is_some_and(|(menu, _)| menu.read(cx).is_open())
+            .is_some_and(|popover| popover.read(cx).is_open())
+            || self
+                .review
+                .copy_menu
+                .as_ref()
+                .is_some_and(|(menu, _)| menu.read(cx).is_open())
             || self
                 .review
                 .direction_select
@@ -1041,7 +1126,7 @@ impl Viewer {
                     .review
                     .focus
                     .as_ref()
-                    .is_some_and(|f| f.is_focused(window))
+                    .is_some_and(|f| f.is_focused(window) || f.contains_focused(window, cx))
                 || self
                     .review
                     .direction_select
@@ -1049,6 +1134,64 @@ impl Viewer {
                     .is_some_and(|s| s.focus_handle(cx).is_focused(window))
                 || matches!(&self.review.state, State::Ready { fields, .. }
                     if fields.iter().any(|f| f.focus_handle(cx).is_focused(window))))
+    }
+
+    /// Transient PDF-space quads for the focused/selected Text Review paragraph on the active
+    /// page, matching Stable's `useReviewHighlight.ts` without mutating selection or search state.
+    pub(super) fn review_highlight(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(usize, Vec<[f64; 8]>)> {
+        if !self.review.open {
+            return None;
+        }
+        if window.focused(cx).is_some() && !self.review_focused(window, cx) {
+            return None;
+        }
+        let State::Ready { page, .. } = &self.review.state else {
+            return None;
+        };
+        if page.number as usize != self.page {
+            return None;
+        }
+        let index = self.review.active?;
+        let doc = self.document.as_ref()?;
+        let draft = self.review_draft(page, cx);
+        let target = draft.paragraphs.get(index)?;
+        let preceding: Vec<&str> = draft.paragraphs[..index]
+            .iter()
+            .map(|p| p.source.as_str())
+            .collect();
+        let quads = doc
+            .text
+            .review_paragraph_quads(self.page, &preceding, &target.source);
+        (!quads.is_empty()).then_some((self.page, quads))
+    }
+
+    /// Window-space bounding rects (`[x0, y0, x1, y1]`) for the active Text Review paragraph
+    /// highlight on the placed PDF page.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn review_highlight_rects(&self, window: &Window, cx: &App) -> Vec<[f64; 4]> {
+        let Some((page, quads)) = self.review_highlight(window, cx) else {
+            return Vec::new();
+        };
+        let Some(doc) = self.document.as_ref() else {
+            return Vec::new();
+        };
+        doc.text.review_quad_rects(page, &quads)
+    }
+
+    /// Paints the transient focused-paragraph highlight on the PDF page canvas using theme primary tint.
+    pub(super) fn paint_review_highlight(&self, window: &mut Window, theme: Theme, cx: &App) {
+        let Some((page, quads)) = self.review_highlight(window, cx) else {
+            return;
+        };
+        if let Some(doc) = self.document.as_ref() {
+            // Stable: `color-mix(in srgb, var(--app-primary) 24%, transparent)`.
+            doc.text
+                .paint_highlight(window, page, &quads, theme.primary.opacity(0.24));
+        }
     }
 
     /// Whether a review paragraph has the keyboard: the document's own shortcuts wait.
@@ -1121,10 +1264,11 @@ impl Viewer {
             }
             ("left" | "right", None) if !tools.is_empty() => {
                 let len = tools.len();
+                let current = self.review.tool.min(len - 1);
                 self.review.tool = if key == "left" {
-                    (self.review.tool + len - 1) % len
+                    (current + len - 1) % len
                 } else {
-                    (self.review.tool + 1) % len
+                    (current + 1) % len
                 };
             }
             ("enter" | "space", None) if !event.is_held => {
@@ -1137,7 +1281,7 @@ impl Viewer {
             }
             ("escape", None) => {
                 if self.review.active.is_some() {
-                    self.clear_review_selection(window, cx);
+                    self.clear_review_selection(true, window, cx);
                 } else {
                     window.focus(&self.focus, cx);
                 }
@@ -1163,6 +1307,15 @@ impl Viewer {
         }
         let panel_width = self.review_effective_width();
         self.sync_review_field_widths(cx);
+        if let State::Ready { fields, .. } = &self.review.state
+            && let Some(focused_idx) = fields
+                .iter()
+                .position(|f| f.focus_handle(cx).is_focused(window))
+            && self.review.active != Some(focused_idx)
+        {
+            self.review.active = Some(focused_idx);
+        }
+        let draft_popover = self.ensure_draft_popover(cx);
         let direction_select = self.ensure_direction_select(cx);
         self.sync_direction_select(cx);
 
@@ -1234,17 +1387,40 @@ impl Viewer {
             })
         };
 
-        // Title + info button (Track H Popover hook: wrap this `"review-draft-info"` trigger
-        // in `ui::Popover` once Track H lands to show `textReview.draft` in a
-        // `tokens::REVIEW_POPOVER_MAX_WIDTH` popover body).
+        // Title + info button backed by Track H `ui::Popover` showing `textReview.draft`
+        // inside a `tokens::REVIEW_POPOVER_MAX_WIDTH` (`256px`) body.
+        let draft_text = text(cx, "textReview.draft");
+        let draft_popover_click = draft_popover.clone();
+        let draft_popover_open = draft_popover.read(cx).is_open();
         let draft_info_button = div()
+            .debug_selector(|| "review-draft-info-trigger".into())
             .flex_none()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                ui::IconButton::new("review-draft-info", "ph:info", text(cx, "textReview.draft"))
-                    .size(xs_btn)
-                    .icon_size(icon_sm)
-                    .on_click(|_, _, _| {}),
+                ui::popover(
+                    &draft_popover,
+                    "review-draft-popover",
+                    draft_text.clone(),
+                    ui::IconButton::new("review-draft-info", "ph:info", draft_text.clone())
+                        .size(xs_btn)
+                        .icon_size(icon_sm)
+                        .selected(draft_popover_open)
+                        .on_click(move |_, window, cx| {
+                            draft_popover_click
+                                .update(cx, |popover, cx| popover.toggle(window, cx));
+                        }),
+                    div()
+                        .id("review-draft-popover-text")
+                        .max_w(px(tokens::REVIEW_POPOVER_MAX_WIDTH))
+                        .p(px(tokens::SPACE_9XL))
+                        .text_size(px(tokens::FONT_SIZE_SM))
+                        .line_height(px((tokens::FONT_SIZE_SM * tokens::LINE_HEIGHT_SM).round()))
+                        .text_color(theme.text)
+                        .child(div().min_w_0().whitespace_normal().child(draft_text)),
+                    cx,
+                )
+                .side(ui::PopoverSide::Bottom)
+                .align(ui::PopoverAlign::Start),
             );
         let title_cluster = div()
             .flex()
@@ -1349,10 +1525,12 @@ impl Viewer {
 
         let tools_row = if has_paragraphs {
             let (_, draft) = draft.as_ref().unwrap();
-            let can_undo = !draft.undo.is_empty();
-            let can_redo = !draft.redo.is_empty();
-            let can_reset =
-                active_paragraph.is_some_and(|p| p.text != p.source || p.direction != Choice::Auto);
+            let editable = !self.review.applying;
+            let can_undo = editable && !draft.undo.is_empty();
+            let can_redo = editable && !draft.redo.is_empty();
+            let can_reset = editable
+                && active_paragraph
+                    .is_some_and(|p| p.text != p.source || p.direction != Choice::Auto);
             let can_export = !locked && !self.exporting();
 
             let direction_control = highlight_tool(
@@ -1367,7 +1545,7 @@ impl Viewer {
                             text(cx, "textReview.direction"),
                             cx,
                         )
-                        .disabled(active_paragraph.is_none()),
+                        .disabled(!editable || active_paragraph.is_none()),
                     ),
                 Tool::Direction,
             );
@@ -1936,7 +2114,7 @@ impl Viewer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
-                    viewer.clear_review_selection(window, cx);
+                    viewer.clear_review_selection(true, window, cx);
                 }),
             )
             .child(header)
@@ -1967,6 +2145,7 @@ impl Viewer {
     ) -> AnyElement {
         let active = self.review.active == Some(id);
         let is_heading = paragraph.kind == Some(Kind::Heading);
+        let field_focus = field.focus_handle(cx);
         div()
             .id(("review-paragraph", id))
             .rounded(px(tokens::RADIUS_MD))
@@ -1994,8 +2173,11 @@ impl Viewer {
             .child(field.clone())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |viewer, _: &MouseDownEvent, _, cx| {
+                cx.listener(move |viewer, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
+                    if !field_focus.is_focused(window) {
+                        window.focus(&field_focus, cx);
+                    }
                     if viewer.review.active != Some(id) {
                         viewer.review.active = Some(id);
                         viewer.sync_direction_select(cx);
@@ -2419,7 +2601,7 @@ mod tests {
                 );
 
                 // Clearing selection closes any open dropdown and returns active to None.
-                viewer.clear_review_selection(window, cx);
+                viewer.clear_review_selection(true, window, cx);
                 assert!(viewer.review.active.is_none());
                 assert!(
                     !viewer
@@ -2673,6 +2855,613 @@ mod tests {
                 assert!(viewer.review_key(&esc_event, window, cx));
                 assert!(viewer.focus.is_focused(window));
             });
+        });
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn seeded_paragraphs_page(paragraphs: &[&str]) -> Page {
+        Page {
+            number: 1,
+            text: paragraphs.join("\n"),
+            layout: Some(Layout {
+                regions: vec![LayoutRegion {
+                    columns: vec![paragraphs.iter().map(|p| (*p).to_owned()).collect()],
+                    direction: Direction::Ltr,
+                    kind: None,
+                    heading_level: None,
+                    table: None,
+                }],
+            }),
+            digest: "review-digest".into(),
+        }
+    }
+
+    fn open_seeded_review(viewer: &mut Viewer, page: Page, cx: &mut Context<Viewer>) {
+        viewer.review.open = true;
+        viewer.review.focus = Some(cx.focus_handle());
+        if let Some(shared) = viewer.shared().cloned() {
+            let document = shared.read(cx);
+            viewer.review.key = Some((viewer.page, document.generation, document.view_path()));
+        }
+        viewer.review_read(Ok(Read::Page(page)), cx);
+    }
+
+    fn paragraph_fields(viewer: &Viewer) -> Vec<Entity<Field>> {
+        match &viewer.review.state {
+            State::Ready { fields, .. } => fields.clone(),
+            _ => panic!("expected review state to be Ready"),
+        }
+    }
+
+    #[gpui::test]
+    fn text_review_blocks_paragraph_edits_while_apply_is_in_flight(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("review-applying-readonly", cx);
+        let page = seeded_paragraphs_page(&["Helo World"]);
+
+        view.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx)
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
+        let expected_page = Rc::new(page.clone());
+
+        // Normal editing works before Apply starts.
+        cx.update(|window, cx| {
+            window.focus(&field.focus_handle(cx), cx);
+            field.update(cx, |field, cx| {
+                assert!(!field.is_read_only());
+                assert!(field.accepts_text_input(window, cx));
+                field.replace_text_in_range(Some(0..4), "Hello", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert_eq!(field.read(cx).text(), "Hello World");
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "Hello World"
+            );
+        });
+
+        // Start Apply: fields become read-only and reject typing, IME, editing actions, and stray draft edits.
+        view.update(cx, |viewer, cx| {
+            viewer.begin_review_apply(cx);
+            assert!(viewer.review.applying);
+        });
+        cx.run_until_parked();
+
+        let secondary_x = if cfg!(target_os = "macos") {
+            "cmd-x"
+        } else {
+            "ctrl-x"
+        };
+        let secondary_v = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
+        let secondary_z = if cfg!(target_os = "macos") {
+            "cmd-z"
+        } else {
+            "ctrl-z"
+        };
+        let secondary_shift_z = if cfg!(target_os = "macos") {
+            "cmd-shift-z"
+        } else {
+            "ctrl-shift-z"
+        };
+
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("PASTED".into()));
+            window.focus(&field.focus_handle(cx), cx);
+            field.update(cx, |field, cx| {
+                assert!(field.is_read_only());
+                assert!(!field.accepts_text_input(window, cx));
+                field.replace_text_in_range(None, " EXTRA", window, cx);
+                field.replace_and_mark_text_in_range(None, "IME", None, window, cx);
+                field.select_everything(window, cx);
+            });
+        });
+        cx.simulate_keystrokes(&format!(
+            "backspace delete enter {secondary_x} {secondary_v} {secondary_z} {secondary_shift_z}"
+        ));
+        view.update(cx, |viewer, cx| {
+            viewer.review_edit(&page, cx, |draft| {
+                draft.edit(0, "Stray edit".into(), Choice::Auto);
+            });
+            // Rebuilt fields while applying stay read-only too.
+            let rebuilt = viewer.review_fields(&expected_page, cx);
+            assert!(rebuilt[0].read(cx).is_read_only());
+            viewer.review.state = State::Ready {
+                page: expected_page.clone(),
+                fields: rebuilt,
+            };
+        });
+        cx.run_until_parked();
+
+        let field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
+        view.read_with(cx, |viewer, cx| {
+            assert_eq!(field.read(cx).text(), "Hello World");
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "Hello World"
+            );
+        });
+
+        // Apply error clears read-only, routes the failure toast, and re-enables editing.
+        view.update(cx, |viewer, cx| {
+            viewer.finish_review_apply(expected_page.clone(), Err("engine".into()), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert!(!viewer.review.applying);
+            assert!(!field.read(cx).is_read_only());
+            let toast = viewer.review.toast.expect("expected failure toast");
+            assert_eq!((toast.key, toast.error), ("textReview.failed", true));
+            let emitted = viewer.collect_toasts("tab-1", &view, cx);
+            assert!(
+                emitted.iter().any(|t| t.tone == ToastTone::Error
+                    && t.title.as_ref() == text(cx, "textReview.failed"))
+            );
+        });
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                assert!(field.accepts_text_input(window, cx));
+                field.replace_text_in_range(None, "!", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert_eq!(field.read(cx).text(), "Hello World!");
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "Hello World!"
+            );
+        });
+
+        // Apply success also clears read-only and routes the applied toast intact.
+        view.update(cx, |viewer, cx| {
+            viewer.begin_review_apply(cx);
+            viewer.finish_review_apply(expected_page.clone(), Ok(()), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert!(!viewer.review.applying);
+            assert!(!field.read(cx).is_read_only());
+            let toast = viewer.review.toast.expect("expected applied toast");
+            assert_eq!((toast.key, toast.error), ("textReview.applied", false));
+            let emitted = viewer.collect_toasts("tab-1", &view, cx);
+            assert!(emitted.iter().any(|t| t.tone == ToastTone::Success
+                && t.title.as_ref() == text(cx, "textReview.applied")));
+        });
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn text_review_undo_then_caret_click_preserves_redo(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("review-undo-caret-redo", cx);
+        let page = seeded_paragraphs_page(&["original text"]);
+
+        view.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx)
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // 1. Edit paragraph 0.
+        let field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(0..8), "updated", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "updated text"
+            );
+        });
+
+        // 2. Undo the edit.
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.review_activate(Tool::Undo, window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            let draft = viewer.review_draft(&page, cx);
+            assert_eq!(draft.paragraphs[0].text, "original text");
+            assert_eq!(draft.redo.len(), 1);
+        });
+
+        // 3. Move caret in the paragraph Field (simulating a click that notifies observers)
+        //    and also exercise a no-op Draft::edit directly.
+        let field_after_undo = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
+        cx.update(|window, cx| {
+            field_after_undo.update(cx, |field, cx| {
+                field.set_selected_text_range(3..3, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.update(cx, |viewer, cx| {
+            viewer.review_edit(&page, cx, |draft| {
+                draft.edit(0, "original text".into(), Choice::Auto);
+            });
+        });
+        view.read_with(cx, |viewer, cx| {
+            let draft = viewer.review_draft(&page, cx);
+            assert_eq!(draft.paragraphs[0].text, "original text");
+            assert_eq!(
+                draft.redo.len(),
+                1,
+                "caret move and no-op edit must keep the redo stack intact"
+            );
+        });
+
+        // 4. Redo restores the edit.
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.review_activate(Tool::Redo, window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            let draft = viewer.review_draft(&page, cx);
+            assert_eq!(draft.paragraphs[0].text, "updated text");
+            assert!(draft.redo.is_empty());
+            assert_eq!(paragraph_fields(viewer)[0].read(cx).text(), "updated text");
+        });
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn review_draft_popover_opens_and_dismisses_without_layout_shift(cx: &mut TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("review-draft-popover", cx);
+        let page = seeded_paragraphs_page(&["Draft paragraph"]);
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                ready_review_page(viewer, page, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        // Closed initially; trigger is rendered with stable bounds.
+        assert!(cx.debug_bounds("review-draft-popover-content").is_none());
+        let trigger_bounds = cx
+            .debug_bounds("review-draft-info-trigger")
+            .expect("draft info trigger must be mounted");
+
+        // Clicking the info trigger opens the popover without shifting the trigger.
+        cx.simulate_click(trigger_bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(view.read_with(cx, |viewer, cx| {
+            viewer
+                .review
+                .draft_popover
+                .as_ref()
+                .is_some_and(|p| p.read(cx).is_open())
+        }));
+        let content_bounds = cx
+            .debug_bounds("review-draft-popover-content")
+            .expect("draft popover surface must mount when open");
+        assert!(
+            f32::from(content_bounds.size.width) <= tokens::REVIEW_POPOVER_MAX_WIDTH + 4.0,
+            "popover width ({:?}) must stay bounded by REVIEW_POPOVER_MAX_WIDTH",
+            content_bounds.size.width
+        );
+        assert_eq!(
+            cx.debug_bounds("review-draft-info-trigger").unwrap(),
+            trigger_bounds,
+            "opening the popover must not shift the trigger"
+        );
+
+        // Escape dismisses the popover and leaves Text Review open.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view.read_with(cx, |viewer, cx| {
+            viewer.review_open()
+                && !viewer
+                    .review
+                    .draft_popover
+                    .as_ref()
+                    .is_some_and(|p| p.read(cx).is_open())
+        }));
+        assert!(cx.debug_bounds("review-draft-popover-content").is_none());
+
+        // Reopen and dismiss via outside click.
+        cx.simulate_click(trigger_bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("review-draft-popover-content").is_some());
+
+        cx.simulate_click(point(px(20.0), px(20.0)), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view.read_with(cx, |viewer, cx| {
+            !viewer
+                .review
+                .draft_popover
+                .as_ref()
+                .is_some_and(|p| p.read(cx).is_open())
+        }));
+        assert!(cx.debug_bounds("review-draft-popover-content").is_none());
+
+        // Reopen and dismiss via panel close.
+        cx.simulate_click(trigger_bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("review-draft-popover-content").is_some());
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.toggle_review(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert!(!view.read_with(cx, |viewer, _| viewer.review_open()));
+        assert!(cx.debug_bounds("review-draft-popover-content").is_none());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn review_previous_and_next_stay_functional_on_empty_unavailable_and_loading_pages(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("review-prev-next-blank", cx);
+        let page_count = view.read_with(cx, |viewer, _| viewer.pages().len());
+        assert!(
+            page_count >= 2,
+            "editable_tab fixture must have at least 2 pages"
+        );
+
+        // Open Text Review on page 1 and put it in Empty state: Next is enabled, Prev disabled.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_review(window, cx);
+                viewer.review._load = None;
+                viewer.review_read(Ok(Read::Empty), cx);
+                assert_eq!(
+                    viewer.review_tools(cx),
+                    vec![
+                        (Tool::Previous, false),
+                        (Tool::Next, true),
+                        (Tool::Close, true),
+                    ]
+                );
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        // Stepping Next from an Empty page moves to page 2 without closing Text Review.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.review_activate(Tool::Next, window, cx);
+                assert!(viewer.review_open());
+                assert_eq!(viewer.page, 2);
+                // Loading state keeps Previous enabled (and Close).
+                assert!(matches!(viewer.review.state, State::Loading));
+                assert_eq!(
+                    viewer.review_tools(cx),
+                    vec![
+                        (Tool::Previous, true),
+                        (Tool::Next, 2 < page_count),
+                        (Tool::Close, true),
+                    ]
+                );
+                // Unavailable state also keeps Previous/Next functional.
+                viewer.review._load = None;
+                viewer.review_read(Ok(Read::Unavailable), cx);
+                assert_eq!(
+                    viewer.review_tools(cx),
+                    vec![
+                        (Tool::Previous, true),
+                        (Tool::Next, 2 < page_count),
+                        (Tool::Close, true),
+                    ]
+                );
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        // Stepping Previous via keyboard from Unavailable page returns to page 1.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let focus = viewer.review.focus.clone().unwrap();
+                window.focus(&focus, cx);
+                viewer.review.tool = 9; // Simulate shrinking from a Ready page's tool index.
+                let right = KeyDownEvent {
+                    keystroke: Keystroke::parse("right").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                // Clamped at Close (index 2) -> right wraps cleanly to Previous (index 0).
+                assert!(viewer.review_key(&right, window, cx));
+                assert_eq!(viewer.review.tool, 0);
+                let enter = KeyDownEvent {
+                    keystroke: Keystroke::parse("enter").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                assert!(viewer.review_key(&enter, window, cx));
+                assert!(viewer.review_open());
+                assert_eq!(viewer.page, 1);
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn review_focused_paragraph_highlights_on_pdf_page_and_clears_cleanly(cx: &mut TestAppContext) {
+        use crate::selection::{Inventory, layer::PageData};
+
+        let (dir, view, cx) = tab::tests::editable_tab("review-pdf-highlight", cx);
+        let text_data = serde_json::json!({
+            "kind": "text",
+            "content": {
+                "items": [
+                    {
+                        "str": "Alpha beta",
+                        "dir": "ltr",
+                        "transform": [20.0, 0.0, 0.0, 20.0, 100.0, 700.0],
+                        "width": 100.0,
+                        "height": 20.0,
+                        "fontName": "f1",
+                        "hasEOL": true
+                    },
+                    {
+                        "str": "Alpha beta",
+                        "dir": "ltr",
+                        "transform": [20.0, 0.0, 0.0, 20.0, 100.0, 620.0],
+                        "width": 100.0,
+                        "height": 20.0,
+                        "fontName": "f1",
+                        "hasEOL": false
+                    }
+                ],
+                "styles": {
+                    "f1": { "ascent": 0.8, "descent": -0.2 }
+                }
+            }
+        });
+        let make_inventory = || Inventory::from_data(text_data.clone()).expect("valid inventory");
+        let page = seeded_paragraphs_page(&["Alpha beta", "Alpha beta"]);
+
+        // Place page 1 and load its text inventory into document.text without touching selection.
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), gpui::size(px(800.0), px(900.0)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.prepare(bounds, 1.0, false, cx);
+                let generation = viewer.generation;
+                let doc = viewer.document.as_mut().expect("document");
+                assert!(doc.text.request(generation, 1).is_some());
+                assert_eq!(
+                    doc.text.receive(
+                        generation,
+                        generation,
+                        Some(PageData::Text(make_inventory())),
+                    ),
+                    Some(1)
+                );
+                ready_review_page(viewer, page.clone(), window, cx);
+                // No paragraph selected yet -> no highlight rects.
+                assert!(viewer.review_highlight_rects(window, cx).is_empty());
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        // Focusing paragraph 0 computes its highlight rect; focusing duplicate paragraph 1
+        // uses the preceding-paragraph offset to highlight the second line further down the page.
+        let (rect0, rect1) = cx.update(|window, cx| {
+            let rects = view.update(cx, |viewer, cx| {
+                let fields = paragraph_fields(viewer);
+                viewer.review.active = Some(0);
+                window.focus(&fields[0].focus_handle(cx), cx);
+                let r0 = viewer.review_highlight_rects(window, cx);
+                assert_eq!(r0.len(), 1, "paragraph 0 must produce one highlight rect");
+                assert!(
+                    !viewer.document.as_ref().unwrap().text.has_selection(),
+                    "review highlight must not mutate user text selection"
+                );
+
+                // Editing paragraph 0's text keeps the highlight anchored to paragraph.source.
+                viewer.review_edit(&page, cx, |draft| {
+                    draft.edit(0, "Edited alpha".into(), Choice::Auto);
+                });
+                let r0_after_edit = viewer.review_highlight_rects(window, cx);
+                assert_eq!(r0_after_edit, r0);
+
+                // Select duplicate paragraph 1 -> lower on the page (larger window y).
+                viewer.review.active = Some(1);
+                window.focus(&fields[1].focus_handle(cx), cx);
+                let r1 = viewer.review_highlight_rects(window, cx);
+                assert_eq!(r1.len(), 1, "paragraph 1 must produce one highlight rect");
+                (r0[0], r1[0])
+            });
+            window.draw(cx).clear(cx);
+            rects
+        });
+        assert!(
+            rect1[1] > rect0[1] + 10.0,
+            "duplicate paragraph 1 ({rect1:?}) must highlight below paragraph 0 ({rect0:?})"
+        );
+
+        // Moving focus outside Text Review clears the highlight immediately.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                window.focus(&viewer.focus, cx);
+                assert!(
+                    viewer.review_highlight_rects(window, cx).is_empty(),
+                    "moving focus outside Text Review must clear the PDF highlight"
+                );
+            });
+        });
+
+        // Restoring focus to paragraph 1 restores the highlight, then clearing selection clears it.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let fields = paragraph_fields(viewer);
+                window.focus(&fields[1].focus_handle(cx), cx);
+                assert_eq!(viewer.review_highlight_rects(window, cx).len(), 1);
+
+                viewer.clear_review_selection(true, window, cx);
+                assert!(
+                    viewer.review_highlight_rects(window, cx).is_empty(),
+                    "clearing selection must clear the PDF highlight"
+                );
+
+                // Re-select paragraph 0, then step to page 2 -> highlight clears immediately.
+                viewer.review.active = Some(0);
+                window.focus(&fields[0].focus_handle(cx), cx);
+                assert_eq!(viewer.review_highlight_rects(window, cx).len(), 1);
+                viewer.review_activate(Tool::Next, window, cx);
+                assert!(
+                    viewer.review_highlight_rects(window, cx).is_empty(),
+                    "changing page must clear the PDF highlight"
+                );
+            });
+        });
+
+        // Return to page 1, re-place its text inventory, select paragraph 0, then close Text Review -> highlight clears.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.jump(1);
+                viewer.prepare(bounds, 1.0, false, cx);
+                let generation = viewer.generation;
+                let doc = viewer.document.as_mut().expect("document");
+                if doc.text.request(generation, 1).is_some() {
+                    let _ = doc.text.receive(
+                        generation,
+                        generation,
+                        Some(PageData::Text(make_inventory())),
+                    );
+                }
+                ready_review_page(viewer, page, window, cx);
+                let fields = paragraph_fields(viewer);
+                viewer.review.active = Some(0);
+                window.focus(&fields[0].focus_handle(cx), cx);
+                assert_eq!(viewer.review_highlight_rects(window, cx).len(), 1);
+                viewer.toggle_review(window, cx);
+                assert!(
+                    viewer.review_highlight_rects(window, cx).is_empty(),
+                    "closing Text Review must clear the PDF highlight"
+                );
+            });
+            window.draw(cx).clear(cx);
         });
 
         let _ = fs::remove_dir_all(dir);
