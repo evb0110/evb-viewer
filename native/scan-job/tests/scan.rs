@@ -2346,6 +2346,7 @@ fn convert_progress_reports_distinct_phases_and_excludes_skipped_sheets(
             (1, 3, Some("converting"), Some(2)),
             (2, 3, Some("converting"), Some(3)),
             (3, 3, Some("converting"), Some(4)),
+            (3, 3, Some("converting"), None),
         ],
         "excluded sheet must never count for another sheet: {excl_events:?}"
     );

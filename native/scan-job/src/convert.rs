@@ -1172,6 +1172,8 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     if ScanSource::open(&pdf)?.page_count() != summary.output_pages {
         return Err("Scan PDF page count mismatch".into());
     }
+    // A job stopped while the file was assembled writes nothing.
+    host.progress_detail(done, included_total, Some("converting"), None)?;
     let mut file = host.create("output")?;
     file.write_all(&pdf)?;
     file.flush()?;
