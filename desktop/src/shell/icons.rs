@@ -127,7 +127,6 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:cursor" => include_bytes!("../../assets/phosphor/cursor.svg"),
         "ph:sliders-horizontal" => include_bytes!("../../assets/phosphor/sliders-horizontal.svg"),
         "ph:play" => include_bytes!("../../assets/phosphor/play.svg"),
-        "ph:eye" => include_bytes!("../../assets/phosphor/eye.svg"),
         "ph:eye-slash" => include_bytes!("../../assets/phosphor/eye-slash.svg"),
         "ph:bounding-box" => include_bytes!("../../assets/phosphor/bounding-box.svg"),
         "ph:link-simple" => include_bytes!("../../assets/phosphor/link-simple.svg"),
