@@ -308,11 +308,13 @@ struct OpenMenus(Rc<RefCell<Vec<Rc<OpenMenu>>>>);
 
 impl Global for OpenMenus {}
 
+type Close = Box<dyn Fn(&mut Window, &mut App)>;
+
 struct OpenMenu {
     window: WindowId,
     /// A menu hides tooltips behind it; a popover has tooltips of its own.
     hides_tooltips: bool,
-    close: Box<dyn Fn(&mut Window, &mut App)>,
+    close: Close,
 }
 
 /// Lists one open menu or toolbar popover while it lives.
