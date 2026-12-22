@@ -135,7 +135,7 @@ pub struct Dialog {
     flush_body: bool,
     height: Option<f32>,
     close_label: Option<SharedString>,
-    close_icon: &'static str,
+    on_back: Option<Handler>,
     on_dismiss: Option<Handler>,
     on_select: Option<SelectHandler>,
     on_bounds: Option<BoundsHandler>,
@@ -165,7 +165,7 @@ impl Dialog {
             flush_body: false,
             height: None,
             close_label: None,
-            close_icon: "ph:x",
+            on_back: None,
             on_dismiss: None,
             on_select: None,
             on_bounds: None,
@@ -270,9 +270,9 @@ impl Dialog {
         self
     }
 
-    /// Overrides the header dismiss button icon (default `"ph:x"`, e.g. `"ph:arrow-left"` for Back).
-    pub fn close_icon(mut self, icon: &'static str) -> Self {
-        self.close_icon = icon;
+    /// Turn the header button into Back while the scrim still dismisses the dialog.
+    pub fn on_back(mut self, back: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_back = Some(Rc::new(back));
         self
     }
 
@@ -448,7 +448,16 @@ impl RenderOnce for Dialog {
                     }),
             );
         if let (Some(label), Some(dismiss)) = (self.close_label.clone(), self.on_dismiss.clone()) {
-            let ring = self.close_ring && selected.is_none() && self.focus.is_focused(window);
+            let ring = self.close_ring
+                && selected.is_none()
+                && self.focus.is_focused(window)
+                && window.last_input_was_keyboard();
+            let icon = if self.on_back.is_some() {
+                "ph:arrow-left"
+            } else {
+                "ph:x"
+            };
+            let close = self.on_back.unwrap_or(dismiss);
             header = header.child(
                 div()
                     .id("dialog-close")
@@ -482,10 +491,10 @@ impl RenderOnce for Dialog {
                     .cursor_pointer()
                     .hover(move |s| s.bg(theme.hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(move |_: &ClickEvent, window, cx| dismiss(window, cx))
+                    .on_click(move |_: &ClickEvent, window, cx| close(window, cx))
                     .child(
                         svg()
-                            .path(self.close_icon)
+                            .path(icon)
                             .size(pad(if self.panel_layout {
                                 tokens::CONTROL_ICON_SM
                             } else {
@@ -598,7 +607,7 @@ impl RenderOnce for Dialog {
                         svg()
                             .path(path)
                             .flex_none()
-                            .size(pad(tokens::CONTROL_ICON_SM))
+                            .size(pad(tokens::CONTROL_ICON_MD))
                             .text_color(fg),
                     )
                 })
@@ -724,13 +733,12 @@ impl RenderOnce for Dialog {
         }
         let dismiss = self.on_dismiss;
         let on_bounds = self.on_bounds;
-        let v_gutter = if wide { gutter } else { gutter * 0.5 };
         div()
             .absolute()
             .inset_0()
             .overflow_hidden()
             .when(!self.fullscreen, |el| {
-                el.px(px(gutter * 0.5)).py(px(v_gutter))
+                el.px(px(gutter * 0.5)).py(px(tokens::SPACE_9XL))
             })
             .occlude()
             .flex()
@@ -848,6 +856,16 @@ mod tests {
     #[gpui::test]
     fn focus_outline_leaves_the_surface_visible_inside_close_and_ghost(cx: &mut TestAppContext) {
         let (_, cx) = setup(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let close = cx.debug_bounds("dialog-close").unwrap();
+        cx.update(|window, cx| {
+            let surface = Theme::new(cx.global::<Settings>().active.dark).overlay;
+            assert!(!window.painted_quads().iter().any(|quad| {
+                quad.bounds == close.scale(window.scale_factor())
+                    && quad.background == gpui::solid_background(surface)
+            }));
+        });
+        press(cx, "space");
         for id in ["dialog-close", "dialog-button-0"] {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let bounds = cx.debug_bounds(id).unwrap();
@@ -1109,12 +1127,13 @@ mod tests {
             h.body_height = 1200.;
             cx.notify();
         });
-        for (w, h, top_bar, min_v_margin) in [
-            (1200., 760., 40., 32.),
-            (1024., 600., 40., 32.),
-            (1024., 760., 380., 32.),
-            (540., 460., 40., 16.),
+        for (w, h, top_bar) in [
+            (1200., 760., 40.),
+            (1024., 600., 40.),
+            (1024., 760., 380.),
+            (540., 460., 40.),
         ] {
+            let min_v_margin = px(12.);
             host.update(cx, |host, cx| {
                 host.top_bar = top_bar;
                 cx.notify();
@@ -1128,13 +1147,13 @@ mod tests {
             let cancel = cx.debug_bounds("dialog-button-0").unwrap();
             let apply = cx.debug_bounds("dialog-button-1").unwrap();
             assert!(
-                surface.top() >= pane.top() + px(min_v_margin),
+                surface.top() >= pane.top() + min_v_margin,
                 "{w}x{h} (top_bar={top_bar}): surface top {:?} encroached pane top {:?}",
                 surface.top(),
                 pane.top()
             );
             assert!(
-                surface.bottom() <= pane.bottom() - px(min_v_margin),
+                surface.bottom() <= pane.bottom() - min_v_margin,
                 "{w}x{h} (top_bar={top_bar}): surface bottom {:?} clipped near pane bottom {:?}",
                 surface.bottom(),
                 pane.bottom()
