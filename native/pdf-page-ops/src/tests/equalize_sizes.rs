@@ -850,9 +850,13 @@ mod equalize_sizes_tests {
 
         // 4. Page-level patterns: Page 2 cloned patterns with 0.5x Matrix; Page 1 originals UNCHANGED!
         let p2_pats = after
-            .get_dictionary(p2)
-            .unwrap()
-            .get(b"Resources")
+            .resolved(
+                after
+                    .get_dictionary(p2)
+                    .unwrap()
+                    .get(b"Resources")
+                    .unwrap(),
+            )
             .unwrap()
             .as_dict()
             .unwrap()
@@ -1914,6 +1918,593 @@ mod equalize_sizes_tests {
         assert_eq!(pages[0]["hasViewport"], serde_json::json!(true));
         assert!(pages[1].get("hasViewport").is_none());
         assert!(pages[2].get("hasViewport").is_none());
+
+        let _ = remove_file(&pdf);
+    }
+
+    #[test]
+    fn equalize_letter_to_a4_clips_overflow_content_in_margins_including_rotate90_and_underflow_q()
+    {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+
+        // Page 1: Letter (612x792), no inset CropBox, dark-blue rect extending past all edges.
+        let c1 = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"0.1 0.2 0.8 rg -50 -50 712 892 re f".to_vec(),
+        ));
+        let p1 = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => c1,
+        });
+
+        // Page 2: /Rotate 90, unrotated 792x612 (visible 612x792 Letter), rect extending past all edges.
+        let c2 = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"0.1 0.2 0.8 rg -50 -50 892 712 re f".to_vec(),
+        ));
+        let p2 = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 792.into(), 612.into()],
+            "Rotate" => 90,
+            "Contents" => c2,
+        });
+
+        // Page 3: Letter (612x792) with unmatched Q underflow AND overflow rect.
+        let c3 = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"Q Q 0.1 0.2 0.8 rg -50 -50 712 892 re f".to_vec(),
+        ));
+        let p3 = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => c3,
+        });
+
+        doc.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![p1.into(), p2.into(), p3.into()],
+                "Count" => 3,
+            },
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+
+        let pdf = temp_pdf_path("equalize-margin-clip");
+        doc.save(&pdf).unwrap();
+
+        let report = run_equalize(
+            &pdf,
+            &serde_json::json!({
+                "pages": [
+                    { "pageIndex": 0, "targetWidth": 595.0, "targetHeight": 842.0 },
+                    { "pageIndex": 1, "targetWidth": 595.0, "targetHeight": 842.0 },
+                    { "pageIndex": 2, "targetWidth": 595.0, "targetHeight": 842.0 }
+                ]
+            }),
+        );
+        assert_eq!(report["modifiedPages"], 3);
+
+        let render_page = |pdf_path: &Path, page_no: u32, w: u32, h: u32| -> Vec<u8> {
+            let bytes = read(pdf_path).unwrap();
+            let mut session = pdf_source::viewer::ViewerSourceSession::request(
+                bytes.as_slice(),
+                bytes.len() as u64,
+            )
+            .unwrap();
+            let slice = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
+                &mut session,
+                page_no,
+                br#"{"intent":"display"}"#,
+                0,
+            )
+            .unwrap();
+            let mut raster = evb_pdf_tile::SinglePageSlice::open(slice).unwrap();
+            raster
+                .render_tile(
+                    w,
+                    h,
+                    evb_pdf_tile::TileBackground::OpaqueWhite,
+                    [1.0, 0.0, 0.0, -1.0, 0.0, f64::from(h)],
+                )
+                .unwrap()
+        };
+        let px_at = |buf: &[u8], w: usize, x: usize, y: usize| -> (u8, u8, u8) {
+            let off = (y * w + x) * 4;
+            (buf[off], buf[off + 1], buf[off + 2])
+        };
+        let is_blue = |r: u8, _g: u8, b: u8| b > 170 && r < 80;
+        let is_white = |r: u8, g: u8, b: u8| r > 240 && g > 240 && b > 240;
+        let is_red = |r: u8, g: u8, b: u8| r > 170 && g < 80 && b < 80;
+
+        // Pages 1 and 3 (595x842): scaled Letter height is ~770 => ~36pt white top/bottom margins.
+        for page_no in [1u32, 3u32] {
+            let rgba = render_page(&pdf, page_no, 595, 842);
+            let (cr, cg, cb) = px_at(&rgba, 595, 300, 421);
+            assert!(
+                is_blue(cr, cg, cb),
+                "page {page_no} center should be blue, got ({cr},{cg},{cb})"
+            );
+            let (tr, tg, tb) = px_at(&rgba, 595, 300, 12);
+            assert!(
+                is_white(tr, tg, tb),
+                "page {page_no} top margin should stay white, got ({tr},{tg},{tb})"
+            );
+            let (br, bg, bb) = px_at(&rgba, 595, 300, 830);
+            assert!(
+                is_white(br, bg, bb),
+                "page {page_no} bottom margin should stay white, got ({br},{bg},{bb})"
+            );
+        }
+
+        // Page 2 (/Rotate 90, unrotated MediaBox 842x595): scaled unrotated width is ~770 => ~36pt left/right margins.
+        let rgba2 = render_page(&pdf, 2, 842, 595);
+        let (c2r, c2g, c2b) = px_at(&rgba2, 842, 421, 300);
+        assert!(
+            is_blue(c2r, c2g, c2b),
+            "rotate 90 page center should be blue, got ({c2r},{c2g},{c2b})"
+        );
+        let (l2r, l2g, l2b) = px_at(&rgba2, 842, 12, 300);
+        assert!(
+            is_white(l2r, l2g, l2b),
+            "rotate 90 page left margin should stay white, got ({l2r},{l2g},{l2b})"
+        );
+        let (r2r, r2g, r2b) = px_at(&rgba2, 842, 830, 300);
+        assert!(
+            is_white(r2r, r2g, r2b),
+            "rotate 90 page right margin should stay white, got ({r2r},{r2g},{r2b})"
+        );
+
+        // Underflow-Q page 3: a flattened red annotation placed in the top margin
+        // (y_up [815..838] => y_down [4..27]) must NOT be clipped by the page's source_clip.
+        let mut with_annot = load_pdf_path(&pdf).unwrap();
+        let annot_ap = with_annot.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 23.into()],
+            },
+            b"0.9 0.1 0.1 rg 0 0 100 23 re f".to_vec(),
+        ));
+        let pmap = with_annot.get_pages();
+        let annot = with_annot.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Square",
+            "F" => 4,
+            "Rect" => vec![250.into(), 815.into(), 350.into(), 838.into()],
+            "AP" => dictionary! { "N" => annot_ap },
+        });
+        with_annot
+            .get_dictionary_mut(pmap[&3])
+            .unwrap()
+            .set("Annots", vec![Object::Reference(annot)]);
+        let pdf_annot = temp_pdf_path("equalize-margin-clip-annot");
+        with_annot.save(&pdf_annot).unwrap();
+
+        let rgba3 = render_page(&pdf_annot, 3, 595, 842);
+        let (ar, ag, ab) = px_at(&rgba3, 595, 300, 15);
+        assert!(
+            is_red(ar, ag, ab),
+            "underflow-Q page margin flattened annotation should be red (not clipped), got ({ar},{ag},{ab})"
+        );
+        let (mr, mg, mb) = px_at(&rgba3, 595, 100, 15);
+        assert!(
+            is_white(mr, mg, mb),
+            "underflow-Q page margin away from annotation should stay white, got ({mr},{mg},{mb})"
+        );
+
+        let _ = remove_file(&pdf);
+        let _ = remove_file(&pdf_annot);
+    }
+
+    #[test]
+    fn equalize_preserves_untransformable_annotation_appearances_and_transforms_rest() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+
+        // 1. Invisible signature field: Rect [0 0 0 0], empty BBox [0 0 0 0].
+        let empty_ap = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 0.into(), 0.into()],
+            },
+            Vec::new(),
+        ));
+        let sig_annot = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Widget",
+            "FT" => "Sig",
+            "Rect" => vec![0.into(), 0.into(), 0.into(), 0.into()],
+            "AP" => dictionary! { "N" => empty_ap },
+        });
+
+        // 2. Annotation whose /AP stream lacks /BBox.
+        let missing_bbox_ap = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+            },
+            b"0 0 10 10 re f".to_vec(),
+        ));
+        let missing_bbox_annot = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Square",
+            "Rect" => vec![100.into(), 200.into(), 300.into(), 400.into()],
+            "AP" => dictionary! { "N" => missing_bbox_ap },
+        });
+
+        // 3. Annotation with /AP << /N null >> and QuadPoints.
+        let null_ap_annot = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Highlight",
+            "Rect" => vec![200.into(), 400.into(), 400.into(), 600.into()],
+            "QuadPoints" => vec![
+                200.into(), 600.into(), 400.into(), 600.into(),
+                200.into(), 400.into(), 400.into(), 400.into(),
+            ],
+            "AP" => dictionary! { "N" => Object::Null },
+        });
+
+        let c1 = doc.add_object(Stream::new(Dictionary::new(), b"0 0 100 100 re f".to_vec()));
+        let p1 = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 1200.into(), 1600.into()],
+            "Contents" => c1,
+            "Annots" => vec![sig_annot.into(), missing_bbox_annot.into(), null_ap_annot.into()],
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![p1.into()], "Count" => 1 },
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+
+        let pdf = temp_pdf_path("equalize-odd-annots");
+        doc.save(&pdf).unwrap();
+
+        let report = run_equalize(
+            &pdf,
+            &serde_json::json!({
+                "pages": [{ "pageIndex": 0, "targetWidth": 600.0, "targetHeight": 800.0 }]
+            }),
+        );
+        assert_eq!(report["modifiedPages"], 1);
+
+        let after = load_pdf_path(&pdf).unwrap();
+        let sig_after = after.get_dictionary(sig_annot).unwrap();
+        assert_eq!(
+            sig_after
+                .get(b"AP")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get(b"N")
+                .unwrap(),
+            &Object::Reference(empty_ap),
+            "invisible signature empty BBox appearance should be preserved untouched"
+        );
+
+        let mb_after = after.get_dictionary(missing_bbox_annot).unwrap();
+        let mb_rect = rect_of(&after, mb_after, b"Rect");
+        assert_close(mb_rect.x1, 50.0, 0.01, "missing bbox rect x1");
+        assert_close(mb_rect.y1, 100.0, 0.01, "missing bbox rect y1");
+        assert_close(mb_rect.x2, 150.0, 0.01, "missing bbox rect x2");
+        assert_close(mb_rect.y2, 200.0, 0.01, "missing bbox rect y2");
+        assert_eq!(
+            mb_after
+                .get(b"AP")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get(b"N")
+                .unwrap(),
+            &Object::Reference(missing_bbox_ap),
+            "missing-BBox appearance should be preserved untouched"
+        );
+
+        let na_after = after.get_dictionary(null_ap_annot).unwrap();
+        let na_rect = rect_of(&after, na_after, b"Rect");
+        assert_close(na_rect.x1, 100.0, 0.01, "null ap rect x1");
+        assert_close(na_rect.y1, 200.0, 0.01, "null ap rect y1");
+        assert_close(na_rect.x2, 200.0, 0.01, "null ap rect x2");
+        assert_close(na_rect.y2, 300.0, 0.01, "null ap rect y2");
+        let qp = na_after.get(b"QuadPoints").unwrap().as_array().unwrap();
+        assert_close(object_to_f64(&qp[0]).unwrap(), 100.0, 0.01, "null ap qp[0]");
+        assert_close(object_to_f64(&qp[1]).unwrap(), 300.0, 0.01, "null ap qp[1]");
+        assert_eq!(
+            na_after
+                .get(b"AP")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get(b"N")
+                .unwrap(),
+            &Object::Null,
+            "/AP << /N null >> should be preserved untouched"
+        );
+
+        let _ = remove_file(&pdf);
+    }
+
+    #[test]
+    fn equalize_shares_transformed_patterns_per_distinct_matrix() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+
+        let pat_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "Pattern",
+                "PatternType" => 1,
+                "PaintType" => 1,
+                "TilingType" => 1,
+                "BBox" => vec![0.into(), 0.into(), 20.into(), 20.into()],
+                "XStep" => 20,
+                "YStep" => 20,
+                "Resources" => dictionary! {},
+            },
+            b"0.2 0.2 0.2 rg 0 0 10 10 re f".to_vec(),
+        ));
+        let shared_res = doc.add_object(dictionary! {
+            "Pattern" => dictionary! { "P1" => pat_id },
+        });
+        let content = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"/Pattern cs /P1 scn 0 0 200 200 re f".to_vec(),
+        ));
+
+        // 3 pages with identical transform (1200x1600 -> 600x800), plus 1 page with a second matrix (1800x2400 -> 600x800).
+        let mut kids = Vec::new();
+        for &(w, h) in &[(1200, 1600), (1200, 1600), (1200, 1600), (1800, 2400)] {
+            let p = doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), w.into(), h.into()],
+                "Contents" => content,
+            });
+            kids.push(p.into());
+        }
+        // Inherit shared Resources from /Pages node (common in multi-page books).
+        doc.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => kids,
+                "Count" => 4,
+                "Resources" => shared_res,
+            },
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+
+        let pdf = temp_pdf_path("equalize-shared-pattern-cache");
+        doc.save(&pdf).unwrap();
+
+        let report = run_equalize(
+            &pdf,
+            &serde_json::json!({
+                "pages": [
+                    { "pageIndex": 0, "targetWidth": 600.0, "targetHeight": 800.0 },
+                    { "pageIndex": 1, "targetWidth": 600.0, "targetHeight": 800.0 },
+                    { "pageIndex": 2, "targetWidth": 600.0, "targetHeight": 800.0 },
+                    { "pageIndex": 3, "targetWidth": 600.0, "targetHeight": 800.0 }
+                ]
+            }),
+        );
+        assert_eq!(report["modifiedPages"], 4);
+
+        let after = load_pdf_path(&pdf).unwrap();
+        let pmap = after.get_pages();
+        let page_pat_id = |page_no: u32| -> ObjectId {
+            let page_dict = after.get_dictionary(pmap[&page_no]).unwrap();
+            let res = after
+                .resolved(page_dict.get(b"Resources").unwrap())
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            let pats = after
+                .resolved(res.get(b"Pattern").unwrap())
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            pats.get(b"P1").unwrap().as_reference().unwrap()
+        };
+        let id1 = page_pat_id(1);
+        let id2 = page_pat_id(2);
+        let id3 = page_pat_id(3);
+        let id4 = page_pat_id(4);
+        assert_ne!(id1, pat_id);
+        assert_eq!(id1, id2, "pages 1 and 2 with identical matrix must share one pattern object");
+        assert_eq!(id1, id3, "pages 1 and 3 with identical matrix must share one pattern object");
+        assert_ne!(id1, id4, "page 4 with distinct matrix must get its own pattern object");
+
+        // Verify total pattern streams in output is original (1) + distinct matrices (2) = 3.
+        let pattern_stream_count = after
+            .objects
+            .values()
+            .filter(|obj| {
+                matches!(
+                    obj,
+                    Object::Stream(s)
+                        if s.dict.get(b"Type").and_then(Object::as_name).ok() == Some(b"Pattern")
+                )
+            })
+            .count();
+        assert_eq!(
+            pattern_stream_count, 3,
+            "expected 1 original + 2 transformed tiling pattern streams (one per distinct matrix), got {pattern_stream_count}"
+        );
+
+        let _ = remove_file(&pdf);
+    }
+
+    #[test]
+    fn equalize_skips_page_when_pattern_form_check_hits_depth_or_node_limit() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+
+        let pat_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "Pattern",
+                "PatternType" => 1,
+                "PaintType" => 1,
+                "TilingType" => 1,
+                "BBox" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                "XStep" => 10,
+                "YStep" => 10,
+                "Resources" => dictionary! {},
+            },
+            b"0 0 5 5 re f".to_vec(),
+        ));
+
+        // Page 1: nested Form chain deeper than MAX_FORM_CHECK_DEPTH (8) whose leaf has no /Resources.
+        let mut child_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+            },
+            b"/Pattern cs /P1 scn 0 0 10 10 re f".to_vec(),
+        ));
+        for _ in 0..9 {
+            child_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                    "Resources" => dictionary! { "XObject" => dictionary! { "Child" => child_id } },
+                },
+                b"/Child Do".to_vec(),
+            ));
+        }
+        let c1 = doc.add_object(Stream::new(Dictionary::new(), b"/Child Do".to_vec()));
+        let p1 = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 1200.into(), 1600.into()],
+            "Resources" => dictionary! {
+                "Pattern" => dictionary! { "P1" => pat_id },
+                "XObject" => dictionary! { "Child" => child_id },
+            },
+            "Contents" => c1,
+        });
+
+        // Page 2: > MAX_FORM_CHECK_NODES (256) Form XObjects in page /Resources.
+        let mut xobjs = Dictionary::new();
+        for idx in 0..260usize {
+            let f_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                    "Resources" => dictionary! {},
+                },
+                b"0 0 5 5 re f".to_vec(),
+            ));
+            xobjs.set(format!("F{idx}"), f_id);
+        }
+        let c2 = doc.add_object(Stream::new(Dictionary::new(), b"0 0 10 10 re f".to_vec()));
+        let p2 = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 1200.into(), 1600.into()],
+            "Resources" => dictionary! {
+                "Pattern" => dictionary! { "P1" => pat_id },
+                "XObject" => xobjs,
+            },
+            "Contents" => c2,
+        });
+
+        doc.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![p1.into(), p2.into()], "Count" => 2 },
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+
+        let pdf = temp_pdf_path("equalize-pattern-limits");
+        doc.save(&pdf).unwrap();
+
+        let report = run_equalize(
+            &pdf,
+            &serde_json::json!({
+                "pages": [
+                    { "pageIndex": 0, "targetWidth": 600.0, "targetHeight": 800.0 },
+                    { "pageIndex": 1, "targetWidth": 600.0, "targetHeight": 800.0 }
+                ]
+            }),
+        );
+        assert_eq!(
+            report["modifiedPages"], 0,
+            "pages hitting depth/node check limits must be skipped safely"
+        );
+        assert_eq!(report["skippedPatternPages"], 2);
+
+        let _ = remove_file(&pdf);
+    }
+
+    #[test]
+    fn equalize_drops_stale_thumb_and_transforms_article_beads() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let thumb_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1,
+                "Height" => 1,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+            },
+            vec![255, 0, 0],
+        ));
+        let p1_id = doc.new_object_id();
+        let bead_id = doc.add_object(dictionary! {
+            "Type" => "Bead",
+            "P" => p1_id,
+            "R" => vec![100.into(), 200.into(), 500.into(), 600.into()],
+        });
+        let c1 = doc.add_object(Stream::new(Dictionary::new(), b"0 0 100 100 re f".to_vec()));
+        doc.set_object(
+            p1_id,
+            dictionary! {
+                "Type" => "Page", "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 1200.into(), 1600.into()],
+                "Thumb" => thumb_id,
+                "B" => vec![Object::Reference(bead_id)],
+                "Contents" => c1,
+            },
+        );
+        doc.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![p1_id.into()], "Count" => 1 },
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+
+        let pdf = temp_pdf_path("equalize-thumb-beads");
+        doc.save(&pdf).unwrap();
+
+        let report = run_equalize(
+            &pdf,
+            &serde_json::json!({
+                "pages": [{ "pageIndex": 0, "targetWidth": 600.0, "targetHeight": 800.0 }]
+            }),
+        );
+        assert_eq!(report["modifiedPages"], 1);
+
+        let after = load_pdf_path(&pdf).unwrap();
+        let page = after.get_dictionary(after.get_pages()[&1]).unwrap();
+        assert!(
+            !page.has(b"Thumb"),
+            "stale /Thumb image must be removed on resized page"
+        );
+        let bead = after.get_dictionary(bead_id).unwrap();
+        let r = rect_of(&after, bead, b"R");
+        assert_close(r.x1, 50.0, 0.01, "bead R x1");
+        assert_close(r.y1, 100.0, 0.01, "bead R y1");
+        assert_close(r.x2, 250.0, 0.01, "bead R x2");
+        assert_close(r.y2, 300.0, 0.01, "bead R y2");
 
         let _ = remove_file(&pdf);
     }

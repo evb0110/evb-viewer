@@ -192,6 +192,30 @@ pub(crate) fn transform_annotation_geometry(
     base: Option<&Document>,
     page_rotation: i64,
 ) -> Result<()> {
+    transform_annotation_geometry_inner(document, annotation, matrix, base, page_rotation, false)
+}
+
+/// Same as `transform_annotation_geometry`, but keeps untransformable `/AP`
+/// entries (such as invisible signature widgets with empty/missing BBox or
+/// `/AP << /N null >>`) untouched instead of failing the whole job.
+pub(crate) fn transform_annotation_geometry_preserving_invalid_appearances(
+    document: &mut Document,
+    annotation: &mut Dictionary,
+    matrix: [f64; 6],
+    base: Option<&Document>,
+    page_rotation: i64,
+) -> Result<()> {
+    transform_annotation_geometry_inner(document, annotation, matrix, base, page_rotation, true)
+}
+
+fn transform_annotation_geometry_inner(
+    document: &mut Document,
+    annotation: &mut Dictionary,
+    matrix: [f64; 6],
+    base: Option<&Document>,
+    page_rotation: i64,
+    preserve_invalid_ap: bool,
+) -> Result<()> {
     let source = AppendedRevision::from_documents(base.unwrap_or(document), document);
     let old_rect = annotation_array(&source, annotation, b"Rect")
         .and_then(|rect| parse_rect(&Object::Array(rect)).ok());
@@ -232,6 +256,7 @@ pub(crate) fn transform_annotation_geometry(
                 rect,
                 PdfMatrix::from_values(matrix),
                 0,
+                preserve_invalid_ap,
             )?,
         );
     }
@@ -386,8 +411,12 @@ fn transform_appearance(
     rect: PdfRect,
     matrix: PdfMatrix,
     depth: usize,
+    preserve_invalid: bool,
 ) -> Result<Object> {
     if depth > 3 {
+        if preserve_invalid {
+            return Ok(object.clone());
+        }
         return Err("Annotation appearance is nested beyond its supported shape".into());
     }
     let source = AppendedRevision::from_documents(base.unwrap_or(target), target);
@@ -395,25 +424,47 @@ fn transform_appearance(
         crate::internal_destinations::deref_local_with_id(base_doc, object)
             .and_then(|(id, obj)| matches!(obj, Object::Stream(_)).then_some(id).flatten())
     });
-    let object = source.resolved(object)?.clone();
-    match object {
+    let resolved = match source.resolved(object) {
+        Ok(value) => value.clone(),
+        Err(_) if preserve_invalid => return Ok(object.clone()),
+        Err(error) => return Err(error),
+    };
+    match resolved {
         Object::Stream(mut stream) => {
-            let bbox = parse_rect(source.resolved(stream.dict.get(b"BBox")?)?)?;
+            if preserve_invalid && (rect.width() <= 0.0 || rect.height() <= 0.0) {
+                return Ok(object.clone());
+            }
+            let bbox = match (|| -> Result<PdfRect> {
+                parse_rect(source.resolved(stream.dict.get(b"BBox")?)?)
+            })() {
+                Ok(rect) => rect,
+                Err(_) if preserve_invalid => return Ok(object.clone()),
+                Err(error) => return Err(error),
+            };
             let appearance_matrix = match stream.dict.get(b"Matrix") {
-                Ok(value) => PdfMatrix::from_values(
-                    source
-                        .resolved(value)?
-                        .as_array()?
-                        .iter()
-                        .map(object_to_f64)
-                        .collect::<Result<Vec<_>>>()?
-                        .try_into()
-                        .map_err(|_| "Appearance Matrix must contain six numbers")?,
-                ),
+                Ok(value) => match (|| -> Result<PdfMatrix> {
+                    Ok(PdfMatrix::from_values(
+                        source
+                            .resolved(value)?
+                            .as_array()?
+                            .iter()
+                            .map(object_to_f64)
+                            .collect::<Result<Vec<_>>>()?
+                            .try_into()
+                            .map_err(|_| "Appearance Matrix must contain six numbers")?,
+                    ))
+                })() {
+                    Ok(m) => m,
+                    Err(_) if preserve_invalid => return Ok(object.clone()),
+                    Err(error) => return Err(error),
+                },
                 Err(_) => PdfMatrix::IDENTITY,
             };
             let bounds = appearance_matrix.bounds(bbox);
             if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+                if preserve_invalid {
+                    return Ok(object.clone());
+                }
                 return Err("Invalid annotation appearance bounds".into());
             }
             let sx = rect.width() / bounds.width();
@@ -433,6 +484,9 @@ fn transform_appearance(
             .iter()
             .all(|value| value.is_finite())
             {
+                if preserve_invalid {
+                    return Ok(object.clone());
+                }
                 return Err("Invalid transformed annotation appearance".into());
             }
             // A transformed form's bounding box need not fill the transformed
@@ -466,11 +520,20 @@ fn transform_appearance(
             for (key, value) in dict.clone().iter() {
                 dict.set(
                     key.clone(),
-                    transform_appearance(target, base, value, rect, matrix, depth + 1)?,
+                    transform_appearance(
+                        target,
+                        base,
+                        value,
+                        rect,
+                        matrix,
+                        depth + 1,
+                        preserve_invalid,
+                    )?,
                 );
             }
             Ok(Object::Dictionary(dict))
         }
+        _ if preserve_invalid => Ok(object.clone()),
         _ => Err("Unsupported annotation appearance shape".into()),
     }
 }

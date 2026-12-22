@@ -23,7 +23,8 @@ use super::*;
 use crate::catalog::{CATALOG_WALK_DEPTH_LIMIT, CATALOG_WALK_NODE_LIMIT};
 use crate::internal_destinations::{deref_local, deref_local_with_id};
 use crate::split_pages::{
-    annotation_array, is_instruction_number, transform_annotation_geometry, PdfMatrix,
+    annotation_array, is_instruction_number,
+    transform_annotation_geometry_preserving_invalid_appearances, PdfMatrix,
 };
 
 const MAX_TARGET_POINTS: f64 = 1.0e6;
@@ -155,6 +156,9 @@ fn compute_page_transform(
             || (a.y2 - b.y2).abs() > NOOP_BOX_TOLERANCE
     };
     let inset_crop = rect_diff(src_view, media_box);
+    let fills_dst = (scale * src_w - dst_w).abs() <= NOOP_BOX_TOLERANCE
+        && (scale * src_h - dst_h).abs() <= NOOP_BOX_TOLERANCE;
+    let needs_clip = inset_crop || !fills_dst;
     let has_user_unit = document
         .dictionary(page_id)
         .ok()
@@ -175,7 +179,7 @@ fn compute_page_transform(
         tx,
         ty,
         dst_box,
-        source_clip: inset_crop.then_some(src_view),
+        source_clip: needs_clip.then_some(src_view),
         needs_change: !already_equal,
     })
 }
@@ -282,6 +286,23 @@ fn load_touched_page_objects<S: ByteSource + ?Sized>(
         let mut seeds = Vec::new();
         collect_object_references(annots, &mut seeds);
         target.load_subgraph_stopping_at_pages(seeds)?;
+    }
+    if let Ok(beads_raw) = page.get(b"B") {
+        if let Ok(Object::Array(beads)) = target.ensure_resolved_object(beads_raw.clone()) {
+            for item in beads {
+                if let Ok(bead_id) = item.as_reference() {
+                    if target.ensure_object(bead_id).is_ok() {
+                        if let Some(Object::Dictionary(bead_dict)) =
+                            target.document.objects.get(&bead_id).cloned()
+                        {
+                            if let Ok(r_raw) = bead_dict.get(b"R") {
+                                let _ = target.ensure_resolved_object(r_raw.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -556,7 +577,10 @@ pub(crate) fn equalize_page_sizes_to_source<S: ByteSource>(
     let mut prefix_cache = HashMap::new();
     let mut suffix_cache = HashMap::new();
     let mut scanned_balance = HashMap::new();
+    let mut pattern_cache = HashMap::new();
+    let mut resources_cache = HashMap::new();
     let mut transformed_annots = HashSet::new();
+    let mut transformed_beads = HashSet::new();
     let progress_stride = if modified_pages > 200 { 16 } else { 1 };
 
     for (idx, &plan) in active_plans.iter().enumerate() {
@@ -567,7 +591,10 @@ pub(crate) fn equalize_page_sizes_to_source<S: ByteSource>(
             &mut prefix_cache,
             &mut suffix_cache,
             &mut scanned_balance,
+            &mut pattern_cache,
+            &mut resources_cache,
             &mut transformed_annots,
+            &mut transformed_beads,
         )?;
         let done = (idx as u32) + 1;
         if done == modified_pages || done.is_multiple_of(progress_stride) {
@@ -610,7 +637,10 @@ fn apply_single_page_equalize<S: ByteSource>(
     prefix_cache: &mut HashMap<Vec<u8>, ObjectId>,
     suffix_cache: &mut HashMap<Vec<u8>, ObjectId>,
     scanned_balance: &mut HashMap<Vec<ObjectId>, (usize, usize)>,
+    pattern_cache: &mut HashMap<(ObjectId, [u64; 6]), ObjectId>,
+    resources_cache: &mut HashMap<(ObjectId, [u64; 6]), ObjectId>,
     transformed_annots: &mut HashSet<ObjectId>,
+    transformed_beads: &mut HashSet<ObjectId>,
 ) -> Result<()> {
     let base_page = incremental
         .previous_document
@@ -637,6 +667,8 @@ fn apply_single_page_equalize<S: ByteSource>(
         plan.page_id,
         &mut page,
         plan.matrix(),
+        pattern_cache,
+        resources_cache,
     )?;
     transform_page_annotations(
         &incremental.previous_document,
@@ -645,6 +677,13 @@ fn apply_single_page_equalize<S: ByteSource>(
         plan,
         transformed_annots,
     )?;
+    transform_page_article_beads(
+        &incremental.previous_document,
+        &mut incremental.new_document,
+        &base_page,
+        plan.matrix(),
+        transformed_beads,
+    );
 
     let (media_obj, mut box_spellings) = exact_box_object_and_spellings(b"MediaBox", plan.dst_box)?;
     let (crop_obj, crop_spellings) = exact_box_object_and_spellings(b"CropBox", plan.dst_box)?;
@@ -652,6 +691,7 @@ fn apply_single_page_equalize<S: ByteSource>(
     page.set("MediaBox", media_obj);
     page.set("CropBox", crop_obj);
     page.remove(b"UserUnit");
+    page.remove(b"Thumb");
 
     let matrix = PdfMatrix::from_values(plan.matrix());
     for key in [b"BleedBox".as_slice(), b"TrimBox", b"ArtBox"] {
@@ -802,28 +842,43 @@ fn hydrate_base_stream<S: ByteSource>(
     Ok(Some(cloned))
 }
 
-fn resolve_inherited_resources(base: &Document, page_id: ObjectId) -> Option<&Dictionary> {
+fn resolve_inherited_resources(
+    base: &Document,
+    page_id: ObjectId,
+) -> Option<(Option<ObjectId>, &Dictionary)> {
     let mut current = Some(page_id);
     let mut seen = HashSet::new();
     while let Some(id) = current.filter(|id| seen.insert(*id)) {
         let dict = base.get_dictionary(id).ok()?;
         if let Ok(res_obj) = dict.get(b"Resources") {
-            return deref_local(base, res_obj).and_then(|o| o.as_dict().ok());
+            let (res_id, resolved) = deref_local_with_id(base, res_obj)?;
+            return Some((res_id, resolved.as_dict().ok()?));
         }
         current = dict.get(b"Parent").ok().and_then(|v| v.as_reference().ok());
     }
     None
 }
 
+fn matrix_cache_key(matrix: [f64; 6]) -> [u64; 6] {
+    matrix.map(|v| {
+        if v == 0.0 {
+            0.0f64.to_bits()
+        } else {
+            v.to_bits()
+        }
+    })
+}
+
 /// Leaves a page alone when a reachable Form XObject lacks its own `/Resources`
-/// and uses a page-level `/Pattern` (D49 Req 6).
+/// and uses a page-level `/Pattern`, or when traversal hits the depth/node
+/// ceiling before finishing verification (D49 Req 6).
 fn page_has_form_inheriting_page_pattern<S: ByteSource>(
     pdf: &SourcePdf<S>,
     base: &Document,
     unavailable_base_streams: &HashSet<ObjectId>,
     page_id: ObjectId,
 ) -> Result<bool> {
-    let Some(res_dict) = resolve_inherited_resources(base, page_id) else {
+    let Some((_, res_dict)) = resolve_inherited_resources(base, page_id) else {
         return Ok(false);
     };
     let Some(pat_dict) = res_dict
@@ -842,7 +897,7 @@ fn page_has_form_inheriting_page_pattern<S: ByteSource>(
     let mut nodes = 0usize;
     while let Some((cur_res, depth)) = stack.pop() {
         if depth >= MAX_FORM_CHECK_DEPTH || nodes >= MAX_FORM_CHECK_NODES {
-            break;
+            return Ok(true);
         }
         let Some(xobjs) = cur_res
             .get(b"XObject")
@@ -854,9 +909,15 @@ fn page_has_form_inheriting_page_pattern<S: ByteSource>(
         };
         for (_, val) in xobjs.iter() {
             if nodes >= MAX_FORM_CHECK_NODES {
-                break;
+                return Ok(true);
             }
-            let Some((xobj_id, Object::Stream(stream))) = deref_local_with_id(base, val) else {
+            let Some((xobj_id, resolved)) = deref_local_with_id(base, val) else {
+                if val.as_reference().is_ok() {
+                    return Ok(true);
+                }
+                continue;
+            };
+            let Object::Stream(stream) = resolved else {
                 continue;
             };
             if xobj_id.is_some_and(|id| !visited.insert(id)) {
@@ -906,6 +967,7 @@ fn page_has_form_inheriting_page_pattern<S: ByteSource>(
     Ok(false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn transform_page_patterns<S: ByteSource>(
     pdf: &SourcePdf<S>,
     base: &Document,
@@ -914,8 +976,10 @@ fn transform_page_patterns<S: ByteSource>(
     page_id: ObjectId,
     page: &mut Dictionary,
     matrix: [f64; 6],
+    pattern_cache: &mut HashMap<(ObjectId, [u64; 6]), ObjectId>,
+    resources_cache: &mut HashMap<(ObjectId, [u64; 6]), ObjectId>,
 ) -> Result<()> {
-    let Some(res_dict) = resolve_inherited_resources(base, page_id) else {
+    let Some((res_id, res_dict)) = resolve_inherited_resources(base, page_id) else {
         return Ok(());
     };
     let Some(pat_dict) = res_dict
@@ -928,19 +992,44 @@ fn transform_page_patterns<S: ByteSource>(
         return Ok(());
     };
 
+    let key = matrix_cache_key(matrix);
+    if let Some(shared_res_id) = res_id {
+        if let Some(&cached_res) = resources_cache.get(&(shared_res_id, key)) {
+            page.set("Resources", Object::Reference(cached_res));
+            return Ok(());
+        }
+    }
+
     let m = PdfMatrix::from_values(matrix);
     let mut new_patterns = Dictionary::new();
     let mut changed = false;
     for (name, val) in pat_dict.iter() {
         match deref_local_with_id(base, val) {
-            Some((_, Object::Dictionary(dict))) => {
+            Some((pat_id, Object::Dictionary(dict))) => {
+                if let Some(id) = pat_id {
+                    if let Some(&cached) = pattern_cache.get(&(id, key)) {
+                        new_patterns.set(name.clone(), Object::Reference(cached));
+                        changed = true;
+                        continue;
+                    }
+                }
                 let mut cloned = dict.clone();
                 cloned.set("Matrix", compose_pattern_matrix(base, &cloned, m)?);
                 let new_id = target.add_object(Object::Dictionary(cloned));
+                if let Some(id) = pat_id {
+                    pattern_cache.insert((id, key), new_id);
+                }
                 new_patterns.set(name.clone(), Object::Reference(new_id));
                 changed = true;
             }
             Some((pat_id, Object::Stream(stream))) => {
+                if let Some(id) = pat_id {
+                    if let Some(&cached) = pattern_cache.get(&(id, key)) {
+                        new_patterns.set(name.clone(), Object::Reference(cached));
+                        changed = true;
+                        continue;
+                    }
+                }
                 let mut cloned =
                     hydrate_base_stream(pdf, unavailable_base_streams, pat_id, stream)?
                         .ok_or_else(|| {
@@ -953,6 +1042,9 @@ fn transform_page_patterns<S: ByteSource>(
                     .dict
                     .set("Matrix", compose_pattern_matrix(base, &cloned.dict, m)?);
                 let new_id = target.add_object(Object::Stream(cloned));
+                if let Some(id) = pat_id {
+                    pattern_cache.insert((id, key), new_id);
+                }
                 new_patterns.set(name.clone(), Object::Reference(new_id));
                 changed = true;
             }
@@ -962,9 +1054,55 @@ fn transform_page_patterns<S: ByteSource>(
     if changed {
         let mut new_res = res_dict.clone();
         new_res.set("Pattern", Object::Dictionary(new_patterns));
-        page.set("Resources", Object::Dictionary(new_res));
+        if let Some(shared_res_id) = res_id {
+            let new_res_id = target.add_object(Object::Dictionary(new_res));
+            resources_cache.insert((shared_res_id, key), new_res_id);
+            page.set("Resources", Object::Reference(new_res_id));
+        } else {
+            page.set("Resources", Object::Dictionary(new_res));
+        }
     }
     Ok(())
+}
+
+/// Transforms each article bead `/R` rectangle referenced by the page's `/B`
+/// array (ISO 32000-1 §12.4.3).
+fn transform_page_article_beads(
+    base: &Document,
+    target: &mut Document,
+    page: &Dictionary,
+    matrix: [f64; 6],
+    transformed_beads: &mut HashSet<ObjectId>,
+) {
+    let Some(beads) = page
+        .get(b"B")
+        .ok()
+        .and_then(|raw| deref_local(base, raw))
+        .and_then(|obj| obj.as_array().ok())
+    else {
+        return;
+    };
+    let m = PdfMatrix::from_values(matrix);
+    for entry in beads {
+        let Ok(bead_id) = entry.as_reference() else {
+            continue;
+        };
+        if !transformed_beads.insert(bead_id) {
+            continue;
+        }
+        let Ok(mut dict) = base.get_dictionary(bead_id).cloned() else {
+            continue;
+        };
+        if let Some(rect) = dict
+            .get(b"R")
+            .ok()
+            .and_then(|raw| deref_local(base, raw))
+            .and_then(|obj| parse_rect(obj).ok())
+        {
+            dict.set("R", rect_object(m.bounds(rect)));
+            target.set_object(bead_id, Object::Dictionary(dict));
+        }
+    }
 }
 
 fn compose_pattern_matrix(base: &Document, dict: &Dictionary, m: PdfMatrix) -> Result<Object> {
@@ -1065,7 +1203,13 @@ fn transform_single_annotation(
     plan: PageTransformPlan,
 ) -> Result<()> {
     let has_evb_editor = crate::text_box_font::editor_geometry(annotation).is_some();
-    transform_annotation_geometry(target, annotation, matrix, Some(base), plan.rotation)?;
+    transform_annotation_geometry_preserving_invalid_appearances(
+        target,
+        annotation,
+        matrix,
+        Some(base),
+        plan.rotation,
+    )?;
     if (plan.scale - 1.0).abs() <= 1e-6 {
         return Ok(());
     }
