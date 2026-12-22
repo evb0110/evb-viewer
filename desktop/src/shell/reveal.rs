@@ -32,7 +32,21 @@ pub fn validate(path: &Path) -> Result<PathBuf, RevealError> {
 
 /// Opens a saved file in its default application when it is a valid on-disk file.
 pub fn open_saved_file(path: &Path, cx: &mut App) -> Result<(), RevealError> {
-    let valid = validate(path)?;
+    let valid = validate(path).inspect_err(|_| {
+        if !cx.has_global::<session::Session>() {
+            return;
+        }
+        let label = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("errors.file.open");
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        unavailable_notice(format!("{label}: {name}"), cx);
+    })?;
     #[cfg(not(test))]
     cx.open_with_system(&valid);
     #[cfg(test)]
@@ -73,12 +87,16 @@ pub fn reveal_in_folder(path: &Path, cx: &mut App) -> Result<(), RevealError> {
                     .strings
                     .text("errors.workspace.revealInFolderFailed")
                     .to_owned();
-                // The tab menu calls from inside the window that shows the notice.
-                cx.defer(|cx| session::add_notice(text, cx));
+                unavailable_notice(text, cx);
             }
             Err(error)
         }
     }
+}
+
+fn unavailable_notice(text: String, cx: &mut App) {
+    // The action may run inside the window that shows the notice.
+    cx.defer(|cx| session::add_notice(text, cx));
 }
 
 #[cfg(test)]
