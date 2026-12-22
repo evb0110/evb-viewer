@@ -1159,7 +1159,10 @@ impl Viewer {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&sheet.list_scroll);
+            .track_scroll(&sheet.list_scroll)
+            .when(in_section && !compact, |list| {
+                list.pt(px(tokens::SPACE_3XL * scale))
+            });
 
         for (index, row) in rows.into_iter().enumerate() {
             match row {
@@ -1181,7 +1184,11 @@ impl Viewer {
                     list = list.child(
                         div()
                             .px(inset)
-                            .pt(px(tokens::SPACE_3XL * scale))
+                            .pt(px(if compact {
+                                tokens::SPACE_3XL
+                            } else {
+                                tokens::SPACE_SM
+                            } * scale))
                             .pb(px(tokens::SPACE_SM * scale))
                             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                             .font_weight(gpui::FontWeight::SEMIBOLD)

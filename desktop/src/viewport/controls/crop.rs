@@ -1153,7 +1153,6 @@ impl Viewer {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(pad(tokens::SPACE_SM))
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -1181,7 +1180,6 @@ impl Viewer {
 
         ui::Dialog::new(&dialog.focus, strings.text("crop.dialogTitle").to_owned())
             .width(tokens::MODAL_MAX_WIDTH)
-            .scrollbar_gutter(false)
             .keyboard(false)
             .close_ring(false)
             .selected(selected_button)
