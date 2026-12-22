@@ -443,8 +443,9 @@ pub const SIDEBAR_WIDTH_MIN: f64 = 220.0;
 pub const SIDEBAR_WIDTH_MAX: f64 = 520.0;
 pub const SIDEBAR_WIDTH_DEFAULT: f64 = 272.0;
 
-/// Assistant panel width bounds (`24 rem` default = 384 px, W34).
-pub const ASSISTANT_WIDTH_MIN: f64 = 240.0;
+/// Assistant panel width bounds (`320..=560`, `24 rem` default = 384 px, matching
+/// Stable's `useAssistantPanelResize.ts`, W34 / R07.7).
+pub const ASSISTANT_WIDTH_MIN: f64 = 320.0;
 pub const ASSISTANT_WIDTH_MAX: f64 = 560.0;
 pub const ASSISTANT_WIDTH_DEFAULT: f64 = 384.0;
 
@@ -1651,15 +1652,24 @@ mod tests {
         assert_eq!(reloaded.data["sidebarWidth"], 340.0);
         assert_eq!(reloaded.data["assistantWidth"], ASSISTANT_WIDTH_MAX);
 
-        // Out-of-bounds positive values clamp on load.
-        std::fs::write(
-            dir.path().join("settings.json"),
-            r#"{"sidebarWidth": 100, "assistantWidth": 200}"#,
-        )
-        .unwrap();
-        let clamped = Settings::load(Some(dir.path()));
-        assert_eq!(clamped.active.sidebar_width, SIDEBAR_WIDTH_MIN);
-        assert_eq!(clamped.active.assistant_width, ASSISTANT_WIDTH_MIN);
+        // Out-of-bounds positive values (including N5/N6 saved assistant widths
+        // between 240 and 319 before R07.7 raised the minimum to Stable's 320)
+        // clamp cleanly on load without resetting to default or quarantining
+        // the settings file as damaged.
+        for saved in [200, 240, 272] {
+            std::fs::write(
+                dir.path().join("settings.json"),
+                format!(r#"{{"version": 1, "sidebarWidth": 100, "assistantWidth": {saved}}}"#),
+            )
+            .unwrap();
+            let clamped = Settings::load(Some(dir.path()));
+            assert!(clamped.writable);
+            assert_eq!(clamped.error, None);
+            assert!(clamped.startup_notice.is_none());
+            assert_eq!(clamped.active.sidebar_width, SIDEBAR_WIDTH_MIN);
+            assert_eq!(clamped.active.assistant_width, 320.0);
+            assert_eq!(clamped.active.assistant_width, ASSISTANT_WIDTH_MIN);
+        }
     }
 
     #[gpui::test]

@@ -138,9 +138,11 @@ fn edge_enabled<T>(
 
 impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let dark = cx
+        let (dark, scale) = cx
             .try_global::<Settings>()
-            .is_some_and(|settings| settings.active.dark);
+            .map_or((false, 1.0), |settings| {
+                (settings.active.dark, settings.active.scale())
+            });
         let theme = Theme::new(dark);
         let palette = if dark { tokens::DARK } else { tokens::LIGHT };
         let primary_fg: Hsla = rgba(palette.primary_fg).into();
@@ -170,7 +172,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             .flex()
             .when(!equal_widths, |el| el.flex_wrap())
             .w_full()
-            .min_h(px(CONTROL_HEIGHT_SM))
+            .min_h(px(CONTROL_HEIGHT_SM * scale))
             .overflow_hidden()
             .border_1()
             .border_color(field_border)
@@ -214,12 +216,14 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .track_focus(&handle)
                 .relative()
                 .flex()
-                .when(equal_widths, |el| el.flex_1().min_w_0().px(px(SPACE_LG)))
+                .when(equal_widths, |el| {
+                    el.flex_1().min_w_0().px(px(SPACE_LG * scale))
+                })
                 .when(!equal_widths, |el| {
                     el.flex_grow(1.0)
                         .flex_shrink_0()
-                        .min_h(px(CONTROL_HEIGHT_SM - 2.))
-                        .px(px(SPACE_3XL))
+                        .min_h(px((CONTROL_HEIGHT_SM * scale - 2.).max(20.)))
+                        .px(px(SPACE_3XL * scale))
                         .ml(px(-1.))
                         .mt(px(-1.))
                         .border_l_1()
@@ -228,11 +232,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 })
                 .items_center()
                 .justify_center()
-                .gap(px(SPACE_LG))
-                .py(px(SPACE_SM))
+                .gap(px(SPACE_LG * scale))
+                .py(px(SPACE_SM * scale))
                 .bg(bg)
                 .text_color(fg)
-                .text_size(px(TEXT_SIZE_BODY_SM))
+                .text_size(px(TEXT_SIZE_BODY_SM * scale))
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap()
                 .when(equal_widths && ix > 0, |el| {
@@ -283,7 +287,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 segment = segment.child(
                     svg()
                         .path(icon)
-                        .size(px(CONTROL_ICON_SM))
+                        .size(px(CONTROL_ICON_SM * scale))
                         .flex_none()
                         .text_color(fg),
                 );
