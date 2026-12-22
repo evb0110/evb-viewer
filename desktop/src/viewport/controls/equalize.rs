@@ -1,40 +1,48 @@
 //! Make Pages the Same Size (D49, Next only).
 //!
-//! Groups pages by visible size, orientation (`±1 pt`), and whether they carry
-//! `/VP` measurement viewports. Defaults the target to the most common size
-//! (or A4 / Letter / Custom) and classifies every group:
-//! - Same shape (`±10%` aspect ratio, same orientation): `Resize` (uniform fit, centred).
-//! - Slightly different shape (`10%..35%`, same orientation): `Resize` with a
-//!   row notice that blank margins will be added (never stretching or cropping).
-//! - Opposite orientation, `>35%` aspect difference, or `/VP` measurement
-//!   viewports: `Leave alone` by default (can be toggled to `Resize`).
+//! Buckets pages in O(N) by visible size (`1 pt` quantization) and `/VP`
+//! measurement-viewport flag, then groups them into at most six result
+//! categories for the chosen target:
+//! - Already this size (`±1 pt`)
+//! - Same shape (`±10%` aspect ratio, same orientation): `Resize` by default
+//! - Slightly different shape (`10%..35%`, same orientation, margins added): `Resize` by default
+//! - Different orientation: `Leave alone` by default
+//! - Different shape (`>35%` aspect difference): `Leave alone` by default
+//! - Has a measuring scale (`/VP`): `Leave alone` by default
 //!
-//! When all pages are already within `1 pt` of each other, the dialog shows that
-//! notice while keeping the target selector active, enabling Apply whenever the
-//! chosen target differs from the current size (e.g. all-Letter to A4).
+//! Each category row shows its page count, size or size range in the active
+//! display unit (`mm` default, `in` for US English, `pt` optional), a short
+//! page list, an inline `Resize` / `Leave alone` segmented control, and an
+//! expandable virtualized (`uniform_list`) breakdown of individual sizes.
 
 use super::{Dialog, Panel, Targets, Viewer};
 use crate::{
+    field::Field,
     layout::PageBox,
     pilot_edit::{EqualizeOutcome, EqualizePage, PageOp, Paged},
-    shell::{settings::Settings, theme::Theme},
-    ui::{self, DialogButton, ToastItem, ToastLifetime, ToastTone},
+    shell::{catalog::LANGUAGES, settings::Settings, theme::Theme},
+    ui::{
+        self, DialogButton, SegmentOption, SegmentedControl, Select, SelectChanged, SelectOption,
+        ToastItem, ToastLifetime, ToastTone, tokens,
+    },
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    SharedString, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, MouseButton, Role,
+    Subscription, UniformListScrollHandle, Window, div, prelude::*, px, svg, uniform_list,
 };
 use serde_json::json;
-use std::collections::HashSet;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 
 /// Grouping tolerance in standard PDF points (1/72 inch).
 const SIZE_TOLERANCE_PT: f64 = 1.0;
-/// Aspect-ratio tolerance for "same shape" (matches D48's ±10%).
-const SAME_SHAPE_ASPECT_RATIO: f64 = 1.10;
+/// Aspect-ratio tolerance for "same shape" (<=3%: visually no letterbox margins; Letter vs A4 at 9.3% reports margins added).
+const SAME_SHAPE_ASPECT_RATIO: f64 = 1.03;
 /// Upper aspect-ratio bound for defaulting to Resize; above this defaults to Leave.
 const RESIZE_MAX_ASPECT_RATIO: f64 = 1.35;
 /// Portrait/landscape orientation margin (square pages fall within ±5%).
@@ -45,6 +53,10 @@ const MAX_CUSTOM_PT: f64 = 14_400.0;
 const A4_PORTRAIT: (f64, f64) = (595.28, 841.89);
 /// Standard US Letter portrait dimensions in points.
 const LETTER_PORTRAIT: (f64, f64) = (612.0, 792.0);
+/// Points per inch.
+const PT_PER_INCH: f64 = 72.0;
+/// Points per millimetre.
+const PT_PER_MM: f64 = 72.0 / 25.4;
 
 static NOTICE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -52,6 +64,115 @@ static NOTICE_SEQ: AtomicU64 = AtomicU64::new(1);
 pub(super) struct EqualizeNotice {
     seq: u64,
     outcome: EqualizeOutcome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SizeUnit {
+    Mm,
+    In,
+    Pt,
+}
+
+impl SizeUnit {
+    pub(crate) fn default_for_locale(locale: &str) -> Self {
+        if locale.eq_ignore_ascii_case("en") || locale.eq_ignore_ascii_case("en-us") {
+            Self::In
+        } else {
+            Self::Mm
+        }
+    }
+
+    pub(crate) fn points_to_unit(self, pt: f64) -> f64 {
+        match self {
+            Self::Mm => pt / PT_PER_MM,
+            Self::In => pt / PT_PER_INCH,
+            Self::Pt => pt,
+        }
+    }
+
+    pub(crate) fn to_points(self, value: f64) -> f64 {
+        match self {
+            Self::Mm => value * PT_PER_MM,
+            Self::In => value * PT_PER_INCH,
+            Self::Pt => value,
+        }
+    }
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Mm => "equalizeSizes.unitMm",
+            Self::In => "equalizeSizes.unitIn",
+            Self::Pt => "equalizeSizes.unitPt",
+        }
+    }
+}
+
+/// Parses a user-entered decimal number accepting either `.` or `,` as the
+/// decimal separator. Rejects empty, non-positive, non-finite, or multi-separator input.
+pub(crate) fn parse_decimal(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.replace(',', ".");
+    if normalized.matches('.').count() > 1 {
+        return None;
+    }
+    let value: f64 = normalized.parse().ok()?;
+    (value.is_finite() && value > 0.0).then_some(value)
+}
+
+fn format_unit_number(value_pt: f64, unit: SizeUnit) -> String {
+    let v = unit.points_to_unit(value_pt);
+    match unit {
+        SizeUnit::Mm | SizeUnit::Pt => {
+            let rounded = (v * 10.0).round() / 10.0;
+            if (rounded - rounded.round()).abs() < 0.05 {
+                format!("{:.0}", rounded.round())
+            } else {
+                format!("{rounded:.1}")
+            }
+        }
+        SizeUnit::In => {
+            let rounded = (v * 100.0).round() / 100.0;
+            let s = format!("{rounded:.2}");
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        }
+    }
+}
+
+pub(crate) fn format_size_in_unit(
+    width_pt: f64,
+    height_pt: f64,
+    unit: SizeUnit,
+    unit_label: &str,
+) -> String {
+    format!(
+        "{} × {} {unit_label}",
+        format_unit_number(width_pt, unit),
+        format_unit_number(height_pt, unit),
+    )
+}
+
+pub(crate) fn format_size_range(
+    min_w: f64,
+    max_w: f64,
+    min_h: f64,
+    max_h: f64,
+    unit: SizeUnit,
+    unit_label: &str,
+) -> String {
+    if (max_w - min_w).abs() <= SIZE_TOLERANCE_PT && (max_h - min_h).abs() <= SIZE_TOLERANCE_PT {
+        format_size_in_unit(min_w, min_h, unit, unit_label)
+    } else {
+        format!(
+            "{} × {} – {} × {} {unit_label}",
+            format_unit_number(min_w, unit),
+            format_unit_number(min_h, unit),
+            format_unit_number(max_w, unit),
+            format_unit_number(max_h, unit),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +201,7 @@ impl Orientation {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum GroupKind {
     MatchesTarget,
     SameShape,
@@ -91,20 +212,38 @@ pub(crate) enum GroupKind {
 }
 
 impl GroupKind {
-    /// True when resizing this group into the target shape adds blank margins.
-    fn adds_blank_margins(self, width: f64, height: f64, target_w: f64, target_h: f64) -> bool {
+    const ALL: [GroupKind; 6] = [
+        Self::MatchesTarget,
+        Self::SameShape,
+        Self::SlightlyDifferent,
+        Self::DifferentOrientation,
+        Self::DifferentShape,
+        Self::MeasurementViewport,
+    ];
+
+    fn default_action(self) -> GroupAction {
         match self {
-            Self::SlightlyDifferent | Self::DifferentOrientation | Self::DifferentShape => true,
-            Self::MeasurementViewport => {
-                if width <= 0.0 || target_w <= 0.0 {
-                    return false;
-                }
-                let g_aspect = height / width;
-                let t_aspect = target_h / target_w;
-                (g_aspect / t_aspect).max(t_aspect / g_aspect) > SAME_SHAPE_ASPECT_RATIO
-            }
-            Self::MatchesTarget | Self::SameShape => false,
+            Self::SameShape | Self::SlightlyDifferent => GroupAction::Resize,
+            Self::MatchesTarget
+            | Self::DifferentOrientation
+            | Self::DifferentShape
+            | Self::MeasurementViewport => GroupAction::Leave,
         }
+    }
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::MatchesTarget => "equalizeSizes.categoryMatchesTarget",
+            Self::SameShape => "equalizeSizes.categorySameShape",
+            Self::SlightlyDifferent => "equalizeSizes.categorySlightlyDifferent",
+            Self::DifferentOrientation => "equalizeSizes.categoryDifferentOrientation",
+            Self::DifferentShape => "equalizeSizes.categoryDifferentShape",
+            Self::MeasurementViewport => "equalizeSizes.categoryViewport",
+        }
+    }
+
+    fn is_actionable(self) -> bool {
+        self != Self::MatchesTarget
     }
 }
 
@@ -112,15 +251,6 @@ impl GroupKind {
 pub(crate) enum GroupAction {
     Resize,
     Leave,
-}
-
-impl GroupAction {
-    fn toggle(self) -> Self {
-        match self {
-            Self::Resize => Self::Leave,
-            Self::Leave => Self::Resize,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,29 +261,30 @@ pub(crate) enum TargetChoice {
     Custom,
 }
 
-impl TargetChoice {
-    fn step(self, delta: isize) -> Self {
-        const ALL: [TargetChoice; 4] = [
-            TargetChoice::MostCommon,
-            TargetChoice::A4,
-            TargetChoice::Letter,
-            TargetChoice::Custom,
-        ];
-        let idx = ALL.iter().position(|&t| t == self).unwrap_or(0);
-        ALL[(idx as isize + delta).rem_euclid(ALL.len() as isize) as usize]
-    }
-}
-
+/// One distinct 1-pt quantized page size bucket (plus `/VP` viewport flag).
 #[derive(Clone, Debug)]
-pub(crate) struct SizeGroup {
+pub(crate) struct SizeBucket {
     pub(crate) width: f64,
     pub(crate) height: f64,
-    /// True when the pages in this group carry `/VP` measurement viewports.
     pub(crate) has_viewport: bool,
-    /// Zero-based page indices belonging to this group across the whole document.
+    /// Zero-based page indices belonging to this bucket, in ascending order.
     pub(crate) pages: Vec<u32>,
+}
+
+/// One of at most six top-level result categories shown in the dialog.
+pub(crate) struct CategoryGroup {
     pub(crate) kind: GroupKind,
     pub(crate) action: GroupAction,
+    /// Indices into `EqualizeDialog::buckets` (already sorted by count desc, first page asc).
+    pub(crate) bucket_indices: Vec<usize>,
+    pub(crate) page_count: usize,
+    pub(crate) min_w: f64,
+    pub(crate) max_w: f64,
+    pub(crate) min_h: f64,
+    pub(crate) max_h: f64,
+    pub(crate) sample_pages: String,
+    pub(crate) expanded: bool,
+    pub(crate) scroll: UniformListScrollHandle,
 }
 
 enum State {
@@ -167,25 +298,37 @@ enum State {
 
 pub(in crate::viewport) struct EqualizeDialog {
     targets: Targets,
-    /// Visible `(width, height)` in points for every page (0-based).
-    sizes: Vec<(f64, f64)>,
-    groups: Vec<SizeGroup>,
+    total_pages: usize,
+    /// Distinct 1-pt quantized buckets sorted by `(count desc, first_page asc)`.
+    buckets: Vec<SizeBucket>,
+    /// At most 6 non-empty result categories for the active target.
+    categories: Vec<CategoryGroup>,
     /// True when every page in the document already shares one size within `±1 pt`.
     all_equal: bool,
-    /// Most common physical size across all pages (ignoring `/VP` split).
+    /// Most common physical size across all pages (preferring non-`/VP` pages).
     most_common: (f64, f64),
     target: TargetChoice,
-    custom_width: String,
-    custom_height: String,
+    target_select: Entity<Select<TargetChoice>>,
+    target_locale_marker: String,
+    unit: SizeUnit,
+    width_field: Entity<Field>,
+    height_field: Entity<Field>,
     state: State,
-    error: Option<String>,
+    /// Localized catalog key for the last failure, if any.
+    expand_focus: [FocusHandle; 6],
+    error_key: Option<&'static str>,
+    _subscriptions: Vec<Subscription>,
 }
 
-/// Computes visible `(width, height)` in standard 1/72-inch points (after `/Rotate` and `/UserUnit`).
+/// Visible page size in standard 1/72-inch points (after `/Rotate` and `/UserUnit`).
 pub(crate) fn visible_size(page: &PageBox) -> (f64, f64) {
     let [x0, y0, x1, y1] = page.view_box;
-    let w = (x1 - x0).abs() * page.user_unit;
-    let h = (y1 - y0).abs() * page.user_unit;
+    let u = if page.user_unit.is_finite() && page.user_unit > 0.0 {
+        page.user_unit
+    } else {
+        1.0
+    };
+    let (w, h) = ((x1 - x0).abs() * u, (y1 - y0).abs() * u);
     if !page.rotation.is_multiple_of(180) {
         (h, w)
     } else {
@@ -193,7 +336,7 @@ pub(crate) fn visible_size(page: &PageBox) -> (f64, f64) {
     }
 }
 
-/// Classifies a group of `(width, height, has_viewport)` relative to `(target_w, target_h)`.
+/// Classifies a page/bucket against a target visible size `(target_w, target_h)`.
 pub(crate) fn classify_group(
     width: f64,
     height: f64,
@@ -209,161 +352,301 @@ pub(crate) fn classify_group(
     if has_viewport {
         return (GroupKind::MeasurementViewport, GroupAction::Leave);
     }
-    let group_orient = Orientation::of(width, height);
-    let target_orient = Orientation::of(target_w, target_h);
-    if group_orient.opposite(target_orient) {
+    let group_o = Orientation::of(width, height);
+    let target_o = Orientation::of(target_w, target_h);
+    if group_o.opposite(target_o) {
         return (GroupKind::DifferentOrientation, GroupAction::Leave);
     }
-    let g_aspect = if width > 0.0 { height / width } else { 1.0 };
-    let t_aspect = if target_w > 0.0 {
-        target_h / target_w
-    } else {
-        1.0
-    };
-    let ratio = (g_aspect / t_aspect).max(t_aspect / g_aspect);
-    if ratio <= SAME_SHAPE_ASPECT_RATIO {
+    if width <= 0.0 || height <= 0.0 || target_w <= 0.0 || target_h <= 0.0 {
+        return (GroupKind::DifferentShape, GroupAction::Leave);
+    }
+    let g_aspect = height / width;
+    let t_aspect = target_h / target_w;
+    let aspect_ratio = (g_aspect / t_aspect).max(t_aspect / g_aspect);
+    if aspect_ratio <= SAME_SHAPE_ASPECT_RATIO {
         (GroupKind::SameShape, GroupAction::Resize)
-    } else if ratio <= RESIZE_MAX_ASPECT_RATIO {
+    } else if aspect_ratio <= RESIZE_MAX_ASPECT_RATIO {
         (GroupKind::SlightlyDifferent, GroupAction::Resize)
     } else {
         (GroupKind::DifferentShape, GroupAction::Leave)
     }
 }
 
-/// Finds the most common visible page size within `±1 pt` and whether all pages share it.
-/// `/VP` measurement-viewport pages do not vote for the default target when ordinary pages
-/// exist, and equal-count ties break in favour of the earliest appearing size.
-fn most_common_size_and_uniformity(
+/// O(N) hash bucketing + O(B log B) sort of page sizes.
+/// Returns `(buckets, most_common, all_equal)`.
+pub(crate) fn bucket_pages(
     sizes: &[(f64, f64)],
     viewport_pages: &[u32],
-) -> ((f64, f64), bool) {
-    let vp_set: HashSet<u32> = viewport_pages.iter().copied().collect();
-    let mut all_buckets: Vec<(f64, f64, usize)> = Vec::new();
-    let mut ordinary_buckets: Vec<(f64, f64, usize)> = Vec::new();
-    let push_bucket = |buckets: &mut Vec<(f64, f64, usize)>, w: f64, h: f64| {
-        if let Some(existing) = buckets.iter_mut().find(|(bw, bh, _)| {
-            (*bw - w).abs() <= SIZE_TOLERANCE_PT && (*bh - h).abs() <= SIZE_TOLERANCE_PT
-        }) {
-            existing.2 += 1;
-        } else {
-            buckets.push((w, h, 1));
-        }
-    };
-    for (index, &(w, h)) in sizes.iter().enumerate() {
-        push_bucket(&mut all_buckets, w, h);
-        if !vp_set.contains(&(index as u32)) {
-            push_bucket(&mut ordinary_buckets, w, h);
-        }
+) -> (Vec<SizeBucket>, (f64, f64), bool) {
+    if sizes.is_empty() {
+        return (Vec::new(), A4_PORTRAIT, true);
     }
-    let all_equal = all_buckets.len() <= 1;
-    let voting = if ordinary_buckets.is_empty() {
-        all_buckets
-    } else {
-        ordinary_buckets
-    };
-    let best = voting
-        .into_iter()
-        .enumerate()
-        .max_by(|(i, a), (j, b)| a.2.cmp(&b.2).then_with(|| j.cmp(i)))
-        .map_or(A4_PORTRAIT, |(_, (w, h, _))| (w, h));
-    (best, all_equal)
-}
-
-/// Groups pages by visible size (`±1 pt`) and `/VP` measurement-viewport presence,
-/// sorted by count descending.
-pub(crate) fn group_pages(sizes: &[(f64, f64)], viewport_pages: &[u32]) -> Vec<SizeGroup> {
     let vp_set: HashSet<u32> = viewport_pages.iter().copied().collect();
-    let (target_w, target_h) = most_common_size_and_uniformity(sizes, viewport_pages).0;
-    let mut groups: Vec<SizeGroup> = Vec::new();
-    for (index, &(w, h)) in sizes.iter().enumerate() {
-        let page = index as u32;
-        let has_viewport = vp_set.contains(&page);
-        if let Some(existing) = groups.iter_mut().find(|g| {
-            g.has_viewport == has_viewport
-                && (g.width - w).abs() <= SIZE_TOLERANCE_PT
-                && (g.height - h).abs() <= SIZE_TOLERANCE_PT
-        }) {
-            existing.pages.push(page);
-        } else {
-            groups.push(SizeGroup {
+
+    struct BucketAccum {
+        width: f64,
+        height: f64,
+        has_viewport: bool,
+        pages: Vec<u32>,
+    }
+    struct CommonAccum {
+        width: f64,
+        height: f64,
+        count: usize,
+        first_page: usize,
+    }
+
+    let mut map: HashMap<(i64, i64, bool), BucketAccum> = HashMap::new();
+    let mut non_vp_common: HashMap<(i64, i64), CommonAccum> = HashMap::new();
+    let mut any_common: HashMap<(i64, i64), CommonAccum> = HashMap::new();
+
+    for (idx, &(w, h)) in sizes.iter().enumerate() {
+        let page_index = idx as u32;
+        let has_vp = vp_set.contains(&page_index);
+        let qw = w.round() as i64;
+        let qh = h.round() as i64;
+
+        map.entry((qw, qh, has_vp))
+            .or_insert_with(|| BucketAccum {
                 width: w,
                 height: h,
-                has_viewport,
-                pages: vec![page],
-                kind: GroupKind::MatchesTarget,
-                action: GroupAction::Leave,
-            });
+                has_viewport: has_vp,
+                pages: Vec::new(),
+            })
+            .pages
+            .push(page_index);
+
+        let common_entry = any_common.entry((qw, qh)).or_insert_with(|| CommonAccum {
+            width: w,
+            height: h,
+            count: 0,
+            first_page: idx,
+        });
+        common_entry.count += 1;
+
+        if !has_vp {
+            let entry = non_vp_common
+                .entry((qw, qh))
+                .or_insert_with(|| CommonAccum {
+                    width: w,
+                    height: h,
+                    count: 0,
+                    first_page: idx,
+                });
+            entry.count += 1;
         }
     }
-    groups.sort_by(|a, b| {
+
+    let pick_most_common = |table: &HashMap<(i64, i64), CommonAccum>| -> Option<(f64, f64)> {
+        table
+            .values()
+            .max_by(|a, b| a.count.cmp(&b.count).then(b.first_page.cmp(&a.first_page)))
+            .map(|c| (c.width, c.height))
+    };
+    let most_common = pick_most_common(&non_vp_common)
+        .or_else(|| pick_most_common(&any_common))
+        .unwrap_or(A4_PORTRAIT);
+
+    let mut buckets: Vec<SizeBucket> = map
+        .into_values()
+        .map(|acc| SizeBucket {
+            width: acc.width,
+            height: acc.height,
+            has_viewport: acc.has_viewport,
+            pages: acc.pages,
+        })
+        .collect();
+    buckets.sort_by(|a, b| {
         b.pages
             .len()
             .cmp(&a.pages.len())
             .then_with(|| a.pages.first().cmp(&b.pages.first()))
     });
-    for group in &mut groups {
-        let (kind, action) = classify_group(
-            group.width,
-            group.height,
-            group.has_viewport,
+
+    let all_equal = buckets.iter().all(|b| {
+        (b.width - most_common.0).abs() <= SIZE_TOLERANCE_PT
+            && (b.height - most_common.1).abs() <= SIZE_TOLERANCE_PT
+    });
+
+    (buckets, most_common, all_equal)
+}
+
+/// Groups pre-sorted `buckets` into at most 6 result categories for `(target_w, target_h)` in O(B).
+pub(crate) fn build_categories(
+    buckets: &[SizeBucket],
+    target_w: f64,
+    target_h: f64,
+) -> Vec<CategoryGroup> {
+    struct CatAccum {
+        kind: GroupKind,
+        bucket_indices: Vec<usize>,
+        page_count: usize,
+        min_w: f64,
+        max_w: f64,
+        min_h: f64,
+        max_h: f64,
+    }
+
+    let mut accums: [CatAccum; 6] = GroupKind::ALL.map(|kind| CatAccum {
+        kind,
+        bucket_indices: Vec::new(),
+        page_count: 0,
+        min_w: f64::INFINITY,
+        max_w: 0.0,
+        min_h: f64::INFINITY,
+        max_h: 0.0,
+    });
+
+    for (idx, bucket) in buckets.iter().enumerate() {
+        let (kind, _) = classify_group(
+            bucket.width,
+            bucket.height,
+            bucket.has_viewport,
             target_w,
             target_h,
         );
-        group.kind = kind;
-        group.action = action;
+        let slot = match kind {
+            GroupKind::MatchesTarget => 0,
+            GroupKind::SameShape => 1,
+            GroupKind::SlightlyDifferent => 2,
+            GroupKind::DifferentOrientation => 3,
+            GroupKind::DifferentShape => 4,
+            GroupKind::MeasurementViewport => 5,
+        };
+        let acc = &mut accums[slot];
+        acc.bucket_indices.push(idx);
+        acc.page_count += bucket.pages.len();
+        acc.min_w = acc.min_w.min(bucket.width);
+        acc.max_w = acc.max_w.max(bucket.width);
+        acc.min_h = acc.min_h.min(bucket.height);
+        acc.max_h = acc.max_h.max(bucket.height);
     }
-    groups
+
+    let mut result = Vec::with_capacity(6);
+    for acc in accums {
+        if acc.page_count == 0 {
+            continue;
+        }
+        let sample_pages = sample_pages_for_category(buckets, &acc.bucket_indices, 5);
+        result.push(CategoryGroup {
+            kind: acc.kind,
+            action: acc.kind.default_action(),
+            bucket_indices: acc.bucket_indices,
+            page_count: acc.page_count,
+            min_w: acc.min_w,
+            max_w: acc.max_w,
+            min_h: acc.min_h,
+            max_h: acc.max_h,
+            sample_pages,
+            expanded: false,
+            scroll: UniformListScrollHandle::new(),
+        });
+    }
+    result
 }
 
-/// Formats 0-based page indices as compact 1-based runs capped at `max_runs` segments.
+/// Builds a compact sample page list for a category in O(B) without copying all page indices.
+fn sample_pages_for_category(
+    buckets: &[SizeBucket],
+    bucket_indices: &[usize],
+    max_runs: usize,
+) -> String {
+    if bucket_indices.len() == 1 {
+        return format_page_list(&buckets[bucket_indices[0]].pages, max_runs);
+    }
+    // Collect earliest pages across buckets (capped so even 21,601 buckets stay O(B) fast).
+    let mut earliest: Vec<u32> = Vec::with_capacity(64);
+    let mut truncated = false;
+    // Pick up to the 32 buckets with the smallest first page.
+    let mut by_first: Vec<(u32, usize)> = bucket_indices
+        .iter()
+        .filter_map(|&bi| buckets[bi].pages.first().map(|&p| (p, bi)))
+        .collect();
+    if by_first.len() > 32 {
+        by_first.select_nth_unstable_by_key(32, |&(p, _)| p);
+        by_first.truncate(32);
+        truncated = true;
+    }
+    by_first.sort_unstable_by_key(|&(p, _)| p);
+    for (_, bi) in by_first {
+        for &p in &buckets[bi].pages {
+            earliest.push(p);
+            if earliest.len() >= 64 {
+                truncated = true;
+                break;
+            }
+        }
+        if earliest.len() >= 64 {
+            break;
+        }
+    }
+    earliest.sort_unstable();
+    let mut formatted = format_page_list(&earliest, max_runs);
+    if truncated && !formatted.ends_with('…') {
+        formatted.push_str(", …");
+    }
+    formatted
+}
+
+/// Formats a compact 1-based page list like `1–3, 7, 12–15, …`.
 pub(crate) fn format_page_list(pages: &[u32], max_runs: usize) -> String {
     if pages.is_empty() {
         return String::new();
     }
-    let mut runs = Vec::new();
-    let mut i = 0;
-    while i < pages.len() {
-        let start = pages[i] + 1;
-        let mut end = start;
-        while i + 1 < pages.len() && pages[i + 1] + 1 == end + 1 {
-            i += 1;
-            end = pages[i] + 1;
-        }
-        if start == end {
-            runs.push(start.to_string());
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    let mut start = pages[0] + 1;
+    let mut end = start;
+    for &p in &pages[1..] {
+        let one = p + 1;
+        if one == end + 1 {
+            end = one;
         } else {
-            runs.push(format!("{start}-{end}"));
-        }
-        i += 1;
-        if runs.len() == max_runs && i < pages.len() {
-            runs.push("…".to_owned());
-            break;
+            runs.push((start, end));
+            start = one;
+            end = one;
         }
     }
-    runs.join(", ")
+    runs.push((start, end));
+    let truncated = runs.len() > max_runs;
+    let shown = &runs[..runs.len().min(max_runs)];
+    let mut out = shown
+        .iter()
+        .map(|&(a, b)| {
+            if a == b {
+                a.to_string()
+            } else {
+                format!("{a}–{b}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if truncated {
+        out.push_str(", …");
+    }
+    out
 }
 
-fn format_dim(value: f64) -> String {
-    if (value - value.round()).abs() < 0.05 {
-        format!("{:.0}", value.round())
-    } else {
-        format!("{value:.1}")
+/// Maps engine/page-op errors to a localized catalog key so the dialog never
+/// displays raw English `error.message` strings.
+pub(crate) fn equalize_error_key(error: &crate::engine::Error) -> &'static str {
+    match error.code.as_str() {
+        "busy" if error.message == "errors.pageOps.prepare" => "errors.pageOps.prepare",
+        "busy" => "pageOps.operationInProgress",
+        "stale" | "revision" => "errors.pageOps.changed",
+        _ => "errors.pageOps.equalizeSizes",
     }
 }
 
-fn format_size(width: f64, height: f64, unit: &str) -> String {
-    format!("{} × {} {unit}", format_dim(width), format_dim(height))
-}
-
-fn format_scale_factor(width: f64, height: f64, target_w: f64, target_h: f64) -> String {
-    let factor = ((width / target_w) + (height / target_h)) * 0.5;
-    if factor >= 1.95 {
-        format!("{:.0}×", factor.round())
-    } else if factor >= 1.05 {
-        format!("{factor:.1}×")
-    } else {
-        format!("{factor:.2}×")
-    }
+fn target_options(cx: &App) -> Vec<SelectOption<TargetChoice>> {
+    vec![
+        SelectOption::new(
+            TargetChoice::MostCommon,
+            text(cx, "equalizeSizes.targetMostCommon"),
+        ),
+        SelectOption::new(TargetChoice::A4, text(cx, "equalizeSizes.targetA4")),
+        SelectOption::new(TargetChoice::Letter, text(cx, "equalizeSizes.targetLetter")),
+        SelectOption::new(TargetChoice::Custom, text(cx, "equalizeSizes.targetCustom")),
+    ]
 }
 
 impl EqualizeDialog {
@@ -371,21 +654,92 @@ impl EqualizeDialog {
         targets: Targets,
         pages: &[PageBox],
         viewport_pages: &[u32],
+        cx: &mut Context<Viewer>,
     ) -> Self {
         let sizes: Vec<(f64, f64)> = pages.iter().map(visible_size).collect();
-        let (most_common, all_equal) = most_common_size_and_uniformity(&sizes, viewport_pages);
-        let groups = group_pages(&sizes, viewport_pages);
+        let total_pages = sizes.len();
+        let (buckets, most_common, all_equal) = bucket_pages(&sizes, viewport_pages);
+        let categories = build_categories(&buckets, most_common.0, most_common.1);
+
+        let locale = LANGUAGES[cx.global::<Settings>().active.strings.language].0;
+        let unit = SizeUnit::default_for_locale(locale);
+        let initial_w = format_unit_number(most_common.0, unit);
+        let initial_h = format_unit_number(most_common.1, unit);
+
+        let width_label = text(cx, "equalizeSizes.customWidth");
+        let height_label = text(cx, "equalizeSizes.customHeight");
+        let width_field = cx.new(|cx| Field::inline_search(&initial_w, width_label, cx));
+        let height_field = cx.new(|cx| Field::inline_search(&initial_h, height_label, cx));
+
+        let target_locale_marker = text(cx, "equalizeSizes.targetMostCommon");
+        let target_select = Select::new(target_options(cx), Some(TargetChoice::MostCommon), cx);
+
+        let width_sub = cx.observe(&width_field, |viewer, _, cx| {
+            let Some(Dialog {
+                panel: Panel::Equalize(dialog),
+                ..
+            }) = viewer.controls.dialog.as_mut()
+            else {
+                return;
+            };
+            if dialog.target == TargetChoice::Custom {
+                let w_str = dialog.width_field.read(cx).text().to_owned();
+                let h_str = dialog.height_field.read(cx).text().to_owned();
+                dialog.reclassify_from_custom_text(&w_str, &h_str);
+            }
+            cx.notify();
+        });
+        let height_sub = cx.observe(&height_field, |viewer, _, cx| {
+            let Some(Dialog {
+                panel: Panel::Equalize(dialog),
+                ..
+            }) = viewer.controls.dialog.as_mut()
+            else {
+                return;
+            };
+            if dialog.target == TargetChoice::Custom {
+                let w_str = dialog.width_field.read(cx).text().to_owned();
+                let h_str = dialog.height_field.read(cx).text().to_owned();
+                dialog.reclassify_from_custom_text(&w_str, &h_str);
+            }
+            cx.notify();
+        });
+        let target_sub = cx.subscribe(
+            &target_select,
+            |viewer, _, event: &SelectChanged<TargetChoice>, cx| {
+                let Some(Dialog {
+                    panel: Panel::Equalize(dialog),
+                    ..
+                }) = viewer.controls.dialog.as_mut()
+                else {
+                    return;
+                };
+                dialog.target = event.0;
+                dialog.error_key = None;
+                let w_str = dialog.width_field.read(cx).text().to_owned();
+                let h_str = dialog.height_field.read(cx).text().to_owned();
+                dialog.reclassify_with_custom(&w_str, &h_str);
+                cx.notify();
+            },
+        );
+
         Self {
             targets,
-            sizes,
-            groups,
+            total_pages,
+            buckets,
+            categories,
             all_equal,
             most_common,
             target: TargetChoice::MostCommon,
-            custom_width: format_dim(most_common.0),
-            custom_height: format_dim(most_common.1),
+            target_select,
+            target_locale_marker,
+            unit,
+            width_field,
+            height_field,
             state: State::Choosing,
-            error: None,
+            expand_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            error_key: None,
+            _subscriptions: vec![width_sub, height_sub, target_sub],
         }
     }
 
@@ -395,75 +749,160 @@ impl EqualizeDialog {
         }
     }
 
-    /// Most common group size (or A4 fallback for empty).
-    fn most_common_size(&self) -> (f64, f64) {
+    pub(super) fn is_running(&self) -> bool {
+        matches!(self.state, State::Running { .. })
+    }
+
+    pub(crate) fn most_common_size(&self) -> (f64, f64) {
         self.most_common
     }
 
-    /// Active target dimensions `(width, height)` in standard points, or `None` if Custom is invalid.
-    pub(crate) fn target_size(&self) -> Option<(f64, f64)> {
-        let (mc_w, mc_h) = self.most_common_size();
-        let landscape = Orientation::of(mc_w, mc_h) == Orientation::Landscape;
-        match self.target {
-            TargetChoice::MostCommon => Some((mc_w, mc_h)),
-            TargetChoice::A4 => Some(if landscape {
-                (A4_PORTRAIT.1, A4_PORTRAIT.0)
-            } else {
-                A4_PORTRAIT
-            }),
-            TargetChoice::Letter => Some(if landscape {
-                (LETTER_PORTRAIT.1, LETTER_PORTRAIT.0)
-            } else {
-                LETTER_PORTRAIT
-            }),
-            TargetChoice::Custom => {
-                let w: f64 = self.custom_width.trim().parse().ok()?;
-                let h: f64 = self.custom_height.trim().parse().ok()?;
-                (w.is_finite()
-                    && h.is_finite()
-                    && w >= 1.0
-                    && h >= 1.0
-                    && w <= MAX_CUSTOM_PT
-                    && h <= MAX_CUSTOM_PT)
-                    .then_some((w, h))
-            }
+    fn sync_locale(&mut self, cx: &mut App) {
+        let marker = text(cx, "equalizeSizes.targetMostCommon");
+        if self.target_locale_marker != marker {
+            self.target_locale_marker = marker;
+            let options = target_options(cx);
+            self.target_select
+                .update(cx, |select, cx| select.set_options(options, cx));
         }
     }
 
-    fn reclassify_groups(&mut self) {
-        let Some((tw, th)) = self.target_size() else {
+    fn target_size_from_text(&self, custom_w: &str, custom_h: &str) -> Option<(f64, f64)> {
+        target_size_for(self.target, self.most_common, self.unit, custom_w, custom_h)
+    }
+
+    fn target_size(&self, cx: &App) -> Option<(f64, f64)> {
+        let w = self.width_field.read(cx).text();
+        let h = self.height_field.read(cx).text();
+        self.target_size_from_text(w, h)
+    }
+
+    fn reclassify_from_custom_text(&mut self, custom_w: &str, custom_h: &str) {
+        self.error_key = None;
+        self.reclassify_with_custom(custom_w, custom_h);
+    }
+
+    fn reclassify_with_custom(&mut self, custom_w: &str, custom_h: &str) {
+        let Some((tw, th)) = self.target_size_from_text(custom_w, custom_h) else {
             return;
         };
-        for group in &mut self.groups {
-            let (kind, action) =
-                classify_group(group.width, group.height, group.has_viewport, tw, th);
-            group.kind = kind;
-            group.action = action;
+        let prev_expanded: HashSet<GroupKind> = self
+            .categories
+            .iter()
+            .filter(|c| c.expanded)
+            .map(|c| c.kind)
+            .collect();
+        self.categories = build_categories(&self.buckets, tw, th);
+        for cat in &mut self.categories {
+            if prev_expanded.contains(&cat.kind) {
+                cat.expanded = true;
+            }
         }
     }
 
-    fn step_custom(&mut self, is_width: bool, delta: f64) {
-        let field = if is_width {
-            &mut self.custom_width
-        } else {
-            &mut self.custom_height
-        };
-        let current: f64 = field.trim().parse().unwrap_or(595.0);
-        let next = (current + delta).clamp(1.0, MAX_CUSTOM_PT);
-        *field = format_dim(next);
-        self.reclassify_groups();
-        self.error = None;
+    fn set_unit(&mut self, next: SizeUnit, window: &mut Window, cx: &mut App) {
+        if self.unit == next {
+            return;
+        }
+        let current_pt = self.target_size(cx).unwrap_or(self.most_common);
+        self.unit = next;
+        let w_text = format_unit_number(current_pt.0, next);
+        let h_text = format_unit_number(current_pt.1, next);
+        self.width_field
+            .update(cx, |field, cx| field.set_text(&w_text, window, cx));
+        self.height_field
+            .update(cx, |field, cx| field.set_text(&h_text, window, cx));
+        self.reclassify_with_custom(&w_text, &h_text);
     }
 
-    /// Builds the engine instructions for all groups set to `Resize`.
-    pub(crate) fn build_instructions(&self) -> Option<Vec<EqualizePage>> {
-        let (target_w, target_h) = self.target_size()?;
-        let mut instructions = Vec::new();
-        for group in &self.groups {
-            if group.action != GroupAction::Resize || group.kind == GroupKind::MatchesTarget {
-                continue;
-            }
-            for &page_index in &group.pages {
+    fn build_instructions(&self, cx: &App) -> Option<Vec<EqualizePage>> {
+        let (target_w, target_h) = self.target_size(cx)?;
+        Some(build_instructions_from_categories(
+            &self.buckets,
+            &self.categories,
+            target_w,
+            target_h,
+        ))
+    }
+
+    fn apply_page_count(&self, cx: &App) -> usize {
+        if self.target_size(cx).is_none() {
+            return 0;
+        }
+        self.categories
+            .iter()
+            .filter(|c| c.kind.is_actionable() && c.action == GroupAction::Resize)
+            .map(|c| c.page_count)
+            .sum()
+    }
+
+    pub(super) fn rows(&self) -> Vec<String> {
+        if self.is_running() {
+            return vec!["cancel-run".into()];
+        }
+        let mut rows = vec!["target".into(), "unit".into()];
+        if self.target == TargetChoice::Custom {
+            rows.push("custom-width".into());
+            rows.push("custom-height".into());
+        }
+        for (idx, cat) in self.categories.iter().enumerate() {
+            rows.push(format!("category:{idx}:{:?}", cat.kind));
+        }
+        rows.push("apply".into());
+        rows.push("close".into());
+        rows
+    }
+}
+
+pub(crate) fn target_size_for(
+    target: TargetChoice,
+    most_common: (f64, f64),
+    unit: SizeUnit,
+    custom_w: &str,
+    custom_h: &str,
+) -> Option<(f64, f64)> {
+    let landscape = Orientation::of(most_common.0, most_common.1) == Orientation::Landscape;
+    match target {
+        TargetChoice::MostCommon => Some(most_common),
+        TargetChoice::A4 => Some(if landscape {
+            (A4_PORTRAIT.1, A4_PORTRAIT.0)
+        } else {
+            A4_PORTRAIT
+        }),
+        TargetChoice::Letter => Some(if landscape {
+            (LETTER_PORTRAIT.1, LETTER_PORTRAIT.0)
+        } else {
+            LETTER_PORTRAIT
+        }),
+        TargetChoice::Custom => {
+            let w_val = parse_decimal(custom_w)?;
+            let h_val = parse_decimal(custom_h)?;
+            let w_pt = unit.to_points(w_val);
+            let h_pt = unit.to_points(h_val);
+            (w_pt.is_finite()
+                && h_pt.is_finite()
+                && w_pt >= 1.0
+                && h_pt >= 1.0
+                && w_pt <= MAX_CUSTOM_PT
+                && h_pt <= MAX_CUSTOM_PT)
+                .then_some((w_pt, h_pt))
+        }
+    }
+}
+
+pub(crate) fn build_instructions_from_categories(
+    buckets: &[SizeBucket],
+    categories: &[CategoryGroup],
+    target_w: f64,
+    target_h: f64,
+) -> Vec<EqualizePage> {
+    let mut instructions = Vec::new();
+    for cat in categories {
+        if !cat.kind.is_actionable() || cat.action != GroupAction::Resize {
+            continue;
+        }
+        for &bi in &cat.bucket_indices {
+            for &page_index in &buckets[bi].pages {
                 instructions.push(EqualizePage {
                     page_index,
                     target_width: target_w,
@@ -471,107 +910,20 @@ impl EqualizeDialog {
                 });
             }
         }
-        instructions.sort_by_key(|item| item.page_index);
-        Some(instructions)
     }
-
-    /// True when Apply should be enabled (valid target and at least one page to resize).
-    pub(crate) fn can_apply(&self) -> bool {
-        self.build_instructions()
-            .is_some_and(|instructions| !instructions.is_empty())
-    }
-
-    /// The interactive row descriptors in order, used for keyboard navigation and diagnostics.
-    pub(super) fn rows(&self) -> Vec<String> {
-        if matches!(self.state, State::Running { .. }) {
-            return vec!["cancel-run".into()];
-        }
-        let mut rows = vec!["target".to_owned()];
-        if self.target == TargetChoice::Custom {
-            rows.push("custom-width".into());
-            rows.push("custom-height".into());
-        }
-        for (idx, group) in self.groups.iter().enumerate() {
-            if group.kind != GroupKind::MatchesTarget {
-                rows.push(format!("group:{idx}"));
-            }
-        }
-        if self.can_apply() {
-            rows.push("apply".into());
-        }
-        rows.push("close".into());
-        rows
-    }
-
-    /// Group index to preview in the Before/After schematic (selected group if any, else first modified).
-    fn preview_group_index(&self, selected_row: usize) -> Option<usize> {
-        let rows = self.rows();
-        if let Some(id) = rows.get(selected_row)
-            && let Some(idx) = id
-                .strip_prefix("group:")
-                .and_then(|s| s.parse::<usize>().ok())
-            && idx < self.groups.len()
-        {
-            return Some(idx);
-        }
-        self.groups
-            .iter()
-            .position(|g| g.action == GroupAction::Resize)
-            .or_else(|| {
-                self.groups
-                    .iter()
-                    .position(|g| g.kind != GroupKind::MatchesTarget)
-            })
-            .or((!self.groups.is_empty()).then_some(0))
-    }
+    instructions.sort_by_key(|item| item.page_index);
+    instructions
 }
 
 fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
-fn target_label(target: TargetChoice, cx: &App) -> String {
-    match target {
-        TargetChoice::MostCommon => text(cx, "equalizeSizes.targetMostCommon"),
-        TargetChoice::A4 => text(cx, "equalizeSizes.targetA4"),
-        TargetChoice::Letter => text(cx, "equalizeSizes.targetLetter"),
-        TargetChoice::Custom => text(cx, "equalizeSizes.targetCustom"),
-    }
-}
-
-fn action_label(action: GroupAction, cx: &App) -> String {
-    match action {
-        GroupAction::Resize => text(cx, "equalizeSizes.actionResize"),
-        GroupAction::Leave => text(cx, "equalizeSizes.actionLeave"),
-    }
-}
-
-fn kind_description(group: &SizeGroup, target_w: f64, target_h: f64, cx: &App) -> String {
-    let base = match group.kind {
-        GroupKind::MatchesTarget => text(cx, "equalizeSizes.kindTarget"),
-        GroupKind::SameShape => {
-            let ratio = ((group.width / target_w) + (group.height / target_h)) * 0.5;
-            let factor = format_scale_factor(group.width, group.height, target_w, target_h);
-            let key = if ratio >= 1.0 {
-                "equalizeSizes.kindLargerSameShape"
-            } else {
-                "equalizeSizes.kindSmallerSameShape"
-            };
-            text(cx, key).replace("{factor}", &factor)
-        }
-        GroupKind::SlightlyDifferent => text(cx, "equalizeSizes.kindSlightlyDifferent"),
-        GroupKind::DifferentOrientation => text(cx, "equalizeSizes.kindDifferentOrientation"),
-        GroupKind::DifferentShape => text(cx, "equalizeSizes.kindDifferentShape"),
-        GroupKind::MeasurementViewport => text(cx, "equalizeSizes.kindViewport"),
-    };
-    if group.action == GroupAction::Resize
-        && group
-            .kind
-            .adds_blank_margins(group.width, group.height, target_w, target_h)
-    {
-        format!("{base} · {}", text(cx, "equalizeSizes.blankMarginsHint"))
+fn page_count_label(count: usize, cx: &App) -> String {
+    if count == 1 {
+        text(cx, "equalizeSizes.pageCountOne")
     } else {
-        base
+        text(cx, "equalizeSizes.pageCountMany").replace("{count}", &count.to_string())
     }
 }
 
@@ -582,8 +934,12 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dialog = EqualizeDialog::new(targets, self.pages(), self.viewport_pages());
+        let pages: Vec<PageBox> = self.pages().to_vec();
+        let vp: Vec<u32> = self.viewport_pages().to_vec();
+        let dialog = EqualizeDialog::new(targets, &pages, &vp, cx);
+        let focus_target = dialog.target_select.read(cx).focus_handle(cx);
         self.show_panel(Panel::Equalize(Box::new(dialog)), window, cx);
+        window.focus(&focus_target, cx);
     }
 
     pub(super) fn equalize_rows(&self) -> Vec<String> {
@@ -597,16 +953,15 @@ impl Viewer {
         dialog.rows()
     }
 
-    fn equalize_dialog(&mut self) -> Option<(&mut usize, &mut EqualizeDialog)> {
+    fn equalize_dialog(&mut self) -> Option<&mut EqualizeDialog> {
         let Dialog {
             panel: Panel::Equalize(dialog),
-            selected,
             ..
         } = self.controls.dialog.as_mut()?
         else {
             return None;
         };
-        Some((selected, dialog))
+        Some(dialog)
     }
 
     pub(in crate::viewport) fn equalize_toast(
@@ -663,100 +1018,32 @@ impl Viewer {
         });
     }
 
-    pub(super) fn equalize_row(
-        &mut self,
-        index: usize,
-        delta: isize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let row_id = {
-            let Some((selected, dialog)) = self.equalize_dialog() else {
+    pub(super) fn equalize_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (generation, instructions, total, doc_page_count) = {
+            let Some(dialog) = self.equalize_dialog() else {
                 return;
             };
-            let rows = dialog.rows();
-            let Some(id) = rows.get(index).cloned() else {
-                return;
-            };
-            *selected = index;
-            id
-        };
-        match row_id.as_str() {
-            "close" => self.dismiss(window, cx),
-            "cancel-run" => {
-                if let Some((_, dialog)) = self.equalize_dialog() {
-                    dialog.stop();
-                }
-                cx.notify();
-            }
-            "target" => {
-                if let Some((_, dialog)) = self.equalize_dialog() {
-                    dialog.target = dialog.target.step(delta);
-                    dialog.reclassify_groups();
-                    dialog.error = None;
-                }
-                cx.notify();
-            }
-            "custom-width" => {
-                if let Some((_, dialog)) = self.equalize_dialog() {
-                    dialog.step_custom(true, delta as f64);
-                }
-                cx.notify();
-            }
-            "custom-height" => {
-                if let Some((_, dialog)) = self.equalize_dialog() {
-                    dialog.step_custom(false, delta as f64);
-                }
-                cx.notify();
-            }
-            "apply" => self.equalize_apply(window, cx),
-            other => {
-                if let Some(group_idx) = other
-                    .strip_prefix("group:")
-                    .and_then(|s| s.parse::<usize>().ok())
-                {
-                    if let Some((_, dialog)) = self.equalize_dialog()
-                        && let Some(group) = dialog.groups.get_mut(group_idx)
-                        && group.kind != GroupKind::MatchesTarget
-                    {
-                        group.action = group.action.toggle();
-                        dialog.error = None;
-                    }
-                    cx.notify();
-                }
-            }
-        }
-    }
-
-    fn equalize_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (instructions, generation, total, doc_page_count) = {
-            let Some((_, dialog)) = self.equalize_dialog() else {
-                return;
-            };
-            if dialog.target_size().is_none() {
-                dialog.error = Some(text(cx, "equalizeSizes.invalidTarget"));
-                cx.notify();
+            if dialog.is_running() {
                 return;
             }
-            let Some(instructions) = dialog.build_instructions() else {
-                dialog.error = Some(text(cx, "equalizeSizes.nothingSelected"));
+            let Some(instructions) = dialog.build_instructions(cx) else {
+                dialog.error_key = Some("equalizeSizes.invalidTarget");
                 cx.notify();
                 return;
             };
             if instructions.is_empty() {
-                dialog.error = Some(text(cx, "equalizeSizes.nothingSelected"));
+                dialog.error_key = Some("equalizeSizes.nothingSelected");
                 cx.notify();
                 return;
             }
             let total = instructions.len() as u32;
             (
-                instructions,
                 dialog.targets.generation,
+                instructions,
                 total,
-                dialog.sizes.len() as u32,
+                dialog.total_pages as u32,
             )
         };
-
         let (Some(shared), Some(pages)) = (self.shared().cloned(), self.pdf_pages()) else {
             return;
         };
@@ -785,23 +1072,21 @@ impl Viewer {
         let task = match started {
             Ok(task) => task,
             Err(error) => {
-                if let Some((_, dialog)) = self.equalize_dialog() {
-                    dialog.error = Some(error.message.clone());
+                if let Some(dialog) = self.equalize_dialog() {
+                    dialog.error_key = Some(equalize_error_key(&error));
                 }
                 self.page_op_failed("equalizeSizes", &error, cx);
                 cx.notify();
                 return;
             }
         };
-
-        if let Some((selected, dialog)) = self.equalize_dialog() {
+        if let Some(dialog) = self.equalize_dialog() {
+            dialog.error_key = None;
             dialog.state = State::Running {
                 stop,
                 completed: 0,
                 total,
             };
-            dialog.error = None;
-            *selected = 0;
         }
         self.record(json!({
             "event": "page-operation",
@@ -809,12 +1094,11 @@ impl Viewer {
             "pages": touched.iter().map(|p| p + 1).collect::<Vec<_>>(),
         }));
         cx.notify();
-
         let id = self.document.as_ref().map(|doc| doc.id);
+
         let focus_after = self.controls.dialog.as_ref().map(|d| d.previous.clone());
         let window_handle = window.window_handle();
 
-        // Poll engine progress onto the UI thread while the operation runs.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -823,7 +1107,7 @@ impl Viewer {
                 let (completed, tot) = progress_shared.lock().map(|g| *g).unwrap_or((0, total));
                 let keep_polling = this
                     .update(cx, |viewer, cx| {
-                        let Some((_, dialog)) = viewer.equalize_dialog() else {
+                        let Some(dialog) = viewer.equalize_dialog() else {
                             return false;
                         };
                         if let State::Running {
@@ -915,7 +1199,7 @@ impl Viewer {
                         }));
                     }
                     Err(error) if error.code == "cancelled" => {
-                        if let Some((_, dialog)) = viewer.equalize_dialog() {
+                        if let Some(dialog) = viewer.equalize_dialog() {
                             dialog.state = State::Choosing;
                         }
                         viewer.record(json!({
@@ -924,9 +1208,9 @@ impl Viewer {
                         }));
                     }
                     Err(error) => {
-                        if let Some((_, dialog)) = viewer.equalize_dialog() {
+                        if let Some(dialog) = viewer.equalize_dialog() {
                             dialog.state = State::Choosing;
-                            dialog.error = Some(error.message.clone());
+                            dialog.error_key = Some(equalize_error_key(&error));
                         }
                         viewer.page_op_failed("equalizeSizes", &error, cx);
                     }
@@ -937,773 +1221,730 @@ impl Viewer {
         .detach();
     }
 
-    pub(super) fn equalize_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let key = event.keystroke.key.as_str();
-        let m = event.keystroke.modifiers;
-        let (len, selected, is_running, is_custom_w, is_custom_h) = {
-            let Some((sel, dialog)) = self.equalize_dialog() else {
-                return false;
-            };
-            let rows = dialog.rows();
-            let s = (*sel).min(rows.len().saturating_sub(1));
-            *sel = s;
-            let active = rows.get(s).map(String::as_str).unwrap_or("");
-            let is_custom_w = active == "custom-width";
-            let is_custom_h = active == "custom-height";
-            (
-                rows.len().max(1),
-                s,
-                matches!(dialog.state, State::Running { .. }),
-                is_custom_w,
-                is_custom_h,
-            )
-        };
-        match key {
-            "escape" => {
-                if is_running {
-                    if let Some((_, dialog)) = self.equalize_dialog() {
-                        dialog.stop();
-                    }
-                } else {
-                    self.dismiss(window, cx);
-                }
-            }
-            "tab" | "down" | "up" => {
-                let back = key == "up" || (key == "tab" && m.shift);
-                if let Some((sel, _)) = self.equalize_dialog() {
-                    *sel = if back {
-                        (selected + len - 1) % len
-                    } else {
-                        (selected + 1) % len
-                    };
-                }
-            }
-            "left" | "right" => {
-                let delta = if key == "left" { -1 } else { 1 };
-                let step = if m.shift { delta * 10 } else { delta };
-                if is_custom_w || is_custom_h {
-                    self.equalize_row(selected, step, window, cx);
-                } else {
-                    self.equalize_row(selected, delta, window, cx);
-                }
-            }
-            "enter" | "space" if !event.is_held => {
-                self.equalize_row(selected, 1, window, cx);
-            }
-            "backspace" if is_custom_w => {
-                if let Some((_, dialog)) = self.equalize_dialog() {
-                    dialog.custom_width.pop();
-                    dialog.reclassify_groups();
-                    dialog.error = None;
-                }
-            }
-            "backspace" if is_custom_h => {
-                if let Some((_, dialog)) = self.equalize_dialog() {
-                    dialog.custom_height.pop();
-                    dialog.reclassify_groups();
-                    dialog.error = None;
-                }
-            }
-            _ if (is_custom_w || is_custom_h) && !m.modified() => {
-                let typed = event.keystroke.key_char.as_deref().unwrap_or_default();
-                if !typed.is_empty()
-                    && typed.chars().all(|c| c.is_ascii_digit() || c == '.')
-                    && let Some((_, dialog)) = self.equalize_dialog()
-                {
-                    let field = if is_custom_w {
-                        &mut dialog.custom_width
-                    } else {
-                        &mut dialog.custom_height
-                    };
-                    if field.len() < 8 && !(typed == "." && field.contains('.')) {
-                        field.push_str(typed);
-                        dialog.reclassify_groups();
-                        dialog.error = None;
-                    }
-                }
-            }
-            _ => {}
-        }
-        cx.notify();
-        true
-    }
-
     pub(super) fn equalize_overlay(
-        &self,
-        dialog: &Dialog,
+        &mut self,
         _window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(dialog) = self.equalize_dialog() {
+            dialog.sync_locale(cx);
+        }
+        let Some(dialog) = self.controls.dialog.as_ref() else {
+            return div().into_any_element();
+        };
         let Panel::Equalize(eq) = &dialog.panel else {
             return div().into_any_element();
         };
-        let settings = cx.global::<Settings>();
-        let theme = Theme::new(settings.active.dark);
-        let unit = text(cx, "crop.unitPoints");
-        let title = text(cx, "equalizeSizes.dialogTitle");
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let pad = move |s: f32| px(s * scale);
         let view = cx.entity();
+        let title = text(cx, "equalizeSizes.dialogTitle");
 
-        // Running state: live progress bar + Cancel.
+        // Running state: progress bar + Cancel button.
         if let State::Running {
             completed, total, ..
         } = &eq.state
         {
-            let fraction = if *total > 0 {
-                (*completed as f32 / *total as f32).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let label = text(cx, "equalizeSizes.progress")
+            let completed = *completed;
+            let total = (*total).max(1);
+            let frac = (completed as f32 / total as f32).clamp(0.0, 1.0);
+            let progress_label = text(cx, "equalizeSizes.progress")
                 .replace("{completed}", &completed.to_string())
                 .replace("{total}", &total.to_string());
-            let cancel = {
+            let cancel_action = {
                 let view = view.clone();
-                move |window: &mut Window, cx: &mut App| {
-                    view.update(cx, |viewer, cx| viewer.equalize_row(0, 1, window, cx))
+                move |_: &mut Window, cx: &mut App| {
+                    view.update(cx, |viewer, cx| {
+                        if let Some(eq) = viewer.equalize_dialog() {
+                            eq.stop();
+                        }
+                        cx.notify();
+                    });
                 }
             };
             return ui::Dialog::new(&dialog.focus, title)
-                .width(460.)
+                .width(480.)
                 .keyboard(false)
-                .selected(Some(0))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap_2()
-                        .py_2()
-                        .child(div().text_color(theme.text).child(label))
+                        .gap(pad(tokens::SPACE_6XL))
                         .child(
                             div()
-                                .h(px(6.))
+                                .text_size(pad(tokens::FONT_SIZE_SM))
+                                .text_color(theme.text)
+                                .child(progress_label),
+                        )
+                        .child(
+                            div()
                                 .w_full()
-                                .rounded_full()
-                                .bg(theme.border)
+                                .h(pad(6.))
+                                .rounded(pad(3.))
+                                .bg(theme.chrome)
                                 .overflow_hidden()
-                                .child(
-                                    div().h_full().w(gpui::relative(fraction)).bg(theme.primary),
-                                ),
+                                .child(div().h_full().w(gpui::relative(frac)).bg(theme.primary)),
                         ),
                 )
                 .button(DialogButton::secondary(
                     text(cx, "common.cancel"),
-                    cancel.clone(),
+                    cancel_action,
                 ))
-                .on_dismiss(text(cx, "common.cancel"), cancel)
-                .on_bounds(move |bounds, cx| {
-                    view.update(cx, |viewer, _| {
-                        viewer.sidebar_bounds.insert("reader-dialog", bounds);
-                    })
-                })
                 .into_any_element();
         }
 
-        let rows = eq.rows();
-        let (target_w, target_h) = eq.target_size().unwrap_or_else(|| eq.most_common_size());
-        let apply_count = eq.build_instructions().map_or(0, |v| v.len());
+        let unit = eq.unit;
+        let unit_label = text(cx, unit.label_key());
+        let apply_count = eq.apply_page_count(cx);
+        let target_valid = eq.target_size(cx).is_some();
 
-        let mut body = div()
-            .id("equalize-body")
-            .role(Role::Group)
-            .flex()
-            .flex_col()
-            .gap_2();
+        let mut body = div().flex().flex_col().gap(pad(tokens::SPACE_6XL));
 
-        // Notice when all pages already share the same size (Req 2: keep target choice active).
+        // All-equal notice: keep target selector active (covers all-Letter -> A4).
         if eq.all_equal {
             let (mc_w, mc_h) = eq.most_common_size();
-            let size_label = format_size(mc_w, mc_h, &unit);
-            let notice = text(cx, "equalizeSizes.allEqual").replace("{size}", &size_label);
+            let notice = text(cx, "equalizeSizes.allEqual").replace(
+                "{size}",
+                &format_size_in_unit(mc_w, mc_h, unit, &unit_label),
+            );
             body = body.child(
                 div()
-                    .id("equalize-all-equal")
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
+                    .px(pad(tokens::SPACE_6XL))
+                    .py(pad(tokens::SPACE_3XL))
+                    .rounded(pad(tokens::CONTROL_RADIUS))
+                    .bg(theme.chrome)
                     .border_1()
                     .border_color(theme.border)
-                    .text_xs()
+                    .text_size(pad(tokens::FONT_SIZE_SM))
+                    .text_color(theme.text)
                     .whitespace_normal()
-                    .text_color(theme.muted)
                     .child(notice),
             );
         }
 
-        // 1. Controls: Target and optional Custom W/H.
-        let mut controls = div().flex().flex_col().gap_1();
-        for (idx, row_id) in rows.iter().enumerate() {
-            let selected = idx == dialog.selected;
-            match row_id.as_str() {
-                "target" => {
-                    let val = format!(
-                        "{} ({})",
-                        target_label(eq.target, cx),
-                        format_size(target_w, target_h, &unit)
-                    );
-                    controls = controls.child(self.equalize_control_row(
-                        idx,
-                        text(cx, "equalizeSizes.targetSize"),
-                        val,
-                        selected,
-                        theme,
-                        cx,
-                    ));
-                }
-                "custom-width" => {
-                    let val = format!("{} {unit}", eq.custom_width);
-                    controls = controls.child(self.equalize_control_row(
-                        idx,
-                        text(cx, "equalizeSizes.customWidth"),
-                        val,
-                        selected,
-                        theme,
-                        cx,
-                    ));
-                }
-                "custom-height" => {
-                    let val = format!("{} {unit}", eq.custom_height);
-                    controls = controls.child(self.equalize_control_row(
-                        idx,
-                        text(cx, "equalizeSizes.customHeight"),
-                        val,
-                        selected,
-                        theme,
-                        cx,
-                    ));
-                }
-                _ => {}
+        // Target Select + Units SegmentedControl row.
+        let unit_control = SegmentedControl::new(
+            "equalize-units",
+            text(cx, "equalizeSizes.unitLabel"),
+            vec![
+                SegmentOption::new(SizeUnit::Mm, text(cx, "equalizeSizes.unitMm")),
+                SegmentOption::new(SizeUnit::In, text(cx, "equalizeSizes.unitIn")),
+                SegmentOption::new(SizeUnit::Pt, text(cx, "equalizeSizes.unitPt")),
+            ],
+            unit,
+        )
+        .on_change({
+            let view = view.clone();
+            move |next, window, cx| {
+                view.update(cx, |viewer, cx| {
+                    if let Some(eq) = viewer.equalize_dialog() {
+                        eq.set_unit(next, window, cx);
+                    }
+                    cx.notify();
+                });
             }
-        }
-        body = body.child(controls);
+        });
 
-        // 2. Page size groups list.
-        let mut group_list = div()
-            .id("equalize-groups")
+        let target_row = div()
             .flex()
-            .flex_col()
-            .gap_1()
-            .pt_1()
-            .max_h(px(280.))
-            .overflow_y_scroll()
-            .border_t_1()
-            .border_color(theme.border);
-
-        for (group_idx, group) in eq.groups.iter().enumerate() {
-            let count = group.pages.len();
-            let count_text = if count == 1 {
-                text(cx, "equalizeSizes.pageCountOne")
-            } else {
-                text(cx, "equalizeSizes.pageCountMany").replace("{count}", &count.to_string())
-            };
-            let header = format!(
-                "{count_text} · {}",
-                format_size(group.width, group.height, &unit)
+            .items_center()
+            .gap(pad(tokens::SPACE_6XL))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(pad(tokens::SPACE_SM))
+                    .child(
+                        div()
+                            .text_size(pad(tokens::FONT_SIZE_XS))
+                            .text_color(theme.muted)
+                            .child(text(cx, "equalizeSizes.targetSize")),
+                    )
+                    .child(ui::select(
+                        &eq.target_select,
+                        "equalize-target-select",
+                        text(cx, "equalizeSizes.targetSize"),
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(pad(tokens::SPACE_SM))
+                    .child(
+                        div()
+                            .text_size(pad(tokens::FONT_SIZE_XS))
+                            .text_color(theme.muted)
+                            .child(text(cx, "equalizeSizes.unitLabel")),
+                    )
+                    .child(unit_control),
             );
-            let detail = kind_description(group, target_w, target_h, cx);
-            let page_nums = if count > 0 && count < eq.sizes.len() {
-                format!(
-                    "{detail} · {}",
-                    text(cx, "equalizeSizes.pagesPrefix")
-                        .replace("{pages}", &format_page_list(&group.pages, 5))
-                )
-            } else {
-                detail
-            };
+        body = body.child(target_row);
 
-            let interactive_row = rows
-                .iter()
-                .position(|id| id == &format!("group:{group_idx}"));
-            let is_selected = interactive_row == Some(dialog.selected);
-            let badge = if group.kind == GroupKind::MatchesTarget {
-                text(cx, "equalizeSizes.kindTarget")
-            } else {
-                action_label(group.action, cx)
-            };
+        // Custom Width & Height real Fields (accepting '.' and ',' decimals).
+        if eq.target == TargetChoice::Custom {
+            let w_ok = parse_decimal(eq.width_field.read(cx).text())
+                .map(|v| unit.to_points(v))
+                .is_some_and(|pt| (1.0..=MAX_CUSTOM_PT).contains(&pt));
+            let h_ok = parse_decimal(eq.height_field.read(cx).text())
+                .map(|v| unit.to_points(v))
+                .is_some_and(|pt| (1.0..=MAX_CUSTOM_PT).contains(&pt));
 
-            let mut item = div()
-                .id(("equalize-group", group_idx))
+            let custom_row = div()
                 .flex()
-                .justify_between()
                 .items_center()
-                .gap_3()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .when(is_selected, |s| s.bg(theme.selected))
+                .gap(pad(tokens::SPACE_6XL))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
-                        .min_w_0()
-                        .child(div().text_sm().text_color(theme.text).child(header))
+                        .gap(pad(tokens::SPACE_SM))
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(pad(tokens::FONT_SIZE_XS))
                                 .text_color(theme.muted)
-                                .whitespace_normal()
-                                .child(page_nums),
+                                .child(format!(
+                                    "{} ({unit_label})",
+                                    text(cx, "equalizeSizes.customWidth")
+                                )),
+                        )
+                        .child(
+                            ui::text_field(
+                                &eq.width_field,
+                                "equalize-custom-width",
+                                format_unit_number(eq.most_common.0, unit),
+                                cx,
+                            )
+                            .invalid(!w_ok),
                         ),
                 )
                 .child(
                     div()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .text_xs()
-                        .text_color(if group.action == GroupAction::Leave {
-                            theme.muted
-                        } else {
-                            theme.primary
-                        })
-                        .child(badge),
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(pad(tokens::SPACE_SM))
+                        .child(
+                            div()
+                                .text_size(pad(tokens::FONT_SIZE_XS))
+                                .text_color(theme.muted)
+                                .child(format!(
+                                    "{} ({unit_label})",
+                                    text(cx, "equalizeSizes.customHeight")
+                                )),
+                        )
+                        .child(
+                            ui::text_field(
+                                &eq.height_field,
+                                "equalize-custom-height",
+                                format_unit_number(eq.most_common.1, unit),
+                                cx,
+                            )
+                            .invalid(!h_ok),
+                        ),
+                );
+            body = body.child(custom_row);
+        }
+
+        // At most 6 result-category rows, each with an inline Resize / Leave alone
+        // SegmentedControl and an expandable virtualized list of separate sizes.
+        let mut categories_col = div().flex().flex_col().gap(pad(tokens::SPACE_3XL));
+        let resize_label = text(cx, "equalizeSizes.actionResize");
+        let leave_label = text(cx, "equalizeSizes.actionLeave");
+
+        for (cat_idx, cat) in eq.categories.iter().enumerate() {
+            let count_str = page_count_label(cat.page_count, cx);
+            let range_str = format_size_range(
+                cat.min_w,
+                cat.max_w,
+                cat.min_h,
+                cat.max_h,
+                unit,
+                &unit_label,
+            );
+            let pages_str =
+                text(cx, "equalizeSizes.pagesPrefix").replace("{pages}", &cat.sample_pages);
+            let category_title = text(cx, cat.kind.label_key());
+            let bucket_count = cat.bucket_indices.len();
+
+            let mut header_row = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(pad(tokens::SPACE_6XL))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(pad(2.))
+                        .child(
+                            div()
+                                .text_size(pad(tokens::FONT_SIZE_SM))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(theme.strong)
+                                .whitespace_normal()
+                                .child(category_title),
+                        )
+                        .child(
+                            div()
+                                .text_size(pad(tokens::FONT_SIZE_XS))
+                                .text_color(theme.muted)
+                                .whitespace_normal()
+                                .child(format!("{count_str} · {range_str} · {pages_str}")),
+                        ),
                 );
 
-            if let Some(row_idx) = interactive_row {
-                item = item
-                    .role(Role::Button)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(theme.hover))
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        viewer.equalize_row(row_idx, 1, window, cx)
-                    }));
+            if cat.kind.is_actionable() {
+                let action_control = SegmentedControl::new(
+                    ("equalize-cat-action", cat_idx),
+                    text(cx, cat.kind.label_key()),
+                    vec![
+                        SegmentOption::new(GroupAction::Resize, resize_label.clone()),
+                        SegmentOption::new(GroupAction::Leave, leave_label.clone()),
+                    ],
+                    cat.action,
+                )
+                .on_change({
+                    let view = view.clone();
+                    move |next, _, cx| {
+                        view.update(cx, |viewer, cx| {
+                            if let Some(eq) = viewer.equalize_dialog()
+                                && let Some(cat) = eq.categories.get_mut(cat_idx)
+                            {
+                                cat.action = next;
+                                eq.error_key = None;
+                            }
+                            cx.notify();
+                        });
+                    }
+                });
+                header_row = header_row.child(div().flex_none().child(action_control));
             }
-            group_list = group_list.child(item);
-        }
-        body = body.child(group_list);
 
-        // 3. Before / After schematic preview for the active group.
-        if let Some(preview_idx) = eq.preview_group_index(dialog.selected)
-            && let Some(group) = eq.groups.get(preview_idx)
-        {
-            body = body.child(equalize_preview_card(
-                group, target_w, target_h, &unit, theme, cx,
-            ));
-        }
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .gap(pad(tokens::SPACE_3XL))
+                .px(pad(tokens::SPACE_6XL))
+                .py(pad(tokens::SPACE_3XL))
+                .rounded(pad(tokens::CONTROL_RADIUS))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.chrome)
+                .child(header_row);
 
-        // 4. Summary or validation error.
-        if !(eq.all_equal && apply_count == 0) {
+            if bucket_count > 1 {
+                let toggle_label = if cat.expanded {
+                    text(cx, "equalizeSizes.hideSizes")
+                } else {
+                    text(cx, "equalizeSizes.showSizes")
+                        .replace("{count}", &bucket_count.to_string())
+                };
+                let icon = if cat.expanded {
+                    "icons/ph/caret-down.svg"
+                } else {
+                    "icons/ph/caret-right.svg"
+                };
+                let toggle_focus = eq.expand_focus[cat.kind as usize].clone();
+                card = card.child(
+                    div()
+                        .id(("equalize-cat-expand", cat_idx))
+                        .track_focus(&toggle_focus)
+                        .role(Role::Button)
+                        .aria_label(toggle_label.clone())
+                        .flex()
+                        .items_center()
+                        .gap(pad(tokens::SPACE_SM))
+                        .cursor_pointer()
+                        .text_size(pad(tokens::FONT_SIZE_XS))
+                        .text_color(theme.primary)
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click({
+                            let view = view.clone();
+                            move |_: &ClickEvent, _, cx| {
+                                view.update(cx, |viewer, cx| {
+                                    if let Some(eq) = viewer.equalize_dialog()
+                                        && let Some(cat) = eq.categories.get_mut(cat_idx)
+                                    {
+                                        cat.expanded = !cat.expanded;
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .child(
+                            svg()
+                                .path(icon)
+                                .flex_none()
+                                .size(pad(12.))
+                                .text_color(theme.primary),
+                        )
+                        .child(toggle_label),
+                );
+
+                if cat.expanded {
+                    let row_h = 26.0 * scale;
+                    let list_h = (bucket_count.min(6) as f32) * row_h;
+                    let unit_lbl = unit_label.clone();
+                    let list = uniform_list(
+                        ("equalize-cat-sizes", cat_idx),
+                        bucket_count,
+                        cx.processor(move |viewer, range: std::ops::Range<usize>, _window, cx| {
+                            let Some(Dialog {
+                                panel: Panel::Equalize(eq),
+                                ..
+                            }) = viewer.controls.dialog.as_ref()
+                            else {
+                                return Vec::new();
+                            };
+                            let Some(cat) = eq.categories.get(cat_idx) else {
+                                return Vec::new();
+                            };
+                            range
+                                .map(|row_idx| {
+                                    let bi = cat.bucket_indices[row_idx];
+                                    let bucket = &eq.buckets[bi];
+                                    let size_s = format_size_in_unit(
+                                        bucket.width,
+                                        bucket.height,
+                                        unit,
+                                        &unit_lbl,
+                                    );
+                                    let cnt_s = page_count_label(bucket.pages.len(), cx);
+                                    let pp_s = text(cx, "equalizeSizes.pagesPrefix")
+                                        .replace("{pages}", &format_page_list(&bucket.pages, 4));
+                                    div()
+                                        .h(px(row_h))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(pad(tokens::SPACE_3XL))
+                                        .px(pad(tokens::SPACE_3XL))
+                                        .rounded(pad(4.))
+                                        .bg(theme.overlay)
+                                        .text_size(pad(tokens::FONT_SIZE_XS))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_color(theme.strong)
+                                                .child(size_s),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(theme.muted)
+                                                .child(format!("{cnt_s} · {pp_s}")),
+                                        )
+                                        .into_any_element()
+                                })
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(&cat.scroll)
+                    .h(px(list_h))
+                    .w_full();
+
+                    card = card.child(
+                        div()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .pt(pad(tokens::SPACE_SM))
+                            .child(list),
+                    );
+                }
+            }
+
+            categories_col = categories_col.child(card);
+        }
+        body = body.child(categories_col);
+
+        // Summary line or localized error banner.
+        if let Some(err_key) = eq.error_key {
+            body = body.child(
+                div()
+                    .px(pad(tokens::SPACE_6XL))
+                    .py(pad(tokens::SPACE_3XL))
+                    .rounded(pad(tokens::CONTROL_RADIUS))
+                    .bg(theme.error.opacity(0.12))
+                    .border_1()
+                    .border_color(theme.error.opacity(0.4))
+                    .text_size(pad(tokens::FONT_SIZE_XS))
+                    .text_color(theme.error)
+                    .whitespace_normal()
+                    .child(text(cx, err_key)),
+            );
+        } else if !target_valid {
+            body = body.child(
+                div()
+                    .text_size(pad(tokens::FONT_SIZE_XS))
+                    .text_color(theme.error)
+                    .whitespace_normal()
+                    .child(text(cx, "equalizeSizes.invalidTarget")),
+            );
+        } else if apply_count > 0 {
             let summary = if apply_count == 1 {
                 text(cx, "equalizeSizes.summaryOne")
             } else {
                 text(cx, "equalizeSizes.summaryMany").replace("{count}", &apply_count.to_string())
             };
-            body = body.child(div().text_xs().text_color(theme.muted).child(summary));
-        }
-
-        if let Some(err) = &eq.error {
             body = body.child(
                 div()
-                    .id("equalize-error")
-                    .role(Role::Alert)
-                    .text_xs()
-                    .text_color(theme.error)
-                    .whitespace_normal()
-                    .child(err.clone()),
+                    .text_size(pad(tokens::FONT_SIZE_XS))
+                    .text_color(theme.muted)
+                    .child(summary),
             );
         }
 
-        let footer_selected = match rows.get(dialog.selected).map(String::as_str) {
-            Some("apply") => Some(0),
-            Some("close") => Some(1),
-            _ => None,
-        };
         let apply_action = {
             let view = view.clone();
             move |window: &mut Window, cx: &mut App| {
-                view.update(cx, |viewer, cx| {
-                    if let Some(idx) = viewer.equalize_rows().iter().position(|r| r == "apply") {
-                        viewer.equalize_row(idx, 1, window, cx);
-                    }
-                })
+                view.update(cx, |viewer, cx| viewer.equalize_apply(window, cx));
             }
         };
-        let dismiss = {
+        let dismiss_action = {
             let view = view.clone();
             move |window: &mut Window, cx: &mut App| {
-                view.update(cx, |viewer, cx| viewer.dismiss(window, cx))
+                view.update(cx, |viewer, cx| viewer.dismiss(window, cx));
             }
         };
 
         ui::Dialog::new(&dialog.focus, title)
             .description(text(cx, "equalizeSizes.dialogDescription"))
-            .width(520.)
+            .width(580.)
             .keyboard(false)
-            .selected(footer_selected)
+            .on_dismiss(text(cx, "common.close"), dismiss_action.clone())
             .child(body)
             .button(
                 DialogButton::primary(text(cx, "equalizeSizes.apply"), apply_action)
                     .disabled(apply_count == 0),
             )
             .button(DialogButton::secondary(
-                text(cx, "common.cancel"),
-                dismiss.clone(),
+                text(cx, "common.close"),
+                dismiss_action,
             ))
-            .on_dismiss(text(cx, "common.close"), dismiss)
-            .on_bounds(move |bounds, cx| {
-                view.update(cx, |viewer, _| {
-                    viewer.sidebar_bounds.insert("reader-dialog", bounds);
-                })
-            })
             .into_any_element()
     }
-
-    fn equalize_control_row(
-        &self,
-        index: usize,
-        label: String,
-        value: String,
-        selected: bool,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .id(("equalize-row", index))
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!("{label} {value}")))
-            .aria_selected(selected)
-            .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
-            .flex()
-            .justify_between()
-            .items_center()
-            .rounded_md()
-            .px_2()
-            .py_1p5()
-            .gap_3()
-            .cursor_pointer()
-            .hover(move |s| s.bg(theme.hover))
-            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                window.prevent_default()
-            })
-            .child(div().text_sm().text_color(theme.text).child(label))
-            .child(div().text_sm().text_color(theme.primary).child(value))
-            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                viewer.equalize_row(index, 1, window, cx)
-            }))
-            .into_any_element()
-    }
-}
-
-/// Schematic Before / After preview box for one page size group.
-fn equalize_preview_card(
-    group: &SizeGroup,
-    target_w: f64,
-    target_h: f64,
-    unit: &str,
-    theme: Theme,
-    cx: &App,
-) -> AnyElement {
-    const BOX_MAX: f32 = 56.0;
-    let fit_box = |w: f64, h: f64| -> (f32, f32) {
-        let max_side = w.max(h).max(1.0);
-        let s = BOX_MAX as f64 / max_side;
-        ((w * s).max(12.0) as f32, (h * s).max(12.0) as f32)
-    };
-    let (before_w, before_h) = fit_box(group.width, group.height);
-    let (after_w, after_h) = match group.action {
-        GroupAction::Leave => (before_w, before_h),
-        GroupAction::Resize => fit_box(target_w, target_h),
-    };
-    // Inner content footprint inside the After frame (exact uniform scale, centred).
-    let (inner_w, inner_h) = match group.action {
-        GroupAction::Leave => (after_w, after_h),
-        GroupAction::Resize => {
-            let s = (target_w / group.width.max(1.0)).min(target_h / group.height.max(1.0));
-            let frac_w = ((group.width * s) / target_w.max(1.0)).clamp(0.1, 1.0) as f32;
-            let frac_h = ((group.height * s) / target_h.max(1.0)).clamp(0.1, 1.0) as f32;
-            (after_w * frac_w, after_h * frac_h)
-        }
-    };
-    let after_dims = match group.action {
-        GroupAction::Leave => format_size(group.width, group.height, unit),
-        GroupAction::Resize => format_size(target_w, target_h, unit),
-    };
-
-    div()
-        .id("equalize-preview")
-        .flex()
-        .items_center()
-        .justify_around()
-        .gap_3()
-        .p_2()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child(text(cx, "equalizeSizes.previewBefore")),
-                )
-                .child(
-                    div()
-                        .w(px(before_w))
-                        .h(px(before_h))
-                        .border_1()
-                        .border_color(theme.muted)
-                        .bg(theme.selected),
-                )
-                .child(div().text_xs().text_color(theme.muted).child(format_size(
-                    group.width,
-                    group.height,
-                    unit,
-                ))),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_0p5()
-                .child(div().text_sm().text_color(theme.muted).child("→"))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.primary)
-                        .child(action_label(group.action, cx)),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child(text(cx, "equalizeSizes.previewAfter")),
-                )
-                .child(
-                    div()
-                        .w(px(after_w))
-                        .h(px(after_h))
-                        .border_1()
-                        .border_color(theme.primary)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(div().w(px(inner_w)).h(px(inner_h)).bg(theme.selected)),
-                )
-                .child(div().text_xs().text_color(theme.text).child(after_dims)),
-        )
-        .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn page(w: f64, h: f64, rotation: u16, user_unit: f64) -> PageBox {
-        PageBox {
-            view_box: [0.0, 0.0, w, h],
-            rotation,
-            user_unit,
-        }
-    }
-
-    #[test]
-    fn groups_classifies_vp_and_merges_resize_actions() {
-        // 10 ordinary A4 pages, 2 wrong-DPI 8x A4 pages, 1 narrow-tall scan,
-        // 1 landscape foldout, and 1 wrong-DPI page with /VP measurement viewport.
-        let mut pages = vec![page(595.0, 842.0, 0, 1.0); 10];
-        pages.push(page(4760.0, 6736.0, 0, 1.0));
-        pages.push(page(4760.5, 6735.8, 0, 1.0)); // within ±1 pt -> same group
-        pages.push(page(500.0, 842.0, 0, 1.0)); // aspect ratio ~1.19x -> SlightlyDifferent / Resize
-        pages.push(page(1190.0, 842.0, 0, 1.0)); // landscape -> DifferentOrientation / Leave
-        pages.push(page(4760.0, 6736.0, 0, 1.0)); // index 14: has /VP -> MeasurementViewport / Leave
-
-        let targets = Targets {
-            pages: vec![0],
-            generation: 1,
-        };
-        let dialog = EqualizeDialog::new(targets, &pages, &[14]);
-        assert!(!dialog.all_equal);
-        assert_eq!(dialog.groups.len(), 5);
-
-        // Most common group (10 A4 pages) -> MatchesTarget / Leave.
-        assert_eq!(dialog.groups[0].pages.len(), 10);
-        assert_eq!(dialog.groups[0].kind, GroupKind::MatchesTarget);
-        assert_eq!(dialog.groups[0].action, GroupAction::Leave);
-
-        // 2 wrong-DPI 8x pages -> SameShape / Resize (no blank margins).
-        let wrong_dpi = dialog
-            .groups
-            .iter()
-            .find(|g| g.pages == vec![10, 11])
-            .unwrap();
-        assert_eq!(wrong_dpi.kind, GroupKind::SameShape);
-        assert_eq!(wrong_dpi.action, GroupAction::Resize);
-        assert!(!wrong_dpi.kind.adds_blank_margins(
-            wrong_dpi.width,
-            wrong_dpi.height,
-            595.0,
-            842.0
-        ));
-
-        // Narrow-tall page -> SlightlyDifferent / Resize (adds blank margins).
-        let narrow = dialog.groups.iter().find(|g| g.pages == vec![12]).unwrap();
-        assert_eq!(narrow.kind, GroupKind::SlightlyDifferent);
-        assert_eq!(narrow.action, GroupAction::Resize);
-        assert!(
-            narrow
-                .kind
-                .adds_blank_margins(narrow.width, narrow.height, 595.0, 842.0)
-        );
-
-        // Landscape foldout -> DifferentOrientation / Leave.
-        let foldout = dialog.groups.iter().find(|g| g.pages == vec![13]).unwrap();
-        assert_eq!(foldout.kind, GroupKind::DifferentOrientation);
-        assert_eq!(foldout.action, GroupAction::Leave);
-
-        // /VP measurement viewport page -> separate group, defaults to Leave!
-        let vp_group = dialog.groups.iter().find(|g| g.pages == vec![14]).unwrap();
-        assert!(vp_group.has_viewport);
-        assert_eq!(vp_group.kind, GroupKind::MeasurementViewport);
-        assert_eq!(vp_group.action, GroupAction::Leave);
-
-        // Build instructions includes pages 10, 11, 12, skipping 0..10, 13 (foldout), and 14 (/VP).
-        let instructions = dialog.build_instructions().unwrap();
-        assert_eq!(
-            instructions
-                .iter()
-                .map(|i| i.page_index)
-                .collect::<Vec<_>>(),
-            vec![10, 11, 12]
-        );
-        // No page-range or scope row exists in v1 (Req 3).
-        assert!(!dialog.rows().iter().any(|r| r == "scope"));
-    }
-
-    #[test]
-    fn all_equal_letter_keeps_target_choice_and_enables_apply_for_a4() {
-        // Two equal US Letter pages (second rotated 90° with UserUnit 2 -> same 612 x 792).
-        let pages = vec![page(612.0, 792.0, 0, 1.0), page(396.0, 306.0, 90, 2.0)];
-        let mut dialog = EqualizeDialog::new(
-            Targets {
-                pages: vec![0],
-                generation: 0,
-            },
-            &pages,
-            &[],
-        );
-        assert!(dialog.all_equal);
-        // At default Most Common target, Apply is disabled (not in rows), target choice stays present.
-        assert!(!dialog.can_apply());
-        assert_eq!(dialog.rows(), vec!["target", "close"]);
-
-        // Switching target to A4 enables Apply for all Letter pages!
-        dialog.target = TargetChoice::A4;
-        dialog.reclassify_groups();
-        assert!(dialog.can_apply());
-        assert_eq!(dialog.build_instructions().unwrap().len(), 2);
-        assert!(dialog.rows().iter().any(|r| r == "apply"));
-    }
+    use std::time::Instant;
 
     #[test]
     fn most_common_excludes_viewport_pages_and_breaks_ties_by_first_appearance() {
-        // Two A4 ordinary pages vs one 8x ordinary + one 8x /VP page -> A4 must win!
-        let pages = vec![
-            page(595.0, 842.0, 0, 1.0),
-            page(595.0, 842.0, 0, 1.0),
-            page(4760.0, 6736.0, 0, 1.0),
-            page(4760.0, 6736.0, 0, 1.0), // /VP
+        let sizes = vec![
+            (600.0, 800.0),
+            (500.0, 700.0),
+            (500.0, 700.0),
+            (600.0, 800.0),
         ];
-        let dialog = EqualizeDialog::new(
-            Targets {
-                pages: vec![0],
-                generation: 0,
-            },
-            &pages,
-            &[3],
-        );
-        assert_eq!(dialog.most_common_size(), (595.0, 842.0));
-        // Equal-count ordinary tie picks the earliest appearing size (612x792).
-        let tied = vec![page(612.0, 792.0, 0, 1.0), page(595.0, 842.0, 0, 1.0)];
-        let tied_dialog = EqualizeDialog::new(
-            Targets {
-                pages: vec![0],
-                generation: 0,
-            },
-            &tied,
-            &[],
-        );
-        assert_eq!(tied_dialog.most_common_size(), (612.0, 792.0));
+        let (_, mc, all_equal) = bucket_pages(&sizes, &[]);
+        assert_eq!(mc, (600.0, 800.0));
+        assert!(!all_equal);
+
+        // When pages 0 and 3 have /VP, the non-VP size (500x700) wins as most common.
+        let (_, mc_vp, _) = bucket_pages(&sizes, &[0, 3]);
+        assert_eq!(mc_vp, (500.0, 700.0));
     }
 
     #[test]
-    fn formats_compact_page_lists_and_custom_targets() {
-        assert_eq!(format_page_list(&[0, 1, 2, 5, 9, 10], 5), "1-3, 6, 10-11");
-        assert_eq!(format_page_list(&[0, 2, 4, 6, 8, 10], 3), "1, 3, 5, …");
+    fn parse_decimal_accepts_dot_and_comma_and_converts_units() {
+        assert_eq!(parse_decimal("210"), Some(210.0));
+        assert_eq!(parse_decimal("210.5"), Some(210.5));
+        assert_eq!(parse_decimal(" 210,5 "), Some(210.5));
+        assert_eq!(parse_decimal("8,5"), Some(8.5));
+        assert_eq!(parse_decimal("210,5,1"), None);
+        assert_eq!(parse_decimal("0"), None);
+        assert_eq!(parse_decimal("-10"), None);
+        assert_eq!(parse_decimal("abc"), None);
 
-        let pages = vec![page(612.0, 792.0, 0, 1.0), page(595.28, 841.89, 0, 1.0)];
-        let mut dialog = EqualizeDialog::new(
-            Targets {
-                pages: vec![0],
-                generation: 0,
-            },
-            &pages,
-            &[],
-        );
-        dialog.target = TargetChoice::Custom;
-        dialog.custom_width = "0".into();
-        assert_eq!(dialog.target_size(), None);
-        assert!(!dialog.can_apply());
-        dialog.custom_width = "500".into();
-        dialog.custom_height = "700".into();
-        dialog.reclassify_groups();
-        assert_eq!(dialog.target_size(), Some((500.0, 700.0)));
-        assert!(dialog.can_apply());
+        assert_eq!(SizeUnit::default_for_locale("en"), SizeUnit::In);
+        assert_eq!(SizeUnit::default_for_locale("en-US"), SizeUnit::In);
+        assert_eq!(SizeUnit::default_for_locale("de"), SizeUnit::Mm);
+        assert_eq!(SizeUnit::default_for_locale("ru"), SizeUnit::Mm);
+
+        // 210 mm x 297 mm -> ~595.28 x 841.89 pt
+        let (w, h) = target_size_for(
+            TargetChoice::Custom,
+            A4_PORTRAIT,
+            SizeUnit::Mm,
+            "210,0",
+            "297,0",
+        )
+        .unwrap();
+        assert!((w - 595.28).abs() < 0.1);
+        assert!((h - 841.89).abs() < 0.1);
+
+        // 8,5 x 11 in -> 612 x 792 pt
+        let (lw, lh) =
+            target_size_for(TargetChoice::Custom, A4_PORTRAIT, SizeUnit::In, "8,5", "11").unwrap();
+        assert!((lw - 612.0).abs() < 0.01);
+        assert!((lh - 792.0).abs() < 0.01);
     }
 
-    #[gpui::test]
-    fn completion_toast_reports_resized_skipped_and_pattern_counts(cx: &mut gpui::TestAppContext) {
-        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
-            viewer.record_equalize_outcome(EqualizeOutcome {
-                resized: 3,
-                skipped: 7,
-                skipped_pattern: 0,
-            });
-            let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
-            let toast = toasts
-                .iter()
-                .find(|t| t.id.starts_with("viewer-equalize-tab-1-"))
-                .expect("equalize success toast");
-            assert_eq!(toast.tone, ToastTone::Success);
-            let desc = toast.description.as_deref().unwrap_or("");
-            assert!(desc.contains('3') && desc.contains('7'), "desc: {desc}");
+    #[test]
+    fn formats_compact_page_lists_and_size_ranges() {
+        assert_eq!(format_page_list(&[0, 1, 2, 5, 7, 8], 5), "1–3, 6, 8–9");
+        assert_eq!(format_page_list(&[0, 2, 4, 6, 8, 10], 3), "1, 3, 5, …");
+        assert_eq!(
+            format_size_range(595.28, 595.28, 841.89, 841.89, SizeUnit::Mm, "mm"),
+            "210 × 297 mm"
+        );
+        assert_eq!(
+            format_size_range(595.28, 612.0, 792.0, 841.89, SizeUnit::In, "in"),
+            "8.27 × 11 – 8.5 × 11.69 in"
+        );
+    }
 
-            // Inherited form-pattern skip escalates tone to Warning and explains why.
-            viewer.record_equalize_outcome(EqualizeOutcome {
-                resized: 2,
-                skipped: 5,
-                skipped_pattern: 1,
-            });
-            let toasts2 = viewer.collect_toasts("tab-1", &cx.entity(), cx);
-            let warn = toasts2
-                .iter()
-                .find(|t| t.id.starts_with("viewer-equalize-tab-1-"))
-                .expect("equalize warning toast");
-            assert_eq!(warn.tone, ToastTone::Warning);
-            let desc2 = warn.description.as_deref().unwrap_or("");
-            assert!(
-                desc2.contains('2') && desc2.contains('5') && desc2.contains('1'),
-                "warn desc: {desc2}"
-            );
-        });
+    #[test]
+    fn categories_classify_all_six_kinds_with_expected_defaults() {
+        // Target = A4 (595.28 x 841.89)
+        let sizes = vec![
+            (595.28, 841.89), // MatchesTarget
+            (595.28, 841.89), // MatchesTarget (most common)
+            (4762.2, 6735.1), // SameShape (8x wrong DPI) -> Resize
+            (612.0, 792.0),   // SlightlyDifferent (Letter) -> Resize
+            (841.89, 595.28), // DifferentOrientation -> Leave
+            (595.28, 1400.0), // DifferentShape (>35%) -> Leave
+            (1200.0, 1600.0), // MeasurementViewport (/VP) -> Leave
+        ];
+        let (buckets, mc, all_equal) = bucket_pages(&sizes, &[6]);
+        assert!(!all_equal);
+        let cats = build_categories(&buckets, mc.0, mc.1);
+        assert_eq!(cats.len(), 6);
+        assert_eq!(cats[0].kind, GroupKind::MatchesTarget);
+        assert_eq!(cats[0].action, GroupAction::Leave);
+        assert_eq!(cats[1].kind, GroupKind::SameShape);
+        assert_eq!(cats[1].action, GroupAction::Resize);
+        assert_eq!(cats[2].kind, GroupKind::SlightlyDifferent);
+        assert_eq!(cats[2].action, GroupAction::Resize);
+        assert_eq!(cats[3].kind, GroupKind::DifferentOrientation);
+        assert_eq!(cats[3].action, GroupAction::Leave);
+        assert_eq!(cats[4].kind, GroupKind::DifferentShape);
+        assert_eq!(cats[4].action, GroupAction::Leave);
+        assert_eq!(cats[5].kind, GroupKind::MeasurementViewport);
+        assert_eq!(cats[5].action, GroupAction::Leave);
+
+        let instr = build_instructions_from_categories(&buckets, &cats, mc.0, mc.1);
+        assert_eq!(instr.len(), 2);
+        assert_eq!(instr[0].page_index, 2);
+        assert_eq!(instr[1].page_index, 3);
+    }
+
+    #[test]
+    fn all_equal_letter_enables_apply_when_target_changes_to_a4() {
+        let sizes = vec![LETTER_PORTRAIT; 5];
+        let (buckets, mc, all_equal) = bucket_pages(&sizes, &[]);
+        assert!(all_equal);
+        let cats_same = build_categories(&buckets, mc.0, mc.1);
+        assert_eq!(cats_same.len(), 1);
+        assert_eq!(cats_same[0].kind, GroupKind::MatchesTarget);
+        assert!(build_instructions_from_categories(&buckets, &cats_same, mc.0, mc.1).is_empty());
+
+        let (a4_w, a4_h) = target_size_for(TargetChoice::A4, mc, SizeUnit::Mm, "", "").unwrap();
+        let cats_a4 = build_categories(&buckets, a4_w, a4_h);
+        assert_eq!(cats_a4.len(), 1);
+        assert_eq!(cats_a4[0].kind, GroupKind::SlightlyDifferent);
+        assert_eq!(cats_a4[0].action, GroupAction::Resize);
+        let instr = build_instructions_from_categories(&buckets, &cats_a4, a4_w, a4_h);
+        assert_eq!(instr.len(), 5);
+    }
+
+    #[test]
+    fn equalize_2280_distinct_sizes_groups_into_at_most_six_categories_and_builds_instructions() {
+        // 2,280 pages, every single page a distinct 1-pt size (scan-like jitter + outliers + landscape + VP).
+        let sizes: Vec<(f64, f64)> = (0..2280u32)
+            .map(|i| match i {
+                0..=1999 => (580.0 + (i % 40) as f64, 820.0 + (i / 40) as f64),
+                2000..=2199 => (612.0 + (i - 2000) as f64, 720.0 + ((i - 2000) % 50) as f64),
+                2200..=2249 => (842.0 + (i - 2200) as f64, 595.0),
+                _ => (400.0 + (i - 2250) as f64, 1500.0),
+            })
+            .collect();
+        let vp_pages = [2278u32, 2279u32];
+
+        let (buckets, mc, all_equal) = bucket_pages(&sizes, &vp_pages);
+        assert!(!all_equal);
+        assert_eq!(buckets.len(), 2280, "all 2,280 pages have distinct sizes");
+
+        let mut cats = build_categories(&buckets, mc.0, mc.1);
+        assert!(cats.len() <= 6, "must produce at most 6 category rows");
+        let total_counted: usize = cats.iter().map(|c| c.page_count).sum();
+        assert_eq!(total_counted, 2280);
+        let total_buckets: usize = cats.iter().map(|c| c.bucket_indices.len()).sum();
+        assert_eq!(total_buckets, 2280);
+
+        // Verify toggling one category off excludes all its pages from instructions.
+        let same_shape_pages = cats
+            .iter()
+            .find(|c| c.kind == GroupKind::SameShape)
+            .map(|c| c.page_count)
+            .unwrap_or(0);
+        let before_count = build_instructions_from_categories(&buckets, &cats, mc.0, mc.1).len();
+        if let Some(cat) = cats.iter_mut().find(|c| c.kind == GroupKind::SameShape) {
+            cat.action = GroupAction::Leave;
+        }
+        let after_count = build_instructions_from_categories(&buckets, &cats, mc.0, mc.1).len();
+        assert_eq!(before_count - after_count, same_shape_pages);
+    }
+
+    #[test]
+    fn equalize_21601_distinct_sizes_buckets_and_classifies_fast() {
+        let sizes: Vec<(f64, f64)> = (0..21_601u32)
+            .map(|i| {
+                let dx = (i % 150) as f64;
+                let dy = (i / 150) as f64;
+                (550.0 + dx, 780.0 + dy)
+            })
+            .collect();
+        let start = Instant::now();
+        let (buckets, mc, _) = bucket_pages(&sizes, &[21_600]);
+        let cats = build_categories(&buckets, mc.0, mc.1);
+        let reclass_start = Instant::now();
+        let cats_a4 = build_categories(&buckets, A4_PORTRAIT.0, A4_PORTRAIT.1);
+        let reclass_ms = reclass_start.elapsed().as_secs_f64() * 1000.0;
+        let total_ms = start.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "[equalize perf] 21,601 distinct sizes: buckets={}, total={total_ms:.2}ms, reclassify={reclass_ms:.2}ms",
+            buckets.len()
+        );
+        assert_eq!(buckets.len(), 21_601);
+        assert!(cats.len() <= 6);
+        assert!(cats_a4.len() <= 6);
+        assert_eq!(cats_a4.iter().map(|c| c.page_count).sum::<usize>(), 21_601);
+        // Must stay well under interactive UI budget even in unoptimized debug builds.
+        assert!(
+            total_ms < 500.0,
+            "21,601-page bucketing + classification took {total_ms:.2}ms (expected <500ms)"
+        );
+    }
+
+    #[test]
+    fn equalize_error_key_maps_engine_errors_to_localized_catalog_keys() {
+        let err = crate::engine::Error::new("engine", "Raw English engine failure detail");
+        assert_eq!(equalize_error_key(&err), "errors.pageOps.equalizeSizes");
+        let busy = crate::engine::Error::new("busy", "errors.pageOps.prepare");
+        assert_eq!(equalize_error_key(&busy), "errors.pageOps.prepare");
+        let other_busy = crate::engine::Error::new("busy", "another job running");
+        assert_eq!(
+            equalize_error_key(&other_busy),
+            "pageOps.operationInProgress"
+        );
+        let stale = crate::engine::Error::new("stale", "changed");
+        assert_eq!(equalize_error_key(&stale), "errors.pageOps.changed");
     }
 }

@@ -1959,7 +1959,7 @@ impl Viewer {
                 }
             }
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
-            Panel::Equalize(_) => return self.equalize_row(index, delta, window, cx),
+            Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
@@ -2032,7 +2032,33 @@ impl Viewer {
                 Panel::PrintConfirm { queues, .. } => 1 + queues.len().max(1),
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
-                Panel::Equalize(_) => return self.equalize_key(event, window, cx),
+                Panel::Equalize(_) => {
+                    if key == "escape" && !m.modified() && !event.is_held {
+                        let running = matches!(
+                            self.controls.dialog.as_ref().map(|d| &d.panel),
+                            Some(Panel::Equalize(eq)) if eq.is_running()
+                        );
+                        if running {
+                            if let Some(Dialog {
+                                panel: Panel::Equalize(eq),
+                                ..
+                            }) = &mut self.controls.dialog
+                            {
+                                eq.stop();
+                            }
+                            cx.notify();
+                        } else {
+                            self.dismiss(window, cx);
+                        }
+                    } else if key == "tab" && !m.control && !m.platform && !m.alt {
+                        if m.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }
+                    return true;
+                }
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
                 Panel::Unprotected(_) => 3,
