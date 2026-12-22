@@ -591,11 +591,10 @@ impl PreviewOutput {
         PreviewPlacement::from_metadata(&self.metadata, self.image.dimensions())
     }
 
-    /// The output as its page shows it: the cleaned raster scaled to its matched-canvas display
-    /// size, placed at `(placementOffsetXPx - matchedCanvasIntrinsicOverflowLeftPx,
-    /// placementOffsetYPx - matchedCanvasIntrinsicOverflowTopPx)` on `canvasWidthPx` ×
-    /// `canvasHeightPx`, fold-clipped at the spine edge and clipped to the canvas, matching
-    /// Stable's `CleanedCanvas` and the written PDF output.
+    /// Test helper: software-composes the cleaned raster onto its matched canvas for pixel
+    /// comparison against written PDF output. Production painting keeps `self.image` at full
+    /// intrinsic resolution and applies `self.placement()` directly on the GPU.
+    #[cfg(test)]
     pub fn composed(&self) -> image::RgbaImage {
         let placement = self.placement();
         let canvas_w = placement.canvas_width.round().max(1.0) as u32;

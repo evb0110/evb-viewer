@@ -19,7 +19,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred, div, point,
     prelude::FluentBuilder as _, px, relative, rgba,
 };
-use gpui_component::{Icon, Sizable as _, Size, spinner::Spinner};
+use gpui_component::{Icon, Sizable as _, Size};
 use std::{
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
@@ -1060,10 +1060,12 @@ impl Render for ToastHost {
                             .pt(px(tokens::SPACE_3XS))
                             .text_color(tone_color)
                             .child(if item.spinning {
-                                Spinner::new()
-                                    .icon(Icon::empty().path("ph:circle-notch"))
-                                    .with_size(Size::Size(px(tokens::CONTROL_ICON_SM)))
-                                    .into_any_element()
+                                super::motion::icon(
+                                    "ph:circle-notch",
+                                    px(tokens::CONTROL_ICON_SM),
+                                    tone_color,
+                                )
+                                .into_any_element()
                             } else {
                                 Icon::empty()
                                     .with_size(Size::Size(px(tokens::TOOLBAR_ICON_SIZE)))
@@ -1126,14 +1128,20 @@ impl Render for ToastHost {
                             .h(px(tokens::SPACE_SM))
                             .rounded_full()
                             .bg(rgba(palette.bg_accented))
-                            .child(
-                                div()
+                            .child({
+                                let bar = div()
                                     .debug_selector(|| format!("toast-bar-{id}"))
                                     .h_full()
-                                    .w(relative(fraction))
                                     .rounded_full()
-                                    .bg(tone_color),
-                            )
+                                    .bg(tone_color);
+                                let fill = |bar: gpui::Div, fraction| bar.w(relative(fraction));
+                                if item.progress_percent.is_some() {
+                                    super::motion::glide(bar, "progress", fraction, fill)
+                                        .into_any_element()
+                                } else {
+                                    fill(bar, fraction).into_any_element()
+                                }
+                            })
                     }));
                 super::motion::overlay_in(card, SharedString::from(format!("toast-in-{id}")))
                     .into_any_element()

@@ -765,13 +765,9 @@ fn compact_button(
         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
         .font_weight(FontWeight::MEDIUM)
         .text_color(ink)
-        .children(icon.map(|icon| {
-            svg()
-                .path(icon)
-                .size(px(tokens::ICON_SIZE_XS * scale))
-                .flex_none()
-                .text_color(ink)
-        }))
+        .children(
+            icon.map(|icon| crate::ui::motion::icon(icon, px(tokens::ICON_SIZE_XS * scale), ink)),
+        )
         .child(div().whitespace_nowrap().child(label))
         .when(disabled, |d| {
             d.opacity(tokens::OPACITY_DISABLED)
@@ -2975,13 +2971,11 @@ fn render_mcp_band(
                         .items_center()
                         .gap(px(tokens::SPACE_XL * scale))
                         .min_w_0()
-                        .child(
-                            svg()
-                                .path(mcp.icon)
-                                .size(px(tokens::ICON_SIZE_MD * scale))
-                                .flex_none()
-                                .text_color(mcp.icon_color),
-                        )
+                        .child(crate::ui::motion::icon(
+                            mcp.icon,
+                            px(tokens::ICON_SIZE_MD * scale),
+                            mcp.icon_color,
+                        ))
                         .child(
                             div()
                                 .min_w_0()

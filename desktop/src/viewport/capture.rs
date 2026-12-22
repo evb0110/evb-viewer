@@ -34,6 +34,7 @@ pub(super) enum Capture {
     Copying,
     Result {
         failure: Option<String>,
+        area: Rect,
         _timer: Task<()>,
     },
 }
@@ -331,8 +332,34 @@ impl Viewer {
                 .px_2()
                 .flex()
                 .justify_center()
-                .child(panel),
+                .child(crate::ui::motion::overlay_in(panel, "capture-in")),
         )
+    }
+
+    /// Shows where the copied region was.
+    pub(super) fn capture_flash(&self, theme: Theme) -> Option<impl gpui::IntoElement> {
+        let Capture::Result {
+            failure: None,
+            area,
+            ..
+        } = self.capture
+        else {
+            return None;
+        };
+        let mark = gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                window.paint_quad(
+                    fill(area, theme.primary.opacity(0.16))
+                        .border_widths(px(2.))
+                        .border_color(theme.primary)
+                        .corner_radii(px(2.)),
+                );
+            },
+        );
+        Some(crate::ui::motion::flash(
+            div().absolute().inset_0().child(mark.size_full()),
+        ))
     }
 
     pub(super) fn paint_capture(&self, pane: Rect, theme: Theme, dark: bool, window: &mut Window) {
@@ -405,10 +432,11 @@ impl Viewer {
         let plan = match self.region_plan(area) {
             Ok(Some(plan)) => plan,
             Ok(None) => return self.cancel_capture(cx),
-            Err(error) => return self.capture_result(Err(error), cx),
+            Err(error) => return self.capture_result(Err(error), area, cx),
         };
         let Some(source) = self.output_source(cx) else {
-            return self.capture_result(Err(Error::new("revision", "The document changed")), cx);
+            let changed = Error::new("revision", "The document changed");
+            return self.capture_result(Err(changed), area, cx);
         };
         let owner = source.owner;
         let identity = |viewer: &Viewer| {
@@ -448,8 +476,8 @@ impl Viewer {
                     return viewer.cancel_capture(cx);
                 }
                 match result {
-                    Ok(capture) => viewer.write_capture(capture, cx),
-                    Err(error) => viewer.capture_result(Err(error), cx),
+                    Ok(capture) => viewer.write_capture(capture, area, cx),
+                    Err(error) => viewer.capture_result(Err(error), area, cx),
                 }
             });
         });
@@ -458,11 +486,12 @@ impl Viewer {
         cx.notify();
     }
 
-    fn capture_result(&mut self, result: Result<(), Error>, cx: &mut Context<Self>) {
+    fn capture_result(&mut self, result: Result<(), Error>, area: Rect, cx: &mut Context<Self>) {
         self.record(serde_json::json!({"event":"capture-finished","copied":result.is_ok()}));
         let delay = if result.is_ok() { 850 } else { 4500 };
         self.capture = Capture::Result {
             failure: result.err().map(|error| error.to_string()),
+            area,
             _timer: cx.spawn(async move |viewer, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(delay))
@@ -477,15 +506,15 @@ impl Viewer {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn write_capture(&mut self, capture: Captured, cx: &mut Context<Self>) {
+    fn write_capture(&mut self, capture: Captured, area: Rect, cx: &mut Context<Self>) {
         self.capture = Capture::Copying;
         let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, capture.png);
         cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
-        self.capture_result(Ok(()), cx);
+        self.capture_result(Ok(()), area, cx);
     }
 
     #[cfg(target_os = "linux")]
-    fn write_capture(&mut self, capture: Captured, cx: &mut Context<Self>) {
+    fn write_capture(&mut self, capture: Captured, area: Rect, cx: &mut Context<Self>) {
         // GPUI 0.3 only offers text on Linux. The application owns the selection
         // after this tab closes. A background thread serves other applications.
         #[derive(Default)]
@@ -516,7 +545,7 @@ impl Viewer {
                 .await;
             let _ = viewer.update(cx, |viewer, cx| {
                 if matches!(viewer.capture, Capture::Copying) {
-                    viewer.capture_result(result, cx);
+                    viewer.capture_result(result, area, cx);
                 }
             });
         })

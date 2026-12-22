@@ -57,11 +57,9 @@ A save can change the bytes both panes read while the user continues editing.
 - `store::Store` opens the profile. `store::directory::DocumentDirectory` owns the revision transaction and recovery. Use `store::lease`, `witness`, `signed`, `publication` and `replace` for file authority and publication. Distinguish a committed change with a warning from a failed write.
 - `SharedDocument` coalesces draft writes and exposes `flush_drafts`. `workspace::session::Session` owns the checkpoint writer and startup restore through `workspace::checkpoint::Checkpoints` and `Claim`. A workspace checkpoint records where to resume. The directory holds recoverable document work.
 
-**Gap.** Optimize Save Copy uses a private staging rename in `pilot_edit::optimize`. It should use `output::publication::Destination` like Extract so the approved target is checked again.
-
 ## Adding a document operation
 
-- For page changes, start with `SharedDocument::pages_blocked` and `run_pages_cancellable` in `workspace/document_pages.rs`. Return a page map when correspondence is known. For a new output format, follow `output::Export` with its guarded `output::publication::Destination`. Keep the destination separate from the working revision.
+- For page changes, start with `SharedDocument::pages_blocked` and `run_pages_cancellable` in `workspace/document_pages.rs`. Return a page map when correspondence is known. For a new output format, follow `output::Export` with its guarded `output::publication::Destination`; one new PDF goes through `output::pdf_copy::PdfCopy` (Extract, Optimize). Keep the destination separate from the working revision.
 - For a new command, add the `Action`, its focus rules and menu binding, then invoke the same operation from shortcuts, toolbar and accessibility activation. A new assistant entry must also pass its scope and live guard.
 - For new dimensions, keep physical values in points and derive display units. Use the placed page's combined rotation for screen measurements. Keep the document's intrinsic rotation for file operations.
 
@@ -75,13 +73,12 @@ A save can change the bytes both panes read while the user continues editing.
 | Menu or picker | Use `shell::menus` for action presentation, `ui::menu::Menu` for menu navigation and dismissal, `ui::Popover` or `ui::Select` for anchored choices. Handle the emitted choice once. |
 | User-visible failure | The operation owns the result. Use `shell::catalog::Strings` for wording, field or panel feedback for correctable input, `viewport::health` for page failures and `WorkspaceWindow::add_notices` for failures that must survive a tab. Its `ui::ToastHost` owns queueing, pause and expiry. |
 | Preference or control | Apply a `shell::settings::PreferenceEdit` through global `Settings`. Read `Preferences`, `shell::theme::Theme` and `ui::tokens`. Start with [the control guide](src/ui/README.md), `ui::IconButton`, `NumberField`, `Slider` or `ProgressBar`. |
-| Animation | `ui::motion` owns menu and overlay entrances and expansion. Use GPUI animation time and reduced-motion handling. `ToastHost` owns countdown time. Reader deadlines and `viewport::DelayedLoading` belong to the view. |
+| Animation | `ui::motion` owns menu and overlay entrances, expansion, the loading circle (`icon`), bars that glide (`glide`) or run without an end (`sweep`) and turning carets. Use GPUI animation time and reduced-motion handling. `ToastHost` owns countdown time. Reader deadlines and `viewport::DelayedLoading` belong to the view. |
 | Assistant | `assistant::runtime::Assistant` owns separate panel and external MCP opt-ins and teardown. `assistant::scope::Scopes` binds access. `assistant::bridge::Bridge` posts to the UI thread. Check `assistant::workspace::Guard` against the live tab when applying the command. |
 | Update | `updates::Updates` owns release state and verification work. `application::update::Owner` presents it and coordinates install with session preservation and shutdown. Route restart through the existing close checks. |
 
 **Gaps**
 - A running Optimize job travels between visible and hidden dialogs. Keep its run in the viewer and let the panel observe it.
-- Progress phase and easing still have feature callers. Put reusable time and curve calculations in `ui::motion`.
 - Scan Cleanup has a keyboard reset path separate from its visible confirmation. Both should invoke the same confirmation in `viewport::scan::controls`.
 
 ## Review checks

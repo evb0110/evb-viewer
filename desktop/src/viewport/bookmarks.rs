@@ -1898,14 +1898,16 @@ impl Viewer {
         let Some(outline) = self.outline() else {
             return;
         };
-        let (list_top, scroll_y) = {
+        let content_y = {
             let state = outline.scroll.0.borrow();
-            (
-                f32::from(state.base_handle.bounds().origin.y),
-                -f32::from(state.base_handle.offset().y),
+            let handle = &state.base_handle;
+            super::thumbnails::drag_content_y(
+                pointer_y,
+                handle.bounds().origin.y.into(),
+                -f32::from(handle.offset().y),
+                handle.max_offset().y.into(),
             )
         };
-        let content_y = (pointer_y - list_top) + scroll_y;
         let row_height = BOOKMARK_ROW_HEIGHT * scale;
         if let Some(drag) = outline.drag.as_mut() {
             drag.pointer_y = Some(pointer_y);
@@ -2336,6 +2338,13 @@ impl Viewer {
 
     /// The Bookmarks tab's body.
     pub(super) fn bookmarks_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(y) = self
+            .outline()
+            .and_then(|o| o.drag.as_ref().filter(|d| d.active)?.pointer_y)
+        {
+            self.refresh_bookmark_drag_target(y, cx);
+            self.sync_bookmark_auto_expand(cx);
+        }
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
@@ -2568,7 +2577,8 @@ impl Viewer {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
+                cx.listener(|viewer, event: &MouseUpEvent, _, cx| {
+                    viewer.refresh_bookmark_drag_target(event.position.y.into(), cx);
                     viewer.bookmark_drag_finish(cx);
                 }),
             )

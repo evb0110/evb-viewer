@@ -102,7 +102,8 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:text-columns" => include_bytes!("../../assets/phosphor/text-columns.svg"),
         "ph:x-circle" => include_bytes!("../../assets/phosphor/x-circle.svg"),
         "ph:warning-circle" => include_bytes!("../../assets/phosphor/warning-circle.svg"),
-        "ph:circle-notch" => include_bytes!("../../assets/phosphor/circle-notch.svg"),
+        // Wider than its box, for `ui::motion::icon`, which turns it.
+        "ph:circle-notch" => include_bytes!("../../assets/evb/loading-circle.svg"),
         "ph:arrows-clockwise" => include_bytes!("../../assets/phosphor/arrows-clockwise.svg"),
         "ph:caret-down" => include_bytes!("../../assets/phosphor/caret-down.svg"),
         "ph:caret-double-left" => include_bytes!("../../assets/phosphor/caret-double-left.svg"),
