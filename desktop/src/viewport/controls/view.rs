@@ -2,28 +2,35 @@
 //! keyboard. Labels and enabled states are projected on every render.
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
+use crate::engine::XfaForm;
 use crate::shell::{
     commands::Focus,
     icons, reveal, status,
     theme::{KeyboardControl, Theme},
 };
-use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, tokens};
+use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens};
 use crate::workspace::{recent::Entry, session};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Role,
-    SharedString, Window, div, prelude::*, px, svg,
+    AnyElement, App, ClickEvent, Context, Edges, Focusable, IntoElement, MouseButton,
+    MouseDownEvent, Role, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
+    svg,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 fn update_message(id: &'static str, theme: Theme, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
-    let (message, error, percent) = update::notice(cx)?;
-    let row = match percent {
-        Some(value) => status::progress(id, message.clone(), Some((value.into(), 100.))),
-        None => status::outcome(id, message.clone(), error),
+    let status = update::panel_status(cx)?;
+    let row = match status.percent {
+        Some(value) => status::progress(id, status.text.clone(), Some((value.into(), 100.))),
+        None => status::outcome(id, status.text.clone(), status.error),
     };
     Some(
-        row.text_color(if error { theme.warning } else { theme.text })
-            .whitespace_normal()
-            .child(message),
+        row.text_color(if status.error {
+            theme.warning
+        } else {
+            theme.text
+        })
+        .whitespace_normal()
+        .child(status.text),
     )
 }
 
@@ -50,6 +57,183 @@ fn recent_name(entry: &Entry, cx: &App) -> String {
     } else {
         entry.file_name.clone()
     }
+}
+
+/// The part of a long name that may be ellipsized, and the ending that stays
+/// visible: the last 24 characters, as `StartRecentFiles.vue` splits it.
+fn split_file_name(name: &str) -> (&str, &str) {
+    const TAIL: usize = 24;
+    let graphemes = name.graphemes(true).count();
+    if graphemes <= TAIL + 8 {
+        return (name, "");
+    }
+    let at = name
+        .grapheme_indices(true)
+        .nth(graphemes - TAIL)
+        .map_or(name.len(), |(index, _)| index);
+    name.split_at(at)
+}
+
+/// File-type visual category matching Stable's `FileTypeIcon.vue` and
+/// `app/assets/icons/file-type-{pdf,djvu,image,document}.svg`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileTypeKind {
+    Pdf,
+    Djvu,
+    Image,
+    Document,
+}
+
+impl FileTypeKind {
+    fn from_name(name: &str) -> Self {
+        let extension = std::path::Path::new(name)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        match extension.as_str() {
+            "pdf" => Self::Pdf,
+            "djvu" | "djv" => Self::Djvu,
+            "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "webp" | "gif" => Self::Image,
+            _ => Self::Document,
+        }
+    }
+}
+
+/// Renders Stable's coloured document file-type icon (`32x36` aspect ratio,
+/// folded page corner, coloured PDF/DjVu/IMG pill or document lines) using the
+/// generated `tokens::LIGHT` / `tokens::DARK` `file_icon_*` palette.
+fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyElement {
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let (fill, stroke, fold, badge) = match kind {
+        FileTypeKind::Pdf => (
+            palette.file_icon_pdf_fill,
+            palette.file_icon_pdf_stroke,
+            palette.file_icon_pdf_fold,
+            Some((palette.file_icon_pdf_badge, "PDF", 20.0_f32, 6.4_f32)),
+        ),
+        FileTypeKind::Djvu => (
+            palette.file_icon_djvu_fill,
+            palette.file_icon_djvu_stroke,
+            palette.file_icon_djvu_fold,
+            Some((palette.file_icon_djvu_badge, "DjVu", 22.0_f32, 5.6_f32)),
+        ),
+        FileTypeKind::Image => (
+            palette.file_icon_image_fill,
+            palette.file_icon_image_stroke,
+            palette.file_icon_image_fold,
+            Some((palette.file_icon_image_badge, "IMG", 20.0_f32, 5.6_f32)),
+        ),
+        FileTypeKind::Document => (
+            palette.file_icon_doc_fill,
+            palette.file_icon_doc_stroke,
+            palette.file_icon_doc_fold,
+            None,
+        ),
+    };
+    let fill_color: gpui::Hsla = gpui::rgba(fill).into();
+    let stroke_color: gpui::Hsla = gpui::rgba(stroke).into();
+    let fold_color: gpui::Hsla = gpui::rgba(fold).into();
+    let badge_fg: gpui::Hsla = gpui::rgba(palette.file_icon_badge_fg).into();
+    let doc_line: gpui::Hsla = gpui::rgba(palette.file_icon_doc_line).into();
+
+    let mut page = div()
+        .relative()
+        .ml(px(5.0 * scale))
+        .mt(px(1.0 * scale))
+        .w(px(24.0 * scale))
+        .h(px(33.0 * scale))
+        .rounded(px(2.0 * scale))
+        .bg(fill_color)
+        .border_1()
+        .border_color(stroke_color)
+        .overflow_hidden()
+        // Folded top-right dog-ear matching `file-type-*.svg`.
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .w(px(8.0 * scale))
+                .h(px(8.0 * scale))
+                .bg(fold_color)
+                .border_l_1()
+                .border_b_1()
+                .border_color(stroke_color)
+                .rounded_bl(px(2.0 * scale)),
+        );
+
+    if badge.is_none() {
+        page = page.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.6 * scale))
+                .pt(px(15.0 * scale))
+                .px(px(4.0 * scale))
+                .child(
+                    div()
+                        .w(px(14.0 * scale))
+                        .h(px(1.5 * scale))
+                        .rounded_full()
+                        .bg(doc_line),
+                )
+                .child(
+                    div()
+                        .w(px(14.0 * scale))
+                        .h(px(1.5 * scale))
+                        .rounded_full()
+                        .bg(doc_line),
+                )
+                .child(
+                    div()
+                        .w(px(9.0 * scale))
+                        .h(px(1.5 * scale))
+                        .rounded_full()
+                        .bg(doc_line),
+                ),
+        );
+    }
+
+    let mut container = div()
+        .relative()
+        .flex_none()
+        .w(px(tokens::DOCUMENT_ICON_WIDTH * scale))
+        .h(px(tokens::DOCUMENT_ICON_HEIGHT * scale))
+        .child(page);
+
+    if let Some((badge_bg, label, width, font_size)) = badge {
+        let badge_color: gpui::Hsla = gpui::rgba(badge_bg).into();
+        let left = if width > 20.0 { 2.5 } else { 3.5 };
+        container = container.child(
+            div()
+                .absolute()
+                .left(px(left * scale))
+                .top(px(18.0 * scale))
+                .w(px(width * scale))
+                .h(px(9.5 * scale))
+                .rounded(px(1.5 * scale))
+                .bg(badge_color)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(font_size * scale))
+                .line_height(px(9.5 * scale))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(badge_fg)
+                .whitespace_nowrap()
+                .child(label),
+        );
+    }
+
+    container.into_any_element()
+}
+
+/// Stable's `StartRecentFiles.vue` `@container (max-width: 40rem)` compact
+/// table threshold: below `640 px * scale`, Location and the table header row
+/// collapse into a stacked list so column headers never wrap letter-by-letter.
+fn recent_table_is_compact(main_width: f32, scale: f32) -> bool {
+    main_width <= 640.0 * scale
 }
 
 /// Responsive toolbar cluster visibility matching Stable's `PdfToolbar.vue`
@@ -155,77 +339,35 @@ impl Viewer {
             tokens::TOOLBAR_BUTTON_RADIUS
         };
         let ink = toolbar_icon_color(state.selected, theme);
-        let mut button = div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .aria_keyshortcuts(shortcut.clone())
-            .aria_selected(state.selected)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(radius))
-            .min_w(px(control_w))
-            .h(px(control_h))
-            .px(px(if segmented {
-                3.0 * scale
+        let mut button = if icons::svg(icon).is_some() {
+            crate::ui::IconButton::new(id, icon, label.clone())
+        } else {
+            crate::ui::IconButton::custom(id, label.clone(), label.clone())
+        }
+        .shortcut(shortcut)
+        .selected(state.selected)
+        .disabled(!state.enabled)
+        .width(px(control_w))
+        .height(px(control_h))
+        .padding_x(px(if segmented {
+            3.0 * scale
+        } else {
+            tokens::TOOLBAR_BUTTON_PADDING * scale
+        }))
+        .icon_size(px(icon_size))
+        .radius(px(radius))
+        .icon_color(ink)
+        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+            viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
+        }));
+        if action == Action::Reader(Command::QuickNote) {
+            let hint = if state.selected {
+                text(cx, "annotations.placeHint")
             } else {
-                tokens::TOOLBAR_BUTTON_PADDING * scale
-            }))
-            .text_color(ink)
-            .when(state.selected, |item| item.bg(theme.selected))
-            .when(!state.enabled, |item| {
-                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            });
-        if let Some(data) = icons::svg(icon) {
-            button = button.child(svg().data(data).size(px(icon_size)).text_color(ink));
-        } else {
-            button = button.child(label.clone());
-        }
-        if state.enabled {
-            button = button
-                .keyboard_control(theme)
-                .cursor_pointer()
-                .hover(move |s| {
-                    s.bg(if state.selected {
-                        theme.selected
-                    } else {
-                        theme.hover
-                    })
-                    .text_color(if state.selected {
-                        theme.primary
-                    } else {
-                        theme.text
-                    })
-                })
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
-                }));
-        }
-        let button = if action == Action::Reader(Command::QuickNote) {
-            let hint = |armed| {
-                if armed {
-                    "annotations.placeHint"
-                } else {
-                    "annotations.stickyDescription"
-                }
+                text(cx, "annotations.stickyDescription")
             };
-            // The hover delay may have started before the click changed tools.
-            let owner = cx.weak_entity();
-            button
-                .aria_description(text(cx, hint(state.selected)))
-                .tooltip(move |window, cx| {
-                    let armed = owner.upgrade().is_some_and(|v| {
-                        v.read(cx).editor.tool == Some(super::super::editor::Tool::Note)
-                    });
-                    crate::ui::tooltip(text(cx, hint(armed)), shortcut.clone())(window, cx)
-                })
-        } else {
-            button.tooltip(crate::ui::tooltip(label, shortcut))
-        };
+            button = button.aria_description(hint.clone()).tooltip_text(hint);
+        }
         track_button(button, diagnostic_id(action), cx)
     }
 
@@ -250,11 +392,6 @@ impl Viewer {
             text(cx, "toolbar.save")
         };
         let save_shortcut = save.hint();
-        let save_tip = if save_shortcut.is_empty() {
-            save_label.clone()
-        } else {
-            format!("{save_label}  {save_shortcut}")
-        };
         let options_label = text(cx, "toolbar.saveOptions");
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let primary_w = (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round();
@@ -271,95 +408,42 @@ impl Viewer {
         } else {
             theme.text.opacity(0.86)
         };
-        let mut primary = div()
-            .id("save")
-            .role(Role::Button)
-            .aria_label(save_label)
-            .aria_keyshortcuts(save_shortcut)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(primary_w))
-            .h(px(control_h))
-            .rounded_l(px(tokens::TOOLBAR_BUTTON_RADIUS))
-            .text_color(primary_ink)
-            .when(!primary_enabled, |item| {
-                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            });
-        if let Some(data) = icons::svg(icon_name) {
-            primary = primary.child(
-                svg()
-                    .data(data)
-                    .size(px(tokens::TOOLBAR_ICON_SIZE * scale))
-                    .text_color(primary_ink),
-            );
-        }
-        if primary_enabled {
-            primary = primary
-                .keyboard_control(theme)
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        let primary = track_button(
+            crate::ui::IconButton::new("save", icon_name, save_label)
+                .shortcut(save_shortcut)
+                .disabled(!primary_enabled)
+                .width(px(primary_w))
+                .height(px(control_h))
+                .icon_size(px(tokens::TOOLBAR_ICON_SIZE * scale))
+                .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
+                .round_sides(true, false)
+                .icon_color(primary_ink)
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                     viewer.dispatch(save, Origin::Toolbar, save_state.target, window, cx);
-                }));
-        }
-        let primary = track_button(
-            primary.tooltip(crate::ui::tooltip(save_tip.clone(), "")),
+                })),
             "save",
             cx,
         );
 
-        let trigger_ink = theme.text.opacity(0.86);
-        let mut trigger = div()
-            .id("save-options")
-            .role(Role::Button)
-            .aria_label(options_label.clone())
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(trigger_w))
-            .h(px(control_h))
-            .rounded_r(px(tokens::TOOLBAR_BUTTON_RADIUS))
-            .when(!primary_enabled, |item| {
-                item.rounded(px(tokens::TOOLBAR_BUTTON_RADIUS))
-            })
-            .text_color(trigger_ink)
-            .when(!trigger_enabled, |item| {
-                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            });
-        if let Some(data) = icons::svg("ph:caret-down") {
-            trigger = trigger.child(
-                svg()
-                    .data(data)
-                    .size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
-                    .text_color(trigger_ink),
-            );
-        }
-        if trigger_enabled {
-            trigger = trigger
-                .keyboard_control(theme)
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.open_command_menu(
-                        &[
-                            Action::Reader(Command::Save),
-                            Action::Reader(Command::SaveAs),
-                        ],
-                        "save",
-                        "toolbar.saveOptions",
-                        window,
-                        cx,
-                    );
-                }));
-        }
-        let trigger = trigger.tooltip(crate::ui::tooltip(options_label.clone(), ""));
+        let trigger = crate::ui::IconButton::new("save-options", "ph:caret-down", options_label)
+            .disabled(!trigger_enabled)
+            .width(px(trigger_w))
+            .height(px(control_h))
+            .icon_size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
+            .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
+            .round_sides(!primary_enabled, true)
+            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                viewer.open_command_menu(
+                    &[
+                        Action::Reader(Command::Save),
+                        Action::Reader(Command::SaveAs),
+                    ],
+                    "save",
+                    "toolbar.saveOptions",
+                    window,
+                    cx,
+                );
+            }));
 
         div()
             .flex_none()
@@ -373,11 +457,9 @@ impl Viewer {
 
     fn edge_page_button(&self, last: bool, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
         let scale = active.scale();
         let count = self.pages().len();
-        let enabled = focus.document.is_some()
-            && !focus.composing
+        let enabled = Action::Reader(Command::PageNavigation).state(focus).enabled
             && count > 0
             && if last {
                 self.page < count
@@ -399,38 +481,15 @@ impl Viewer {
         };
         let label = text(cx, key);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
-        let ink = theme.text.opacity(0.86);
-        let mut button = div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .min_w(px((control_h * 0.85).round()))
-            .h(px(control_h))
-            .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-            .text_color(ink)
-            .when(!enabled, |item| {
-                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            });
-        if let Some(data) = icons::svg(icon) {
-            button = button.child(svg().data(data).size(px(15.0 * scale)).text_color(ink));
-        }
-        if enabled {
-            button = button
-                .keyboard_control(theme)
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                    viewer.jump_edge(last, cx);
-                }));
-        }
-        button
-            .tooltip(crate::ui::tooltip(label.clone(), ""))
+        crate::ui::IconButton::new(id, icon, label)
+            .disabled(!enabled)
+            .width(px((control_h * 0.85).round()))
+            .height(px(control_h))
+            .icon_size(px(15.0 * scale))
+            .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                viewer.after_note(window, cx, move |viewer, _, cx| viewer.jump_edge(last, cx));
+            }))
             .into_any_element()
     }
 
@@ -459,11 +518,15 @@ impl Viewer {
             String::new()
         };
         let value = format!("{page}{ordinal} / {count}");
-        let field_width = if self.document.as_ref().is_some_and(|d| d.labels.present()) {
-            124.0
+        let digits = count.to_string().len() as f32;
+        let field_width = if !show_edges {
+            (22.0 + 10.0 * digits).max(40.0)
+        } else if self.document.as_ref().is_some_and(|d| d.labels.present()) {
+            128.0
         } else {
-            (34.0 + 14.0 * count.to_string().len() as f32).max(62.0)
+            (38.0 + 18.0 * digits).max(66.0)
         };
+        let total_w = (digits * 8.5 * scale).max(14.0 * scale);
         let label = text(cx, page_action.descriptor().1);
         let shortcut = page_action.hint();
         let tip = if shortcut.is_empty() {
@@ -471,54 +534,127 @@ impl Viewer {
         } else {
             format!("{label}  {shortcut}\n{value}")
         };
-        let mut display = div()
-            .id("page-navigation")
-            .role(Role::Button)
-            .aria_label(label)
-            .aria_keyshortcuts(shortcut.clone())
-            .aria_description(value.clone())
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(control_h))
-            .w(px(field_width * scale))
-            .px(px(6.0 * scale))
-            .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-            .font_family(tokens::FONT_MONO[0])
-            .text_color(theme.text)
-            .when(!page_state.enabled, |item| {
-                item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(div().text_color(theme.text).child(page))
-                    .when(!ordinal.is_empty(), |row| {
-                        row.child(div().text_color(theme.dimmed).child(ordinal))
-                    })
-                    .child(div().text_color(theme.dimmed).child(format!(" / {count}"))),
-            );
-        if page_state.enabled {
-            display = display
-                .keyboard_control(theme)
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.hover))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.dispatch(page_action, Origin::Toolbar, page_state.target, window, cx);
-                }));
-        }
-        let display = track_button(
-            display.tooltip(crate::ui::tooltip(tip.clone(), "")),
-            "page-navigation",
-            cx,
-        );
+        let display = if let Some(field) = self.controls.page_editor_field().cloned() {
+            let focus_field = field.clone();
+            let editor = div()
+                .id("page-navigation")
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(control_h))
+                .w(px(field_width * scale))
+                .px(px(6.0 * scale))
+                .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+                .border_1()
+                .border_color(theme.primary)
+                .font_family(tokens::FONT_MONO[0])
+                .text_color(theme.text)
+                .cursor_text()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    window.focus(&focus_field.focus_handle(cx), cx);
+                })
+                .on_mouse_down_out(cx.listener(|viewer, _, window, cx| {
+                    viewer.blur_page_editor(window, cx);
+                }))
+                .child(div().flex_1().min_w_0().flex().items_center().child(field))
+                .when(show_edges && count > 0, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .px(px(3.0 * scale))
+                            .text_color(theme.dimmed)
+                            .child("/"),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(px(total_w))
+                            .text_color(theme.dimmed)
+                            .child(count.to_string()),
+                    )
+                });
+            track_button(editor, "page-navigation", cx)
+        } else {
+            let mut display = div()
+                .id("page-navigation")
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_keyshortcuts(shortcut.clone())
+                .aria_description(value.clone())
+                .track_focus(&self.controls.page_button_focus)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(control_h))
+                .w(px(field_width * scale))
+                .px(px(6.0 * scale))
+                .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .font_family(tokens::FONT_MONO[0])
+                .text_color(theme.text)
+                .when(!page_state.enabled, |item| {
+                    item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                })
+                .when(show_edges, |btn| {
+                    btn.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_baseline()
+                            .justify_end()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(div().text_color(theme.text).child(page.clone()))
+                            .when(!ordinal.is_empty(), |row| {
+                                row.child(div().text_color(theme.dimmed).child(ordinal.clone()))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(3.0 * scale))
+                            .text_color(theme.dimmed)
+                            .child("/"),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(px(total_w))
+                            .text_color(theme.dimmed)
+                            .child(count.to_string()),
+                    )
+                })
+                .when(!show_edges, |btn| {
+                    btn.child(
+                        div()
+                            .text_color(theme.text)
+                            .whitespace_nowrap()
+                            .child(self.page.to_string()),
+                    )
+                });
+            if page_state.enabled {
+                display = display
+                    .keyboard_control(theme)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.hover))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                        viewer.dispatch(
+                            page_action,
+                            Origin::Toolbar,
+                            page_state.target,
+                            window,
+                            cx,
+                        );
+                    }));
+            }
+            track_button(display.app_tooltip(tip.clone(), ""), "page-navigation", cx)
+        };
 
         div()
             .flex_none()
@@ -557,6 +693,7 @@ impl Viewer {
             .id("zoom-label")
             .role(Role::Button)
             .aria_label(label)
+            .track_focus(&self.controls.zoom_button_focus)
             .flex_none()
             .flex()
             .items_center()
@@ -565,6 +702,7 @@ impl Viewer {
             .h(px(control_h))
             .px(px(6.0 * scale))
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+            .font_family(tokens::FONT_MONO[0])
             .text_color(ink)
             .child(self.zoom_label())
             .when(!enabled, |item| {
@@ -578,32 +716,10 @@ impl Viewer {
                 .hover(move |s| s.bg(theme.hover))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.open_command_menu(
-                        &[
-                            Action::Reader(Command::ActualSize),
-                            Action::Reader(Command::FitWidth),
-                            Action::Reader(Command::FitHeight),
-                            Action::EqualizePageWidths,
-                            Action::ZoomToArea,
-                            Action::Reader(Command::ContinuousScroll),
-                            Action::ViewModeSingle,
-                            Action::ViewModeFacing,
-                            Action::ViewModeFacingFirstSingle,
-                            Action::RotateLeft,
-                            Action::RotateRight,
-                        ],
-                        "actual-size",
-                        "zoom.actualSize",
-                        window,
-                        cx,
-                    );
+                    viewer.toggle_zoom_popover(window, cx);
                 }));
         }
-        let display = track_button(
-            display.tooltip(crate::ui::tooltip(tip.clone(), "")),
-            "actual-size",
-            cx,
-        );
+        let display = track_button(display.app_tooltip(tip.clone(), ""), "actual-size", cx);
 
         div()
             .flex_none()
@@ -624,6 +740,357 @@ impl Viewer {
                 ))
             })
             .into_any_element()
+    }
+
+    /// Stable's `PdfZoomDropdown.vue` popover: 7 preset chips + inline custom
+    /// zoom `%` input, fit modes, Zoom to Area, Equalize Page Widths, and view modes.
+    pub(crate) fn zoom_popover_layer(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let field = self.controls.zoom_popover_field()?.clone();
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let effective = self.scale(self.viewport);
+        let trigger_bounds = self
+            .buttons
+            .iter()
+            .find(|(id, _)| *id == "actual-size")
+            .map(|(_, bounds)| *bounds);
+        let popover_w = (tokens::PDF_ZOOM_MENU_WIDTH * scale)
+            .min((f32::from(window.viewport_size().width) - 16.0).max(240.0));
+        let anchor_pos = match trigger_bounds {
+            Some(bounds) => point(
+                (bounds.center().x - px(popover_w / 2.0)).max(px(8.0)),
+                bounds.bottom() + px(4.0),
+            ),
+            None => point(px(120.0), px(tokens::TOOLBAR_ROW_HEIGHT + 8.0)),
+        };
+
+        let chip_h = (tokens::ZOOM_CONTROL_MIN_HEIGHT * scale).round();
+        let icon_sz = tokens::ZOOM_ICON_SIZE * scale;
+        let text_sm = tokens::TEXT_SIZE_BODY_SM * scale;
+
+        let make_preset = |preset: f64, label: &'static str, cx: &mut Context<Self>| {
+            let is_active = (effective - preset).abs() < 0.01;
+            div()
+                .id(SharedString::from(format!("zoom-preset-{label}")))
+                .role(Role::Button)
+                .aria_label(label)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(chip_h))
+                .rounded(px(tokens::RADIUS_MD))
+                .border_1()
+                .border_color(if is_active {
+                    theme.border
+                } else {
+                    gpui::transparent_black()
+                })
+                .bg(if is_active {
+                    theme.hover
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_size(px(text_sm))
+                .text_color(if is_active { theme.text } else { theme.muted })
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(theme.hover)
+                        .border_color(theme.border)
+                        .text_color(theme.text)
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    viewer.apply_zoom_preset(preset, window, cx);
+                }))
+                .child(label)
+        };
+
+        let field_focused = field.focus_handle(cx).is_focused(window);
+        let focus_field = field.clone();
+        let custom_cell = div()
+            .id("zoom-custom-chip")
+            .flex_1()
+            .min_w_0()
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(chip_h))
+            .pl(px(4.0 * scale))
+            .pr(px(18.0 * scale))
+            .rounded(px(tokens::RADIUS_MD))
+            .border_1()
+            .border_color(if field_focused {
+                theme.primary
+            } else {
+                theme.border
+            })
+            .bg(theme.hover)
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&focus_field.focus_handle(cx), cx);
+            })
+            .child(field)
+            .child(
+                div()
+                    .absolute()
+                    .right(px(6.0 * scale))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .text_size(px(tokens::TEXT_SIZE_MICRO * scale))
+                    .text_color(theme.dimmed)
+                    .child("%"),
+            );
+
+        let toggle_button = |id: &'static str,
+                             icon_name: &'static str,
+                             badge: Option<&'static str>,
+                             label: String,
+                             aria_name: String,
+                             is_active: bool,
+                             action: Action,
+                             cx: &mut Context<Self>| {
+            let icon_el = icons::svg(icon_name).map(|data| {
+                let glyph = svg()
+                    .data(data)
+                    .size(px(icon_sz))
+                    .flex_none()
+                    .text_color(if is_active { theme.text } else { theme.muted });
+                if let Some(badge) = badge {
+                    div()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(icon_sz))
+                        .flex_none()
+                        .child(glyph)
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(-2.0))
+                                .right(px(-5.0))
+                                .px(px(2.0))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.elevated)
+                                .text_size(px(9.0))
+                                .line_height(px(10.0))
+                                .text_color(if is_active { theme.text } else { theme.muted })
+                                .child(badge),
+                        )
+                        .into_any_element()
+                } else {
+                    glyph.into_any_element()
+                }
+            });
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(aria_name)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0 * scale))
+                .h(px(chip_h))
+                .px(px(8.0 * scale))
+                .rounded(px(tokens::RADIUS_MD))
+                .border_1()
+                .border_color(if is_active {
+                    theme.border
+                } else {
+                    gpui::transparent_black()
+                })
+                .bg(if is_active {
+                    theme.hover
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_size(px(text_sm))
+                .text_color(if is_active { theme.text } else { theme.muted })
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(theme.hover)
+                        .border_color(theme.border)
+                        .text_color(theme.text)
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    viewer.close_zoom_popover(false, window, cx);
+                    viewer.run_action(action, Origin::Toolbar, window, cx);
+                }))
+                .children(icon_el)
+                .child(div().whitespace_nowrap().child(label))
+        };
+
+        let fit_width = matches!(self.zoom, super::Zoom::FitWidth);
+        let fit_height = matches!(self.zoom, super::Zoom::FitHeight);
+        let single = self.view_mode == crate::layout::ViewMode::Single;
+        let facing = self.view_mode == crate::layout::ViewMode::Facing;
+        let facing_first = self.view_mode == crate::layout::ViewMode::FacingFirstSingle;
+
+        let divider = || {
+            div()
+                .w_full()
+                .h(px(tokens::ZOOM_MENU_SEPARATOR_HEIGHT))
+                .bg(theme.border)
+                .my(px(8.0 * scale))
+        };
+
+        let content = div()
+            .id("zoom-popover")
+            .role(Role::Dialog)
+            .aria_label(text(cx, "zoom.actualSize"))
+            .w(px(popover_w))
+            .p(px(8.0 * scale))
+            .rounded(px(tokens::RADIUS_LG))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.elevated)
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(
+                cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                    if trigger_bounds.is_some_and(|b| b.contains(&event.position)) {
+                        return;
+                    }
+                    viewer.close_zoom_popover(false, window, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0 * scale))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0 * scale))
+                            .child(make_preset(0.5, "50%", cx))
+                            .child(make_preset(0.75, "75%", cx))
+                            .child(make_preset(1.0, "100%", cx))
+                            .child(make_preset(1.25, "125%", cx)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0 * scale))
+                            .child(make_preset(1.5, "150%", cx))
+                            .child(make_preset(2.0, "200%", cx))
+                            .child(make_preset(3.0, "300%", cx))
+                            .child(custom_cell),
+                    ),
+            )
+            .child(divider())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0 * scale))
+                    .child(toggle_button(
+                        "zoom-fit-width",
+                        "ph:arrows-out-line-horizontal",
+                        None,
+                        text(cx, "zoom.fitWidth"),
+                        text(cx, "zoom.fitWidth"),
+                        fit_width,
+                        Action::Reader(Command::FitWidth),
+                        cx,
+                    ))
+                    .child(toggle_button(
+                        "zoom-fit-height",
+                        "ph:arrows-out-line-vertical",
+                        None,
+                        text(cx, "zoom.fitHeight"),
+                        text(cx, "zoom.fitHeight"),
+                        fit_height,
+                        Action::Reader(Command::FitHeight),
+                        cx,
+                    )),
+            )
+            .child(div().mt(px(4.0 * scale)).flex().child(toggle_button(
+                "zoom-to-area-item",
+                "ph:selection-plus",
+                None,
+                text(cx, "zoom.zoomToArea"),
+                text(cx, "zoom.zoomToArea"),
+                self.area_armed,
+                Action::ZoomToArea,
+                cx,
+            )))
+            .child(div().mt(px(4.0 * scale)).flex().child(toggle_button(
+                "zoom-equalize-widths",
+                "ph:arrows-out-line-horizontal",
+                None,
+                text(cx, "zoom.equalizePageWidths"),
+                text(cx, "zoom.equalizePageWidths"),
+                self.equalize_widths,
+                Action::EqualizePageWidths,
+                cx,
+            )))
+            .child(divider())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0 * scale))
+                    .child(toggle_button(
+                        "zoom-view-single",
+                        "ph:file",
+                        None,
+                        text(cx, "zoom.singleShort"),
+                        text(cx, "zoom.singlePage"),
+                        single,
+                        Action::ViewModeSingle,
+                        cx,
+                    ))
+                    .child(toggle_button(
+                        "zoom-view-facing",
+                        "ph:book-open",
+                        None,
+                        text(cx, "zoom.facingShort"),
+                        text(cx, "zoom.facingPages"),
+                        facing,
+                        Action::ViewModeFacing,
+                        cx,
+                    ))
+                    .child(toggle_button(
+                        "zoom-view-facing-first",
+                        "ph:book-open",
+                        Some("1"),
+                        text(cx, "zoom.facingFirstShort"),
+                        text(cx, "zoom.facingWithFirstSingle"),
+                        facing_first,
+                        Action::ViewModeFacingFirstSingle,
+                        cx,
+                    )),
+            );
+
+        Some(
+            deferred(
+                anchored()
+                    .position(anchor_pos)
+                    .snap_to_window_with_margin(Edges::all(px(8.0)))
+                    .child(content),
+            )
+            .with_priority(100)
+            .into_any_element(),
+        )
     }
 
     fn task_menu_trigger(
@@ -693,11 +1160,7 @@ impl Viewer {
                     viewer.open_command_menu(actions, id, key, window, cx);
                 }));
         }
-        track_button(
-            btn.tooltip(crate::ui::tooltip(label.clone(), "")),
-            trigger.id,
-            cx,
-        )
+        track_button(btn.app_tooltip(label.clone(), ""), trigger.id, cx)
     }
 
     fn set_button_bounds(&mut self, id: &'static str, rect: gpui::Bounds<gpui::Pixels>) {
@@ -715,19 +1178,8 @@ impl Viewer {
     ) -> AnyElement {
         use Action::*;
         use Command::*;
-        const SCAN_OCR_MENU: &[Action] = &[
-            Reader(Ocr),
-            Reader(ToggleTextReview),
-            Reader(ScanCleanup),
-            Reader(Crop),
-            NumberPages,
-            Reader(OptimizePdfForInteraction),
-            RepairAndSave,
-            Reader(ExportDocx),
-            ExportImages,
-            ExportTiff,
-            ConvertDjvu,
-        ];
+        const SCAN_OCR_MENU: &[Action] =
+            &[Reader(ScanCleanup), Reader(Ocr), Reader(ToggleTextReview)];
 
         let focus = self.focus_state(window, cx);
         let pane_width = window.use_state(cx, |window, _| window.viewport_size().width);
@@ -740,6 +1192,7 @@ impl Viewer {
 
         let bar = div()
             .id("reader-toolbar")
+            .debug_selector(|| "reader-toolbar".to_owned())
             .role(Role::Toolbar)
             .aria_label(text(cx, "toolbar.readerToolbar"))
             .flex()
@@ -920,7 +1373,7 @@ impl Viewer {
                             .when(focus.pdf, |cluster| {
                                 cluster.child(self.icon_control(
                                     Reader(QuickNote),
-                                    Some("ph:note"),
+                                    None,
                                     false,
                                     focus,
                                     cx,
@@ -949,21 +1402,23 @@ impl Viewer {
                                     focus.tool.is_some_and(|tool| {
                                         tool != Reader(QuickNote) || !layout.interaction
                                     }),
-                                    focus.editable && !focus.composing,
+                                    focus.editable && Draw.state(focus).enabled,
                                     cx,
                                 ))
                             })
-                            .child(self.task_menu_trigger(
-                                TaskTrigger {
-                                    id: "toolbar-scan-ocr",
-                                    label_key: "toolbar.scanAndOcr",
-                                    icon: None,
-                                    actions: SCAN_OCR_MENU,
-                                },
-                                focus.scan || focus.review,
-                                !focus.composing,
-                                cx,
-                            )),
+                            .when(focus.pdf, |cluster| {
+                                cluster.child(self.task_menu_trigger(
+                                    TaskTrigger {
+                                        id: "toolbar-scan-ocr",
+                                        label_key: "toolbar.scanAndOcr",
+                                        icon: None,
+                                        actions: SCAN_OCR_MENU,
+                                    },
+                                    focus.scan || focus.review,
+                                    focus.composition.is_none(),
+                                    cx,
+                                ))
+                            }),
                     )
                     .child(toolbar_separator(theme, scale));
             }
@@ -1004,21 +1459,13 @@ impl Viewer {
                 }
             })
             .child(bar)
-            .children(self.edit_header(focus, cx))
             .into_any_element()
     }
 
-    pub(in crate::viewport) fn edit_control(
-        &self,
-        action: Action,
-        focus: Focus,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.control(action, focus, cx)
-    }
-
-    /// A queued path has no tab yet. Keep the same marker over its page
-    /// until the canvas has actually painted, without resizing the viewport.
+    /// A queued path has no tab yet. Matches Stable's `DocumentOpeningOverlay.vue`:
+    /// revealed only after `LOADING_REVEAL_DELAY` (300 ms), rendered as a plain
+    /// spinner and muted label with no card or static progress bar, and never
+    /// shown on the same frame the page paints.
     pub(in crate::viewport) fn opening_indicator(
         &self,
         cx: &mut Context<Self>,
@@ -1036,7 +1483,10 @@ impl Viewer {
                     .as_deref()
                     .and_then(|p| p.file_name())
                     .map(|name| name.to_string_lossy())
-            } else if matches!(self.status, Status::Presenting) && self.health.problem.is_none() {
+            } else if matches!(self.status, Status::Presenting)
+                && self.health.problem.is_none()
+                && !self.opening_page_ready()
+            {
                 let document = self.document.as_ref()?;
                 if document.source.unavailable(self.page) {
                     return None;
@@ -1051,25 +1501,39 @@ impl Viewer {
                 None => message,
             }
         };
+        if !self.opening_delay.is_shown() {
+            return None;
+        }
         let theme = Theme::new(active.dark);
-        let mut body = div()
+        let scale = active.scale();
+        let spinner = icons::svg("ph:circle-notch").map(|data| {
+            svg()
+                .data(data)
+                .size(px(16. * scale))
+                .flex_none()
+                .text_color(theme.muted)
+        });
+        let mut status = div()
+            .id("opening-document")
+            .role(Role::Status)
+            .aria_label(label.clone())
+            .max_w_full()
             .flex()
             .items_center()
-            .gap_3()
-            .px_3()
-            .py_2()
+            .gap_2()
             .text_sm()
-            .text_color(theme.text)
+            .text_color(theme.muted)
+            .children(spinner)
             .child(
                 div()
                     .min_w_0()
                     .truncate()
                     .text_ellipsis_middle()
-                    .child(label.clone()),
+                    .child(label),
             );
         if pending != 0 {
             let cancel = text(cx, "common.cancel");
-            body = body.child(
+            status = status.child(
                 div()
                     .id("dismiss-open")
                     .role(Role::Button)
@@ -1089,30 +1553,8 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .justify_center()
-                .px_3()
-                .child(
-                    div()
-                        .id("opening-document")
-                        .role(Role::Status)
-                        .aria_label(label.clone())
-                        .max_w_full()
-                        .flex()
-                        .flex_col()
-                        .overflow_hidden()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.overlay)
-                        .child(body)
-                        .child(
-                            div()
-                                .id("opening-progress")
-                                .role(Role::ProgressIndicator)
-                                .aria_label(label)
-                                .h(px(3.))
-                                .bg(theme.primary),
-                        ),
-                )
+                .px_6()
+                .child(status)
                 .into_any_element(),
         )
     }
@@ -1131,6 +1573,34 @@ impl Viewer {
     ) -> Vec<ToastItem> {
         let mut items = Vec::new();
         let weak = viewer.downgrade();
+
+        // Stable's XFA notice: it stays until closed or the document goes.
+        if let Some(document) = &self.document
+            && let Some(form) = document.xfa_form()
+            && self.controls.xfa_dismissed.as_ref() != Some(&document.path)
+        {
+            let path = document.path.clone();
+            let dismiss_viewer = weak.clone();
+            let description = match form {
+                XfaForm::Pure => "errors.file.xfaFormUnsupportedDescription",
+                XfaForm::Hybrid => "errors.file.xfaHybridFormUnsupportedDescription",
+            };
+            items.push(
+                ToastItem::new(
+                    format!("viewer-xfa-{tab_id}"),
+                    ToastTone::Warning,
+                    text(cx, "errors.file.xfaFormUnsupportedTitle"),
+                )
+                .description(text(cx, description))
+                .lifetime(ToastLifetime::Persistent)
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                        viewer.controls.xfa_dismissed = Some(path.clone());
+                        cx.notify();
+                    });
+                }),
+            );
+        }
 
         if let Some((key, path)) = &self.controls.error {
             let retry = if !key.starts_with("errors.recent.") {
@@ -1219,7 +1689,7 @@ impl Viewer {
             }
             if let Some(path) = self.options.file.clone() {
                 let retry_viewer = weak.clone();
-                item = item.action(
+                let mut retry =
                     ToastAction::new("retry-open", text(cx, "common.retry"), move |_, cx| {
                         let _ = retry_viewer.update(cx, |viewer, cx| {
                             if viewer.controls.error.is_none() && viewer.retained_output() {
@@ -1238,9 +1708,11 @@ impl Viewer {
                             }
                             application::submit(vec![path.clone()], cx);
                         });
-                    })
-                    .primary(),
-                );
+                    });
+                if !keep_unsaved {
+                    retry = retry.primary();
+                }
+                item = item.action(retry);
             }
             let dismiss_viewer = weak.clone();
             item = item.on_dismiss(move |_, cx| {
@@ -1346,10 +1818,14 @@ impl Viewer {
         cx: &App,
     ) -> Option<ToastItem> {
         let (notice_key, raw_message) = self.editor.feedback_state();
-        if matches!(
-            notice_key,
-            Some("annotations.placeHint" | "noteWindow.writeNote" | "noteWindow.saving")
-        ) || (notice_key.is_none() && (raw_message.is_empty() || self.editor.composing()))
+        let sticky_draft = self.editor.composing_sticky_note();
+        if notice_key == Some("annotations.placeHint")
+            || (sticky_draft
+                && matches!(
+                    notice_key,
+                    Some("noteWindow.writeNote" | "noteWindow.saving")
+                ))
+            || (notice_key.is_none() && raw_message.is_empty())
         {
             return None;
         }
@@ -1361,23 +1837,30 @@ impl Viewer {
             return None;
         }
         let id = format!("viewer-editor-{tab_id}");
-        if notice_key == Some("pageOps.operationInProgress") {
+        if matches!(
+            notice_key,
+            Some("pageOps.operationInProgress" | "noteWindow.saving")
+        ) {
             return Some(
                 ToastItem::new(id, ToastTone::Info, title)
                     .lifetime(ToastLifetime::Persistent)
                     .dismissible(false),
             );
         }
-        let kept_original = notice_key.is_none() && raw_message.contains("was kept");
-        let (tone, lifetime) = if kept_original {
-            (ToastTone::Warning, ToastLifetime::Persistent)
+        let mut item = if notice_key == Some("noteWindow.writeNote") {
+            ToastItem::new(id, ToastTone::Info, title)
         } else {
-            (ToastTone::Error, ToastLifetime::Failure)
+            let kept_original = notice_key.is_none() && raw_message.contains("was kept");
+            let (tone, lifetime) = if kept_original {
+                (ToastTone::Warning, ToastLifetime::Persistent)
+            } else {
+                (ToastTone::Error, ToastLifetime::Failure)
+            };
+            ToastItem::new(id, tone, title.clone())
+                .lifetime(lifetime)
+                .details(title.clone())
+                .copy_text(title)
         };
-        let mut item = ToastItem::new(id, tone, title.clone())
-            .lifetime(lifetime)
-            .details(title.clone())
-            .copy_text(title);
         if let Some(key) = notice_key
             && matches!(
                 key,
@@ -1428,52 +1911,122 @@ impl Viewer {
         )
     }
 
-    pub(crate) fn update_toast(
-        active_viewer: Option<gpui::Entity<Viewer>>,
-        cx: &App,
-    ) -> Option<ToastItem> {
-        let (message, error, percent) = update::notice(cx)?;
-        let tone = if error {
-            ToastTone::Error
-        } else {
-            ToastTone::Info
-        };
-        let lifetime = if percent.is_some() {
-            ToastLifetime::Persistent
-        } else if error {
-            ToastLifetime::Failure
-        } else {
-            ToastLifetime::Default
-        };
-        let mut item = ToastItem::new("app-update", tone, message.clone()).lifetime(lifetime);
-        if error {
-            item = item.details(message.clone()).copy_text(message);
+    pub(crate) fn update_toast(dialog_open: bool, cx: &App) -> Option<ToastItem> {
+        // Never sit an update toast above the Updates modal.
+        if dialog_open {
+            return None;
         }
-        if update::supported(cx)
-            && let Some(viewer) = active_viewer
-        {
-            let weak = viewer.downgrade();
-            item = item.action(
+        let toast = update::toast(cx)?;
+        let seq = toast.seq;
+        let id = format!("app-update-{seq}");
+        let strings = &cx.global::<Settings>().active.strings;
+        let mut item = match toast.kind {
+            update::UpdateToastKind::OfferAvailable { version } => ToastItem::new(
+                id,
+                ToastTone::Info,
+                strings.text("updates.availableTitle").to_owned(),
+            )
+            .description(
+                strings
+                    .text("updates.offerDescription")
+                    .replace("{version}", &version),
+            )
+            .lifetime(ToastLifetime::Persistent)
+            .action(
                 ToastAction::new(
-                    "show-updates",
-                    text(cx, "settings.updates"),
-                    move |window, cx| {
-                        let _ = weak.update(cx, |viewer, cx| {
-                            if viewer.controls.dialog.is_none() {
-                                viewer.show_panel(Panel::Updates, window, cx);
-                            }
-                        });
-                    },
+                    "download-update",
+                    strings.text("updates.downloadAction").to_owned(),
+                    |_, cx| update::perform(update::Command::Download, cx),
                 )
                 .primary(),
-            );
-        }
-        item = item.on_dismiss(|_, cx| update::dismiss(cx));
+            ),
+            update::UpdateToastKind::ReadyToInstall { version } => ToastItem::new(
+                id,
+                ToastTone::Info,
+                strings.text("updates.readyTitle").to_owned(),
+            )
+            .description(
+                strings
+                    .text("updates.readyDescription")
+                    .replace("{version}", &version),
+            )
+            .lifetime(ToastLifetime::Default)
+            .action(
+                ToastAction::new(
+                    "install-update",
+                    strings.text("updates.installAction").to_owned(),
+                    |_, cx| update::perform(update::Command::Install, cx),
+                )
+                .primary(),
+            ),
+            update::UpdateToastKind::UpToDate { version } => ToastItem::new(
+                id,
+                ToastTone::Success,
+                strings.text("updates.upToDateTitle").to_owned(),
+            )
+            .description(
+                strings
+                    .text("updates.upToDateDescription")
+                    .replace("{version}", &version),
+            )
+            .lifetime(ToastLifetime::Default),
+            update::UpdateToastKind::Applied { version } => ToastItem::new(
+                id,
+                ToastTone::Success,
+                strings
+                    .text("updates.appliedTitle")
+                    .replace("{version}", &version),
+            )
+            .description(strings.text("updates.appliedDescription").to_owned())
+            .lifetime(ToastLifetime::Default),
+            update::UpdateToastKind::RestartHeld { .. } => ToastItem::new(
+                id,
+                ToastTone::Warning,
+                strings.text("updates.restartHeldTitle").to_owned(),
+            )
+            .description(strings.text("updates.restartHeldDescription").to_owned())
+            .lifetime(ToastLifetime::Persistent),
+            update::UpdateToastKind::Error {
+                key,
+                version,
+                retry_download,
+            } => {
+                let description = update::format_error_text(key, version.as_deref(), strings);
+                let mut err = ToastItem::new(
+                    id,
+                    ToastTone::Error,
+                    strings.text("updates.errorTitle").to_owned(),
+                )
+                .description(description.clone())
+                .details(description.clone())
+                .copy_text(description)
+                .lifetime(ToastLifetime::Failure);
+                if retry_download {
+                    err = err.action(ToastAction::new(
+                        "retry-update-download",
+                        strings.text("common.retry").to_owned(),
+                        |_, cx| update::perform(update::Command::Download, cx),
+                    ));
+                }
+                err
+            }
+        };
+        item = item
+            .on_dismiss(move |_, cx| update::dismiss_toast(seq, cx))
+            .on_expire(move |cx| update::expire_toast(seq, cx));
         Some(item)
     }
 
-    fn start_recent(&mut self, theme: Theme, scale: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn start_recent(
+        &mut self,
+        theme: Theme,
+        scale: f32,
+        main_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let dark = cx.global::<Settings>().active.dark;
         let search_label = text(cx, "emptyState.searchRecentFiles");
+        let search_placeholder = text(cx, "search.placeholder");
         let clear_label = text(cx, "search.clearSearchLabel");
         let search = self
             .controls
@@ -1493,20 +2046,30 @@ impl Viewer {
         let filtered = crate::workspace::recent::filter_entries(entries, &query);
         let strings = &cx.global::<Settings>().active.strings;
         let now_ms = crate::workspace::recent::current_time_ms();
+        let compact_table = recent_table_is_compact(main_width, scale);
+        let narrow_controls = main_width <= 520.0 * scale;
 
         let title = text(cx, "emptyState.recentFiles");
         let clear = text(cx, "emptyState.clearHistory");
+        let clear_aria = text(cx, "emptyState.clearRecentFiles");
+        let mut search_box = crate::ui::search_field(
+            &search,
+            "recent-search",
+            search_placeholder,
+            clear_label,
+            cx,
+        );
+        if !narrow_controls {
+            search_box = search_box.width(px(tokens::START_SEARCH_WIDTH * scale));
+        }
         let header = div()
             .flex()
             .flex_none()
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(theme.border)
+            .gap(px(tokens::START_RECENT_HEADER_GAP * scale))
+            .pb(px(tokens::SPACE_9XL * scale))
             .child(
                 div()
                     .id("recent-title")
@@ -1521,17 +2084,17 @@ impl Viewer {
             .child(
                 div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
-                    .gap_2()
+                    .justify_end()
+                    .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
                     .child(
-                        crate::ui::search_field(
-                            &search,
-                            "recent-search",
-                            search_label,
-                            clear_label,
-                            cx,
-                        )
-                        .width(px(220. * scale)),
+                        div()
+                            .when(narrow_controls, |d| {
+                                d.flex_1().min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
+                            })
+                            .child(search_box),
                     )
                     .when(!entries.is_empty(), |row| {
                         row.child(
@@ -1539,11 +2102,27 @@ impl Viewer {
                                 .id("clear-history")
                                 .role(Role::Button)
                                 .keyboard_control(theme)
-                                .aria_label(clear.clone())
-                                .text_sm()
-                                .text_color(theme.primary)
+                                .aria_label(clear_aria)
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .text_size(px(tokens::TEXT_SIZE_UI * scale))
+                                .text_color(theme.text)
+                                .whitespace_nowrap()
                                 .cursor_pointer()
-                                .child(clear)
+                                .hover(move |s| s.bg(theme.hover))
+                                .child(
+                                    svg()
+                                        .path("ph:trash")
+                                        .size(px(14. * scale))
+                                        .flex_none()
+                                        .text_color(theme.muted),
+                                )
+                                .when(!narrow_controls, |b| b.child(clear))
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                     viewer.dispatch(
                                         Action::ClearRecent,
@@ -1566,8 +2145,12 @@ impl Viewer {
                 .flex()
                 .flex_col()
                 .items_center()
+                .justify_center()
+                .flex_1()
                 .gap_2()
                 .p_4()
+                .border_t_1()
+                .border_color(theme.border)
                 .text_sm()
                 .text_color(theme.warning)
                 .child(err_text)
@@ -1598,53 +2181,87 @@ impl Viewer {
             div()
                 .id("recent-empty")
                 .role(Role::Status)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .flex_1()
+                .gap_2()
                 .p_4()
+                .border_t_1()
+                .border_color(theme.border)
                 .text_sm()
                 .text_color(theme.muted)
                 .child(text(cx, empty_key))
                 .into_any_element()
         } else {
-            let col_head = div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .py_1()
-                .border_b_1()
-                .border_color(theme.border)
-                .text_xs()
-                .text_color(theme.muted)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(text(cx, "emptyState.columnName")),
-                )
-                .child(
-                    div()
-                        .w(px(150. * scale))
-                        .child(text(cx, "emptyState.columnLocation")),
-                )
-                .child(
-                    div()
-                        .w(px(100. * scale))
-                        .child(text(cx, "emptyState.columnOpened")),
-                )
-                .child(div().w(px(60. * scale)));
+            let loc_width = (main_width * 0.28).clamp(112.0 * scale, 260.0 * scale);
+            let time_width = tokens::START_TABLE_TIME_WIDTH * scale;
+            let actions_width = (tokens::ACTION_SIZE_SM + tokens::SPACE_8XL) * scale;
+            let row_pl = tokens::SPACE_13XL * scale;
+            let col_gap = tokens::SPACE_12XL * scale;
 
-            let remove_label = text(cx, "emptyState.removeFromRecent");
-            let reveal_label = text(cx, "status.showInFolder");
             let mut list = div()
                 .id("recent-files")
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .child(col_head);
+                .border_t_1()
+                .border_color(theme.border)
+                .overflow_y_scroll();
 
-            for (index, entry) in filtered.iter().enumerate() {
+            if !compact_table {
+                let col_head = div()
+                    .id("recent-table-head")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(col_gap))
+                    .pl(px(row_pl))
+                    .py(px(tokens::SPACE_2XL * scale))
+                    .bg(theme.overlay)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.dimmed)
+                    .child(
+                        div()
+                            .id("recent-col-head-name")
+                            .flex_1()
+                            .min_w(px(140. * scale))
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(text(cx, "emptyState.columnName")),
+                    )
+                    .child(
+                        div()
+                            .id("recent-col-head-location")
+                            .w(px(loc_width))
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(text(cx, "emptyState.columnLocation")),
+                    )
+                    .child(
+                        div()
+                            .id("recent-col-head-opened")
+                            .w(px(time_width))
+                            .flex_none()
+                            .text_right()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(text(cx, "emptyState.columnOpened")),
+                    )
+                    .child(div().w(px(actions_width)).flex_none());
+                list = list.child(col_head);
+            }
+
+            let remove_label = text(cx, "emptyState.removeFromRecent");
+            let reveal_label = text(cx, "status.showInFolder");
+
+            for entry in &filtered {
                 let location = entry.location(entries);
                 let name = recent_name(entry, cx);
                 let opened = crate::workspace::recent::format_relative_time(
@@ -1656,113 +2273,207 @@ impl Viewer {
                 let open_path = std::path::PathBuf::from(&tip);
                 let remove_path = open_path.clone();
                 let reveal_target = recent_reveal_target(&tip, entry.unavailable);
-                let reveal_tip = reveal_label.clone();
-                let mut reveal_btn = div()
-                    .id(("recent-reveal", index))
-                    .role(Role::Button)
-                    .aria_label(format!("{reveal_label}: {}", entry.file_name))
-                    .tooltip(crate::ui::tooltip(reveal_tip.clone(), ""))
-                    .w(px(28. * scale))
-                    .h(px(24. * scale))
+                let file_icon =
+                    file_type_icon(FileTypeKind::from_name(&entry.file_name), dark, scale);
+
+                let (head, tail) = split_file_name(&entry.file_name);
+                let file_name_el = div()
+                    .flex()
+                    .min_w_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("\u{2068}{head}\u{2069}")),
+                    )
+                    .children(
+                        (!tail.is_empty())
+                            .then(|| div().flex_none().child(format!("\u{2068}{tail}\u{2069}"))),
+                    );
+
+                let mut name_details = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(file_name_el);
+                if entry.unavailable {
+                    name_details = name_details.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(px(tokens::TEXT_SIZE_META * scale))
+                            .text_color(theme.warning)
+                            .child(
+                                svg()
+                                    .path("ph:warning")
+                                    .size(px(12. * scale))
+                                    .flex_none()
+                                    .text_color(theme.warning),
+                            )
+                            .child(text(cx, "emptyState.fileUnavailable")),
+                    );
+                }
+                if compact_table {
+                    name_details = name_details.child(
+                        div()
+                            .text_size(px(tokens::TEXT_SIZE_META * scale))
+                            .text_color(theme.muted)
+                            .truncate()
+                            .child(opened.clone()),
+                    );
+                }
+
+                let name_cell = div()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .rounded_sm()
+                    .gap(px(tokens::START_RECENT_HEADER_GAP * scale))
+                    .flex_1()
+                    .min_w(if compact_table {
+                        px(0.)
+                    } else {
+                        px(140. * scale)
+                    })
+                    .child(file_icon)
+                    .child(name_details);
+
+                let remove_btn = div()
+                    .w(px(actions_width))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .pr(px(tokens::SPACE_8XL * scale))
                     .child(
-                        svg()
-                            .path("ph:folder-open")
-                            .size(px(14. * scale))
-                            .text_color(if reveal_target.is_some() {
-                                theme.muted
-                            } else {
-                                theme.muted.opacity(0.45)
-                            }),
-                    );
-                if let Some(reveal_path) = reveal_target {
-                    reveal_btn = reveal_btn
-                        .keyboard_control(theme)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(theme.chrome).text_color(theme.text))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        crate::ui::IconButton::new(
+                            SharedString::from(format!("recent-remove:{tip}")),
+                            "ph:x",
+                            format!("{remove_label}: {}", entry.file_name),
+                        )
+                        .tooltip_text(remove_label.clone())
+                        .width(px(tokens::ACTION_SIZE_SM * scale))
+                        .height(px(tokens::ACTION_SIZE_SM * scale))
+                        .icon_size(px(tokens::ICON_SIZE_MD * scale))
+                        .radius(px(tokens::RADIUS_SM))
+                        .icon_color(theme.dimmed)
+                        .hover_bg(theme.hover)
+                        .hover_fg(theme.text)
                         .on_click(move |_: &ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            let _ = reveal::reveal_in_folder(&reveal_path, cx);
-                        });
-                } else {
-                    reveal_btn = reveal_btn
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
-                }
-                let row = div()
-                    .id(("recent-file", index))
+                            session::remove_recent(remove_path.clone(), cx);
+                        }),
+                    );
+
+                let mut row = div()
+                    .id(SharedString::from(format!("recent-file:{tip}")))
                     .role(Role::Button)
                     .keyboard_control(theme)
                     .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
                     .aria_description(tip.clone())
-                    .tooltip(crate::ui::tooltip(tip.clone(), ""))
+                    .app_tooltip(tip.clone(), "")
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap_3()
-                    .py_2()
-                    .px_3()
+                    .gap(px(if compact_table {
+                        tokens::SPACE_8XL * scale
+                    } else {
+                        col_gap
+                    }))
+                    .pl(px(row_pl))
+                    .py(px(tokens::SPACE_8XL * scale))
+                    .border_b_1()
+                    .border_color(theme.border)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(theme.selected))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_color(theme.text)
-                            .child(format!("\u{2068}{}\u{2069}", entry.file_name)),
-                    )
-                    .when(entry.unavailable, |row| {
-                        row.child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.warning)
-                                .child(text(cx, "emptyState.fileUnavailable")),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_sm()
-                            .w(px(150. * scale))
-                            .truncate()
-                            .text_color(theme.muted)
-                            .child(format!("\u{2068}{location}\u{2069}")),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .w(px(100. * scale))
-                            .truncate()
-                            .text_color(theme.muted)
-                            .child(opened),
-                    )
-                    .child(reveal_btn)
-                    .child(
-                        div()
-                            .id(("recent-remove", index))
+                    .hover(move |s| s.bg(theme.hover))
+                    .child(name_cell);
+
+                if !compact_table {
+                    let location_cell = {
+                        let mut loc_btn = div()
+                            .id(SharedString::from(format!("recent-reveal:{tip}")))
                             .role(Role::Button)
-                            .keyboard_control(theme)
-                            .aria_label(format!("{remove_label}: {}", entry.file_name))
-                            .w(px(28. * scale))
-                            .h(px(24. * scale))
+                            .aria_label(format!("{reveal_label}: {tip}"))
+                            .app_tooltip(tip.clone(), "")
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .rounded_sm()
-                            .text_xs()
+                            .gap(px(tokens::SPACE_2XL * scale))
+                            .min_w_0()
+                            .max_w_full()
+                            .px(px(tokens::SPACE_2XL * scale))
+                            .py(px(tokens::SPACE_XS * scale))
+                            .rounded(px(tokens::CONTROL_RADIUS))
+                            .text_size(px(tokens::TEXT_SIZE_SECONDARY * scale))
                             .text_color(theme.muted)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(theme.chrome).text_color(theme.text))
-                            .child("×")
-                            .on_click(move |_: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                session::remove_recent(remove_path.clone(), cx);
-                            }),
-                    )
-                    .on_click(move |_, _, cx| session::open_recent(open_path.clone(), cx));
+                            .child(
+                                svg()
+                                    .path("ph:folder-open")
+                                    .size(px(tokens::ICON_SIZE_MD * scale))
+                                    .flex_none()
+                                    .text_color(theme.muted),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("\u{2068}{location}\u{2069}")),
+                            );
+                        if let Some(reveal_path) = reveal_target {
+                            loc_btn = loc_btn
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                                .on_click(move |_: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let _ = reveal::reveal_in_folder(&reveal_path, cx);
+                                });
+                        } else {
+                            loc_btn = loc_btn
+                                .opacity(tokens::OPACITY_DISABLED)
+                                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+                        }
+                        div()
+                            .w(px(loc_width))
+                            .flex_none()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .child(loc_btn)
+                    };
+                    row = row.child(location_cell).child(
+                        div()
+                            .w(px(time_width))
+                            .flex_none()
+                            .text_right()
+                            .truncate()
+                            .text_size(px(tokens::TEXT_SIZE_META * scale))
+                            .text_color(theme.muted)
+                            .child(opened),
+                    );
+                }
+
+                row = row
+                    .child(remove_btn)
+                    .on_click(cx.listener({
+                        let path = open_path.clone();
+                        move |_, event: &ClickEvent, _, cx| {
+                            if event.modifiers().secondary(cx) {
+                                cx.emit(super::super::TabEvent::OpenInNewTab(path.clone()));
+                            } else {
+                                session::open_recent(path.clone(), cx);
+                            }
+                        }
+                    }))
+                    .on_aux_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        if event.is_middle_click() {
+                            cx.emit(super::super::TabEvent::OpenInNewTab(open_path.clone()));
+                        }
+                    }));
                 list = list.child(row);
             }
 
@@ -1773,20 +2484,22 @@ impl Viewer {
                 .flex_1()
                 .min_h_0()
                 .child(list)
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_between()
-                        .px_3()
-                        .py_1()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child(count_label),
-                )
+                .when(!compact_table, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_between()
+                            .px_3()
+                            .py_2()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .text_size(px(tokens::TEXT_SIZE_SECONDARY * scale))
+                            .text_color(theme.muted)
+                            .child(count_label),
+                    )
+                })
                 .into_any_element()
         };
 
@@ -1794,14 +2507,10 @@ impl Viewer {
             .id("start-recent-card")
             .flex()
             .flex_col()
-            .flex_shrink(1.0)
+            .flex_1()
             .w_full()
             .min_h_0()
-            .rounded_lg()
             .overflow_hidden()
-            .bg(theme.overlay)
-            .border_1()
-            .border_color(theme.border)
             .child(header)
             .child(body)
             .into_any_element()
@@ -1839,7 +2548,9 @@ impl Viewer {
             let open_aria = text(cx, action.descriptor().1);
             let subtitle = text(cx, "emptyState.openSubtitle");
             let whiteboard_label = text(cx, "menu.newWhiteboard");
-            let recent = self.start_recent(theme, scale, cx);
+            let pane_width = self.effective_pane_width(window);
+            let start_layout = super::settings_page::start_layout(pane_width, scale);
+            let recent = self.start_recent(theme, scale, start_layout.main_width, cx);
             let open_panel = div()
                 .id("start-open-panel")
                 .flex()
@@ -1944,9 +2655,6 @@ impl Viewer {
         if matches!(dialog.panel, Panel::Crop(_)) {
             return Some(self.crop_overlay(dialog, window, cx));
         }
-        if matches!(dialog.panel, Panel::Numbering(_)) {
-            return Some(self.numbering_overlay(dialog, window, cx));
-        }
         if matches!(dialog.panel, Panel::Password(_) | Panel::Unprotected(_)) {
             return Some(self.protected_overlay(dialog, window, cx));
         }
@@ -1977,11 +2685,7 @@ impl Viewer {
                 if queues.is_empty() {
                     rows.push((text(cx, "print.action"), String::new()));
                 } else {
-                    rows.extend(
-                        queues
-                            .iter()
-                            .map(|queue| (text(cx, "print.title"), queue.clone())),
-                    );
+                    rows.extend(queues.iter().map(|queue| (queue.clone(), String::new())));
                 }
                 ("print.title", rows)
             }
@@ -1993,10 +2697,8 @@ impl Viewer {
                     (text(cx, "tabs.discardChanges"), String::new()),
                 ],
             ),
-            Panel::Page(_) => ("annotations.page", vec![]),
             Panel::Ocr(_)
             | Panel::Crop(_)
-            | Panel::Numbering(_)
             | Panel::Output(_)
             | Panel::Password(_)
             | Panel::Unprotected(_)
@@ -2028,7 +2730,7 @@ impl Viewer {
         // deferred Undo and Redo.
         let mut modal = crate::ui::Dialog::new(&dialog.focus, title)
             .when(
-                matches!(dialog.panel, Panel::Page(_) | Panel::PrintConfirm { .. }),
+                matches!(dialog.panel, Panel::PrintConfirm { .. }),
                 |modal| modal.panel_layout(),
             )
             .keyboard(false)
@@ -2064,75 +2766,12 @@ impl Viewer {
                 }
                 return Some(modal.into_any_element());
             }
-            Panel::Page(field) => {
-                let valid = self.entry_target(field.read(cx)).is_some();
-                let commit = {
-                    let entity = entity.clone();
-                    move |window: &mut Window, cx: &mut App| {
-                        entity.update(cx, |viewer, cx| viewer.commit_page(window, cx))
-                    }
-                };
-                // The field keeps Enter and Escape; Tab reaches the button.
-                let select = {
-                    let entity = entity.clone();
-                    move |index: usize, _: &mut Window, cx: &mut App| {
-                        entity.update(cx, |viewer, cx| {
-                            if let Some(dialog) = &mut viewer.controls.dialog {
-                                dialog.selected = index;
-                            }
-                            cx.notify();
-                        })
-                    }
-                };
-                return Some(
-                    modal
-                        .keyboard(true)
-                        .width(crate::ui::tokens::MENU_MIN_WIDTH * 3.)
-                        .on_select(select)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(field.clone())
-                                .child(format!("/ {}", self.pages().len())),
-                        )
-                        .button(
-                            crate::ui::DialogButton::primary(text(cx, "annotations.page"), commit)
-                                .disabled(!valid),
-                        )
-                        .into_any_element(),
-                );
-            }
             _ => {}
         }
         if let Panel::PrintConfirm { prepared, .. } = &dialog.panel
             && (prepared.omitted > 0 || !prepared.warnings.is_empty())
         {
-            let count = if prepared.omitted > 0 {
-                prepared.omitted as usize
-            } else {
-                prepared.warnings.len()
-            };
-            let title_text = text(cx, "print.omittedAnnotationsTitle");
-            let mut warning = settings
-                .active
-                .strings
-                .count("print.omittedAnnotationsDescription", count);
-            if !prepared.warnings.is_empty() {
-                let mut pages: Vec<u32> = prepared.warnings.iter().map(|w| w.page).collect();
-                pages.sort_unstable();
-                pages.dedup();
-                let list: Vec<String> = pages.iter().map(u32::to_string).collect();
-                let page_label = settings
-                    .active
-                    .strings
-                    .text("print.fileNamePages")
-                    .replace("{pages}", &list.join(", "));
-                warning.push_str(" (");
-                warning.push_str(&page_label);
-                warning.push(')');
-            }
+            let (title_text, warning) = super::super::export::print_warning_copy(prepared, cx);
             modal = modal.child(
                 div()
                     .id("print-warning")
@@ -2261,7 +2900,7 @@ impl Viewer {
         };
         let mut name = self.title(cx);
         if name.trim().is_empty() {
-            name = text(cx, "tabs.newTab");
+            name = text(cx, "emptyState.start");
         }
         let description = text(cx, "tabs.confirmCloseDirtyDescription")
             .replace("{name}", &format!("\u{2068}{name}\u{2069}"));
@@ -2281,6 +2920,29 @@ fn recent_reveal_target(original_path: &str, unavailable: bool) -> Option<std::p
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_recent_name_keeps_its_ending_apart() {
+        let long = format!("{}revision-A-approved.pdf", "Engineering_Review_".repeat(3));
+        let (head, tail) = split_file_name(&long);
+        assert_eq!(tail.chars().count(), 24);
+        assert!(tail.ends_with("revision-A-approved.pdf"));
+        assert_eq!(format!("{head}{tail}"), long);
+        assert_eq!(split_file_name("short.pdf"), ("short.pdf", ""));
+        assert_eq!(FileTypeKind::from_name("Scan.DJVU"), FileTypeKind::Djvu);
+        assert_eq!(FileTypeKind::from_name("a.pdf"), FileTypeKind::Pdf);
+        assert_eq!(FileTypeKind::from_name("photo.png"), FileTypeKind::Image);
+        assert_eq!(FileTypeKind::from_name("notes.txt"), FileTypeKind::Document);
+        // Compact breakpoint matches Stable's `@container (max-width: 40rem)`:
+        // a ~500 px split pane at Large interface size (1.125x) collapses to the
+        // stacked list so column headers never wrap letter-by-letter.
+        let split_large = super::super::settings_page::start_layout(500.0, 1.125);
+        assert!(!split_large.side_rail);
+        assert!(recent_table_is_compact(split_large.main_width, 1.125));
+        let wide = super::super::settings_page::start_layout(1440.0, 1.0);
+        assert!(wide.side_rail);
+        assert!(!recent_table_is_compact(wide.main_width, 1.0));
+    }
 
     #[test]
     fn toolbar_clusters_collapse_cleanly_from_1920_to_minimum_width() {
@@ -2343,6 +3005,368 @@ mod tests {
     }
 
     #[gpui::test]
+    fn inline_page_editor_commits_cancels_blurs_and_returns_focus(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("inline-page-basic", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        let width_before = cx.read(|cx| {
+            view.read(cx)
+                .buttons
+                .iter()
+                .find(|(id, _)| *id == "page-navigation")
+                .map(|(_, b)| f32::from(b.size.width))
+        });
+
+        // Open via PageNavigation command: inline field opens with zero modal dialog.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.run_action(
+                    Action::Reader(Command::PageNavigation),
+                    Origin::Keyboard,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (field, width_editing) = cx.update(|window, cx| {
+            let (field, width_editing) = {
+                let viewer = view.read(cx);
+                assert_eq!(
+                    viewer.controls.dialog_kind(),
+                    None,
+                    "PageNavigation must not open a modal dialog"
+                );
+                let field = viewer
+                    .controls
+                    .page_editor_field()
+                    .expect("inline page editor should be open")
+                    .clone();
+                assert_eq!(field.read(cx).text(), "1");
+                let width_editing = viewer
+                    .buttons
+                    .iter()
+                    .find(|(id, _)| *id == "page-navigation")
+                    .map(|(_, b)| f32::from(b.size.width));
+                (field, width_editing)
+            };
+            let selected = field.update(cx, |f, cx| f.selected_text_range(false, window, cx));
+            assert_eq!(
+                selected.map(|s| s.range),
+                Some(0..1),
+                "current page text must be selected on open"
+            );
+            (field, width_editing)
+        });
+        assert_eq!(
+            width_before, width_editing,
+            "inline page editor must not shift toolbar width"
+        );
+
+        // Enter commits valid page and returns keyboard focus to the page button.
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "2", window, cx));
+            window.dispatch_action(Box::new(crate::field::CommitPage), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.page, 2);
+            assert!(viewer.controls.page_editor_field().is_none());
+            assert!(
+                viewer.controls.page_button_focus.is_focused(window),
+                "Enter commit must return keyboard focus to the page button"
+            );
+        });
+
+        // Escape cancels without jumping and returns keyboard focus to the page button.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.open_page_editor(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.page_editor_field().unwrap().clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "1", window, cx));
+            window.dispatch_action(Box::new(crate::field::CancelPage), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.page, 2, "Escape must not change page");
+            assert!(viewer.controls.page_editor_field().is_none());
+            assert!(
+                viewer.controls.page_button_focus.is_focused(window),
+                "Escape cancel must return keyboard focus to the page button"
+            );
+        });
+
+        // Blur commits valid page without stealing focus back to the page button.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.open_page_editor(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.page_editor_field().unwrap().clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "1", window, cx));
+            let reader_focus = view.read(cx).focus.clone();
+            window.focus(&reader_focus, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.page, 1, "blur must commit valid page");
+            assert!(viewer.controls.page_editor_field().is_none());
+            assert!(
+                viewer.focus.is_focused(window),
+                "blur commit must keep focus on the newly focused target"
+            );
+        });
+
+        // Invalid values (non-numeric and out-of-range) go nowhere and close cleanly.
+        for invalid in ["abc", "999", ""] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.open_page_editor(window, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let field = view.read(cx).controls.page_editor_field().unwrap().clone();
+                field.update(cx, |f, cx| {
+                    f.replace_text_in_range(None, invalid, window, cx)
+                });
+                window.dispatch_action(Box::new(crate::field::CommitPage), cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.page, 1, "invalid {invalid:?} must not change page");
+                assert!(
+                    viewer.controls.page_editor_field().is_none(),
+                    "invalid {invalid:?} must still close the inline editor"
+                );
+                assert!(viewer.controls.page_button_focus.is_focused(window));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn inline_page_editor_supports_printed_labels_first_last_resync_and_ime(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler as _;
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("inline-page-labels", cx);
+        cx.run_until_parked();
+
+        // Install printed Roman labels ("i", "ii", ...) across all pages.
+        let total_pages = cx.read(|cx| view.read(cx).pages().len());
+        assert!(total_pages >= 2);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                if let Some(doc) = &mut viewer.document {
+                    doc.labels = crate::page_labels::PageLabels::from_report(
+                        serde_json::json!([{"pageIndex": 0, "style": "r", "start": 1}]),
+                        total_pages,
+                    );
+                }
+            });
+        });
+
+        // Open on page 1 -> prefilled with "i"; typing "ii" + Enter jumps to page 2.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.open_page_editor(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.page_editor_field().unwrap().clone();
+            assert_eq!(field.read(cx).text(), "i");
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "ii", window, cx));
+            window.dispatch_action(Box::new(crate::field::CommitPage), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 2);
+
+        // First / Last close the inline editor.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_page_editor(window, cx);
+                assert!(viewer.controls.page_editor_field().is_some());
+                viewer.jump_edge(false, cx);
+                assert_eq!(viewer.page, 1);
+                assert!(
+                    viewer.controls.page_editor_field().is_none(),
+                    "First must close the inline editor"
+                );
+                viewer.open_page_editor(window, cx);
+                viewer.jump_edge(true, cx);
+                assert_eq!(viewer.page, total_pages);
+                assert!(
+                    viewer.controls.page_editor_field().is_none(),
+                    "Last must close the inline editor"
+                );
+            });
+        });
+
+        // External page change while editing resyncs the input text.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.jump(2);
+                viewer.open_page_editor(window, cx);
+                assert_eq!(
+                    viewer.controls.page_editor_field().unwrap().read(cx).text(),
+                    "ii"
+                );
+                viewer.run_action(Action::PreviousPage, Origin::Toolbar, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| {
+                view.read(cx)
+                    .controls
+                    .page_editor_field()
+                    .unwrap()
+                    .read(cx)
+                    .text()
+                    .to_owned()
+            }),
+            "i",
+            "page change while editing must resync input value"
+        );
+
+        // Active IME composition is never broken by a blur commit.
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.page_editor_field().unwrap().clone();
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(None, "あ", None, window, cx);
+            });
+            assert!(field.read(cx).is_composing());
+            view.update(cx, |viewer, cx| viewer.blur_page_editor(window, cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let field = view
+                .read(cx)
+                .controls
+                .page_editor_field()
+                .expect("blur during IME composition must not close the editor");
+            assert!(
+                field.read(cx).is_composing(),
+                "IME composition must survive blur without premature commit"
+            );
+        });
+    }
+
+    /// Fullscreen has no toolbar, so its page and zoom fields do not open there.
+    #[gpui::test]
+    fn fullscreen_opens_no_page_or_zoom_field(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("zen-fields", cx);
+        cx.run_until_parked();
+        for fullscreen in [true, false] {
+            cx.update(|window, _| window.toggle_fullscreen());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                assert_eq!(window.is_fullscreen(), fullscreen);
+                view.update(cx, |viewer, cx| {
+                    viewer.open_page_editor(window, cx);
+                    assert_eq!(viewer.controls.page_editor_field().is_none(), fullscreen);
+                    viewer.open_zoom_popover(window, cx);
+                    assert_eq!(viewer.controls.zoom_popover_field().is_none(), fullscreen);
+                });
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn zoom_popover_custom_input_applies_clamps_resets_and_escapes(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("zoom-popover-custom", cx);
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.toggle_zoom_popover(window, cx));
+        });
+        cx.run_until_parked();
+
+        // Opens with current zoom % selected.
+        let field = cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            let field = viewer
+                .controls
+                .zoom_popover_field()
+                .expect("zoom popover should be open")
+                .clone();
+            let expected = viewer.zoom_percent_text();
+            assert_eq!(field.read(cx).text(), expected);
+            let selected = field.update(cx, |f, cx| f.selected_text_range(false, window, cx));
+            assert_eq!(selected.map(|s| s.range), Some(0..expected.len()));
+            field
+        });
+
+        // Valid custom percentage applies manual zoom and closes popover.
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "175", window, cx));
+            window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.controls.zoom_popover_field().is_none());
+            assert!((viewer.scale(viewer.viewport) - 1.75).abs() < 0.01);
+            assert!(viewer.controls.zoom_button_focus.is_focused(window));
+        });
+
+        // Out-of-range percentage clamps cleanly to ZOOM.MAX (1000%).
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.toggle_zoom_popover(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, "5000", window, cx)
+            });
+            window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
+        });
+        cx.run_until_parked();
+        assert!((cx.read(|cx| view.read(cx).scale(view.read(cx).viewport)) - 10.0).abs() < 0.01);
+
+        // Invalid custom zoom resets text to current effective zoom and stays open; Escape closes.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.toggle_zoom_popover(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "abc", window, cx));
+            window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            let field = viewer
+                .controls
+                .zoom_popover_field()
+                .expect("invalid custom zoom keeps popover open with reset value");
+            assert_eq!(field.read(cx).text(), "1000");
+            window.dispatch_action(Box::new(crate::field::CancelZoom), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.controls.zoom_popover_field().is_none());
+            assert!(viewer.controls.zoom_button_focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
     fn confirm_close_names_the_document_across_tab_window_and_quit_scopes(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2381,6 +3405,245 @@ mod tests {
                     "scope {scope:?} close prompt must name {expected_name:?} so multi-file quit prompts are distinguishable: {win_desc:?}"
                 );
             }
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn update_toasts_match_stable_actions_tones_and_never_overlap_modal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::update::{
+            Command as UpdateCommand, Origin as UpdateOrigin, StateSummary, UpdateToastKind,
+            test_support,
+        };
+
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            test_support::install_mock(StateSummary::Idle, cx);
+
+            // 1. UpToDate: Success tone, Default lifetime, ZERO actions (never "show-updates").
+            test_support::emit_toast(
+                UpdateToastKind::UpToDate {
+                    version: evb_updater::APP_VERSION.to_owned(),
+                },
+                cx,
+            );
+            let up_to_date = Viewer::update_toast(false, cx).expect("up-to-date toast");
+            assert_eq!(up_to_date.tone, ToastTone::Success);
+            assert_eq!(up_to_date.lifetime, ToastLifetime::Default);
+            assert!(
+                up_to_date.actions.is_empty(),
+                "up-to-date toast must carry no action buttons"
+            );
+            assert!(
+                Viewer::update_toast(true, cx).is_none(),
+                "toast must never sit above an open Updates modal"
+            );
+
+            // 2. OfferAvailable: Persistent Info toast with primary Download action only.
+            test_support::set_state(
+                StateSummary::Available {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            test_support::emit_toast(
+                UpdateToastKind::OfferAvailable {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            let offer = Viewer::update_toast(false, cx).expect("offer toast");
+            assert_eq!(offer.tone, ToastTone::Info);
+            assert_eq!(offer.lifetime, ToastLifetime::Persistent);
+            assert_eq!(offer.actions.len(), 1);
+            assert_eq!(offer.actions[0].id.as_ref(), "download-update");
+            assert!(offer.actions[0].primary);
+            assert!(Viewer::update_toast(true, cx).is_none());
+
+            // Opening Panel::Updates retires the offer toast so closing it does not revive it.
+            assert!(viewer.open_updates_dialog(window, cx));
+            assert!(viewer.updates_dialog_open());
+            assert_eq!(update::toast(cx), None);
+            viewer.close_updates_dialog(window, cx);
+            assert!(!viewer.updates_dialog_open());
+            assert!(Viewer::update_toast(false, cx).is_none());
+
+            // Clicking Download action triggers Command::Download.
+            test_support::emit_toast(
+                UpdateToastKind::OfferAvailable {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            let offer = Viewer::update_toast(false, cx).expect("offer toast");
+            (offer.actions[0].on_click)(window, cx);
+            assert_eq!(test_support::performed(cx), vec![UpdateCommand::Download]);
+
+            // 3. ReadyToInstall: Info toast with primary Install action only.
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            test_support::emit_toast(
+                UpdateToastKind::ReadyToInstall {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            let ready = Viewer::update_toast(false, cx).expect("ready toast");
+            assert_eq!(ready.tone, ToastTone::Info);
+            assert_eq!(ready.lifetime, ToastLifetime::Default);
+            assert_eq!(ready.actions.len(), 1);
+            assert_eq!(ready.actions[0].id.as_ref(), "install-update");
+            assert!(ready.actions[0].primary);
+            (ready.actions[0].on_click)(window, cx);
+            assert_eq!(
+                test_support::performed(cx),
+                vec![UpdateCommand::Download, UpdateCommand::Install]
+            );
+
+            // 4. Applied: Success toast, ZERO actions.
+            test_support::emit_toast(
+                UpdateToastKind::Applied {
+                    version: evb_updater::APP_VERSION.to_owned(),
+                },
+                cx,
+            );
+            let applied = Viewer::update_toast(false, cx).expect("applied toast");
+            assert_eq!(applied.tone, ToastTone::Success);
+            assert!(applied.actions.is_empty());
+
+            // 5. RestartHeld: Persistent Warning toast, ZERO actions; dismiss cancels hold.
+            test_support::set_state(
+                StateSummary::Held {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            test_support::emit_toast(
+                UpdateToastKind::RestartHeld {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            let held_toast = Viewer::update_toast(false, cx).expect("held toast");
+            assert_eq!(held_toast.tone, ToastTone::Warning);
+            assert_eq!(held_toast.lifetime, ToastLifetime::Persistent);
+            assert!(held_toast.actions.is_empty());
+            (held_toast.on_dismiss.expect("on_dismiss"))(window, cx);
+            assert!(!update::held(cx));
+            assert_eq!(
+                test_support::summary(cx),
+                StateSummary::Ready {
+                    version: "0.1.638".into(),
+                }
+            );
+
+            // 6. Errors: Failure lifetime, details + copy, Retry ONLY when retry_download is true.
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.checkFailed",
+                    version: None,
+                    retry_download: false,
+                },
+                cx,
+            );
+            let check_err = Viewer::update_toast(false, cx).expect("check error toast");
+            assert_eq!(check_err.tone, ToastTone::Error);
+            assert_eq!(check_err.lifetime, ToastLifetime::Failure);
+            assert!(check_err.details.is_some());
+            assert!(check_err.copy_text.is_some());
+            assert!(check_err.actions.is_empty());
+
+            test_support::set_state(
+                StateSummary::Available {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            test_support::simulate_event(
+                evb_desktop::updates::Event::Refused(evb_updater::Refusal::Unavailable(
+                    "drop".into(),
+                )),
+                StateSummary::Available {
+                    version: "0.1.638".into(),
+                },
+                UpdateOrigin::Manual,
+                true,
+                false,
+                false,
+                cx,
+            );
+            let dl_err = Viewer::update_toast(false, cx).expect("download error toast");
+            assert_eq!(dl_err.tone, ToastTone::Error);
+            assert_eq!(dl_err.actions.len(), 1);
+            assert_eq!(dl_err.actions[0].id.as_ref(), "retry-update-download");
+            assert!(!dl_err.actions[0].primary);
+
+            // 7. Settings Updates section renders cleanly across states with inline controls.
+            viewer.open_settings_page(window, cx);
+            assert!(viewer.overlay(window, cx).is_some());
+            test_support::set_state(StateSummary::Checking, cx);
+            assert!(viewer.overlay(window, cx).is_some());
+            test_support::set_state(
+                StateSummary::Downloading {
+                    version: "0.1.638".into(),
+                    percent: 55,
+                },
+                cx,
+            );
+            assert!(viewer.overlay(window, cx).is_some());
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            assert!(viewer.overlay(window, cx).is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn failed_open_toast_with_retained_unsaved_output_has_only_one_primary_button(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("one-primary", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .highlight(
+                        0,
+                        doc.pages[0],
+                        &[[20., 180., 100., 180., 20., 166., 100., 166.]],
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.options.file = Some(dir.join("editable.pdf"));
+                viewer.document = None;
+                viewer.status = Status::Failed("failed to open".into());
+                let toasts = viewer.notice_toasts("tab-1", &cx.entity(), cx);
+                let toast = toasts
+                    .iter()
+                    .find(|t| t.id.as_ref() == "viewer-open-tab-1")
+                    .expect("failed open toast present");
+                let ids: Vec<&str> = toast.actions.iter().map(|a| a.id.as_ref()).collect();
+                assert_eq!(ids, vec!["save-output", "retry-open"]);
+                let primaries: Vec<&str> = toast
+                    .actions
+                    .iter()
+                    .filter(|a| a.primary)
+                    .map(|a| a.id.as_ref())
+                    .collect();
+                assert_eq!(
+                    primaries,
+                    vec!["save-output"],
+                    "retained unsaved output toast must have only Save As as primary button"
+                );
+            });
         });
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -10,19 +10,22 @@
 //!   `Field::range(...).with_inline_style()` or an author-name field) and want
 //!   the same 32 px bordered frame, optional leading icon, placeholder, and
 //!   focus ring while keeping direct `Field` ownership.
-use super::tokens::{
-    CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
-    FONT_SIZE_SM, OPACITY_DISABLED, SPACE_3XL, SPACE_6XL, SPACE_SM,
+use super::{
+    tokens::{
+        CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
+        FONT_SIZE_SM, OPACITY_DISABLED, SPACE_3XL, SPACE_3XS, SPACE_6XL, SPACE_SM,
+    },
+    tooltip::TooltipExt as _,
 };
 use crate::{
     field::Field,
     shell::{settings::Settings, theme::Theme},
 };
 use gpui::{
-    App, AppContext as _, BoxShadow, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point,
-    prelude::FluentBuilder, px, svg,
+    AnyElement, App, AppContext as _, BoxShadow, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    point, prelude::FluentBuilder, px, svg,
 };
 use std::rc::Rc;
 
@@ -133,6 +136,7 @@ pub fn search_field(
         on_clear: Some(Rc::new(move |window, cx| {
             clear_entity.update(cx, |s, cx| s.clear(window, cx));
         })),
+        trailing: Vec::new(),
         width: None,
         disabled: false,
         invalid: false,
@@ -155,6 +159,7 @@ pub fn text_field(
         icon: None,
         clear_label: None,
         on_clear: None,
+        trailing: Vec::new(),
         width: None,
         disabled: false,
         invalid: false,
@@ -172,6 +177,7 @@ pub struct FieldFrame {
     icon: Option<&'static str>,
     clear_label: Option<SharedString>,
     on_clear: Option<ClearHandler>,
+    trailing: Vec<AnyElement>,
     width: Option<Pixels>,
     disabled: bool,
     invalid: bool,
@@ -195,9 +201,29 @@ impl FieldFrame {
         self
     }
 
+    /// Adds a trailing clear (`ph:x`) button with localized `label` and `on_clear`
+    /// callback (shown whenever the underlying `Field` is non-empty and enabled).
+    pub fn clear_button(
+        mut self,
+        label: impl Into<SharedString>,
+        on_clear: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.clear_label = Some(label.into());
+        self.on_clear = Some(Rc::new(on_clear));
+        self
+    }
+
     /// Draws the frame and focus ring in the error tone.
     pub fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
+        self
+    }
+
+    /// Appends an inline trailing control (e.g. search previous/next carets)
+    /// rendered inside the right end of the input frame immediately before the
+    /// Clear (`×`) button, matching Stable's `AppSearchInput` `#actions` slot.
+    pub fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing.push(element.into_any_element());
         self
     }
 }
@@ -290,40 +316,51 @@ impl RenderOnce for FieldFrame {
 
         frame = frame.child(input_area);
 
-        if show_clear && let Some(clear_label) = self.clear_label {
-            let field_for_clear = self.field.clone();
-            let on_clear = self.on_clear;
-            let focus_after_clear = focus_handle;
-            let hover_bg = theme.hover;
-            frame = frame.child(
-                div()
-                    .id((self.id, "clear"))
-                    .role(Role::Button)
-                    .aria_label(clear_label)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(CONTROL_HEIGHT_XS))
-                    .flex_none()
-                    .rounded(px(SPACE_SM))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .child(svg().path("ph:x").size(px(14.)).text_color(theme.dimmed))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        // Prevent the parent FieldFrame from stealing the mouse-down
-                        // before `on_click` completes; `on_click` owns the action so
-                        // AT-SPI / UIA / AX expose Press/Invoke without double firing.
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_, window, cx| {
-                        if let Some(handler) = &on_clear {
-                            handler(window, cx);
-                        } else {
-                            field_for_clear.update(cx, |f, cx| f.clear_text(cx));
-                            window.focus(&focus_after_clear, cx);
-                        }
-                    }),
-            );
+        let has_trailing = !self.trailing.is_empty();
+        if has_trailing || (show_clear && self.clear_label.is_some()) {
+            let mut cluster = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(SPACE_3XS))
+                .children(self.trailing);
+            if show_clear && let Some(clear_label) = self.clear_label {
+                let field_for_clear = self.field.clone();
+                let on_clear = self.on_clear;
+                let focus_after_clear = focus_handle;
+                let hover_bg = theme.hover;
+                cluster = cluster.child(
+                    div()
+                        .id((self.id, "clear"))
+                        .role(Role::Button)
+                        .aria_label(clear_label.clone())
+                        .app_tooltip(clear_label, "")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(CONTROL_HEIGHT_XS))
+                        .flex_none()
+                        .rounded(px(SPACE_SM))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .child(svg().path("ph:x").size(px(14.)).text_color(theme.dimmed))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            // Prevent the parent FieldFrame from stealing the mouse-down
+                            // before `on_click` completes; `on_click` owns the action so
+                            // AT-SPI / UIA / AX expose Press/Invoke without double firing.
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, window, cx| {
+                            if let Some(handler) = &on_clear {
+                                handler(window, cx);
+                            } else {
+                                field_for_clear.update(cx, |f, cx| f.clear_text(cx));
+                                window.focus(&focus_after_clear, cx);
+                            }
+                        }),
+                );
+            }
+            frame = frame.child(cluster);
         }
 
         frame

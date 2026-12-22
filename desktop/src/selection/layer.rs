@@ -23,7 +23,10 @@ use gpui::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Retained inventory storage, separate from the 48 MiB raster pool and
 /// the transient JSON reply bounded by the engine reader.
@@ -218,6 +221,8 @@ pub(crate) struct Layer {
     /// Selected pages that left the viewport. Only their text survives, so
     /// the old page's hit boxes and links can never take pointer input.
     retained: BTreeMap<usize, Arc<Inventory>>,
+    /// Selected pages outside the viewport whose text could not be read.
+    unread: BTreeSet<usize>,
     pending: Option<(u64, usize, Read)>,
     pub read_notes: bool,
     range: Option<(End, End)>,
@@ -256,7 +261,13 @@ impl Layer {
                 state: self
                     .retained
                     .remove(&number)
-                    .map_or(State::Waiting, State::Ready),
+                    .map_or(State::Waiting, |mut text| {
+                        // Text read off the page had no view box to index by.
+                        if let Some(text) = Arc::get_mut(&mut text) {
+                            text.index_search(placement.view);
+                        }
+                        State::Ready(text)
+                    }),
                 notes: Arc::default(),
                 next_index: Some(0),
                 link_index: Some(0),
@@ -311,16 +322,32 @@ impl Layer {
             .map(|link| (Read::Resolve(link), 1))
     }
 
+    /// Selected pages that were never here to be retained, e.g. scrolled
+    /// past before a Shift-click put them in the range.
+    fn missing(&self) -> impl Iterator<Item = usize> + '_ {
+        self.range
+            .filter(|(a, b)| a != b)
+            .into_iter()
+            .flat_map(|(a, b)| a.page.min(b.page)..=a.page.max(b.page))
+            .filter(|number| {
+                !self.pages.contains_key(number)
+                    && !self.retained.contains_key(number)
+                    && !self.unread.contains(number)
+            })
+    }
+
     pub fn request(&mut self, generation: u64, preferred: usize) -> Option<Value> {
         if self.reading() {
             return None;
         }
+        // Visible text first, then the text a selection waits for.
         let (number, read) = self
             .pages
             .iter()
             .filter_map(|(&number, page)| {
-                Self::next_read(page, self.read_notes).map(|(read, rank)| (number, read, rank))
+                Self::next_read(page, self.read_notes).map(|(read, rank)| (number, read, rank * 2))
             })
+            .chain(self.missing().map(|number| (number, Read::Text, 1)))
             .min_by_key(|(number, _, rank)| (*rank, number.abs_diff(preferred)))
             .map(|(number, read, _)| (number, read))?;
         let query = match read {
@@ -338,10 +365,13 @@ impl Layer {
     pub fn lost_in_flight(&mut self) {
         // The same page could break the stream again (e.g. an oversized
         // text header). Don't restart the view process in a loop.
-        if let Some((_, number, read)) = self.pending.take()
-            && let Some(page) = self.pages.get_mut(&number)
-        {
+        let Some((_, number, read)) = self.pending.take() else {
+            return;
+        };
+        if let Some(page) = self.pages.get_mut(&number) {
             Self::give_up(page, read);
+        } else if matches!(read, Read::Text) {
+            self.unread.insert(number);
         }
     }
 
@@ -369,6 +399,17 @@ impl Layer {
             return None;
         }
         let mut bytes_left = TEXT_BYTES - self.bytes();
+        if matches!(read, Read::Text) && self.missing().any(|missing| missing == number) {
+            match data {
+                Some(PageData::Text(text)) if text.retained_bytes() <= bytes_left => {
+                    self.retained.insert(number, Arc::new(text));
+                }
+                _ => {
+                    self.unread.insert(number);
+                }
+            }
+            return None;
+        }
         let page = self.pages.get_mut(&number)?;
         match (read, data) {
             (
@@ -649,6 +690,7 @@ impl Layer {
     /// the line under the pointer.
     pub fn begin(&mut self, position: Point<Pixels>, clicks: usize) {
         self.retained.clear();
+        self.unread.clear();
         let anchor = self.hit(position);
         self.range = anchor.map(|anchor| {
             let State::Ready(text) = &self.pages[&anchor.page].state else {
@@ -757,10 +799,12 @@ impl Layer {
         self.end();
         self.range = None;
         self.retained.clear();
+        self.unread.clear();
     }
 
+    /// Not until the text of every page in the range is here.
     pub fn has_selection(&self) -> bool {
-        self.range.is_some_and(|(start, end)| start != end)
+        !self.selected().is_empty()
     }
 
     /// Selects the text of every page whose text is here, in order.
@@ -851,20 +895,10 @@ impl Layer {
         window_rect(page.placement, &self.mark_quads(mark)?)
     }
 
-    /// A match's vertical centre on its page, from 0 at the top to 1, and
-    /// its top and bottom in window coordinates.
-    pub fn mark_fraction(&self, mark: &Mark) -> Option<(f64, f64, f64)> {
+    /// Where a match lies on its placed page: see [`quads_fraction`].
+    pub fn mark_fraction(&self, mark: &Mark) -> Option<(f64, [f64; 4])> {
         let page = self.pages.get(&mark.page)?;
-        let quads = self.mark_quads(mark)?;
-        let projected = super::project(&quads, page.placement.matrix);
-        let ys: Vec<f64> = projected.flat_map(|q| [q[1], q[3], q[5], q[7]]).collect();
-        let (top, bottom) = ys
-            .iter()
-            .fold((f64::MAX, f64::MIN), |(t, b), &y| (t.min(y), b.max(y)));
-        let bounds = page.placement.bounds;
-        let height = f64::from(f32::from(bounds.size.height));
-        let fraction = ((top + bottom) / 2.0 - f64::from(f32::from(bounds.top()))) / height;
-        (height > 0.0).then(|| (fraction.clamp(0.0, 1.0), top, bottom))
+        quads_fraction(page.placement, &self.mark_quads(mark)?)
     }
 
     pub fn paint(&self, window: &mut Window, marks: &[Mark]) {
@@ -1201,6 +1235,17 @@ pub(crate) fn window_rect(placement: Placement, quads: &[[f64; 8]]) -> Option<[f
     let (x0, x1) = xs.fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
     let (y0, y1) = ys.fold((f64::MAX, f64::MIN), |(a, b), &y| (a.min(y), b.max(y)));
     (x0 <= x1).then_some([x0, y0, x1, y1])
+}
+
+/// The vertical centre of `quads` on their page, from 0 at the top to 1,
+/// and their bounding box in window coordinates.
+pub(crate) fn quads_fraction(placement: Placement, quads: &[[f64; 8]]) -> Option<(f64, [f64; 4])> {
+    let rect = window_rect(placement, quads)?;
+    let [_, top, _, bottom] = rect;
+    let bounds = placement.bounds;
+    let height = f64::from(f32::from(bounds.size.height));
+    let fraction = ((top + bottom) / 2.0 - f64::from(f32::from(bounds.top()))) / height;
+    (height > 0.0).then(|| (fraction.clamp(0.0, 1.0), rect))
 }
 
 fn note_bytes(note: &Note) -> usize {

@@ -4,7 +4,19 @@
 //! Electron's `addDjvuMatchGeometry` does: the zones whose span in the page's
 //! search text meets the match. They are read through the view session only
 //! for placed pages with a match in the current result window.
-use crate::search::DjvuZones;
+
+/// Highlight quads of one match in upright page pixels.
+pub type Quads = Arc<[[f64; 8]]>;
+
+/// One page's text zones, and the highlight boxes already worked out from them.
+struct PageZones {
+    text: Vec<u16>,
+    /// The page's size and each zone's span and box, in raw image pixels.
+    size: (f64, f64),
+    zones: Vec<((usize, usize), [f64; 4])>,
+    /// Quads in upright pixels by match span.
+    quads: Mutex<HashMap<(usize, usize), Quads>>,
+}
 use crate::{
     engine::{DjvuCounters, DjvuDocument, DjvuPageSize, DjvuTile, Error},
     layout::PageBox,
@@ -13,8 +25,8 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 #[derive(Clone)]
@@ -24,7 +36,9 @@ pub struct Djvu {
     pub counters: DjvuCounters,
     unavailable: BTreeSet<u32>,
     /// Text zones of pages with matches in view; `None` when unreadable.
-    zones: BTreeMap<u32, Option<Arc<DjvuZones>>>,
+    zones: BTreeMap<u32, Option<Arc<PageZones>>>,
+    /// Pages whose raw pixels are turned to show upright, by degrees.
+    turns: BTreeMap<u32, u16>,
     /// The zone read in flight: its generation and page.
     reading: Option<(u64, u32)>,
     /// Normalized read-only outline entries from `{"op": "outline"}` (SB-B3).
@@ -77,6 +91,11 @@ impl Djvu {
                 }
             })
             .collect();
+        let turns = (1..)
+            .zip(document.pages.iter())
+            .filter_map(|(page, size)| Some((page, size.as_ref()?.rotation)))
+            .filter(|(_, rotation)| *rotation != 0)
+            .collect();
         let source_dpi = document
             .pages
             .iter()
@@ -92,6 +111,7 @@ impl Djvu {
                 },
                 unavailable,
                 zones: BTreeMap::new(),
+                turns,
                 reading: None,
                 outline: Arc::default(),
                 source_dpi,
@@ -124,40 +144,76 @@ impl Djvu {
             return;
         };
         if sent == generation {
-            let zones = value.map(|value| Arc::new(crate::search::djvu_zones(value)));
+            let zones = value.map(|value| {
+                let read = crate::search::djvu_zones(value);
+                Arc::new(PageZones {
+                    text: read.text.encode_utf16().collect(),
+                    size: read.size,
+                    zones: read.zones,
+                    quads: Default::default(),
+                })
+            });
             self.zones.insert(page, zones);
         }
     }
 
+    /// Whether this page's zones have arrived (or cannot be read).
+    pub fn settled(&self, page: u32) -> bool {
+        self.zones.contains_key(&page) || self.unavailable.contains(&page)
+    }
+
     /// A match's quads in the page's upright pixels (y up), when the page
-    /// reads as the index read it. A page the text root records turned is
-    /// left unpainted: its zones are in raw, unturned pixels.
+    /// reads as the index read it. Zones lie in raw, unturned pixels. The
+    /// boxes of a span are worked out once for as long as the zones are held.
     pub fn mark_quads(
         &self,
         page: u32,
         (start, end): (usize, usize),
         matched: &str,
         upright: (f64, f64),
-    ) -> Option<Vec<[f64; 8]>> {
+    ) -> Option<Quads> {
         let zones = self.zones.get(&page)?.as_ref()?;
-        if zones.size != upright {
+        let turn = self.turns.get(&page).copied().unwrap_or(0);
+        let (width, height) = zones.size;
+        let turned = if turn % 180 == 0 {
+            (width, height)
+        } else {
+            (height, width)
+        };
+        if turned != upright
+            || !matched
+                .encode_utf16()
+                .eq(zones.text.get(start..end)?.iter().copied())
+        {
             return None;
         }
-        let units: Vec<u16> = zones.text.encode_utf16().collect();
-        if String::from_utf16(units.get(start..end)?).ok()? != matched {
-            return None;
-        }
-        let (width, height) = upright;
-        let quads: Vec<[f64; 8]> = zones
-            .zones
-            .iter()
-            .filter(|((s, e), _)| *s < end && start < *e)
-            .filter_map(|(_, [x0, y0, x1, y1])| {
-                let (l, r) = (x0.clamp(0.0, width), x1.clamp(0.0, width));
-                let (b, t) = (y0.clamp(0.0, height), y1.clamp(0.0, height));
-                (r > l && t > b).then_some([l, t, r, t, l, b, r, b])
+        let quads = zones
+            .quads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry((start, end))
+            .or_insert_with(|| {
+                zones
+                    .zones
+                    .iter()
+                    .filter(|((s, e), _)| *s < end && start < *e)
+                    .filter_map(|(_, [x0, y0, x1, y1])| {
+                        let (l, r) = (x0.clamp(0.0, width), x1.clamp(0.0, width));
+                        let (b, t) = (y0.clamp(0.0, height), y1.clamp(0.0, height));
+                        if r <= l || t <= b {
+                            return None;
+                        }
+                        let [l, b, r, t] = match turn {
+                            90 => [height - t, l, height - b, r],
+                            180 => [width - r, height - t, width - l, height - b],
+                            270 => [b, width - r, t, width - l],
+                            _ => [l, b, r, t],
+                        };
+                        Some([l, t, r, t, l, b, r, b])
+                    })
+                    .collect()
             })
-            .collect();
+            .clone();
         (!quads.is_empty()).then_some(quads)
     }
 
@@ -223,12 +279,14 @@ mod tests {
                     width: 612,
                     height: 792,
                     dpi: 72,
+                    rotation: 0,
                 }),
                 None,
                 Some(DjvuPageSize {
                     width: 2550,
                     height: 3300,
                     dpi: 300,
+                    rotation: 0,
                 }),
             ],
         })
@@ -352,13 +410,54 @@ mod tests {
         view.receive_zones(7, Some(&value));
         assert!(!view.reading());
         assert_eq!(
-            view.mark_quads(1, (0, 7), "djvuwin", (640.0, 480.0)),
-            Some(vec![[0.0, 30.0, 200.0, 30.0, 0.0, 0.0, 200.0, 0.0]])
+            view.mark_quads(1, (0, 7), "djvuwin", (640.0, 480.0))
+                .as_deref(),
+            Some(&[[0.0, 30.0, 200.0, 30.0, 0.0, 0.0, 200.0, 0.0]][..])
         );
         assert_eq!(view.mark_quads(1, (0, 7), "djvuwim", (640.0, 480.0)), None);
         assert_eq!(view.mark_quads(1, (0, 7), "djvuwin", (480.0, 640.0)), None);
         // Zones of pages no longer wanted are dropped at the next request.
         assert!(view.zone_request(9, &BTreeSet::new()).is_none());
         assert_eq!(view.mark_quads(1, (0, 7), "djvuwin", (640.0, 480.0)), None);
+    }
+
+    /// The boxes lie on the ink of `search-marker.djvu` as measured for each
+    /// orientation: 300x140 raw pixels, the word at (45, 94)-(105, 116).
+    #[test]
+    fn a_match_on_a_turned_page_paints_over_its_word() {
+        let value = json!({"text": "MARKER", "pageWidth": 300, "pageHeight": 140, "zones": [
+            {"type": "word", "lineId": 0, "text": "MARKER", "xmin": 45, "ymin": 94, "xmax": 105, "ymax": 116}
+        ]});
+        for (rotation, upright, [l, b, r, t]) in [
+            (0, (300, 140), [45., 94., 105., 116.]),
+            (90, (140, 300), [24., 45., 46., 105.]),
+            (180, (300, 140), [195., 24., 255., 46.]),
+            (270, (140, 300), [94., 195., 116., 255.]),
+        ] {
+            let (mut view, _) = Djvu::new(DjvuDocument {
+                epoch: 1,
+                page_count: 1,
+                doc_type: "single".into(),
+                pages: vec![Some(DjvuPageSize {
+                    width: upright.0,
+                    height: upright.1,
+                    dpi: 300,
+                    rotation,
+                })],
+            })
+            .unwrap();
+            view.zone_request(1, &BTreeSet::from([1])).unwrap();
+            view.receive_zones(1, Some(&value));
+            let size = (f64::from(upright.0), f64::from(upright.1));
+            let quads = view.mark_quads(1, (0, 6), "MARKER", size);
+            assert_eq!(
+                quads.as_deref(),
+                Some(&[[l, t, r, t, l, b, r, b]][..]),
+                "{rotation}"
+            );
+            // A repaint reuses the boxes.
+            let again = view.mark_quads(1, (0, 6), "MARKER", size);
+            assert!(Arc::ptr_eq(&quads.unwrap(), &again.unwrap()));
+        }
     }
 }

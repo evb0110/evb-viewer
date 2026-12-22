@@ -274,6 +274,7 @@ fn pump(
                     "item/started" if params["item"]["type"] == "mcpToolCall" => {
                         Event::Tool(params["item"]["tool"].as_str().unwrap_or("tool").to_owned())
                     }
+                    "item/completed" if params["item"]["type"] == "mcpToolCall" => Event::ToolDone,
                     "item/completed" if params["item"]["type"] == "agentMessage" => {
                         Event::Message {
                             item_id: params["item"]["id"].as_str().map(str::to_owned),

@@ -616,9 +616,16 @@ export interface IM25PairedMetricSummary {
     readonly status: string;
 }
 
+export interface IM25GraphicsObservation {
+    readonly backend: string | null;
+    readonly adapter: string | null;
+    readonly software: boolean | null;
+}
+
 export interface IM25PairedCaseSummary {
     readonly caseId: 'P01' | 'P02' | 'P04' | 'P05';
     readonly failureCount: number;
+    readonly nativeGraphics?: readonly IM25GraphicsObservation[];
     readonly metrics: readonly IM25PairedMetricSummary[];
 }
 
@@ -627,7 +634,20 @@ export interface IM25SingleCaseSummary {
     readonly runs: number;
     readonly failureCount: number;
     readonly pageMatchFailureCount: number;
+    readonly nativeGraphics?: readonly IM25GraphicsObservation[];
     readonly metrics: Readonly<Record<string, number | null>>;
+}
+
+export function isConfirmedWindowsSoftwareRenderer(observation: IM25GraphicsObservation): boolean {
+    return (
+        observation.software === true &&
+        typeof observation.adapter === 'string' &&
+        /microsoft basic render driver|\bwarp\b/iu.test(observation.adapter)
+    );
+}
+
+export function hasAppliedMemoryLimit(scenarios: readonly IM25PressureScenarioSummary[] | null): boolean {
+    return Boolean(scenarios?.some((item) => item.memoryHigh !== null));
 }
 
 export interface IM25G09Summary {
@@ -819,15 +839,57 @@ export function evaluateM25Targets(input: IM25EvaluationInput): IM25TargetResult
                 const lava = stepById.get('m01-lavapipe');
                 const llvm = stepById.get('m01-llvmpipe');
                 if (input.lane === 'windows-x64') {
+                    const pairedP02 = input.pairedCases?.find((c) => c.caseId === 'P02');
+                    const singleP02 = input.singleCases?.find((c) => c.caseId === 'P02');
+                    if (!pairedP02 && !singleP02) {
+                        return {
+                            id: 'G06',
+                            rule: spec.rule,
+                            status: 'unrun',
+                            observed: 'P02 not run',
+                            note: 'Windows G06 requires a P02 run confirmed on D3D11 WARP (Microsoft Basic Render Driver)',
+                        };
+                    }
                     const p02Fail =
-                        (input.pairedCases?.find((c) => c.caseId === 'P02')?.failureCount ?? 0) +
-                        (input.singleCases?.find((c) => c.caseId === 'P02')?.failureCount ?? 0);
+                        (pairedP02?.failureCount ?? 0) + (singleP02?.failureCount ?? 0) + (singleP02?.pageMatchFailureCount ?? 0);
+                    if (p02Fail > 0) {
+                        return {
+                            id: 'G06',
+                            rule: spec.rule,
+                            status: 'fail',
+                            observed: `Windows P02 failures=${p02Fail}`,
+                            note: 'Windows P02 software-fallback check reported failures',
+                        };
+                    }
+                    const graphics = [...(pairedP02?.nativeGraphics ?? []), ...(singleP02?.nativeGraphics ?? [])];
+                    if (graphics.length === 0) {
+                        return {
+                            id: 'G06',
+                            rule: spec.rule,
+                            status: 'unrun',
+                            observed: 'P02 graphics adapter not recorded',
+                            note: 'Cannot confirm D3D11 WARP software device without adapter telemetry',
+                        };
+                    }
+                    if (!graphics.every(isConfirmedWindowsSoftwareRenderer)) {
+                        const described = graphics
+                            .map((entry) => `${entry.adapter ?? 'unknown'} (software=${String(entry.software)})`)
+                            .join(', ');
+                        return {
+                            id: 'G06',
+                            rule: spec.rule,
+                            status: 'unrun',
+                            observed: `Non-WARP adapter: ${described}`,
+                            note: 'Windows P02 ran without a confirmed D3D11 WARP software device',
+                        };
+                    }
+                    const described = graphics.map((entry) => `${entry.backend ?? 'd3d11'} ${entry.adapter ?? 'WARP'}`).join(', ');
                     return {
                         id: 'G06',
                         rule: spec.rule,
-                        status: p02Fail === 0 ? (input.mode === 'dry-run' ? 'dry-run-pass' : 'pass') : 'fail',
-                        observed: `D3D11 WARP software device, failures=${p02Fail}`,
-                        note: 'bgk-win11 exercises Microsoft Basic Render Driver (WARP)',
+                        status: input.mode === 'dry-run' ? 'dry-run-pass' : 'pass',
+                        observed: `${described} (software=true), failures=0`,
+                        note: 'Confirmed Windows software fallback (WARP) with zero failures',
                     };
                 }
                 if (!lava && !llvm) {
@@ -925,15 +987,19 @@ export function evaluateM25Targets(input: IM25EvaluationInput): IM25TargetResult
                     };
                 }
                 const g09 = input.g09;
+                const pressureApplied = hasAppliedMemoryLimit(input.pressureScenarios);
                 if (!g09 || g09.cyclesInvestigate === null) {
-                    const pressureNote = input.pressureScenarios?.length
-                        ? `Pressure runs clean (${input.pressureScenarios.length} scenarios, 0 OOM/stalls); run --with-g09 or --mode full for 10-cycle checks`
-                        : 'Deferred in dry-run; run --with-g09 or --mode full';
+                    const limitedCount = input.pressureScenarios?.filter((item) => item.memoryHigh !== null).length ?? 0;
+                    const pressureNote = pressureApplied
+                        ? `Pressure runs clean (${limitedCount} memory-limited scenarios, 0 OOM/stalls); run --with-g09 or --mode full for 10-cycle checks`
+                        : input.pressureScenarios?.length
+                          ? 'No cgroup memory limit applied; run --with-g09 or --mode full on a host with user systemd scopes'
+                          : 'Deferred in dry-run; run --with-g09 or --mode full';
                     return {
                         id: 'G09',
                         rule: spec.rule,
-                        status: input.pressureScenarios?.length ? 'dry-run-pass' : 'unrun',
-                        observed: input.pressureScenarios?.length ? 'Pressure check 0 OOM / 0 stalls' : 'Cycles not run in dry-run',
+                        status: pressureApplied ? 'dry-run-pass' : 'unrun',
+                        observed: pressureApplied ? 'Pressure check 0 OOM / 0 stalls' : 'Cycles and memory-limited pressure not run',
                         note: pressureNote,
                     };
                 }
@@ -1016,6 +1082,20 @@ export function evaluateM25Workloads(input: IM25EvaluationInput): IM25WorkloadRe
                 summary: spec.summary,
                 status: 'fail',
                 evidence: `Failed steps: ${failing.join(', ')}`,
+            };
+        }
+        if (
+            spec.id === 'P10' &&
+            linkedSteps.some((step) => step.id === 'linux-cgroup-pressure') &&
+            !hasAppliedMemoryLimit(input.pressureScenarios)
+        ) {
+            const jobCheck = linkedSteps.find((step) => step.id === 'native-job-check');
+            const detail = jobCheck?.status === 'pass' ? ' (native-job-check passed)' : '';
+            return {
+                id: spec.id,
+                summary: spec.summary,
+                status: 'unrun',
+                evidence: `not run: no cgroup memory limit applied${detail}`,
             };
         }
         const passed = linkedSteps.filter((step) => step.status === 'pass');

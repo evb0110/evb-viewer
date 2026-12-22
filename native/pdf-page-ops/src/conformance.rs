@@ -649,6 +649,28 @@ fn optional_dictionary<'a>(
     Ok(object.as_dict().ok())
 }
 
+fn acro_form_has_xfa(document: &Document, acro_form: Option<&Dictionary>) -> Result<bool> {
+    Ok(match acro_form.and_then(|form| form.get(b"XFA").ok()) {
+        None => false,
+        Some(value) => resolve_reference_with_id(document, value)?
+            .is_some_and(|(_, resolved)| !matches!(resolved, Object::Null)),
+    })
+}
+
+/// Which XFA notice an open document needs, by the rule of Stable's
+/// `resolveXfaFormNoticeKind`: `pure` when `/NeedsRendering` is true or no
+/// AcroForm field is left to show, else `hybrid`.
+pub(crate) fn catalog_xfa_form(document: &Document) -> Option<&'static str> {
+    let catalog = document.catalog().ok()?;
+    let acro_form = optional_dictionary(document, catalog.get(b"AcroForm").ok()).ok()?;
+    if !acro_form_has_xfa(document, acro_form).ok()? {
+        return None;
+    }
+    let pure = catalog_needs_rendering(document, catalog) == Some(true)
+        || acro_form_has_fields(document, acro_form) == Some(false);
+    Some(if pure { "pure" } else { "hybrid" })
+}
+
 /// Reads catalog `/NeedsRendering` without letting it fail the save-restriction
 /// facts: an absent key is `false`, a boolean (direct or behind references) is
 /// itself, and any other value, a dangling reference or a reference cycle is
@@ -1731,11 +1753,7 @@ fn pdf_conformance_facts_with_reader<'d>(
         is_tagged: struct_tree_root.is_some(),
         has_acro_form: acro_form.is_some(),
         has_acro_form_fields: acro_form_has_fields(document, acro_form),
-        has_xfa: match acro_form.and_then(|dictionary| dictionary.get(b"XFA").ok()) {
-            None => false,
-            Some(value) => resolve_reference_with_id(document, value)?
-                .is_some_and(|(_, resolved)| !matches!(resolved, Object::Null)),
-        },
+        has_xfa: acro_form_has_xfa(document, acro_form)?,
         needs_rendering: catalog_needs_rendering(document, catalog),
         pdfa_level,
         pdfa_metadata_reason,

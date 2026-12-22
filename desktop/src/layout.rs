@@ -158,10 +158,152 @@ pub fn step_zoom(scale: f64, direction: i8) -> f64 {
     clamp_manual_zoom(next)
 }
 
+/// D48: Continuous Fit Width (with equalize off) ignores extreme width outliers
+/// wider than `2x` the median row width of each row shape, inclusive within a
+/// small floating-point tolerance (`1e-6`). Keeps portrait+landscape A4 (1.41x)
+/// and A4+A3 foldouts (2x) inside Fit Width while preventing a few wrong-DPI
+/// oversized scans from shrinking an entire document.
+pub const FIT_WIDTH_OUTLIER_FACTOR: f64 = 2.0;
+/// D48: Maximum aspect-ratio deviation (`±10%` of the document's median page
+/// aspect `h / w`) for a `> 2x` width outlier to be treated as a same-shape
+/// wrong-DPI scan and downscaled view-only to the median page width in
+/// continuous layout.
+pub const SAME_SHAPE_OUTLIER_ASPECT_TOLERANCE: f64 = 0.10;
+const FIT_WIDTH_OUTLIER_EPSILON: f64 = 1e-6;
+
+/// Standard median of positive finite values (average of the two middle items
+/// when the count is even).
+fn median_positive(values: &mut [f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(f64::total_cmp);
+    let mid = values.len() / 2;
+    if values.len() % 2 == 1 {
+        values[mid]
+    } else {
+        0.5 * (values[mid - 1] + values[mid])
+    }
+}
+
+/// Scales same-shape extreme width outliers (`width > 2x` median page width and
+/// aspect ratio `h / w` within `±10%` of the median page aspect) down to the
+/// median page width (view-only per-page scale factors, D48). Genuine wide
+/// foldouts with different aspect ratios stay at scale `1.0`.
+pub fn normalize_same_shape_outlier_pages(pages: &[(f64, f64)]) -> (Vec<(f64, f64)>, Vec<f64>) {
+    let mut widths: Vec<f64> = pages
+        .iter()
+        .map(|&(w, _)| w)
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .collect();
+    let mut aspects: Vec<f64> = pages
+        .iter()
+        .filter_map(|&(w, h)| {
+            (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some(h / w)
+        })
+        .collect();
+    if widths.is_empty() || aspects.is_empty() {
+        return (pages.to_vec(), vec![1.0; pages.len()]);
+    }
+    let median_w = median_positive(&mut widths);
+    let median_aspect = median_positive(&mut aspects);
+    let width_cap = median_w * FIT_WIDTH_OUTLIER_FACTOR * (1.0 + FIT_WIDTH_OUTLIER_EPSILON);
+    let min_aspect =
+        median_aspect * (1.0 - SAME_SHAPE_OUTLIER_ASPECT_TOLERANCE - FIT_WIDTH_OUTLIER_EPSILON);
+    let max_aspect =
+        median_aspect * (1.0 + SAME_SHAPE_OUTLIER_ASPECT_TOLERANCE + FIT_WIDTH_OUTLIER_EPSILON);
+    let mut sizes = Vec::with_capacity(pages.len());
+    let mut scales = Vec::with_capacity(pages.len());
+    for &(w, h) in pages {
+        let factor = if w.is_finite()
+            && h.is_finite()
+            && w > width_cap
+            && h > 0.0
+            && (min_aspect..=max_aspect).contains(&(h / w))
+        {
+            median_w / w
+        } else {
+            1.0
+        };
+        sizes.push((w * factor, h * factor));
+        scales.push(factor);
+    }
+    (sizes, scales)
+}
+
+/// Computes the continuous Fit Width base row width `(columns, base_width)` for
+/// each row shape in order of first occurrence.
+///
+/// When `ignore_outliers` is true (equalize off, D48), each shape's base width
+/// is the widest row `<= 2x` that shape's median row width (inclusive with a
+/// small float tolerance). Wider rows do not shrink the Fit Width scale and
+/// scroll sideways instead. When `ignore_outliers` is false (equalize on),
+/// every row contributes its widest width.
+fn continuous_fit_width_shapes(
+    widths: &[f64],
+    view_mode: ViewMode,
+    ignore_outliers: bool,
+) -> Vec<(usize, f64)> {
+    let total = widths.len();
+    let mut grouped: Vec<(usize, Vec<f64>)> = Vec::new();
+    for (start, end) in view_mode.rows(total) {
+        let columns = end - start + 1;
+        let width: f64 = (start..=end)
+            .map(|p| widths.get(p - 1).copied().unwrap_or(0.0))
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .sum();
+        if width <= 0.0 {
+            continue;
+        }
+        match grouped.iter_mut().find(|(shape, _)| *shape == columns) {
+            Some((_, list)) => list.push(width),
+            None => grouped.push((columns, vec![width])),
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|(columns, mut list)| {
+            let base = if ignore_outliers {
+                let median = median_positive(&mut list);
+                let cap = median * FIT_WIDTH_OUTLIER_FACTOR * (1.0 + FIT_WIDTH_OUTLIER_EPSILON);
+                list.iter()
+                    .copied()
+                    .filter(|&w| w <= cap)
+                    .fold(0.0_f64, f64::max)
+                    .max(median)
+            } else {
+                list.into_iter().fold(0.0_f64, f64::max)
+            };
+            (columns, base)
+        })
+        .collect()
+}
+
+/// Resolves continuous Fit Width scale from precomputed per-shape base widths.
+fn scale_from_fit_width_shapes(shapes: &[(usize, f64)], raw_width: f64) -> Option<f64> {
+    let available_for = |columns: usize| raw_width - GUTTER * (columns as f64 + 1.0);
+    let mut best_available = 0.0;
+    let mut best_base = 0.0;
+    for &(columns, width) in shapes {
+        let candidate = available_for(columns);
+        if candidate <= 0.0 || width <= 0.0 {
+            continue;
+        }
+        if best_base <= 0.0
+            || best_available <= 0.0
+            || candidate / width < best_available / best_base
+        {
+            best_available = candidate;
+            best_base = width;
+        }
+    }
+    (best_base > 0.0 && best_available > 0.0).then(|| clamp_fit_scale(best_available / best_base))
+}
+
 /// The fit-width scale of one page in a viewport `raw_width` wide. In
-/// continuous scroll the widest page fits, so no page overflows.
-/// Facing rows fit their two pages and the gutter between them
-/// (`resolvePdfFitWidthDimensions`).
+/// continuous scroll (D48, equalize off) the widest non-outlier row (`<= 2x`
+/// shape median) fits; wider rows scroll sideways. Facing rows fit their two
+/// pages and the gutter between them.
 #[cfg(test)]
 pub fn fit_width_scale(
     widths: &[f64],
@@ -170,46 +312,27 @@ pub fn fit_width_scale(
     continuous: bool,
     view_mode: ViewMode,
 ) -> f64 {
+    if continuous {
+        let shapes = continuous_fit_width_shapes(widths, view_mode, true);
+        if let Some(scale) = scale_from_fit_width_shapes(&shapes, raw_width) {
+            return scale;
+        }
+    }
     let total = widths.len();
-    let row_width = |(start, end): (usize, usize)| -> f64 {
-        (start..=end)
-            .map(|page| widths.get(page - 1).copied().unwrap_or(0.0))
-            .filter(|width| width.is_finite() && *width > 0.0)
-            .sum()
-    };
-    let available_for = |columns: usize| raw_width - GUTTER * (columns as f64 + 1.0);
     let current = if total == 0 {
         (1, 1)
     } else {
         view_mode.row_bounds(page, total)
     };
-    let mut available = available_for(current.1 - current.0 + 1);
-    let mut base = if total == 0 { 0.0 } else { row_width(current) };
-    if continuous {
-        // The widest row of each shape, in the order the shapes first occur.
-        let mut shapes: Vec<(usize, f64)> = Vec::new();
-        for row in view_mode.rows(total) {
-            let columns = row.1 - row.0 + 1;
-            let width = row_width(row);
-            if width <= 0.0 {
-                continue;
-            }
-            match shapes.iter_mut().find(|(shape, _)| *shape == columns) {
-                Some((_, widest)) => *widest = widest.max(width),
-                None => shapes.push((columns, width)),
-            }
-        }
-        for (columns, width) in shapes {
-            let candidate = available_for(columns);
-            if candidate <= 0.0 {
-                continue;
-            }
-            if available <= 0.0 || candidate / width < available / base {
-                available = candidate;
-                base = width;
-            }
-        }
-    }
+    let available = raw_width - GUTTER * ((current.1 - current.0 + 1) as f64 + 1.0);
+    let base: f64 = if total == 0 {
+        0.0
+    } else {
+        (current.0..=current.1)
+            .map(|p| widths.get(p - 1).copied().unwrap_or(0.0))
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .sum()
+    };
     if base > 0.0 && available > 0.0 {
         clamp_fit_scale(available / base)
     } else {
@@ -276,6 +399,7 @@ struct MetricsKey {
     pages_generation: u64,
     rotation: u16,
     equalize_widths: bool,
+    normalize_same_shape_outliers: bool,
     view_mode: ViewMode,
 }
 
@@ -317,6 +441,7 @@ impl LayoutCache {
         self.geometry = None;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ensure_metrics(
         &mut self,
         document_id: u64,
@@ -324,13 +449,16 @@ impl LayoutCache {
         pages: &[PageBox],
         rotation: u16,
         equalize_widths: bool,
+        normalize_same_shape_outliers: bool,
         view_mode: ViewMode,
     ) -> MetricsKey {
+        let normalize_same_shape_outliers = normalize_same_shape_outliers && !equalize_widths;
         let key = MetricsKey {
             document_id,
             pages_generation,
             rotation,
             equalize_widths,
+            normalize_same_shape_outliers,
             view_mode,
         };
         if self.metrics_key == Some(key) && self.sizes.len() == pages.len() {
@@ -342,26 +470,14 @@ impl LayoutCache {
             .collect();
         let (sizes, page_scales) = if equalize_widths {
             equalize_page_sizes(&raw)
+        } else if normalize_same_shape_outliers {
+            normalize_same_shape_outlier_pages(&raw)
         } else {
             let ones = vec![1.0; raw.len()];
             (raw, ones)
         };
-        let total = sizes.len();
-        let mut shapes: Vec<(usize, f64)> = Vec::new();
-        for (start, end) in view_mode.rows(total) {
-            let columns = end - start + 1;
-            let width: f64 = (start..=end)
-                .map(|p| sizes[p - 1].0)
-                .filter(|w| w.is_finite() && *w > 0.0)
-                .sum();
-            if width <= 0.0 {
-                continue;
-            }
-            match shapes.iter_mut().find(|(shape, _)| *shape == columns) {
-                Some((_, widest)) => *widest = widest.max(width),
-                None => shapes.push((columns, width)),
-            }
-        }
+        let widths: Vec<f64> = sizes.iter().map(|s| s.0).collect();
+        let shapes = continuous_fit_width_shapes(&widths, view_mode, !equalize_widths);
         self.sizes = sizes;
         self.page_scales = page_scales;
         self.fit_width_shapes = shapes;
@@ -371,8 +487,9 @@ impl LayoutCache {
         key
     }
 
-    /// Ensures cached page metrics and per-page equalization scale factors are
-    /// up to date for the current document state.
+    /// Ensures cached page metrics and per-page equalization / outlier scale factors
+    /// are up to date for the current document state.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare_metrics(
         &mut self,
         document_id: u64,
@@ -380,6 +497,7 @@ impl LayoutCache {
         pages: &[PageBox],
         rotation: u16,
         equalize_widths: bool,
+        normalize_same_shape_outliers: bool,
         view_mode: ViewMode,
     ) {
         self.ensure_metrics(
@@ -388,11 +506,13 @@ impl LayoutCache {
             pages,
             rotation,
             equalize_widths,
+            normalize_same_shape_outliers,
             view_mode,
         );
     }
 
-    /// Per-page equalization scale factor for one-based `page` (`1.0` when equalization is off).
+    /// Per-page equalization / D48 same-shape outlier scale factor for one-based
+    /// `page` (`1.0` when neither applies).
     pub fn page_scale(&self, page: usize) -> f64 {
         page.checked_sub(1)
             .and_then(|index| self.page_scales.get(index).copied())
@@ -419,35 +539,29 @@ impl LayoutCache {
             pages,
             rotation,
             equalize_widths,
+            continuous && !equalize_widths,
             view_mode,
         );
+        if continuous
+            && let Some(scale) = scale_from_fit_width_shapes(&self.fit_width_shapes, raw_width)
+        {
+            return scale;
+        }
         let total = self.sizes.len();
-        let row_width = |(start, end): (usize, usize)| -> f64 {
-            (start..=end)
-                .map(|p| self.sizes.get(p - 1).map_or(0.0, |s| s.0))
-                .filter(|w| w.is_finite() && *w > 0.0)
-                .sum()
-        };
-        let available_for = |columns: usize| raw_width - GUTTER * (columns as f64 + 1.0);
         let current = if total == 0 {
             (1, 1)
         } else {
             view_mode.row_bounds(page, total)
         };
-        let mut available = available_for(current.1 - current.0 + 1);
-        let mut base = if total == 0 { 0.0 } else { row_width(current) };
-        if continuous {
-            for &(columns, width) in &self.fit_width_shapes {
-                let candidate = available_for(columns);
-                if candidate <= 0.0 {
-                    continue;
-                }
-                if available <= 0.0 || candidate / width < available / base {
-                    available = candidate;
-                    base = width;
-                }
-            }
-        }
+        let available = raw_width - GUTTER * ((current.1 - current.0 + 1) as f64 + 1.0);
+        let base: f64 = if total == 0 {
+            0.0
+        } else {
+            (current.0..=current.1)
+                .map(|p| self.sizes.get(p - 1).map_or(0.0, |s| s.0))
+                .filter(|w| w.is_finite() && *w > 0.0)
+                .sum()
+        };
         if base > 0.0 && available > 0.0 {
             clamp_fit_scale(available / base)
         } else {
@@ -474,6 +588,7 @@ impl LayoutCache {
             pages,
             rotation,
             equalize_widths,
+            false,
             view_mode,
         );
         let total = self.sizes.len();
@@ -507,21 +622,22 @@ impl LayoutCache {
         scale_factor: f32,
         navigation_top_inset: f64,
     ) -> Arc<Geometry> {
+        let target_row_height = if continuous {
+            target_row_height.filter(|height| height.is_finite() && *height > 0.0)
+        } else {
+            None
+        };
         let metrics = self.ensure_metrics(
             document_id,
             pages_generation,
             pages,
             rotation,
             equalize_widths,
+            continuous && !equalize_widths && target_row_height.is_none(),
             view_mode,
         );
         let (first, last) = view_mode.row_bounds(page, self.sizes.len());
         let row_start = if continuous { 0 } else { first };
-        let target_row_height = if continuous {
-            target_row_height.filter(|height| height.is_finite() && *height > 0.0)
-        } else {
-            None
-        };
         let key = GeometryKey {
             metrics,
             continuous,
@@ -1070,6 +1186,24 @@ impl Geometry {
         let min = clamp(left - margin, 0.0, max_track);
         let max = clamp(left + width + margin - self.viewport_width, min, max_track);
         (min, max)
+    }
+
+    /// `scroll.left` with the content span `from..to` of `page` in view:
+    /// unchanged when it shows already, else moved the least that shows it
+    /// with `margin` beside it (its start, when it is wider than the view).
+    /// A page that fits the view does not move.
+    pub fn reveal_left(&self, scroll: Scroll, page: usize, [from, to]: [f64; 2]) -> f64 {
+        const MARGIN: f64 = 24.0;
+        let right = scroll.left + self.viewport_width;
+        let left = if from >= scroll.left && to <= right {
+            scroll.left
+        } else if from < scroll.left || to - from + MARGIN * 2.0 > self.viewport_width {
+            from - MARGIN
+        } else {
+            to + MARGIN - self.viewport_width
+        };
+        let (min, max) = self.visible_horizontal_bounds(scroll.top, Some(page));
+        clamp(left, min, max)
     }
 
     /// The scroll that puts an anchor's page point at its viewport point,
@@ -2031,6 +2165,325 @@ mod tests {
             g1.content_height,
             20.0 + 400.0 + 600.0 + 800.0 + 600.0 + 3.0 * 20.0 + 20.0,
             "content height sums per-row heights and unscaled gutters",
+        );
+    }
+
+    #[test]
+    fn d48_continuous_fit_width_ignores_extreme_outliers_across_shapes_and_rotations() {
+        let raw_w = 1040.0; // single available = 1000, facing available = 980
+        let page = |w: f64, h: f64| PageBox {
+            view_box: [0.0, 0.0, w, h],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let mut cache = LayoutCache::default();
+
+        // 1. Exactly 2x (A4 + A3 foldout) and within float tolerance: included in Fit Width.
+        let a4_a3 = vec![
+            page(500.0, 700.0),
+            page(500.0, 700.0),
+            page(1000.0, 700.0), // exactly 2.0x median (500)
+            page(500.0, 700.0),
+            page(1000.0 * (1.0 + 1e-9), 700.0), // float tolerance above 2.0x
+        ];
+        close(
+            cache.fit_width_scale(1, 1, &a4_a3, 0, false, 1, raw_w, true, ViewMode::Single),
+            1000.0 / (1000.0 * (1.0 + 1e-9)),
+            "exactly 2x foldout stays inside Fit Width",
+        );
+
+        // 2. Just over 2x (2.01x) and extreme wrong-DPI scan (8.87x): ignored in continuous Fit Width,
+        // even when currently positioned on the outlier page itself.
+        let just_over = vec![
+            page(500.0, 700.0),
+            page(500.0, 700.0),
+            page(1005.0, 700.0), // 2.01x median (500) -> outlier
+            page(500.0, 700.0),
+            page(4435.0, 6250.0), // 8.87x median -> extreme outlier
+        ];
+        let s_p1 =
+            cache.fit_width_scale(2, 1, &just_over, 0, false, 1, raw_w, true, ViewMode::Single);
+        let s_p3 =
+            cache.fit_width_scale(2, 1, &just_over, 0, false, 3, raw_w, true, ViewMode::Single);
+        let s_p5 =
+            cache.fit_width_scale(2, 1, &just_over, 0, false, 5, raw_w, true, ViewMode::Single);
+        close(
+            s_p1,
+            1000.0 / 500.0,
+            "just-over-2x and extreme outliers ignored on ordinary page",
+        );
+        close(
+            s_p3,
+            s_p1,
+            "continuous Fit Width stays invariant on 2.01x outlier page",
+        );
+        close(
+            s_p5,
+            s_p1,
+            "continuous Fit Width stays invariant on 8.87x outlier page",
+        );
+
+        // Paged mode fits the current page directly, including outliers.
+        close(
+            cache.fit_width_scale(
+                2,
+                1,
+                &just_over,
+                0,
+                false,
+                5,
+                raw_w,
+                false,
+                ViewMode::Single,
+            ),
+            1000.0 / 4435.0,
+            "paged Fit Width still fits current outlier page",
+        );
+
+        // Equalize on keeps existing behavior (reference 500, 4435 clamped by 1/8 -> 554.375).
+        close(
+            cache.fit_width_scale(2, 1, &just_over, 0, true, 1, raw_w, true, ViewMode::Single),
+            1000.0 / (4435.0 / 8.0),
+            "equalize on stays unchanged",
+        );
+
+        // 3. Majority wide: median is wide, so wide pages fit.
+        let majority_wide = vec![
+            page(500.0, 700.0),
+            page(2000.0, 700.0),
+            page(2000.0, 700.0),
+            page(2000.0, 700.0),
+            page(500.0, 700.0),
+        ];
+        close(
+            cache.fit_width_scale(
+                3,
+                1,
+                &majority_wide,
+                0,
+                false,
+                1,
+                raw_w,
+                true,
+                ViewMode::Single,
+            ),
+            1000.0 / 2000.0,
+            "majority wide document fits wide pages",
+        );
+
+        // 4. Facing mode: per-shape median ignores outlier spread without affecting normal spreads.
+        let facing = vec![
+            page(500.0, 700.0),
+            page(500.0, 700.0), // spread 1: 1000
+            page(500.0, 700.0),
+            page(500.0, 700.0), // spread 2: 1000
+            page(500.0, 700.0),
+            page(2500.0, 700.0), // spread 3: 3000 > 2*1000 -> outlier
+            page(500.0, 700.0),
+            page(500.0, 700.0), // spread 4: 1000
+        ];
+        close(
+            cache.fit_width_scale(4, 1, &facing, 0, false, 1, raw_w, true, ViewMode::Facing),
+            980.0 / 1000.0,
+            "facing mode ignores outlier 2-col spread",
+        );
+        close(
+            cache.fit_width_scale(4, 1, &facing, 0, false, 6, raw_w, true, ViewMode::Facing),
+            980.0 / 1000.0,
+            "facing mode stays invariant on outlier spread",
+        );
+
+        // 5. Rotated 90 deg: a tall page (500x2000) becomes wide (2000x500 > 2*700) and is ignored.
+        let rotated = vec![
+            page(500.0, 700.0),
+            page(500.0, 700.0),
+            page(500.0, 2000.0), // width=500 at 0 deg, width=2000 at 90 deg (> 2*700)
+            page(500.0, 700.0),
+        ];
+        close(
+            cache.fit_width_scale(5, 1, &rotated, 0, false, 1, raw_w, true, ViewMode::Single),
+            1000.0 / 500.0,
+            "at 0 deg all pages share width 500",
+        );
+        close(
+            cache.fit_width_scale(5, 1, &rotated, 90, false, 1, raw_w, true, ViewMode::Single),
+            1000.0 / 700.0,
+            "at 90 deg turned tall outlier (2000 > 2*700) is ignored",
+        );
+
+        // 6. Horizontal bounds: ordinary pages center cleanly with zero sideways drift;
+        // outlier page allows full horizontal scroll; leaving outlier re-centers automatically.
+        let geom = cache.geometry(
+            2,
+            1,
+            &just_over,
+            0,
+            false,
+            ViewMode::Single,
+            true,
+            1,
+            s_p1,
+            None,
+            (raw_w, 800.0),
+            1.0,
+            0.0,
+        );
+        assert!(
+            geom.content_width > raw_w,
+            "outlier makes document wider than viewport"
+        );
+        let p1_top = geom.page_rects[0].top - geom.inset_top;
+        let (min1, max1) = geom.visible_horizontal_bounds(p1_top, None);
+        close(
+            min1,
+            max1,
+            "ordinary page 1 locks horizontal scroll to centered position",
+        );
+        let p1_screen_left = geom.page_rects[0].left - min1;
+        close(
+            p1_screen_left,
+            (raw_w - geom.page_rects[0].width) / 2.0,
+            "ordinary page 1 is horizontally centered on open",
+        );
+        let p2_top = geom.page_rects[1].top - geom.inset_top;
+        let (min2, max2) = geom.visible_horizontal_bounds(p2_top, None);
+        close(
+            min2,
+            min1,
+            "vertical scroll across ordinary pages has zero sideways drift",
+        );
+        close(
+            max2,
+            min1,
+            "vertical scroll across ordinary pages stays locked",
+        );
+
+        let p5_top = geom.page_rects[4].top - geom.inset_top;
+        let (min5, max5) = geom.visible_horizontal_bounds(p5_top, None);
+        assert!(
+            max5 - min5 < 1.0,
+            "same-shape 8.87x outlier page 5 is downscaled to median width and needs no horizontal scroll"
+        );
+        close(
+            geom.page_rects[4].width,
+            geom.page_rects[0].width,
+            "same-shape wrong-DPI outlier renders at median page width in continuous layout",
+        );
+        close(
+            cache.page_scale(5),
+            500.0 / 4435.0,
+            "same-shape outlier keeps exact median/width per-page scale",
+        );
+        // Different-shape outlier (page 3: 1005x700, aspect 0.697 vs median 1.40 -> outside ±10%)
+        // stays at scale 1.0 and scrolls sideways.
+        close(
+            cache.page_scale(3),
+            1.0,
+            "different-shape wide page (>10% aspect diff) is NOT downscaled",
+        );
+        let p3_top = geom.page_rects[2].top - geom.inset_top;
+        let (min3, max3) = geom.visible_horizontal_bounds(p3_top, None);
+        assert!(
+            max3 - min3 > 900.0,
+            "different-shape wide foldout page 3 scrolls horizontally across its full width"
+        );
+        let (back_min, back_max) = geom.visible_horizontal_bounds(p1_top, None);
+        close(
+            back_min,
+            min1,
+            "returning from wide foldout to ordinary page re-centers",
+        );
+        close(
+            back_max,
+            min1,
+            "returning from wide foldout to ordinary page does not stay stranded",
+        );
+
+        // 7. Aspect tolerance boundary (±10%): +9.9% downscales, +10.1% does not.
+        // Also persists at manual zoom (no jump to 9x), while paged & Fit Height stay unchanged.
+        let boundary = vec![
+            page(500.0, 700.0), // aspect 1.40
+            page(500.0, 700.0),
+            page(500.0, 700.0),
+            page(2000.0, 2000.0 * 1.40 * 1.099), // +9.9% aspect -> same-shape -> downscale
+            page(2000.0, 2000.0 * 1.40 * 1.101), // +10.1% aspect -> different-shape -> keep 1.0
+        ];
+        let g_manual = cache.geometry(
+            6,
+            1,
+            &boundary,
+            0,
+            false,
+            ViewMode::Single,
+            true,
+            1,
+            1.5,
+            None,
+            (raw_w, 800.0),
+            1.0,
+            0.0,
+        );
+        close(
+            cache.page_scale(4),
+            500.0 / 2000.0,
+            "+9.9% aspect outlier downscales at manual zoom",
+        );
+        close(
+            cache.page_scale(5),
+            1.0,
+            "+10.1% aspect outlier keeps scale 1.0",
+        );
+        close(
+            g_manual.page_rects[3].width,
+            500.0 * 1.5,
+            "downscaled outlier width stays ordinary at manual zoom",
+        );
+        close(
+            g_manual.page_rects[4].width,
+            2000.0 * 1.5,
+            "different-shape outlier keeps full width at manual zoom",
+        );
+
+        // Paged mode and Fit Height do NOT downscale same-shape outliers.
+        let _ = cache.geometry(
+            6,
+            1,
+            &boundary,
+            0,
+            false,
+            ViewMode::Single,
+            false,
+            4,
+            1.5,
+            None,
+            (raw_w, 800.0),
+            1.0,
+            0.0,
+        );
+        close(
+            cache.page_scale(4),
+            1.0,
+            "paged mode leaves same-shape outlier unscaled",
+        );
+        let _ = cache.geometry(
+            6,
+            1,
+            &boundary,
+            0,
+            false,
+            ViewMode::Single,
+            true,
+            4,
+            1.0,
+            Some(760.0),
+            (raw_w, 800.0),
+            1.0,
+            0.0,
+        );
+        close(
+            cache.page_scale(4),
+            1.0,
+            "continuous Fit Height leaves same-shape outlier unscaled",
         );
     }
 }

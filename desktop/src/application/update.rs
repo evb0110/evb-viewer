@@ -1,7 +1,13 @@
 //! One update owner per interactive profile. Only the foreground thread
 //! changes offers, preferences, shutdown admission and the install marker.
+//!
+//! Ongoing update state (status bar pill, `Panel::Updates`, Settings Updates
+//! section) is strictly separated from one-time update events (toasts).
 use super::Workspace;
-use crate::shell::settings::{Settings, UpdateEdit};
+use crate::shell::{
+    catalog::Strings,
+    settings::{Settings, UpdateEdit},
+};
 use crate::workspace::session;
 use evb_desktop::updates::{
     self, Disabled, Event, InstallStep, Job, Launch, PreviousHandoff, State, Updates,
@@ -14,11 +20,222 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Global};
 use std::{path::PathBuf, time::Duration};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Auto,
+    Manual,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StateSummary {
+    Disabled,
+    Idle,
+    Checking,
+    Available { version: String },
+    Downloading { version: String, percent: u8 },
+    Ready { version: String },
+    Preserving { version: String },
+    Held { version: String },
+    Rechecking { version: String },
+    Exiting { version: String },
+    Suppressed,
+}
+
+impl From<&State> for StateSummary {
+    fn from(state: &State) -> Self {
+        match state {
+            State::Disabled(_) => Self::Disabled,
+            State::Idle => Self::Idle,
+            State::Checking => Self::Checking,
+            State::Available(offer) => Self::Available {
+                version: offer.tag.version().to_owned(),
+            },
+            State::Downloading { tag, percent } => Self::Downloading {
+                version: tag.version().to_owned(),
+                percent: *percent,
+            },
+            State::Ready(tag) => Self::Ready {
+                version: tag.version().to_owned(),
+            },
+            State::Preserving(tag) => Self::Preserving {
+                version: tag.version().to_owned(),
+            },
+            State::Held { tag, .. } => Self::Held {
+                version: tag.version().to_owned(),
+            },
+            State::Rechecking(tag) => Self::Rechecking {
+                version: tag.version().to_owned(),
+            },
+            State::Exiting(tag) => Self::Exiting {
+                version: tag.version().to_owned(),
+            },
+            State::Suppressed(_) => Self::Suppressed,
+        }
+    }
+}
+
+/// Ongoing status-bar presentation projected purely from update state.
+/// One-time outcomes (up-to-date, check failure, applied) never replace the
+/// version button here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatusKind {
+    Idle,
+    Checking,
+    Available,
+    DownloadFailed,
+    Preparing,
+    Downloading { percent: u8 },
+    Ready,
+    Restarting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatusAction {
+    Check,
+    Download,
+    OpenReady,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatusTone {
+    Muted,
+    Primary,
+    Warning,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StatusPresentation {
+    pub(crate) kind: StatusKind,
+    pub(crate) label: String,
+    pub(crate) percent_label: Option<String>,
+    pub(crate) tooltip: String,
+    /// Stage-level announcement for assistive tech; never changes per percent tick.
+    pub(crate) announcement: Option<String>,
+    pub(crate) icon: &'static str,
+    pub(crate) tone: StatusTone,
+    pub(crate) action: Option<StatusAction>,
+}
+
+/// Inline status line for `Panel::Updates` and the Settings Updates section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PanelStatus {
+    pub(crate) text: String,
+    pub(crate) error: bool,
+    pub(crate) percent: Option<u8>,
+}
+
+/// One-time update notification routed exclusively to the toast stack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UpdateToast {
+    pub(crate) seq: u64,
+    pub(crate) kind: UpdateToastKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateToastKind {
+    /// Automatic offer when `Panel::Updates` is not open.
+    OfferAvailable { version: String },
+    /// Automatic staged download ready to install when `Panel::Updates` is not open.
+    ReadyToInstall { version: String },
+    /// Manual check found no newer version; no action button.
+    UpToDate { version: String },
+    /// Previous update successfully applied after relaunch; no action button.
+    Applied { version: String },
+    /// Restart postponed due to unsaved/busy work; dismissing cancels `State::Held`.
+    RestartHeld { version: String },
+    /// Failure/error with details and copy; Retry action only when `retry_download` is true.
+    Error {
+        key: &'static str,
+        version: Option<String>,
+        retry_download: bool,
+    },
+}
+
+impl UpdateToastKind {
+    fn is_offer(&self) -> bool {
+        matches!(
+            self,
+            Self::OfferAvailable { .. } | Self::ReadyToInstall { .. }
+        )
+    }
+}
+
+#[cfg(test)]
+struct MockUpdates {
+    state: StateSummary,
+    performed: Vec<Command>,
+}
+
+enum Source {
+    Live(Box<Updates>),
+    #[cfg(test)]
+    Mock(MockUpdates),
+}
+
+impl Source {
+    fn live(&self) -> Option<&Updates> {
+        match self {
+            Self::Live(updates) => Some(updates),
+            #[cfg(test)]
+            Self::Mock(_) => None,
+        }
+    }
+
+    fn live_mut(&mut self) -> Option<&mut Updates> {
+        match self {
+            Self::Live(updates) => Some(updates),
+            #[cfg(test)]
+            Self::Mock(_) => None,
+        }
+    }
+}
+
 struct Owner {
-    updates: Box<Updates>,
-    notice: Option<Notice>,
+    source: Source,
+    check_origin: Origin,
+    download_failed: bool,
+    download_progress_seen: bool,
+    last_up_to_date: bool,
+    toast: Option<UpdateToast>,
+    next_toast_seq: u64,
     changing: bool,
     launched: bool,
+}
+
+impl Owner {
+    fn summary(&self) -> StateSummary {
+        match &self.source {
+            Source::Live(updates) => StateSummary::from(updates.state()),
+            #[cfg(test)]
+            Source::Mock(mock) => mock.state.clone(),
+        }
+    }
+
+    fn accepts_mutations(&self) -> bool {
+        match &self.source {
+            Source::Live(updates) => updates.accepts_mutations(),
+            #[cfg(test)]
+            Source::Mock(mock) => !matches!(
+                mock.state,
+                StateSummary::Preserving { .. }
+                    | StateSummary::Held { .. }
+                    | StateSummary::Rechecking { .. }
+                    | StateSummary::Exiting { .. }
+            ),
+        }
+    }
+
+    fn set_toast(&mut self, kind: UpdateToastKind) {
+        self.next_toast_seq = self.next_toast_seq.wrapping_add(1);
+        self.toast = Some(UpdateToast {
+            seq: self.next_toast_seq,
+            kind,
+        });
+    }
+
+    fn clear_toast(&mut self) {
+        self.toast = None;
+    }
 }
 
 impl Global for Owner {}
@@ -42,43 +259,16 @@ pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<
     }))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Notice {
-    key: &'static str,
-    version: Option<String>,
-    error: bool,
-}
-
-impl Notice {
-    fn label(key: &'static str) -> Self {
-        Self {
-            key,
-            version: None,
-            error: false,
-        }
-    }
-
-    fn error(key: &'static str) -> Self {
-        Self {
-            error: true,
-            ..Self::label(key)
-        }
-    }
-
-    fn version(key: &'static str, version: &str) -> Self {
-        Self {
-            version: Some(version.to_owned()),
-            ..Self::label(key)
-        }
-    }
-}
-
-fn startup_notice(updates: &Updates) -> Option<Notice> {
+fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
     if matches!(
         updates.state(),
         State::Disabled(Disabled::Health(_) | Disabled::Handoff(_))
     ) {
-        return Some(Notice::error("updates.installPreparationFailed"));
+        return Some(UpdateToastKind::Error {
+            key: "updates.installPreparationFailed",
+            version: None,
+            retry_download: false,
+        });
     }
     let report = updates.startup_report()?;
     let failed = match &report.previous_handoff {
@@ -98,34 +288,53 @@ fn startup_notice(updates: &Updates) -> Option<Notice> {
             .as_ref()
             .is_some_and(|legacy| !legacy.installation_applied)
     {
-        return Some(Notice::error("updates.installFailed"));
+        return Some(UpdateToastKind::Error {
+            key: "updates.installFailed",
+            version: None,
+            retry_download: false,
+        });
     }
     match report.candidate {
         CandidateStatus::Unreadable | CandidateStatus::Tracked(CandidateHealth::Failing { .. }) => {
-            Some(Notice::error("updates.installPreparationFailed"))
+            Some(UpdateToastKind::Error {
+                key: "updates.installPreparationFailed",
+                version: None,
+                retry_download: false,
+            })
         }
         _ => None,
     }
 }
 
 pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
-    let notice = startup_notice(&updates);
+    let initial = startup_toast(&updates);
     let recovery = updates.startup_report().is_some_and(|report| {
         matches!(
             report.candidate,
             CandidateStatus::Tracked(CandidateHealth::Failing { .. })
         )
     });
-    cx.set_global(Owner {
-        updates,
-        notice,
+    let mut owner = Owner {
+        source: Source::Live(updates),
+        check_origin: Origin::Auto,
+        download_failed: false,
+        download_progress_seen: false,
+        last_up_to_date: false,
+        toast: None,
+        next_toast_seq: 0,
         changing: false,
         launched: false,
-    });
+    };
+    if let Some(kind) = initial {
+        owner.set_toast(kind);
+    }
+    cx.set_global(owner);
     // GPUI has committed to exiting. A dismissed prompt or a cancelled
     // restart never reaches this observer.
     cx.on_app_quit(|cx| {
-        if let Some(Err(error)) = cx.global::<Owner>().updates.record_clean_shutdown() {
+        if let Some(updates) = cx.global::<Owner>().source.live()
+            && let Some(Err(error)) = updates.record_clean_shutdown()
+        {
             eprintln!("Cannot record clean update shutdown: {error}");
         }
         std::future::ready(())
@@ -150,9 +359,12 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
                 }
                 let owner = cx.global::<Owner>();
                 if !owner.changing
-                    && matches!(owner.updates.state(), State::Idle | State::Suppressed(_))
+                    && matches!(
+                        owner.summary(),
+                        StateSummary::Idle | StateSummary::Suppressed
+                    )
                 {
-                    check(false, cx);
+                    check(Origin::Auto, cx);
                 }
                 true
             }) {
@@ -174,11 +386,16 @@ pub(super) fn observe_session(cx: &mut App) {
     session::on_session_inspected(
         |inspected, cx| {
             let owner = cx.global_mut::<Owner>();
-            if let Ok(documents) = u32::try_from(inspected.documents)
-                && let Some(Err(error)) = owner.updates.record_session_inspected(documents)
+            if let Some(updates) = owner.source.live()
+                && let Ok(documents) = u32::try_from(inspected.documents)
+                && let Some(Err(error)) = updates.record_session_inspected(documents)
             {
                 eprintln!("Cannot record update session inspection: {error}");
-                owner.notice = Some(Notice::error("updates.installPreparationFailed"));
+                owner.set_toast(UpdateToastKind::Error {
+                    key: "updates.installPreparationFailed",
+                    version: None,
+                    retry_download: false,
+                });
                 cx.refresh_windows();
             }
         },
@@ -195,10 +412,17 @@ pub(crate) fn page_ready(cx: &mut App) {
     cx.global_mut::<Owner>().launched = true;
     cx.defer(|cx| {
         let owner = cx.global_mut::<Owner>();
-        match owner.updates.record_launch() {
-            Some(Err(_)) => owner.notice = Some(Notice::error("updates.installPreparationFailed")),
-            Some(Ok(report)) if report.legacy_cleared && owner.notice.is_none() => {
-                owner.notice = Some(Notice::version("updates.appliedTitle", APP_VERSION));
+        let result = owner.source.live().and_then(Updates::record_launch);
+        match result {
+            Some(Err(_)) => owner.set_toast(UpdateToastKind::Error {
+                key: "updates.installPreparationFailed",
+                version: None,
+                retry_download: false,
+            }),
+            Some(Ok(report)) if report.legacy_cleared && owner.toast.is_none() => {
+                owner.set_toast(UpdateToastKind::Applied {
+                    version: APP_VERSION.to_owned(),
+                });
             }
             _ => return,
         }
@@ -208,56 +432,506 @@ pub(crate) fn page_ready(cx: &mut App) {
 
 pub(crate) fn supported(cx: &App) -> bool {
     cx.try_global::<Owner>()
-        .is_some_and(|owner| !matches!(owner.updates.state(), State::Disabled(_)))
+        .is_some_and(|owner| !matches!(owner.summary(), StateSummary::Disabled))
 }
 
 pub(crate) fn accepting(cx: &App) -> bool {
     cx.try_global::<Owner>()
-        .is_none_or(|owner| owner.updates.accepts_mutations())
+        .is_none_or(Owner::accepts_mutations)
 }
 
 pub(crate) fn progress(cx: &App) -> Option<Option<u8>> {
     let owner = cx.try_global::<Owner>()?;
-    match owner.updates.state() {
-        State::Downloading { percent, .. } => Some(Some(*percent)),
-        State::Checking | State::Preserving(_) | State::Rechecking(_) => Some(None),
+    match owner.summary() {
+        StateSummary::Downloading { percent, .. } => {
+            if owner.download_progress_seen || percent > 0 {
+                Some(Some(percent.min(100)))
+            } else {
+                Some(None)
+            }
+        }
+        StateSummary::Checking
+        | StateSummary::Preserving { .. }
+        | StateSummary::Rechecking { .. } => Some(None),
         _ => None,
     }
 }
 
-pub(crate) fn notice(cx: &App) -> Option<(String, bool, Option<u8>)> {
+pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
     let owner = cx.try_global::<Owner>()?;
-    let notice = owner.notice.as_ref()?;
-    let text = cx.global::<Settings>().active.strings.text(notice.key);
-    if let State::Downloading { tag, percent } = owner.updates.state() {
-        let message = text
-            .replace("{version}", tag.version())
-            .replace("{percent}", &percent.to_string());
-        return Some((message, false, Some(*percent)));
-    }
-    Some((
-        match &notice.version {
-            Some(version) => text.replace("{version}", version),
-            None => text.to_owned(),
-        },
-        notice.error,
-        None,
-    ))
+    let strings = &cx.global::<Settings>().active.strings;
+    project_status(
+        &owner.summary(),
+        owner.check_origin,
+        owner.download_failed,
+        owner.download_progress_seen,
+        strings,
+    )
 }
 
-pub(crate) fn dismiss(cx: &mut App) {
+pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
+    let owner = cx.try_global::<Owner>()?;
+    let strings = &cx.global::<Settings>().active.strings;
+    project_panel_status(
+        &owner.summary(),
+        owner.download_failed,
+        owner.download_progress_seen,
+        owner.last_up_to_date,
+        owner.toast.as_ref(),
+        strings,
+    )
+}
+
+pub(crate) fn toast(cx: &App) -> Option<UpdateToast> {
+    cx.try_global::<Owner>()?.toast.clone()
+}
+
+pub(crate) fn is_checking(cx: &App) -> bool {
+    cx.try_global::<Owner>()
+        .is_some_and(|owner| matches!(owner.summary(), StateSummary::Checking))
+}
+
+pub(crate) fn is_downloading(cx: &App) -> bool {
+    cx.try_global::<Owner>()
+        .is_some_and(|owner| matches!(owner.summary(), StateSummary::Downloading { .. }))
+}
+
+pub(crate) fn format_error_text(
+    key: &'static str,
+    version: Option<&str>,
+    strings: &Strings,
+) -> String {
+    let template = strings.text(key);
+    match version {
+        Some(version) => template.replace("{version}", version),
+        None => template.to_owned(),
+    }
+}
+
+fn project_status(
+    state: &StateSummary,
+    check_origin: Origin,
+    download_failed: bool,
+    download_progress_seen: bool,
+    strings: &Strings,
+) -> Option<StatusPresentation> {
+    let idle = || StatusPresentation {
+        kind: StatusKind::Idle,
+        label: format!("v{APP_VERSION}"),
+        percent_label: None,
+        tooltip: strings.text("settings.checkForUpdates").to_owned(),
+        announcement: None,
+        icon: "ph:arrows-clockwise",
+        tone: StatusTone::Muted,
+        action: Some(StatusAction::Check),
+    };
+
+    match state {
+        StateSummary::Disabled => None,
+        StateSummary::Idle | StateSummary::Suppressed => Some(idle()),
+        StateSummary::Checking => {
+            if check_origin == Origin::Auto {
+                return Some(idle());
+            }
+            let label = strings.text("updates.checkingStatus").to_owned();
+            Some(StatusPresentation {
+                kind: StatusKind::Checking,
+                tooltip: label.clone(),
+                announcement: Some(label.clone()),
+                label,
+                percent_label: None,
+                icon: "ph:circle-notch",
+                tone: StatusTone::Muted,
+                action: None,
+            })
+        }
+        StateSummary::Available { version } => {
+            if download_failed {
+                let tooltip = strings
+                    .text("updates.toolbarDownloadFailedTooltip")
+                    .replace("{version}", version);
+                Some(StatusPresentation {
+                    kind: StatusKind::DownloadFailed,
+                    label: strings.text("updates.retryStatus").to_owned(),
+                    percent_label: None,
+                    announcement: Some(tooltip.clone()),
+                    tooltip,
+                    icon: "ph:warning",
+                    tone: StatusTone::Warning,
+                    action: Some(StatusAction::Download),
+                })
+            } else {
+                let tooltip = strings
+                    .text("updates.toolbarAvailableTooltip")
+                    .replace("{version}", version);
+                Some(StatusPresentation {
+                    kind: StatusKind::Available,
+                    label: strings.text("updates.availableTitle").to_owned(),
+                    percent_label: None,
+                    announcement: Some(tooltip.clone()),
+                    tooltip,
+                    icon: "ph:download-simple",
+                    tone: StatusTone::Primary,
+                    action: Some(StatusAction::Download),
+                })
+            }
+        }
+        StateSummary::Downloading { version, percent } => {
+            if !download_progress_seen && *percent == 0 {
+                let label = strings.text("updates.preparingStatus").to_owned();
+                Some(StatusPresentation {
+                    kind: StatusKind::Preparing,
+                    tooltip: label.clone(),
+                    announcement: Some(label.clone()),
+                    label,
+                    percent_label: None,
+                    icon: "ph:circle-notch",
+                    tone: StatusTone::Muted,
+                    action: None,
+                })
+            } else {
+                let clamped = (*percent).min(100);
+                let label = strings.text("updates.downloadingTitle").to_owned();
+                let tooltip = strings
+                    .text("updates.downloadingStatus")
+                    .replace("{version}", version)
+                    .replace("{percent}", &clamped.to_string());
+                Some(StatusPresentation {
+                    kind: StatusKind::Downloading { percent: clamped },
+                    announcement: Some(label.clone()),
+                    label,
+                    percent_label: Some(format!("{clamped}%")),
+                    tooltip,
+                    icon: "ph:circle-notch",
+                    tone: StatusTone::Muted,
+                    action: None,
+                })
+            }
+        }
+        StateSummary::Ready { version } | StateSummary::Held { version } => {
+            let tooltip = strings
+                .text("updates.toolbarReadyTooltip")
+                .replace("{version}", version);
+            Some(StatusPresentation {
+                kind: StatusKind::Ready,
+                label: strings.text("updates.restartStatus").to_owned(),
+                percent_label: None,
+                announcement: Some(tooltip.clone()),
+                tooltip,
+                icon: "ph:arrows-clockwise",
+                tone: StatusTone::Primary,
+                action: Some(StatusAction::OpenReady),
+            })
+        }
+        StateSummary::Preserving { .. }
+        | StateSummary::Rechecking { .. }
+        | StateSummary::Exiting { .. } => {
+            let label = strings.text("updates.restartingStatus").to_owned();
+            Some(StatusPresentation {
+                kind: StatusKind::Restarting,
+                tooltip: label.clone(),
+                announcement: Some(label.clone()),
+                label,
+                percent_label: None,
+                icon: "ph:circle-notch",
+                tone: StatusTone::Muted,
+                action: None,
+            })
+        }
+    }
+}
+
+fn project_panel_status(
+    state: &StateSummary,
+    download_failed: bool,
+    download_progress_seen: bool,
+    last_up_to_date: bool,
+    toast: Option<&UpdateToast>,
+    strings: &Strings,
+) -> Option<PanelStatus> {
+    match state {
+        StateSummary::Checking => Some(PanelStatus {
+            text: strings.text("updates.checkingStatus").to_owned(),
+            error: false,
+            percent: None,
+        }),
+        StateSummary::Downloading { version, percent } => {
+            if !download_progress_seen && *percent == 0 {
+                Some(PanelStatus {
+                    text: strings.text("updates.preparingStatus").to_owned(),
+                    error: false,
+                    percent: None,
+                })
+            } else {
+                let clamped = (*percent).min(100);
+                Some(PanelStatus {
+                    text: strings
+                        .text("updates.downloadingDescription")
+                        .replace("{version}", version)
+                        .replace("{percent}", &clamped.to_string()),
+                    error: false,
+                    percent: Some(clamped),
+                })
+            }
+        }
+        StateSummary::Preserving { .. }
+        | StateSummary::Rechecking { .. }
+        | StateSummary::Exiting { .. } => Some(PanelStatus {
+            text: strings.text("updates.restartingStatus").to_owned(),
+            error: false,
+            percent: None,
+        }),
+        StateSummary::Held { .. } => Some(PanelStatus {
+            text: strings.text("updates.restartHeldDescription").to_owned(),
+            error: true,
+            percent: None,
+        }),
+        StateSummary::Ready { version } => Some(PanelStatus {
+            text: strings
+                .text("updates.readyDescription")
+                .replace("{version}", version),
+            error: false,
+            percent: None,
+        }),
+        StateSummary::Available { version } => {
+            if download_failed {
+                Some(PanelStatus {
+                    text: strings.text("updates.downloadFailed").to_owned(),
+                    error: true,
+                    percent: None,
+                })
+            } else {
+                Some(PanelStatus {
+                    text: strings
+                        .text("updates.offerDescription")
+                        .replace("{version}", version),
+                    error: false,
+                    percent: None,
+                })
+            }
+        }
+        StateSummary::Idle | StateSummary::Suppressed => {
+            if last_up_to_date {
+                Some(PanelStatus {
+                    text: strings
+                        .text("updates.upToDateDescription")
+                        .replace("{version}", APP_VERSION),
+                    error: false,
+                    percent: None,
+                })
+            } else if let Some(UpdateToast {
+                kind: UpdateToastKind::Error { key, version, .. },
+                ..
+            }) = toast
+            {
+                Some(PanelStatus {
+                    text: format_error_text(key, version.as_deref(), strings),
+                    error: true,
+                    percent: None,
+                })
+            } else {
+                None
+            }
+        }
+        StateSummary::Disabled => match toast {
+            Some(UpdateToast {
+                kind: UpdateToastKind::Error { key, version, .. },
+                ..
+            }) => Some(PanelStatus {
+                text: format_error_text(key, version.as_deref(), strings),
+                error: true,
+                percent: None,
+            }),
+            _ => None,
+        },
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum EventResolution {
+    Ignore,
+    DismissSkippedOffer,
+    OpenModalOrToast(UpdateToastKind),
+    ShowToast {
+        toast: UpdateToastKind,
+        close_modal: bool,
+        mark_download_failed: bool,
+        mark_up_to_date: bool,
+    },
+}
+
+fn resolve_event(
+    event: &Event,
+    state: &StateSummary,
+    origin: Origin,
+    was_download: bool,
+    was_installing: bool,
+    skipped: bool,
+) -> EventResolution {
+    match event {
+        Event::Available => {
+            let StateSummary::Available { version } = state else {
+                return EventResolution::Ignore;
+            };
+            if origin == Origin::Auto && skipped {
+                return EventResolution::DismissSkippedOffer;
+            }
+            let toast = UpdateToastKind::OfferAvailable {
+                version: version.clone(),
+            };
+            if origin == Origin::Manual {
+                EventResolution::OpenModalOrToast(toast)
+            } else {
+                EventResolution::ShowToast {
+                    toast,
+                    close_modal: false,
+                    mark_download_failed: false,
+                    mark_up_to_date: false,
+                }
+            }
+        }
+        Event::Ready => {
+            let StateSummary::Ready { version } = state else {
+                return EventResolution::Ignore;
+            };
+            let toast = UpdateToastKind::ReadyToInstall {
+                version: version.clone(),
+            };
+            if origin == Origin::Manual {
+                EventResolution::OpenModalOrToast(toast)
+            } else {
+                EventResolution::ShowToast {
+                    toast,
+                    close_modal: false,
+                    mark_download_failed: false,
+                    mark_up_to_date: false,
+                }
+            }
+        }
+        _ if origin == Origin::Auto => EventResolution::Ignore,
+        Event::UpToDate(_) => EventResolution::ShowToast {
+            toast: UpdateToastKind::UpToDate {
+                version: APP_VERSION.to_owned(),
+            },
+            close_modal: true,
+            mark_download_failed: false,
+            mark_up_to_date: true,
+        },
+        Event::NoFeed(tag) => EventResolution::ShowToast {
+            toast: UpdateToastKind::Error {
+                key: "updates.feedUnavailable",
+                version: Some(tag.version().to_owned()),
+                retry_download: false,
+            },
+            close_modal: true,
+            mark_download_failed: false,
+            mark_up_to_date: false,
+        },
+        Event::Suppressed | Event::InstallFailed(_) => EventResolution::ShowToast {
+            toast: UpdateToastKind::Error {
+                key: "updates.installFailed",
+                version: None,
+                retry_download: false,
+            },
+            close_modal: true,
+            mark_download_failed: false,
+            mark_up_to_date: false,
+        },
+        Event::Refused(_) if was_installing => EventResolution::ShowToast {
+            toast: UpdateToastKind::Error {
+                key: "updates.installPreparationFailed",
+                version: None,
+                retry_download: false,
+            },
+            close_modal: true,
+            mark_download_failed: false,
+            mark_up_to_date: false,
+        },
+        Event::Refused(_) if was_download => {
+            let retry_version = match state {
+                StateSummary::Available { version } => Some(version.clone()),
+                _ => None,
+            };
+            let retry_download = retry_version.is_some();
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::Error {
+                    key: "updates.downloadFailed",
+                    version: retry_version,
+                    retry_download,
+                },
+                close_modal: true,
+                mark_download_failed: retry_download,
+                mark_up_to_date: false,
+            }
+        }
+        Event::Refused(Refusal::Unavailable(_)) => EventResolution::ShowToast {
+            toast: UpdateToastKind::Error {
+                key: "updates.networkUnavailable",
+                version: None,
+                retry_download: false,
+            },
+            close_modal: true,
+            mark_download_failed: false,
+            mark_up_to_date: false,
+        },
+        Event::Refused(_) => EventResolution::ShowToast {
+            toast: UpdateToastKind::Error {
+                key: "updates.checkFailed",
+                version: None,
+                retry_download: false,
+            },
+            close_modal: true,
+            mark_download_failed: false,
+            mark_up_to_date: false,
+        },
+        Event::Stale | Event::Exit => EventResolution::Ignore,
+    }
+}
+
+pub(crate) fn dismiss_toast(seq: u64, cx: &mut App) {
+    if !cx.has_global::<Owner>() {
+        return;
+    }
     if held(cx) {
         perform(Command::Cancel, cx);
-    } else {
-        cx.global_mut::<Owner>().notice = None;
+        return;
+    }
+    let owner = cx.global_mut::<Owner>();
+    if owner.toast.as_ref().is_some_and(|t| t.seq == seq) {
+        owner.clear_toast();
         cx.refresh_windows();
     }
 }
 
-/// Closing a refusal is a decision to stay. Hiding a progress notice or
+pub(crate) fn expire_toast(seq: u64, cx: &mut App) {
+    if !cx.has_global::<Owner>() || held(cx) {
+        return;
+    }
+    let owner = cx.global_mut::<Owner>();
+    if owner.toast.as_ref().is_some_and(|t| t.seq == seq) {
+        owner.clear_toast();
+        cx.refresh_windows();
+    }
+}
+
+/// Opening `Panel::Updates` retires any offer/ready toast so closing the modal
+/// does not immediately re-show the same toast.
+pub(crate) fn clear_offer_toast(cx: &mut App) {
+    if !cx.has_global::<Owner>() {
+        return;
+    }
+    let owner = cx.global_mut::<Owner>();
+    if owner.toast.as_ref().is_some_and(|t| t.kind.is_offer()) {
+        owner.clear_toast();
+        cx.refresh_windows();
+    }
+}
+
+/// Closing a refusal is a decision to stay. Hiding a progress indicator or
 /// closing the panel during a download or recheck does not cancel it.
 pub(crate) fn held(cx: &App) -> bool {
-    matches!(cx.global::<Owner>().updates.state(), State::Held { .. })
+    cx.try_global::<Owner>()
+        .is_some_and(|owner| matches!(owner.summary(), StateSummary::Held { .. }))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,11 +959,8 @@ impl Command {
     pub(crate) fn label(self, cx: &App) -> &'static str {
         let owner = cx.global::<Owner>();
         if self == Self::Download
-            && matches!(owner.updates.state(), State::Available(_))
-            && owner
-                .notice
-                .as_ref()
-                .is_some_and(|n| n.key == "updates.downloadFailed")
+            && matches!(owner.summary(), StateSummary::Available { .. })
+            && owner.download_failed
         {
             return "updates.retryStatus";
         }
@@ -309,13 +980,11 @@ impl Command {
 
     pub(crate) fn value(self, cx: &App) -> String {
         let owner = cx.global::<Owner>();
-        match (self, owner.updates.state()) {
-            (Self::Download | Self::Defer | Self::Skip, State::Available(offer)) => {
-                offer.tag.version().to_owned()
+        match (self, owner.summary()) {
+            (Self::Download | Self::Defer | Self::Skip, StateSummary::Available { version }) => {
+                version
             }
-            (Self::Defer | Self::Skip | Self::Install, State::Ready(tag)) => {
-                tag.version().to_owned()
-            }
+            (Self::Defer | Self::Skip | Self::Install, StateSummary::Ready { version }) => version,
             (Self::Check, _) => APP_VERSION.to_owned(),
             _ => String::new(),
         }
@@ -323,20 +992,25 @@ impl Command {
 
     pub(crate) fn enabled(self, cx: &App) -> bool {
         cx.try_global::<Owner>()
-            .is_some_and(|owner| !owner.changing && self.admitted(owner.updates.state()))
+            .is_some_and(|owner| !owner.changing && self.admitted_summary(&owner.summary()))
     }
 
+    #[cfg(test)]
     fn admitted(self, state: &State) -> bool {
-        use State::*;
+        self.admitted_summary(&StateSummary::from(state))
+    }
+
+    fn admitted_summary(self, state: &StateSummary) -> bool {
+        use StateSummary::*;
         match self {
-            Self::Check => matches!(state, Idle | Available(_) | Suppressed(_)),
-            Self::Download => matches!(state, Available(_)),
+            Self::Check => matches!(state, Idle | Available { .. } | Suppressed),
+            Self::Download => matches!(state, Available { .. }),
             // C9 (§7 Second review): Defer and Skip work both before and after Download.
-            Self::Defer | Self::Skip => matches!(state, Available(_) | Ready(_)),
-            Self::Install => matches!(state, Ready(_)),
+            Self::Defer | Self::Skip => matches!(state, Available { .. } | Ready { .. }),
+            Self::Install => matches!(state, Ready { .. }),
             Self::Cancel => matches!(
                 state,
-                Checking | Downloading { .. } | Preserving(_) | Held { .. } | Rechecking(_)
+                Checking | Downloading { .. } | Preserving { .. } | Held { .. } | Rechecking { .. }
             ),
         }
     }
@@ -346,18 +1020,94 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
     if !command.enabled(cx) {
         return;
     }
-    let owner = cx.global_mut::<Owner>();
+    #[cfg(test)]
+    if let Source::Mock(mock) = &mut cx.global_mut::<Owner>().source {
+        mock.performed.push(command);
+        let owner = cx.global_mut::<Owner>();
+        match command {
+            Command::Check => {
+                owner.check_origin = Origin::Manual;
+                owner.download_failed = false;
+                owner.last_up_to_date = false;
+                owner.clear_toast();
+                if let Source::Mock(mock) = &mut owner.source {
+                    mock.state = StateSummary::Checking;
+                }
+            }
+            Command::Download => {
+                owner.download_failed = false;
+                owner.download_progress_seen = false;
+                owner.last_up_to_date = false;
+                owner.clear_toast();
+                if let Source::Mock(mock) = &mut owner.source
+                    && let StateSummary::Available { version } = &mock.state
+                {
+                    mock.state = StateSummary::Downloading {
+                        version: version.clone(),
+                        percent: 0,
+                    };
+                }
+                session::close_updates_dialog(cx);
+            }
+            Command::Defer | Command::Skip => {
+                owner.download_failed = false;
+                owner.clear_toast();
+                if let Source::Mock(mock) = &mut owner.source {
+                    mock.state = StateSummary::Idle;
+                }
+                session::close_updates_dialog(cx);
+            }
+            Command::Install => {
+                owner.clear_toast();
+                if let Source::Mock(mock) = &mut owner.source
+                    && let StateSummary::Ready { version } = &mock.state
+                {
+                    mock.state = StateSummary::Preserving {
+                        version: version.clone(),
+                    };
+                }
+                session::close_updates_dialog(cx);
+            }
+            Command::Cancel => {
+                owner.download_failed = false;
+                owner.clear_toast();
+                if let Source::Mock(mock) = &mut owner.source {
+                    mock.state = match &mock.state {
+                        StateSummary::Preserving { version } | StateSummary::Held { version } => {
+                            StateSummary::Ready {
+                                version: version.clone(),
+                            }
+                        }
+                        _ => StateSummary::Idle,
+                    };
+                }
+            }
+        }
+        cx.refresh_windows();
+        return;
+    }
     match command {
-        Command::Check => check(true, cx),
+        Command::Check => check(Origin::Manual, cx),
         Command::Defer => {
-            owner.updates.dismiss_offer();
-            owner.notice = None;
+            let owner = cx.global_mut::<Owner>();
+            if let Some(updates) = owner.source.live_mut() {
+                updates.dismiss_offer();
+            }
+            owner.download_failed = false;
+            owner.clear_toast();
+            session::close_updates_dialog(cx);
         }
         Command::Skip => {
-            let tag = match owner.updates.state() {
-                State::Available(offer) => offer.tag.clone(),
-                State::Ready(tag) => tag.clone(),
-                _ => return,
+            let tag = {
+                let owner = cx.global::<Owner>();
+                let Some(updates) = owner.source.live() else {
+                    return;
+                };
+                match updates.state() {
+                    State::Available(offer) => offer.tag.clone(),
+                    State::Ready(tag) => tag.clone(),
+                    _ => return,
+                }
             };
             skip(tag, cx);
         }
@@ -365,27 +1115,49 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
             // At most one message per whole percentage. The owner rejects
             // late reports from a cancelled download, including same-tag retries.
             let (tx, mut rx) = mpsc::unbounded();
-            if let Some(job) = owner.updates.download(move |progress| {
-                let _ = tx.unbounded_send(progress);
-            }) {
-                owner.notice = Some(Notice::label("updates.downloadingDescription"));
+            let job = {
+                let owner = cx.global_mut::<Owner>();
+                let Some(updates) = owner.source.live_mut() else {
+                    return;
+                };
+                updates.download(move |progress| {
+                    let _ = tx.unbounded_send(progress);
+                })
+            };
+            if let Some(job) = job {
+                let owner = cx.global_mut::<Owner>();
+                owner.download_failed = false;
+                owner.download_progress_seen = false;
+                owner.last_up_to_date = false;
+                owner.clear_toast();
+                session::close_updates_dialog(cx);
                 cx.spawn(async move |cx| {
                     while let Some(progress) = rx.next().await {
                         cx.update(|cx| {
-                            if cx.global_mut::<Owner>().updates.advance(progress) {
+                            let owner = cx.global_mut::<Owner>();
+                            let advanced = owner
+                                .source
+                                .live_mut()
+                                .is_some_and(|updates| updates.advance(progress));
+                            if advanced {
+                                owner.download_progress_seen = true;
                                 cx.refresh_windows();
                             }
                         });
                     }
                 })
                 .detach();
-                run(job, true, cx);
+                run(job, Origin::Manual, cx);
             }
         }
         Command::Install => begin_install(cx),
         Command::Cancel => {
-            if owner.updates.cancel_check() || owner.updates.cancel_install() {
-                owner.notice = None;
+            let owner = cx.global_mut::<Owner>();
+            if let Some(updates) = owner.source.live_mut()
+                && (updates.cancel_check() || updates.cancel_install())
+            {
+                owner.download_failed = false;
+                owner.clear_toast();
             }
             session::clear_update_restart(cx);
         }
@@ -393,13 +1165,32 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
     cx.refresh_windows();
 }
 
-fn check(manual: bool, cx: &mut App) {
-    let owner = cx.global_mut::<Owner>();
-    if let Some(job) = owner.updates.check() {
-        if manual {
-            owner.notice = Some(Notice::label("updates.checkingStatus"));
+fn check(origin: Origin, cx: &mut App) {
+    let job = {
+        let owner = cx.global_mut::<Owner>();
+        let Some(updates) = owner.source.live_mut() else {
+            return;
+        };
+        updates.check()
+    };
+    if let Some(job) = job {
+        let owner = cx.global_mut::<Owner>();
+        owner.check_origin = origin;
+        owner.download_failed = false;
+        owner.last_up_to_date = false;
+        if origin == Origin::Manual {
+            // Manual checking is shown exclusively in the status bar / Settings;
+            // never emit a "Checking for updates..." toast, and clear any prior
+            // check result toast so stale messages don't linger.
+            if owner
+                .toast
+                .as_ref()
+                .is_some_and(|t| !matches!(t.kind, UpdateToastKind::Applied { .. }))
+            {
+                owner.clear_toast();
+            }
         }
-        run(job, manual, cx);
+        run(job, origin, cx);
     }
 }
 
@@ -416,10 +1207,18 @@ fn skip(tag: ReleaseTag, cx: &mut App) {
             let owner = cx.global_mut::<Owner>();
             owner.changing = false;
             if committed {
-                owner.notice = None;
-                owner.updates.dismiss_offer();
+                owner.download_failed = false;
+                owner.clear_toast();
+                if let Some(updates) = owner.source.live_mut() {
+                    updates.dismiss_offer();
+                }
+                session::close_updates_dialog(cx);
             } else {
-                owner.notice = Some(Notice::error("errors.settings.save"));
+                owner.set_toast(UpdateToastKind::Error {
+                    key: "errors.settings.save",
+                    version: None,
+                    retry_download: false,
+                });
             }
             cx.refresh_windows();
         });
@@ -434,8 +1233,13 @@ pub(crate) fn interrupt_install(cx: &mut App) {
 }
 
 pub(crate) fn cancel_restart(cx: &mut App) {
-    if cx.has_global::<Owner>() && cx.global_mut::<Owner>().updates.cancel_install() {
-        cx.global_mut::<Owner>().notice = None;
+    if !cx.has_global::<Owner>() {
+        return;
+    }
+    let owner = cx.global_mut::<Owner>();
+    let cancelled = owner.source.live_mut().is_some_and(Updates::cancel_install);
+    if cancelled {
+        owner.clear_toast();
         cx.refresh_windows();
     }
 }
@@ -449,11 +1253,18 @@ fn workspace_settled(cx: &App) -> bool {
 }
 
 fn begin_install(cx: &mut App) {
-    let owner = cx.global_mut::<Owner>();
-    let Some(ticket) = owner.updates.begin_install() else {
+    let ticket = {
+        let owner = cx.global_mut::<Owner>();
+        let Some(updates) = owner.source.live_mut() else {
+            return;
+        };
+        updates.begin_install()
+    };
+    let Some(ticket) = ticket else {
         return;
     };
-    owner.notice = Some(Notice::label("updates.preparingStatus"));
+    cx.global_mut::<Owner>().clear_toast();
+    session::close_updates_dialog(cx);
     // Leave the initiating viewer's update before reading every window.
     cx.defer(move |cx| {
         if !workspace_settled(cx) {
@@ -472,10 +1283,18 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
     let result = settled
         .then_some(())
         .ok_or_else(|| "workspace is still in use".to_owned());
-    let step = cx
-        .global_mut::<Owner>()
-        .updates
-        .preservation_finished(ticket, result);
+    let (step, held_version) = {
+        let owner = cx.global_mut::<Owner>();
+        let Some(updates) = owner.source.live_mut() else {
+            return;
+        };
+        let step = updates.preservation_finished(ticket, result);
+        let held_version = match updates.state() {
+            State::Held { tag, .. } => Some(tag.version().to_owned()),
+            _ => None,
+        };
+        (step, held_version)
+    };
     match step {
         InstallStep::Stale => {
             session::clear_update_restart(cx);
@@ -484,22 +1303,78 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
         // Keep Cancel actionable until the user acknowledges the refusal.
         InstallStep::Held => {
             session::clear_update_restart(cx);
-            cx.global_mut::<Owner>().notice = Some(Notice::error("updates.restartHeldDescription"));
+            session::close_updates_dialog(cx);
+            cx.global_mut::<Owner>()
+                .set_toast(UpdateToastKind::RestartHeld {
+                    version: held_version.unwrap_or_else(|| APP_VERSION.to_owned()),
+                });
         }
-        InstallStep::Recheck(job) => run(job, true, cx),
+        InstallStep::Recheck(job) => run(job, Origin::Manual, cx),
     }
     cx.refresh_windows();
 }
 
-fn run(job: Job, manual: bool, cx: &mut App) {
+fn apply_resolution(resolution: EventResolution, cx: &mut App) {
+    match resolution {
+        EventResolution::Ignore => return,
+        EventResolution::DismissSkippedOffer => {
+            let owner = cx.global_mut::<Owner>();
+            if let Some(updates) = owner.source.live_mut() {
+                updates.dismiss_offer();
+            }
+            return;
+        }
+        EventResolution::OpenModalOrToast(toast) => {
+            let owner = cx.global_mut::<Owner>();
+            owner.download_failed = false;
+            owner.last_up_to_date = false;
+            owner.clear_toast();
+            if !session::open_updates_dialog(cx) {
+                cx.global_mut::<Owner>().set_toast(toast);
+            }
+        }
+        EventResolution::ShowToast {
+            toast,
+            close_modal,
+            mark_download_failed,
+            mark_up_to_date,
+        } => {
+            if close_modal {
+                session::close_updates_dialog(cx);
+            }
+            let owner = cx.global_mut::<Owner>();
+            owner.download_failed = mark_download_failed;
+            owner.last_up_to_date = mark_up_to_date;
+            owner.set_toast(toast);
+        }
+    }
+    cx.refresh_windows();
+}
+
+fn run(job: Job, origin: Origin, cx: &mut App) {
     let work = cx.background_executor().spawn(async move { job.run() });
     cx.spawn(async move |cx| {
         let completion = work.await;
         cx.update(|cx| {
-            let owner = cx.global_mut::<Owner>();
-            let download = matches!(owner.updates.state(), State::Downloading { .. });
-            let installing = matches!(owner.updates.state(), State::Rechecking(_));
-            let event = owner.updates.finish(completion);
+            let (event, download, installing, cohort, state_summary, offer_tag) = {
+                let owner = cx.global_mut::<Owner>();
+                let Some(updates) = owner.source.live_mut() else {
+                    return;
+                };
+                let download = matches!(updates.state(), State::Downloading { .. });
+                let installing = matches!(updates.state(), State::Rechecking(_));
+                let event = updates.finish(completion);
+                let cohort = updates.cohort().map(str::to_owned);
+                let summary = StateSummary::from(updates.state());
+                let offer_tag = match updates.state() {
+                    State::Available(offer) => Some(offer.tag.clone()),
+                    _ => None,
+                };
+                (event, download, installing, cohort, summary, offer_tag)
+            };
+            let skipped = offer_tag
+                .as_ref()
+                .is_some_and(|tag| cx.global::<Settings>().skipped(tag));
             if event == Event::Stale {
                 return;
             }
@@ -508,53 +1383,108 @@ fn run(job: Job, manual: bool, cx: &mut App) {
                 super::shutdown::relaunch(cx);
                 return;
             }
-            let cohort = owner.updates.cohort().map(str::to_owned);
             if installing {
                 session::clear_update_restart(cx);
             }
             if let Some(cohort) = cohort {
                 Settings::remember_cohort(&cohort, cx);
             }
-            let current = cx.global::<Owner>();
-            let preferences = cx.global::<Settings>();
-            let message = match event {
-                Event::Available => {
-                    let State::Available(offer) = current.updates.state() else {
-                        return;
-                    };
-                    if !manual && preferences.skipped(&offer.tag) {
-                        cx.global_mut::<Owner>().updates.dismiss_offer();
-                        return;
-                    }
-                    Notice::version("updates.offerDescription", offer.tag.version())
-                }
-                Event::Ready => {
-                    let State::Ready(tag) = current.updates.state() else {
-                        return;
-                    };
-                    Notice::version("updates.readyDescription", tag.version())
-                }
-                _ if !manual => return,
-                Event::UpToDate(_) => Notice::version("updates.upToDateDescription", APP_VERSION),
-                Event::NoFeed(tag) => Notice::version("updates.feedUnavailable", tag.version()),
-                Event::Suppressed | Event::InstallFailed(_) => {
-                    Notice::error("updates.installFailed")
-                }
-                Event::Refused(_) if installing => {
-                    Notice::error("updates.installPreparationFailed")
-                }
-                Event::Refused(_) if download => Notice::error("updates.downloadFailed"),
-                Event::Refused(Refusal::Unavailable(_)) => {
-                    Notice::error("updates.networkUnavailable")
-                }
-                Event::Refused(_) => Notice::error("updates.checkFailed"),
-                Event::Stale | Event::Exit => return,
-            };
-            cx.global_mut::<Owner>().notice = Some(message);
-            cx.refresh_windows();
+            let resolution = resolve_event(
+                &event,
+                &state_summary,
+                origin,
+                download,
+                installing,
+                skipped,
+            );
+            apply_resolution(resolution, cx);
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    pub(crate) fn install_mock(state: StateSummary, cx: &mut App) {
+        cx.set_global(Owner {
+            source: Source::Mock(MockUpdates {
+                state,
+                performed: Vec::new(),
+            }),
+            check_origin: Origin::Auto,
+            download_failed: false,
+            download_progress_seen: false,
+            last_up_to_date: false,
+            toast: None,
+            next_toast_seq: 0,
+            changing: false,
+            launched: false,
+        });
+    }
+
+    pub(crate) fn set_state(state: StateSummary, cx: &mut App) {
+        let owner = cx.global_mut::<Owner>();
+        if let Source::Mock(mock) = &mut owner.source {
+            mock.state = state;
+        }
+        cx.refresh_windows();
+    }
+
+    pub(crate) fn set_check_origin(origin: Origin, cx: &mut App) {
+        cx.global_mut::<Owner>().check_origin = origin;
+        cx.refresh_windows();
+    }
+
+    pub(crate) fn set_download_failed(failed: bool, cx: &mut App) {
+        cx.global_mut::<Owner>().download_failed = failed;
+        cx.refresh_windows();
+    }
+
+    pub(crate) fn set_download_progress_seen(seen: bool, cx: &mut App) {
+        cx.global_mut::<Owner>().download_progress_seen = seen;
+        cx.refresh_windows();
+    }
+
+    pub(crate) fn emit_toast(kind: UpdateToastKind, cx: &mut App) {
+        cx.global_mut::<Owner>().set_toast(kind);
+        cx.refresh_windows();
+    }
+
+    pub(crate) fn simulate_event(
+        event: Event,
+        next_state: StateSummary,
+        origin: Origin,
+        was_download: bool,
+        was_installing: bool,
+        skipped: bool,
+        cx: &mut App,
+    ) {
+        if let Source::Mock(mock) = &mut cx.global_mut::<Owner>().source {
+            mock.state = next_state.clone();
+        }
+        let resolution = resolve_event(
+            &event,
+            &next_state,
+            origin,
+            was_download,
+            was_installing,
+            skipped,
+        );
+        apply_resolution(resolution, cx);
+    }
+
+    pub(crate) fn performed(cx: &App) -> Vec<Command> {
+        match &cx.global::<Owner>().source {
+            Source::Mock(mock) => mock.performed.clone(),
+            Source::Live(_) => Vec::new(),
+        }
+    }
+
+    pub(crate) fn summary(cx: &App) -> StateSummary {
+        cx.global::<Owner>().summary()
+    }
 }
 
 #[cfg(test)]
@@ -614,9 +1544,23 @@ mod tests {
                 "updates.channelHelp",
                 "updates.stable",
                 "updates.nightly",
+                "updates.availableTitle",
+                "updates.downloadingTitle",
+                "updates.downloadingStatus",
+                "updates.toolbarAvailableTooltip",
+                "updates.toolbarDownloadFailedTooltip",
+                "updates.toolbarReadyTooltip",
+                "updates.readyTitle",
+                "updates.upToDateTitle",
+                "updates.errorTitle",
+                "updates.restartStatus",
+                "updates.restartingStatus",
+                "updates.restartHeldTitle",
+                "updates.appliedTitle",
+                "updates.appliedDescription",
+                "updates.checkingAction",
                 "updates.installPreparationFailed",
                 "updates.installFailed",
-                "updates.appliedTitle",
                 "updates.downloadingDescription",
                 "updates.retryStatus",
                 "updates.checkingStatus",
@@ -633,6 +1577,8 @@ mod tests {
                 "updates.downloadFailed",
                 "updates.networkUnavailable",
                 "updates.checkFailed",
+                "common.retry",
+                "about.version",
                 "scanCleanup.settingsBadges.values.disabled",
             ]) {
                 let text = strings.text(key);
@@ -662,5 +1608,452 @@ mod tests {
             );
             assert_eq!(std::fs::read_dir(profile.path()).unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn status_projection_covers_every_state_and_preserves_version_on_idle() {
+        let strings = Strings::new(0);
+        let ver = format!("v{APP_VERSION}");
+
+        // Disabled hides the status item completely.
+        assert_eq!(
+            project_status(
+                &StateSummary::Disabled,
+                Origin::Manual,
+                false,
+                false,
+                &strings
+            ),
+            None
+        );
+
+        // Idle & Suppressed show the version button.
+        for state in [StateSummary::Idle, StateSummary::Suppressed] {
+            let item = project_status(&state, Origin::Manual, false, false, &strings).unwrap();
+            assert_eq!(item.kind, StatusKind::Idle);
+            assert_eq!(item.label, ver);
+            assert_eq!(item.icon, "ph:arrows-clockwise");
+            assert_eq!(item.action, Some(StatusAction::Check));
+            assert_eq!(item.announcement, None);
+        }
+
+        // Auto checking keeps the idle version button; manual checking shows non-clickable status.
+        let auto_checking = project_status(
+            &StateSummary::Checking,
+            Origin::Auto,
+            false,
+            false,
+            &strings,
+        )
+        .unwrap();
+        assert_eq!(auto_checking.kind, StatusKind::Idle);
+        assert_eq!(auto_checking.label, ver);
+        assert_eq!(auto_checking.action, Some(StatusAction::Check));
+
+        let manual_checking = project_status(
+            &StateSummary::Checking,
+            Origin::Manual,
+            false,
+            false,
+            &strings,
+        )
+        .unwrap();
+        assert_eq!(manual_checking.kind, StatusKind::Checking);
+        assert_eq!(
+            manual_checking.label,
+            strings.text("updates.checkingStatus")
+        );
+        assert_eq!(manual_checking.icon, "ph:circle-notch");
+        assert_eq!(manual_checking.action, None);
+
+        // Available (fresh) vs Available (after retryable download failure).
+        let avail = StateSummary::Available {
+            version: "0.1.638".into(),
+        };
+        let offer = project_status(&avail, Origin::Auto, false, false, &strings).unwrap();
+        assert_eq!(offer.kind, StatusKind::Available);
+        assert_eq!(offer.label, strings.text("updates.availableTitle"));
+        assert_eq!(offer.icon, "ph:download-simple");
+        assert_eq!(offer.tone, StatusTone::Primary);
+        assert_eq!(offer.action, Some(StatusAction::Download));
+        assert!(offer.tooltip.contains("0.1.638"));
+
+        let retry = project_status(&avail, Origin::Manual, true, false, &strings).unwrap();
+        assert_eq!(retry.kind, StatusKind::DownloadFailed);
+        assert_eq!(retry.label, strings.text("updates.retryStatus"));
+        assert_eq!(retry.icon, "ph:warning");
+        assert_eq!(retry.tone, StatusTone::Warning);
+        assert_eq!(retry.action, Some(StatusAction::Download));
+        assert!(retry.tooltip.contains("0.1.638"));
+
+        // Preparing (0% before progress) vs Downloading (percentage ticks keep announcement stable).
+        let prep = project_status(
+            &StateSummary::Downloading {
+                version: "0.1.638".into(),
+                percent: 0,
+            },
+            Origin::Manual,
+            false,
+            false,
+            &strings,
+        )
+        .unwrap();
+        assert_eq!(prep.kind, StatusKind::Preparing);
+        assert_eq!(prep.percent_label, None);
+        assert_eq!(prep.action, None);
+
+        let dl_12 = project_status(
+            &StateSummary::Downloading {
+                version: "0.1.638".into(),
+                percent: 12,
+            },
+            Origin::Manual,
+            false,
+            true,
+            &strings,
+        )
+        .unwrap();
+        let dl_78 = project_status(
+            &StateSummary::Downloading {
+                version: "0.1.638".into(),
+                percent: 78,
+            },
+            Origin::Manual,
+            false,
+            true,
+            &strings,
+        )
+        .unwrap();
+        assert_eq!(dl_12.kind, StatusKind::Downloading { percent: 12 });
+        assert_eq!(dl_12.percent_label.as_deref(), Some("12%"));
+        assert_eq!(dl_78.percent_label.as_deref(), Some("78%"));
+        assert_eq!(dl_12.action, None);
+        assert_eq!(
+            dl_12.announcement, dl_78.announcement,
+            "ARIA announcement must stay stage-level across percentage ticks"
+        );
+
+        // Ready & Held both show clickable Restart to update opening ready dialog.
+        for state in [
+            StateSummary::Ready {
+                version: "0.1.638".into(),
+            },
+            StateSummary::Held {
+                version: "0.1.638".into(),
+            },
+        ] {
+            let ready = project_status(&state, Origin::Manual, false, false, &strings).unwrap();
+            assert_eq!(ready.kind, StatusKind::Ready);
+            assert_eq!(ready.label, strings.text("updates.restartStatus"));
+            assert_eq!(ready.tone, StatusTone::Primary);
+            assert_eq!(ready.action, Some(StatusAction::OpenReady));
+        }
+
+        // Preserving / Rechecking / Exiting show non-clickable restarting status.
+        for state in [
+            StateSummary::Preserving {
+                version: "0.1.638".into(),
+            },
+            StateSummary::Rechecking {
+                version: "0.1.638".into(),
+            },
+            StateSummary::Exiting {
+                version: "0.1.638".into(),
+            },
+        ] {
+            let restarting =
+                project_status(&state, Origin::Manual, false, false, &strings).unwrap();
+            assert_eq!(restarting.kind, StatusKind::Restarting);
+            assert_eq!(restarting.action, None);
+        }
+    }
+
+    #[test]
+    fn event_resolution_covers_manual_and_auto_outcomes() {
+        let tag = ReleaseTag::parse_version("0.1.638").unwrap();
+        let avail = StateSummary::Available {
+            version: "0.1.638".into(),
+        };
+        let ready = StateSummary::Ready {
+            version: "0.1.638".into(),
+        };
+
+        // Auto skipped offer is dismissed silently.
+        assert_eq!(
+            resolve_event(&Event::Available, &avail, Origin::Auto, false, false, true),
+            EventResolution::DismissSkippedOffer
+        );
+        // Auto non-skipped offer shows OfferAvailable toast without opening modal.
+        assert_eq!(
+            resolve_event(&Event::Available, &avail, Origin::Auto, false, false, false),
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::OfferAvailable {
+                    version: "0.1.638".into(),
+                },
+                close_modal: false,
+                mark_download_failed: false,
+                mark_up_to_date: false,
+            }
+        );
+        // Manual Available opens modal (falling back to toast if no window).
+        assert_eq!(
+            resolve_event(
+                &Event::Available,
+                &avail,
+                Origin::Manual,
+                false,
+                false,
+                true
+            ),
+            EventResolution::OpenModalOrToast(UpdateToastKind::OfferAvailable {
+                version: "0.1.638".into(),
+            })
+        );
+        // Auto Ready shows ReadyToInstall toast; Manual Ready opens modal.
+        assert_eq!(
+            resolve_event(&Event::Ready, &ready, Origin::Auto, true, false, false),
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::ReadyToInstall {
+                    version: "0.1.638".into(),
+                },
+                close_modal: false,
+                mark_download_failed: false,
+                mark_up_to_date: false,
+            }
+        );
+        assert_eq!(
+            resolve_event(&Event::Ready, &ready, Origin::Manual, true, false, false),
+            EventResolution::OpenModalOrToast(UpdateToastKind::ReadyToInstall {
+                version: "0.1.638".into(),
+            })
+        );
+        // Auto UpToDate and errors stay silent.
+        assert_eq!(
+            resolve_event(
+                &Event::UpToDate(None),
+                &StateSummary::Idle,
+                Origin::Auto,
+                false,
+                false,
+                false
+            ),
+            EventResolution::Ignore
+        );
+        assert_eq!(
+            resolve_event(
+                &Event::Refused(Refusal::Unavailable("offline".into())),
+                &StateSummary::Idle,
+                Origin::Auto,
+                false,
+                false,
+                false
+            ),
+            EventResolution::Ignore
+        );
+        // Manual UpToDate emits UpToDate toast and closes modal.
+        assert_eq!(
+            resolve_event(
+                &Event::UpToDate(None),
+                &StateSummary::Idle,
+                Origin::Manual,
+                false,
+                false,
+                false
+            ),
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::UpToDate {
+                    version: APP_VERSION.to_owned(),
+                },
+                close_modal: true,
+                mark_download_failed: false,
+                mark_up_to_date: true,
+            }
+        );
+        // Retryable download failure keeps State::Available and sets retry_download = true.
+        assert_eq!(
+            resolve_event(
+                &Event::Refused(Refusal::Unavailable("drop".into())),
+                &avail,
+                Origin::Manual,
+                true,
+                false,
+                false
+            ),
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::Error {
+                    key: "updates.downloadFailed",
+                    version: Some("0.1.638".into()),
+                    retry_download: true,
+                },
+                close_modal: true,
+                mark_download_failed: true,
+                mark_up_to_date: false,
+            }
+        );
+        // Non-retryable download failure (state back to Idle) omits retry_download.
+        assert_eq!(
+            resolve_event(
+                &Event::Refused(Refusal::Storage("disk".into())),
+                &StateSummary::Idle,
+                Origin::Manual,
+                true,
+                false,
+                false
+            ),
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::Error {
+                    key: "updates.downloadFailed",
+                    version: None,
+                    retry_download: false,
+                },
+                close_modal: true,
+                mark_download_failed: false,
+                mark_up_to_date: false,
+            }
+        );
+        // Check failure (network vs generic), NoFeed, InstallFailed, InstallPrep failure.
+        assert_eq!(
+            resolve_event(
+                &Event::Refused(Refusal::Unavailable("offline".into())),
+                &StateSummary::Idle,
+                Origin::Manual,
+                false,
+                false,
+                false
+            ),
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::Error {
+                    key: "updates.networkUnavailable",
+                    version: None,
+                    retry_download: false,
+                },
+                close_modal: true,
+                mark_download_failed: false,
+                mark_up_to_date: false,
+            }
+        );
+        assert_eq!(
+            resolve_event(
+                &Event::NoFeed(tag),
+                &StateSummary::Idle,
+                Origin::Manual,
+                false,
+                false,
+                false
+            ),
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::Error {
+                    key: "updates.feedUnavailable",
+                    version: Some("0.1.638".into()),
+                    retry_download: false,
+                },
+                close_modal: true,
+                mark_download_failed: false,
+                mark_up_to_date: false,
+            }
+        );
+        assert_eq!(
+            resolve_event(
+                &Event::Refused(Refusal::Busy),
+                &StateSummary::Idle,
+                Origin::Manual,
+                false,
+                true,
+                false
+            ),
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::Error {
+                    key: "updates.installPreparationFailed",
+                    version: None,
+                    retry_download: false,
+                },
+                close_modal: true,
+                mark_download_failed: false,
+                mark_up_to_date: false,
+            }
+        );
+    }
+
+    #[gpui::test]
+    fn up_to_date_result_does_not_change_the_status_bar_label(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(StateSummary::Idle, cx);
+
+            // 1. Clicking Check enters manual checking: status bar updates, NO toast emitted.
+            perform(Command::Check, cx);
+            assert_eq!(
+                status_presentation(cx).map(|p| p.kind),
+                Some(StatusKind::Checking)
+            );
+            assert_eq!(
+                toast(cx),
+                None,
+                "manual check must not emit a checking toast"
+            );
+
+            // 2. Up-to-date result returns status bar to v{APP_VERSION} and emits UpToDate toast.
+            test_support::simulate_event(
+                Event::UpToDate(None),
+                StateSummary::Idle,
+                Origin::Manual,
+                false,
+                false,
+                false,
+                cx,
+            );
+            let bar = status_presentation(cx).expect("status item visible");
+            assert_eq!(bar.kind, StatusKind::Idle);
+            assert_eq!(
+                bar.label,
+                format!("v{APP_VERSION}"),
+                "up-to-date result must never replace the version label in the status bar"
+            );
+            assert_eq!(bar.action, Some(StatusAction::Check));
+            assert_eq!(
+                toast(cx).map(|t| t.kind),
+                Some(UpdateToastKind::UpToDate {
+                    version: APP_VERSION.to_owned(),
+                })
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn held_restart_dismiss_cancels_hold_and_restores_ready(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(
+                StateSummary::Held {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            test_support::emit_toast(
+                UpdateToastKind::RestartHeld {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            assert!(held(cx));
+            assert!(!accepting(cx));
+
+            let seq = toast(cx).unwrap().seq;
+            // Expiry must not cancel a held restart.
+            expire_toast(seq, cx);
+            assert!(held(cx));
+
+            // Explicit dismissal acknowledges the refusal and returns to Ready.
+            dismiss_toast(seq, cx);
+            assert!(!held(cx));
+            assert!(accepting(cx));
+            assert_eq!(
+                test_support::summary(cx),
+                StateSummary::Ready {
+                    version: "0.1.638".into(),
+                }
+            );
+            assert_eq!(toast(cx), None);
+        });
     }
 }

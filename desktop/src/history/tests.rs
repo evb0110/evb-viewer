@@ -249,6 +249,91 @@ fn note(input: &Value, persisted: bool) -> Entity {
     }
 }
 
+#[test]
+fn indexed_import_preserves_parse_order_and_rolls_back_a_duplicate() {
+    use super::annotations::{AnnotationStore, Error};
+    let mut store = AnnotationStore::default();
+    let z = note(
+        &json!({"id":"z","contents":"first", "pdfRef":"9 0 R"}),
+        true,
+    );
+    let a = note(
+        &json!({"id":"a","contents":"second", "pdfRef":"8 0 R"}),
+        true,
+    );
+    store
+        .replace_from_document(vec![z.clone(), a.clone()], false, None)
+        .unwrap();
+    let ids = |store: &AnnotationStore| {
+        store
+            .list()
+            .map(|e| e.identity.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&store), ["z", "a"]);
+    let renamed = note(
+        &json!({"id":"renamed","contents":"new","pdfRef":"9 0 R"}),
+        true,
+    );
+    assert!(
+        matches!(store.replace_from_document(vec![renamed.clone(),z],false,None),
+                     Err(Error::DuplicateParse(id)) if id=="z")
+    );
+    assert_eq!(store.get("z").unwrap().fields["contents"], "first");
+    assert!(!store.has_changes_since_saved_baseline());
+    let by_content = note(
+        &json!({"id":"moved","contents":"second","pdfRef":"10 0 R"}),
+        true,
+    );
+    store
+        .replace_from_document(vec![by_content, renamed], false, None)
+        .unwrap();
+    assert_eq!(ids(&store), ["z", "a"]);
+    assert_eq!(store.get("z").unwrap().fields["contents"], "new");
+    assert_eq!(
+        store.get("a").unwrap().identity.pdf_ref.as_deref(),
+        Some("10 0 R")
+    );
+}
+
+#[test]
+fn saved_comparison_tracks_undo_pending_save_and_page_exchange() {
+    use super::annotations::AnnotationStore;
+    let mut store = AnnotationStore::default();
+    let original = note(&json!({"id":"a","contents":"original"}), true);
+    store
+        .replace_from_document(vec![original], false, None)
+        .unwrap();
+    assert!(!store.has_changes_since_saved_baseline());
+    let edit = store
+        .update(
+            "a",
+            Map::from_iter([("contents".into(), json!("edited"))]),
+            1,
+        )
+        .unwrap();
+    assert!(store.has_changes_since_saved_baseline());
+    store.replay(&edit, true);
+    assert!(!store.has_changes_since_saved_baseline());
+    store.replay(&edit, false);
+    let saving = store.begin_save(None);
+    let later = store.delete("a", 2).unwrap();
+    assert!(store.has_changes_since_saved_baseline());
+    store.mark_persisted(&saving, &[], None, false).unwrap();
+    assert!(store.has_changes_since_saved_baseline());
+    store.replay(&later, true);
+    assert!(!store.has_changes_since_saved_baseline());
+    let mut previous = store.take_pages(Vec::new(), None).unwrap();
+    assert!(store.has_changes_since_saved_baseline());
+    let empty = store.begin_save(None);
+    store.mark_persisted(&empty, &[], None, false).unwrap();
+    assert!(!store.has_changes_since_saved_baseline());
+    store.exchange(&mut previous);
+    assert!(store.has_changes_since_saved_baseline());
+    store.exchange(&mut previous);
+    assert!(!store.has_changes_since_saved_baseline());
+}
+
 fn plan_observation(save: &PendingSave) -> Value {
     let plan = &save.plan;
     json!({

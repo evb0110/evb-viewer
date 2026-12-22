@@ -44,6 +44,8 @@ pub struct Panel {
     pub error: Option<String>,
     /// Whether the model choice is unfolded.
     pub picker: bool,
+    /// The provider instance this tab shows; `None` follows the default.
+    pub instance: Option<String>,
     /// Last copied transcript message or code block for "Copied" feedback (W39).
     pub copied: Option<CopiedTarget>,
 }
@@ -68,10 +70,11 @@ pub struct Assistant {
     events: mpsc::UnboundedSender<Tagged>,
     pub instances: Option<Vec<Instance>>,
     pub instances_error: Option<String>,
+    /// The instance the user chose last, which a new tab starts with.
     pub selected: Option<String>,
-    /// Whether each secret field of the selected instance has a usable value,
-    /// read when the panel opens or the selection changes, never per frame.
-    pub secrets: Vec<(String, secrets::Secret)>,
+    /// Whether each secret field of an instance has a usable value, read
+    /// when the panel opens or a selection changes, never per frame.
+    pub secrets: HashMap<String, Vec<(String, secrets::Secret)>>,
     /// Ephemeral, like the provider sessions. Never written to a checkpoint.
     pub panels: HashMap<DocumentTab, Panel>,
     pub catalogs: HashMap<String, Catalog>,
@@ -235,7 +238,7 @@ pub fn install_with(
         instances: None,
         instances_error: None,
         selected: None,
-        secrets: Vec::new(),
+        secrets: HashMap::new(),
         panels: HashMap::new(),
         applied: (false, false),
         started: false,
@@ -639,24 +642,45 @@ fn store(profile: &std::path::Path) -> secrets::Store {
     secrets::Store::open(profile, secrets::system())
 }
 
-/// Reads the selected instance's secret fields from the credential service.
-pub fn refresh_secrets(cx: &mut App) {
+/// The provider instance one tab talks to.
+pub fn selected_for(owner: &DocumentTab, cx: &App) -> Option<String> {
+    let assistant = cx.global::<Assistant>();
+    assistant
+        .panels
+        .get(owner)
+        .and_then(|p| p.instance.clone())
+        .or_else(|| assistant.selected.clone())
+}
+
+/// Chooses one tab's instance; other open tabs keep the one they showed.
+pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
-    let (Some(profile), Some(selected)) = (assistant.profile.clone(), assistant.selected.clone())
-    else {
-        assistant.secrets.clear();
+    let prior = assistant.selected.replace(id.clone());
+    for (tab, panel) in &mut assistant.panels {
+        if tab == owner {
+            panel.instance = Some(id.clone());
+        } else if panel.instance.is_none() {
+            panel.instance = prior.clone();
+        }
+    }
+    refresh_secrets(&id, cx);
+}
+
+/// Reads one instance's secret fields from the credential service.
+pub fn refresh_secrets(instance: &str, cx: &mut App) {
+    let assistant = cx.global_mut::<Assistant>();
+    let Some(profile) = assistant.profile.clone() else {
         return;
     };
     let Some(instance) = assistant
         .instances
         .as_ref()
-        .and_then(|all| all.iter().find(|i| i.id == selected))
+        .and_then(|all| all.iter().find(|i| i.id == instance))
     else {
-        assistant.secrets.clear();
         return;
     };
     let store = store(&profile);
-    assistant.secrets = instance
+    let secrets = instance
         .environment
         .iter()
         .filter(|e| e.secret)
@@ -667,30 +691,32 @@ pub fn refresh_secrets(cx: &mut App) {
             )
         })
         .collect();
+    assistant.secrets.insert(instance.id.clone(), secrets);
 }
 
-/// Stores a value for a secret field of the selected instance: explicit
-/// reauthorization. A conversation started before keeps its process.
-pub fn store_secret(name: &str, value: &str, cx: &mut App) -> Result<(), secrets::Failure> {
-    let assistant = cx.global::<Assistant>();
-    let (Some(profile), Some(instance)) = (assistant.profile.clone(), assistant.selected.clone())
-    else {
+/// Stores a value for a secret field: explicit reauthorization. A
+/// conversation started before keeps its process.
+pub fn store_secret(
+    instance: &str,
+    name: &str,
+    value: &str,
+    cx: &mut App,
+) -> Result<(), secrets::Failure> {
+    let Some(profile) = cx.global::<Assistant>().profile.clone() else {
         return Ok(());
     };
-    store(&profile).set(&instance, &format!("env:{name}"), value)?;
-    refresh_secrets(cx);
+    store(&profile).set(instance, &format!("env:{name}"), value)?;
+    refresh_secrets(instance, cx);
     Ok(())
 }
 
 /// Deletes a secret field: it stays revoked until a new value is stored.
-pub fn revoke_secret(name: &str, cx: &mut App) -> Result<(), secrets::Failure> {
-    let assistant = cx.global::<Assistant>();
-    let (Some(profile), Some(instance)) = (assistant.profile.clone(), assistant.selected.clone())
-    else {
+pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Result<(), secrets::Failure> {
+    let Some(profile) = cx.global::<Assistant>().profile.clone() else {
         return Ok(());
     };
-    store(&profile).revoke(&instance, &format!("env:{name}"))?;
-    refresh_secrets(cx);
+    store(&profile).revoke(instance, &format!("env:{name}"))?;
+    refresh_secrets(instance, cx);
     Ok(())
 }
 
@@ -709,9 +735,25 @@ pub fn load_instances(cx: &mut App) {
             {
                 assistant.selected = instances.iter().find(|i| i.enabled).map(|i| i.id.clone());
             }
+            // A tab whose instance is gone follows the default again.
+            for panel in assistant.panels.values_mut() {
+                if let Some(id) = &panel.instance
+                    && !instances.iter().any(|i| &i.id == id)
+                {
+                    panel.instance = None;
+                }
+            }
+            let used: HashSet<String> = assistant
+                .panels
+                .values()
+                .filter_map(|p| p.instance.clone())
+                .chain(assistant.selected.clone())
+                .collect();
             assistant.instances = Some(instances);
             assistant.instances_error = None;
-            refresh_secrets(cx);
+            for id in used {
+                refresh_secrets(&id, cx);
+            }
         }
         providers::Load::Unsupported(why) => {
             assistant.instances = Some(Vec::new());

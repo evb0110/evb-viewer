@@ -37,10 +37,10 @@ pub fn install(cx: &mut App) {
             gpui_platform_macos::show_about_panel();
         }
         #[cfg(not(target_os = "macos"))]
-        session::run_in_window(commands::Action::Reader(catalog::Command::Settings), cx);
+        session::show_about(cx);
     });
     cx.on_action(|_: &Acknowledgements, cx| {
-        session::run_in_window(commands::Action::Reader(catalog::Command::Settings), cx);
+        session::show_about(cx);
     });
     // Windowless app-level actions (W21 on macOS when all windows are closed):
     // open workspace windows consume these first; these global fallbacks run
@@ -53,6 +53,10 @@ pub fn install(cx: &mut App) {
     });
     cx.on_action(|_: &Preferences, cx| {
         session::run_in_window(commands::Action::Reader(catalog::Command::Settings), cx)
+    });
+    // Fullscreen hides the controls that may hold focus; the menu must still leave it.
+    cx.on_action(|_: &commands::Fullscreen, cx| {
+        session::run_in_window(commands::Action::Reader(catalog::Command::Fullscreen), cx)
     });
     cx.on_action(|_: &commands::CombineFiles, cx| {
         session::run_in_window(commands::Action::CombineFiles, cx)
@@ -111,7 +115,6 @@ pub fn menus(cx: &mut App) {
         .is_some_and(|current| menus::matches(&current, &menus))
     {
         cx.set_menus(menus);
-        crate::ui::menu_bar::sync(cx);
     }
 }
 

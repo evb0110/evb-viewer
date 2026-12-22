@@ -14,7 +14,7 @@ use crate::{
     },
     ui::{
         tokens,
-        tooltip::{TOOLTIP_DELAY, arm_tooltips, dismiss_active_tooltips, tooltip_with_detail},
+        tooltip::{TOOLTIP_DELAY, TooltipExt as _, arm_tooltips, dismiss_active_tooltips},
     },
 };
 use gpui::{
@@ -37,6 +37,8 @@ enum Content {
 pub struct IconButton {
     id: ElementId,
     label: SharedString,
+    tooltip_label: Option<SharedString>,
+    description: Option<SharedString>,
     shortcut: SharedString,
     disabled_reason: SharedString,
     content: Content,
@@ -89,6 +91,8 @@ impl IconButton {
         Self {
             id: id.into(),
             label: label.into(),
+            tooltip_label: None,
+            description: None,
             shortcut: SharedString::default(),
             disabled_reason: SharedString::default(),
             content,
@@ -115,6 +119,22 @@ impl IconButton {
     #[allow(dead_code)]
     pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
         self.shortcut = shortcut.into();
+        self
+    }
+
+    /// Overrides the visible tooltip text while keeping the constructor `label`
+    /// as the accessible name (`aria_label`), for example when `aria_label`
+    /// includes row context or a toggle shows a contextual hint.
+    #[allow(dead_code)]
+    pub fn tooltip_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip_label = Some(text.into());
+        self
+    }
+
+    /// Sets `aria_description` on the button.
+    #[allow(dead_code)]
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
         self
     }
 
@@ -276,6 +296,7 @@ impl RenderOnce for IconButton {
             SharedString::default()
         };
         let label = self.label.clone();
+        let tip_text = self.tooltip_label.unwrap_or_else(|| label.clone());
         let shortcut = self.shortcut.clone();
 
         let keyboard_focused = self
@@ -287,6 +308,9 @@ impl RenderOnce for IconButton {
             .id(self.id)
             .role(self.role)
             .aria_label(label.clone())
+            .when_some(self.description.clone(), |el, desc| {
+                el.aria_description(desc)
+            })
             .when(!shortcut.is_empty(), |el| {
                 el.aria_keyshortcuts(shortcut.clone())
             })
@@ -304,22 +328,22 @@ impl RenderOnce for IconButton {
             .when_some(self.border_color, |el, color| {
                 el.border_1().border_color(color)
             })
-            .on_hover(|entered, _, _| {
+            .on_hover(|entered, _, cx| {
                 if *entered {
-                    arm_tooltips();
+                    arm_tooltips(cx);
                 }
             })
-            .on_key_down(|event: &KeyDownEvent, _, _| {
+            .on_key_down(|event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    dismiss_active_tooltips();
+                    dismiss_active_tooltips(cx);
                 }
             })
-            .tooltip_show_delay(TOOLTIP_DELAY)
-            .tooltip(tooltip_with_detail(
-                label.clone(),
+            .app_tooltip_with(
+                tip_text.clone(),
                 shortcut.clone(),
                 detail.clone(),
-            ));
+                TOOLTIP_DELAY,
+            );
 
         button = match self.round_corners {
             Some((true, false)) => button.rounded_l(radius),
@@ -338,12 +362,10 @@ impl RenderOnce for IconButton {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
-                    dismiss_active_tooltips();
                     window.prevent_default();
                 });
             if let Some(handler) = self.on_click {
                 button = button.on_click(move |event, window, cx| {
-                    dismiss_active_tooltips();
                     handler(event, window, cx);
                 });
             }
@@ -360,8 +382,8 @@ impl RenderOnce for IconButton {
         };
         button = button.child(visual);
 
-        if keyboard_focused && !super::menu::any_open() && !super::tooltip::is_dismissed() {
-            let tip_label = label;
+        if keyboard_focused && !super::menu::any_open(cx) && !super::tooltip::is_dismissed(cx) {
+            let tip_label = tip_text;
             let tip_shortcut = shortcut;
             let tip_detail = detail;
             let theme_c = theme;
@@ -445,12 +467,14 @@ mod tests {
         });
 
         // Escape suppresses tooltips; arm re-enables them.
-        arm_tooltips();
-        assert!(!super::super::tooltip::is_dismissed());
-        dismiss_active_tooltips();
-        assert!(super::super::tooltip::is_dismissed());
-        arm_tooltips();
-        assert!(!super::super::tooltip::is_dismissed());
+        cx.update(|_, cx| {
+            arm_tooltips(cx);
+            assert!(!super::super::tooltip::is_dismissed(cx));
+            dismiss_active_tooltips(cx);
+            assert!(super::super::tooltip::is_dismissed(cx));
+            arm_tooltips(cx);
+            assert!(!super::super::tooltip::is_dismissed(cx));
+        });
 
         // Disabled button renders cleanly with disabled_reason tooltip attached.
         cx.update(|window, cx| {
@@ -461,5 +485,23 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         assert_eq!(clicks.get(), 0);
+    }
+
+    #[test]
+    fn migrated_surfaces_route_icon_only_controls_through_ui_icon_button() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for rel in [
+            "workspace/window.rs",
+            "viewport/bookmarks.rs",
+            "viewport/thumbnails.rs",
+            "viewport/controls/view.rs",
+            "assistant/panel.rs",
+        ] {
+            let source = std::fs::read_to_string(root.join(rel)).unwrap();
+            assert!(
+                source.contains("IconButton::"),
+                "{rel} must use ui::IconButton for icon-only controls"
+            );
+        }
     }
 }

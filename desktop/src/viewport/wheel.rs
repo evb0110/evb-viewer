@@ -144,6 +144,11 @@ impl Stream {
         }
     }
 
+    /// Whether the gesture under way has turned a page.
+    pub(super) fn turned(&self) -> bool {
+        self.flip.is_some()
+    }
+
     pub(super) fn interior(&mut self) {
         self.flip = None;
     }
@@ -416,6 +421,28 @@ mod tests {
             assert_eq!(viewer.page, 2);
             viewer.on_wheel(&packet(-40., Started), cx);
             assert_eq!(viewer.page, 3);
+        });
+    }
+
+    #[gpui::test]
+    fn a_mostly_horizontal_packet_never_turns_a_fitted_page(cx: &mut gpui::TestAppContext) {
+        use gpui::TouchPhase::{Moved, Started};
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.set_continuous(false);
+            viewer.zoom_to(crate::viewport::Zoom::FitHeight, viewer.centre());
+            viewer.jump(2);
+            let across = |y, phase| {
+                let mut event = packet(y, phase);
+                event.delta = gpui::ScrollDelta::Pixels(gpui::point(gpui::px(-96.), gpui::px(y)));
+                event
+            };
+            for y in [-1., 1., 0.] {
+                viewer.on_wheel(&across(y, Started), cx);
+                assert_eq!(viewer.page, 2, "y={y}");
+            }
+            viewer.on_wheel(&packet(-50., Started), cx);
+            viewer.on_wheel(&across(-1., Moved), cx);
+            assert_eq!(viewer.page, 3, "wobble stays in the turning gesture");
         });
     }
 

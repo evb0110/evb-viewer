@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 /// The narrowest share a split gives either side (`LEGACY_MIN_SPLIT_RATIO`).
 pub const MIN_RATIO: f64 = 0.15;
+/// The width of the divider between two panes.
+pub const SASH: f32 = 4.;
 /// Checkpoints hold at most this many panes (`workspaceCheckpoint.ts`).
 pub const MAX_PANES: usize = 32;
 /// The deepest split a checkpoint decodes.

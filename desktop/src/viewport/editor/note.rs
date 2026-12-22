@@ -1,12 +1,26 @@
 //! A note window belongs to its draft. Its position is a fraction of the anchor page, so a
 //! zoom, sidebar toggle or scroll carries the window without moving the annotation itself.
 use super::{Draft, Settings, Theme, Viewer};
-use crate::shell::theme::KeyboardControl;
-use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, CursorStyle, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, SharedString, Size, Window, container_query,
-    div, point, prelude::*, px, size,
+use crate::{
+    history::annotations::Kind,
+    pilot_edit::kinds,
+    shell::theme::{KeyboardControl, NoteTheme},
+    ui::{self, tokens},
+    viewport::comments::{display_timestamp_ms, time_label},
 };
+use gpui::{
+    AnyElement, Bounds, ClickEvent, Context, CursorStyle, Focusable as _, FontWeight, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Role, SharedString,
+    Size, Window, canvas, container_query, div, hsla, point, prelude::*, px, size,
+};
+
+const NOTE_DEFAULT_WIDTH: f32 = 380.0;
+const NOTE_DEFAULT_HEIGHT: f32 = 340.0;
+const NOTE_MIN_WIDTH: f32 = 180.0;
+const NOTE_MIN_HEIGHT: f32 = 140.0;
+const NOTE_HEADER_ACTION_SIZE: f32 = 23.0;
+const NOTE_TEXTAREA_FONT_SIZE: f32 = tokens::FONT_SIZE_SM;
+const NOTE_TEXTAREA_LINE_HEIGHT: f32 = 1.35 * NOTE_TEXTAREA_FONT_SIZE;
 
 #[derive(Default)]
 pub(super) struct Position {
@@ -27,8 +41,8 @@ impl Frame {
         let min = self.pane.origin + margin;
         let max = self.pane.bottom_right() - margin - point(self.size.width, self.size.height);
         point(
-            origin.x.max(min.x).min(max.x).round(),
-            origin.y.max(min.y).min(max.y).round(),
+            origin.x.min(max.x).max(min.x).round(),
+            origin.y.min(max.y).max(min.y).round(),
         )
     }
 
@@ -51,23 +65,60 @@ impl Frame {
     }
 }
 
+/// Closest point on `rect` to `target`, used to anchor the dashed leader line.
+fn closest_point_on_rect(rect: Bounds<Pixels>, target: Point<Pixels>) -> Point<Pixels> {
+    point(
+        target.x.clamp(rect.left(), rect.right()),
+        target.y.clamp(rect.top(), rect.bottom()),
+    )
+}
+
+fn paint_dashed_connector(
+    window: &mut Window,
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+    color: gpui::Hsla,
+) {
+    let dx = f32::from(end.x - start.x);
+    let dy = f32::from(end.y - start.y);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= 2.0 {
+        return;
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    let dash = 6.0_f32;
+    let gap = 4.0_f32;
+    let mut pos = 0.0_f32;
+    while pos < len {
+        let seg_end = (pos + dash).min(len);
+        let p0 = point(start.x + px(ux * pos), start.y + px(uy * pos));
+        let p1 = point(start.x + px(ux * seg_end), start.y + px(uy * seg_end));
+        let mut path = PathBuilder::stroke(px(1.5));
+        path.add_polygon(&[p0, p1], false);
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+        pos += dash + gap;
+    }
+}
+
 impl Viewer {
     /// Layout after the page canvas prepaints, with this very frame's placement.
     pub(in crate::viewport) fn note_window(
         &self,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        self.editor
-            .draft
-            .as_ref()
-            .filter(|draft| draft.note.sticky_note())?;
+        let sticky = self.editor.draft.as_ref()?.note.sticky_note();
         let view = cx.entity();
         Some(
-            container_query(move |_, _, cx| {
+            container_query(move |_, window, cx| {
                 view.update(cx, |viewer, cx| {
-                    viewer
-                        .floating_note(cx)
-                        .unwrap_or_else(|| div().into_any_element())
+                    if sticky {
+                        viewer.floating_note(cx)
+                    } else {
+                        viewer.inline_label(window, cx)
+                    }
+                    .unwrap_or_else(|| div().into_any_element())
                 })
             })
             .absolute()
@@ -75,7 +126,28 @@ impl Viewer {
         )
     }
 
+    fn delete_open_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.busy() {
+            return;
+        }
+        let Some(draft) = &self.editor.draft else {
+            return;
+        };
+        if draft.note.markup_comment() {
+            self.finish_note(super::FinishNote::DeleteComment, window, cx);
+            return;
+        }
+        let id = draft.note.id().to_owned();
+        self.cancel_note(window, cx);
+        self.editor.select(Some(id));
+        self.delete_annotation(cx);
+    }
+
     fn floating_note(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let note_notice_key = match self.editor.feedback_state().0 {
+            Some(key @ ("noteWindow.writeNote" | "noteWindow.saving")) => Some(key),
+            _ => None,
+        };
         let draft = self.editor.draft.as_mut()?;
         let doc = self.document.as_ref()?;
         let pane = self.page_hitbox.as_ref()?.bounds;
@@ -87,10 +159,15 @@ impl Viewer {
             page,
             pane,
             size: size(
-                (pane.size.width - px(16.)).min(px(380.)),
-                (pane.size.height - px(16.)).min(px(260.)),
+                (pane.size.width - px(16.))
+                    .min(px(NOTE_DEFAULT_WIDTH))
+                    .max(px(NOTE_MIN_WIDTH).min(pane.size.width - px(8.))),
+                (pane.size.height - px(16.))
+                    .min(px(NOTE_DEFAULT_HEIGHT))
+                    .max(px(NOTE_MIN_HEIGHT).min(pane.size.height - px(8.))),
             ),
         };
+        let marker_corners = doc.note_marker_corners(&draft.note);
         let marker = doc.note_anchor(&draft.note)? + point(px(8.), px(0.));
         let anchor = *draft
             .window
@@ -99,18 +176,186 @@ impl Viewer {
         let origin = frame.resolve(anchor);
         let offset = origin - pane.origin;
         let moving = draft.window.grab.is_some();
-        draft.field.update(cx, |field, _| {
-            field.set_note_width(frame.size.width - px(18.))
-        });
+
+        let existing_note = doc
+            .edits
+            .as_ref()
+            .is_some_and(|edits| edits.get(draft.note.id()).is_some());
+        let is_new_sticky = draft.note.annotation().kind == Kind::Note && !existing_note;
+        let can_delete_header = existing_note || draft.note.markup_comment();
+
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
-        let title = format!(
-            "{} · {} {}",
-            active.strings.text("annotations.stickyNoteLabel"),
-            active.strings.text("annotations.page"),
-            draft.note.page()
-        );
+        let accent_rgb = kinds::rgb(draft.note.annotation().fields.get("color"));
+        let note_theme = Theme::note(active.dark, accent_rgb);
+        let title = active
+            .strings
+            .text("noteWindow.popUpNote")
+            .replace("{page}", &draft.note.page().to_string());
+        let annotation = draft.note.annotation();
+        let author = annotation
+            .author
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| active.strings.text("noteWindow.unknownAuthor"))
+            .to_owned();
+        let date = time_label(display_timestamp_ms(annotation), &active.strings)
+            .unwrap_or_else(|| active.strings.text("noteWindow.noDate").to_owned());
+        let details = format!("{author} · {date}");
+        let delete_label = active.strings.text("noteWindow.deleteNote").to_owned();
+        let minimize_label = active.strings.text("noteWindow.minimizeNote").to_owned();
+        let note_notice = note_notice_key.map(|key| active.strings.text(key).to_owned());
+
+        // Size the bare field to fit cleanly inside the remaining height so header,
+        // field, notice, and all action buttons never overflow the card border.
+        let field_w = (frame.size.width - px(22.)).max(px(120.));
+        let header_est = 54.0_f32;
+        let footer_est = if f32::from(frame.size.width) < 300.0 || draft.note.markup_comment() {
+            68.0
+        } else {
+            42.0
+        };
+        let notice_est = if note_notice.is_some() { 22.0 } else { 0.0 };
+        let field_pad = 16.0_f32;
+        let raw_field_h =
+            (f32::from(frame.size.height) - header_est - footer_est - notice_est - field_pad)
+                .max(NOTE_TEXTAREA_LINE_HEIGHT);
+        let snapped_lines = (raw_field_h / NOTE_TEXTAREA_LINE_HEIGHT).floor().max(1.0);
+        let field_h = snapped_lines * NOTE_TEXTAREA_LINE_HEIGHT;
+        draft.field.update(cx, |field, _| {
+            field.set_note_width(frame.size.width);
+            field.set_label_layout(
+                size(field_w, px(field_h)),
+                NOTE_TEXTAREA_FONT_SIZE,
+                note_theme.text,
+            );
+        });
+        let field_focus = draft.field.focus_handle(cx);
+
         let view = cx.entity();
+        let delete_view = view.clone();
+        let minimize_view = view.clone();
+        let header_actions = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(can_delete_header, |row| {
+                row.child(
+                    div().debug_selector(|| "note-header-delete".into()).child(
+                        ui::IconButton::new("note-header-delete", "ph:trash", delete_label)
+                            .size(px(NOTE_HEADER_ACTION_SIZE))
+                            .icon_size(px(tokens::ICON_SIZE_XS))
+                            .radius(px(tokens::RADIUS_XS))
+                            .icon_color(note_theme.delete_fg)
+                            .bg(note_theme.delete_bg)
+                            .border_color(note_theme.delete_border)
+                            .hover_bg(note_theme.delete_bg)
+                            .hover_fg(note_theme.delete_fg)
+                            .on_click(move |_, window, cx| {
+                                delete_view.update(cx, |viewer, cx| {
+                                    viewer.delete_open_note(window, cx);
+                                });
+                            }),
+                    ),
+                )
+            })
+            .child(
+                div().debug_selector(|| "note-minimize".into()).child(
+                    ui::IconButton::new("note-minimize", "ph:minus", minimize_label)
+                        .size(px(NOTE_HEADER_ACTION_SIZE))
+                        .icon_size(px(tokens::ICON_SIZE_XS))
+                        .radius(px(tokens::RADIUS_XS))
+                        .icon_color(note_theme.button_fg)
+                        .bg(note_theme.button_bg)
+                        .border_color(note_theme.button_border)
+                        .hover_bg(note_theme.button_bg)
+                        .hover_fg(note_theme.button_fg)
+                        .on_click(move |_, window, cx| {
+                            minimize_view.update(cx, |viewer, cx| {
+                                viewer.escape_note(window, cx);
+                            });
+                        }),
+                ),
+            );
+
+        let header = div()
+            .id("note-title")
+            .flex_none()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(8.))
+            .px(px(10.))
+            .pt(px(8.))
+            .pb(px(6.))
+            .bg(note_theme.title_bg)
+            .border_b_1()
+            .border_color(note_theme.title_border)
+            .cursor(CursorStyle::OpenHand)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    if let Some(draft) = &mut viewer.editor.draft {
+                        draft.window.grab = Some(event.position - origin);
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(note_theme.text_heading)
+                            .truncate()
+                            .child(title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(note_theme.text_secondary)
+                            .truncate()
+                            .child(author),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(3.))
+                    .child(header_actions)
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(note_theme.text_dim)
+                            .whitespace_nowrap()
+                            .child(date),
+                    ),
+            );
+
+        let field_slot = div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .px(px(10.))
+            .py(px(8.))
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&field_focus, cx);
+            })
+            .child(draft.field.clone());
+
         let note = div()
             .on_children_prepainted(move |bounds, _, cx| {
                 view.update(cx, |viewer, _| {
@@ -120,8 +365,9 @@ impl Viewer {
                 });
             })
             .id("note-window")
+            .debug_selector(|| "note-window".into())
             .role(Role::Group)
-            .aria_label(title.clone())
+            .aria_label(format!("{title} · {details}"))
             .absolute()
             .left(offset.x)
             .top(offset.y)
@@ -129,35 +375,68 @@ impl Viewer {
             .h(frame.size.height)
             .flex()
             .flex_col()
-            .gap_2()
-            .p(px(8.))
-            .rounded_lg()
+            .overflow_hidden()
+            .rounded(px(tokens::RADIUS_MD))
             .shadow_lg()
-            .bg(theme.overlay)
+            .bg(note_theme.bg)
             .border_1()
-            .border_color(theme.border)
+            .border_color(note_theme.border)
             .when(!moving, |s| s.occlude())
-            .child(
-                div()
-                    .id("note-title")
-                    .text_sm()
-                    .text_color(theme.strong)
-                    .cursor(CursorStyle::OpenHand)
-                    .truncate()
-                    .child(title)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
-                            window.prevent_default();
-                            if let Some(draft) = &mut viewer.editor.draft {
-                                draft.window.grab = Some(event.position - origin);
-                                cx.notify();
-                            }
-                        }),
-                    ),
+            .child(header)
+            .child(field_slot)
+            .when_some(note_notice, |el, message| {
+                el.child(
+                    div()
+                        .id("note-window-status")
+                        .role(Role::Status)
+                        .flex_none()
+                        .px(px(10.))
+                        .pb(px(4.))
+                        .text_xs()
+                        .text_color(note_theme.text_status)
+                        .truncate()
+                        .child(message),
+                )
+            })
+            .child(Self::note_actions(draft, note_theme, cx));
+
+        let card_bounds = Bounds {
+            origin,
+            size: frame.size,
+        };
+        let overlay = marker_corners.map(|corners| {
+            let mut cx_sum = 0.0_f32;
+            let mut cy_sum = 0.0_f32;
+            for corner in corners {
+                cx_sum += f32::from(corner.x);
+                cy_sum += f32::from(corner.y);
+            }
+            let marker_center = point(px(cx_sum * 0.25), px(cy_sum * 0.25));
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    if is_new_sticky && pane.contains(&marker_center) {
+                        let mut fill_path = PathBuilder::fill();
+                        fill_path.add_polygon(&corners, true);
+                        if let Ok(path) = fill_path.build() {
+                            window.paint_path(path, note_theme.marker);
+                        }
+                        let mut stroke_path = PathBuilder::stroke(px(1.0));
+                        stroke_path.add_polygon(&corners, true);
+                        if let Ok(path) = stroke_path.build() {
+                            window.paint_path(path, hsla(0., 0., 0.2, 1.0));
+                        }
+                    }
+                    if pane.contains(&marker_center) {
+                        let edge = closest_point_on_rect(card_bounds, marker_center);
+                        paint_dashed_connector(window, edge, marker_center, note_theme.border);
+                    }
+                },
             )
-            .child(draft.field.clone())
-            .child(Self::note_actions(draft, cx));
+            .absolute()
+            .inset_0()
+        });
+
         Some(
             div()
                 .size_full()
@@ -178,6 +457,7 @@ impl Viewer {
                         viewer.move_note_window(frame, event.position, false, cx);
                     }),
                 )
+                .children(overlay)
                 .child(note)
                 .into_any_element(),
         )
@@ -204,27 +484,47 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn note_actions(draft: &Draft, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn note_actions(
+        draft: &Draft,
+        note_theme: NoteTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let labels = active.strings.clone();
         let theme = Theme::new(active.dark);
         let view = cx.entity();
         let button =
             |key: &'static str,
+             destructive: bool,
              action: fn(&mut Viewer, &mut Window, &mut Context<Viewer>),
              cx: &mut Context<Self>| {
                 let label = SharedString::from(labels.text(key).to_owned());
+                let (bg, border, fg) = if destructive {
+                    (
+                        note_theme.delete_bg,
+                        note_theme.delete_border,
+                        note_theme.delete_fg,
+                    )
+                } else {
+                    (
+                        note_theme.button_bg,
+                        note_theme.button_border,
+                        note_theme.button_fg,
+                    )
+                };
                 div()
                     .id(key)
                     .role(Role::Button)
                     .keyboard_control(theme)
                     .aria_label(label.clone())
                     .px_2()
-                    .py_1()
-                    .rounded_md()
+                    .py(px(3.))
+                    .rounded(px(tokens::CONTROL_RADIUS))
                     .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.overlay)
+                    .border_color(border)
+                    .bg(bg)
+                    .text_xs()
+                    .text_color(fg)
                     .cursor_pointer()
                     .child(label)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -233,9 +533,15 @@ impl Viewer {
                     }))
             };
         div()
+            .flex_none()
             .flex()
             .flex_wrap()
-            .gap_2()
+            .gap_1p5()
+            .px(px(10.))
+            .pt(px(4.))
+            .pb(px(8.))
+            .border_t_1()
+            .border_color(note_theme.title_border)
             .on_children_prepainted(move |bounds, _, cx| {
                 view.update(cx, |viewer, _| {
                     viewer.edit_buttons.extend(
@@ -245,15 +551,201 @@ impl Viewer {
                     );
                 });
             })
-            .child(button("annotations.createNotes", Self::commit_note, cx))
-            .child(button("common.cancel", Self::cancel_note, cx))
+            .child(button(
+                "annotations.createNotes",
+                false,
+                Self::commit_note,
+                cx,
+            ))
+            .child(button("common.cancel", false, Self::cancel_note, cx))
             .when(draft.note.markup_comment(), |bar| {
                 bar.child(button(
                     "noteWindow.deleteNote",
-                    |viewer, window, cx| viewer.finish_note(true, window, cx),
+                    true,
+                    |viewer, window, cx| {
+                        viewer.finish_note(super::FinishNote::DeleteComment, window, cx)
+                    },
                     cx,
                 ))
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        pilot_edit::NoteDraft,
+        shell::{catalog, settings::Settings},
+        viewport::tab::tests::editable_tab,
+    };
+    use gpui::Modifiers;
+    use std::fs;
+
+    #[gpui::test]
+    fn sticky_note_actions_fit_inside_card_in_short_window_and_russian_with_markup_delete(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // Short 320 px window with Russian labels, status notice, and markup comment
+        // (all three buttons: Add note, Cancel, Delete note).
+        let (dir, view, cx) = editable_tab("note-short-ru", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_resize(handle, size(px(640.), px(320.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            cx.global_mut::<Settings>().active.strings =
+                catalog::Strings::new(catalog::language("ru"));
+            view.update(cx, |viewer, cx| {
+                viewer.tab.sidebar = None;
+                let doc = viewer.document.as_ref().unwrap();
+                let mut edits = doc.edits.clone().unwrap();
+                let rect = crate::pilot_edit::geometry::Rect {
+                    left: 0.15,
+                    top: 0.2,
+                    width: 0.25,
+                    height: 0.04,
+                };
+                let markup = crate::history::annotations::Entity {
+                    identity: crate::history::annotations::Identity {
+                        id: "markup-1".into(),
+                        pdf_ref: None,
+                    },
+                    kind: Kind::TextMarkup,
+                    page_index: 0,
+                    revision: 0,
+                    persisted_revision: -1,
+                    deleted: false,
+                    author: Some("Tester".into()),
+                    materialized: false,
+                    fields: serde_json::json!({
+                        "subtype": "Highlight",
+                        "quadPoints": [rect],
+                        "color": "#f59e0b",
+                        "contents": "Existing comment",
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                };
+                edits.import(vec![markup.clone()], "rev-1").unwrap();
+                let mut draft = NoteDraft::editing(&markup).unwrap();
+                draft.text = "Комментарий".into();
+                edits.accept_sticky(draft.clone()).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.open_sticky_draft(Ok(draft), window, cx);
+                viewer.editor.feedback_key("noteWindow.writeNote");
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let card = cx.debug_bounds("note-window").expect("note-window bounds");
+        let buttons = cx.read(|cx| view.read(cx).edit_buttons.clone());
+        for name in ["note-commit", "note-cancel", "note-delete"] {
+            let bounds = buttons
+                .iter()
+                .rev()
+                .find(|(id, _)| *id == name)
+                .map(|(_, bounds)| *bounds)
+                .unwrap_or_else(|| panic!("missing button bounds for {name}"));
+            assert!(
+                bounds.bottom() <= card.bottom() + px(1.),
+                "{name} sticks out below card: button bottom {:?} > card bottom {:?}",
+                bounds.bottom(),
+                card.bottom()
+            );
+            assert!(
+                bounds.right() <= card.right() + px(1.),
+                "{name} sticks out past card right: {:?} > {:?}",
+                bounds.right(),
+                card.right()
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn sticky_note_header_minimize_uses_escape_rule_and_delete_removes_existing_note(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("note-header-actions", cx);
+        cx.simulate_accessibility_activation();
+        // 1. Open a brand-new sticky note: header delete is hidden, page marker corners exist.
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let draft = NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
+                viewer.open_sticky_draft(draft, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let viewer = view.read(cx);
+            let draft = viewer.editor.draft.as_ref().unwrap();
+            assert!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .note_marker_corners(&draft.note)
+                    .is_some(),
+                "new sticky note must expose page marker corners while writing"
+            );
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(!tree.contains("note-header-delete"));
+            assert!(tree.contains("note-minimize"));
+        });
+        // Type text and click Minimize: Escape rule commits changed text.
+        cx.simulate_input("Keep on minimize");
+        cx.run_until_parked();
+        let min_btn = cx.debug_bounds("note-minimize").unwrap().center();
+        cx.simulate_click(min_btn, Modifiers::none());
+        cx.run_until_parked();
+        let saved_id = cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.editor.composing());
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            let note = edits.live().find(|e| e.kind == Kind::Note).unwrap();
+            assert_eq!(note.fields["contents"], "Keep on minimize");
+            note.identity.id.clone()
+        });
+        // 2. Reopen existing note: header delete is shown, clicking it removes the note.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let saved = viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .get(&saved_id)
+                    .unwrap()
+                    .clone();
+                let draft = NoteDraft::editing(&saved).unwrap();
+                viewer.open_sticky_draft(Ok(draft), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let del_btn = cx
+            .debug_bounds("note-header-delete")
+            .expect("existing note must show header delete button")
+            .center();
+        cx.simulate_click(del_btn, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.editor.composing());
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            assert!(
+                edits.get(&saved_id).is_none(),
+                "header delete must remove the existing sticky note"
+            );
+        });
+        let _ = fs::remove_dir_all(dir);
     }
 }

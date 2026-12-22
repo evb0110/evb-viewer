@@ -50,6 +50,7 @@ import {
 import { nativeAppUnderTest } from '@scripts/diagnostics/desktopBaselineNativeApp';
 import { measureDesktopCycles, measureDesktopTeardown } from '@scripts/diagnostics/desktopBaselineCycles';
 import {
+    collectNativeGraphics,
     comparePilotPairs,
     currentPilotLane,
     invalidObservation,
@@ -445,7 +446,7 @@ async function measureRun(options: {
     return record;
 }
 
-function summarize(runs: readonly IRunRecord[]) {
+export function summarize(runs: readonly IRunRecord[]) {
     const counted = runs.filter((run) => !run.warmup);
     const cases = [...new Set(counted.map((run) => run.caseId))];
     return cases.map((caseId) => {
@@ -467,6 +468,7 @@ function summarize(runs: readonly IRunRecord[]) {
                     .filter((match) => match !== null && !match.pass)
                     .map((match) => ({ run: run.run, page: match!.page, score: match!.score })),
             ),
+            nativeGraphics: collectNativeGraphics(caseRuns),
             metrics,
         };
     });
@@ -582,7 +584,9 @@ function readCases(value: string) {
     );
 }
 
-export function pairedHasFailure(results: readonly ReturnType<typeof comparePilotPairs>[]) {
+export function pairedHasFailure(
+    results: readonly Pick<ReturnType<typeof comparePilotPairs>, 'caseId' | 'attempts' | 'failures' | 'metrics'>[],
+) {
     return results.some(
         (result) =>
             result.failures.length > 0 ||

@@ -15,7 +15,9 @@
 //! Page numbers: the operation and the map take zero-based pages, the engine's page lists are one-based
 //! (`deletePages`, `extractPages`, `reorderPages`), and its rotation and crop indices zero-based
 //! (`pageRotations`, `pageCrops`, `pageCropRemovals`), as `pageStructure.ts` and `crop.ts` send them.
-use super::{Error, PilotEdit, Removal, Slot, ensure_directory, kinds, store_error, write};
+use super::{
+    Error, PilotEdit, Removal, Slot, ensure_directory, kinds, modified_at, store_error, write,
+};
 use crate::{
     engine::{self, Scratch},
     history::{
@@ -147,27 +149,6 @@ pub enum Paged {
     Unchanged,
 }
 
-fn modified_at() -> String {
-    let seconds = super::now() / 1000;
-    let (days, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "D:{year:04}{month:02}{day:02}{:02}{:02}{:02}Z",
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
-}
-
 fn one_based(pages: &[u32]) -> Vec<u32> {
     pages.iter().map(|page| page + 1).collect()
 }
@@ -179,7 +160,7 @@ fn failed(op: &PageOp, error: impl std::fmt::Display) -> Error {
 impl PilotEdit {
     /// Whether an edit may start now: the bytes' annotations are read and no page operation runs.
     pub fn editable(&self) -> bool {
-        self.imported && !self.paging
+        self.ready() && !self.paging
     }
 
     /// Holds every edit while a page operation runs: the read of its result replaces the live state.
@@ -202,7 +183,7 @@ impl PilotEdit {
         revision: &str,
         pages: Arc<[PageBox]>,
     ) -> Result<PageTicket, Error> {
-        if !self.imported {
+        if !self.ready() {
             return Err(failed(
                 &op,
                 "The document's annotations are still being read",
@@ -280,6 +261,7 @@ impl Removal {
 /// A read-only operation freezes the same edit plan as Extract. Applying it creates a private
 /// PDF and never advances the save frontier or adopts a working revision.
 pub struct OutputEdits {
+    document: Arc<Slot>,
     deletes: Vec<Removal>,
     written: Vec<Entity>,
     metadata: serde_json::Map<String, Value>,
@@ -295,6 +277,7 @@ impl PilotEdit {
             .into_iter()
             .partition(|entity| entity.deleted);
         OutputEdits {
+            document: self.document.clone(),
             deletes: deleted.into_iter().map(Removal::of).collect(),
             written,
             metadata: self
@@ -309,6 +292,7 @@ impl PilotEdit {
 impl OutputEdits {
     pub fn apply(&self, input: &Path) -> Result<(Option<Scratch>, PathBuf), Error> {
         with_edits(
+            &self.document,
             input,
             &self.deletes,
             &self.written,
@@ -321,6 +305,7 @@ impl OutputEdits {
 /// The current bytes with every unsaved edit in them, read where `input` is: `input` itself when there
 /// is none. The private copy lives in the returned scratch.
 fn with_edits(
+    slot: &Slot,
     input: &Path,
     deletes: &[Removal],
     written: &[Entity],
@@ -330,7 +315,7 @@ fn with_edits(
     if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         return Ok((None, input.to_owned()));
     }
-    let (scratch, output, _) = write(input, deletes, written, metadata, pages, None)?;
+    let (scratch, output, _) = write(input, deletes, written, metadata, pages, Some(slot))?;
     Ok((Some(scratch), output))
 }
 
@@ -455,7 +440,7 @@ impl PageTicket {
             (None, Some(destination)) => PathBuf::from(destination),
             (None, None) => source.clone(),
         };
-        let (_edited, base) = with_edits(&input, &deletes, &written, &metadata, &pages)?;
+        let (_edited, base) = with_edits(&document, &input, &deletes, &written, &metadata, &pages)?;
         if page_count(&base)? != count {
             return Err(Error::new(
                 "revision",

@@ -7,6 +7,7 @@
 //! for the row chosen and [`MenuClosed`] for every close. A row's value is
 //! whatever it acts on, captured when the menu opened.
 
+use super::tooltip::TooltipExt as _;
 use crate::{
     shell::{settings::Settings, theme::Theme as Colors},
     ui::tokens::{
@@ -16,7 +17,7 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, Context, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable as _, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, ParentElement as _, Pixels, Point, Render, Role, SharedString,
     StatefulInteractiveElement, Styled as _, Subscription, Window, anchored, deferred, div, point,
     prelude::FluentBuilder as _, px, svg,
@@ -25,6 +26,7 @@ use gpui_component::{
     ActiveTheme as _, Icon, Side, Sizable as _, Size,
     menu::{PopupMenu, PopupMenuItem},
 };
+use std::{cell::Cell, rc::Rc};
 
 /// Paint order of an open menu, the library's popup layer.
 const MENU_PRIORITY: usize = 100;
@@ -183,30 +185,33 @@ pub struct MenuChosen<T>(pub T);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MenuClosed;
 
-thread_local! {
-    /// Menus open on this (the UI) thread: a tooltip does not show over one.
-    static OPEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
+/// Menus open in one GPUI `App`: a tooltip does not show over an open menu.
+#[derive(Default)]
+struct OpenMenus(Rc<Cell<usize>>);
+
+impl Global for OpenMenus {}
 
 /// Counts one open menu while it lives.
-struct Shown;
+struct Shown(Rc<Cell<usize>>);
 
 impl Shown {
-    fn new() -> Self {
-        OPEN.with(|open| open.set(open.get() + 1));
-        Self
+    fn new(cx: &mut App) -> Self {
+        let open = cx.default_global::<OpenMenus>().0.clone();
+        open.set(open.get() + 1);
+        Self(open)
     }
 }
 
 impl Drop for Shown {
     fn drop(&mut self) {
-        OPEN.with(|open| open.set(open.get().saturating_sub(1)));
+        self.0.set(self.0.get().saturating_sub(1));
     }
 }
 
-/// Whether a menu is open, so a tooltip stays hidden behind it (Stable hides it).
-pub(super) fn any_open() -> bool {
-    OPEN.with(|open| open.get() > 0)
+/// Whether a menu is open in `cx`, so a tooltip stays hidden behind it (Stable hides it).
+pub(super) fn any_open(cx: &App) -> bool {
+    cx.try_global::<OpenMenus>()
+        .is_some_and(|open| open.0.get() > 0)
 }
 
 enum OpenContent<T: 'static> {
@@ -369,8 +374,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         };
                         el.cursor_pointer().hover(move |s| s.bg(hover_bg))
                     })
-                    .tooltip_show_delay(super::tooltip::TOOLTIP_DELAY)
-                    .tooltip(super::tooltip::tooltip(btn.label.clone(), ""))
+                    .app_tooltip(btn.label.clone(), "")
                     .child(
                         svg()
                             .path(btn.icon)
@@ -460,14 +464,16 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                                 cx.notify();
                             }
                         }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                window.prevent_default();
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .when(!disabled, |el| {
+                            el.on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.activate_item(ix, window, cx);
-                            }),
-                        );
+                            }))
+                        });
                     if let Some(icon) = item.icon {
                         row = row.child(
                             svg()
@@ -624,7 +630,7 @@ impl<T: Clone + 'static> Menu<T> {
                 owner: this,
             });
             self.open = Some(Open {
-                _shown: Shown::new(),
+                _shown: Shown::new(cx),
                 content: OpenContent::Panel { panel, focus },
                 anchor,
                 previous,
@@ -655,7 +661,7 @@ impl<T: Clone + 'static> Menu<T> {
         });
         popup.focus_handle(cx).focus(window, cx);
         self.open = Some(Open {
-            _shown: Shown::new(),
+            _shown: Shown::new(cx),
             content: OpenContent::Popup {
                 popup,
                 _dismiss: dismiss,
@@ -1066,9 +1072,12 @@ mod tests {
         let (host, cx, seen) = setup(cx);
         open(&host, cx);
         let menu = cx.read(|cx| host.read(cx).menu.clone());
-        assert!(any_open(), "a tooltip stays hidden while the menu is open");
+        assert!(
+            cx.read(any_open),
+            "a tooltip stays hidden while the menu is open"
+        );
         cx.update(|window, cx| menu.update(cx, |menu, cx| menu.close(window, cx)));
-        assert!(!any_open());
+        assert!(!cx.read(any_open));
         cx.run_until_parked();
         assert_eq!(*seen.borrow(), ["closed"]);
         press(cx, "enter");
@@ -1285,5 +1294,89 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[gpui::test]
+    fn icon_bar_panel_rows_expose_click_action_and_activate_once(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        let entries = vec![
+            MenuEntry::IconBar {
+                label: "Split view".into(),
+                buttons: vec![
+                    MenuIconButton::new("dir-left", "Split left", "ph:arrow-left"),
+                    MenuIconButton::new("dir-right", "Split right", "ph:arrow-right")
+                        .selected(true),
+                ],
+            },
+            MenuItem::new("another-view", "Another view of this PDF")
+                .icon("ph:copy-simple")
+                .into(),
+            MenuItem::new("open-file", "Open File...")
+                .icon("ph:folder-open")
+                .into(),
+            MenuItem::new("disabled-row", "Disabled Row")
+                .icon("ph:file-text")
+                .disabled(true)
+                .into(),
+        ];
+
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                menu.open(
+                    "Split view",
+                    entries,
+                    MenuAnchor::Point(point(px(20.), px(20.))),
+                    240.,
+                    window,
+                    cx,
+                );
+            });
+            window.draw(cx).clear(cx);
+            if let Some(tree) = window.debug_a11y_tree_json() {
+                let parsed: serde_json::Value = serde_json::from_str(&tree).unwrap();
+                fn find_by_name<'a>(
+                    node: &'a serde_json::Value,
+                    target: &str,
+                ) -> Option<&'a serde_json::Value> {
+                    if node.get("name").and_then(|v| v.as_str()) == Some(target) {
+                        return Some(node);
+                    }
+                    node.get("children")
+                        .and_then(|v| v.as_array())?
+                        .iter()
+                        .find_map(|child| find_by_name(child, target))
+                }
+                let another = find_by_name(&parsed, "Another view of this PDF")
+                    .expect("Another view of this PDF menu item in a11y tree");
+                let actions = another
+                    .get("actions")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                assert!(
+                    actions.iter().any(|a| a.eq_ignore_ascii_case("click")),
+                    "enabled IconBarPanel row must expose Click action to assistive tools, got {actions:?}"
+                );
+                let disabled = find_by_name(&parsed, "Disabled Row")
+                    .expect("Disabled Row menu item in a11y tree");
+                let disabled_actions = disabled
+                    .get("actions")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                assert!(
+                    !disabled_actions
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case("click")),
+                    "disabled IconBarPanel row must not expose Click action, got {disabled_actions:?}"
+                );
+            }
+        });
+
+        // A real pointer click on an enabled row activates exactly once and closes the menu.
+        cx.simulate_click(point(px(100.), px(80.)), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(seen.borrow().as_slice(), &["chosen another-view", "closed"]);
     }
 }

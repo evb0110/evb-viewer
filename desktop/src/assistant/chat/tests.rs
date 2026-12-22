@@ -1093,3 +1093,34 @@ fn second_assistant_message_does_not_overwrite_first_item() {
         ["evb_workspace_snapshot", "evb_list_capabilities"]
     );
 }
+
+#[test]
+fn a_finished_tool_stops_being_current_and_its_name_outlives_the_turn() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let guard = rig.guard("tab-a");
+    let instance = instance("codex", Driver::Codex);
+    rig.chats
+        .send(&key, &instance, 1, guard.clone(), say("one", None))
+        .unwrap();
+    rig.settle(&key);
+    let generation = rig.chats.get(&key).unwrap().generation;
+    let report = |chats: &mut Chats, event| {
+        assert!(chats.apply(Tagged {
+            key: key.clone(),
+            generation,
+            event: Ok(event),
+        }));
+    };
+    report(&mut rig.chats, Event::Tool("evb_earlier".into()));
+    assert!(rig.chats.get(&key).unwrap().tool.is_some());
+    report(&mut rig.chats, Event::ToolDone);
+    assert_eq!(rig.chats.get(&key).unwrap().tool, None);
+
+    rig.chats
+        .send(&key, &instance, 1, guard, say("two", None))
+        .unwrap();
+    let history = &rig.chats.get(&key).unwrap().tool_history;
+    assert!(history.iter().any(|t| t == "evb_earlier"), "{history:?}");
+    rig.settle(&key);
+}

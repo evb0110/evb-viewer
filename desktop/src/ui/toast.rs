@@ -12,7 +12,7 @@ use crate::shell::{
     settings::Settings,
     theme::{KeyboardControl, Theme},
 };
-use crate::ui::tokens;
+use crate::ui::{tokens, tooltip::TooltipExt as _};
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, BoxShadow, ClickEvent, ClipboardItem, Context,
     Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role,
@@ -871,7 +871,8 @@ impl Render for ToastHost {
                         .id(SharedString::from(format!("toast-dismiss-{id}")))
                         .role(Role::Button)
                         .keyboard_control(theme)
-                        .aria_label(dismiss_label)
+                        .aria_label(dismiss_label.clone())
+                        .app_tooltip(dismiss_label, "")
                         .flex_none()
                         .cursor_pointer()
                         .flex()

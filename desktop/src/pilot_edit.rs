@@ -40,9 +40,8 @@ pub(crate) mod geometry;
 pub(crate) mod kinds;
 mod ocr;
 pub mod optimize;
-pub use kinds::{
-    AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS, MAX_ANNOTATION_SCAN_PAGES,
-};
+mod original_labels;
+pub use kinds::{AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS};
 pub use ocr::{Adopted, OcrBasis};
 mod metadata;
 mod pages;
@@ -73,6 +72,13 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+/// The native writer uses the Unix epoch for a missing batch date, including on sticky notes.
+fn modified_at() -> String {
+    jiff::Timestamp::now()
+        .strftime("D:%Y%m%d%H%M%SZ")
+        .to_string()
 }
 
 fn entity(kind: Kind, page_index: u32, author: Option<String>, fields: Value) -> Entity {
@@ -146,7 +152,34 @@ struct Slot {
     directory: Mutex<Option<DocumentDirectory>>,
     /// The file as it opened, held open: when its name leaves the folder before the first edit, the
     /// directory is made from these bytes and the edits stay savable (with Save As).
-    opened: Option<File>,
+    opened: Option<Mutex<File>>,
+    originals: std::sync::OnceLock<original_labels::Originals>,
+}
+
+impl Slot {
+    /// Each copy needs the original bytes and exclusive access to the file cursor.
+    fn opened_at(&self, revision: &str) -> Result<std::sync::MutexGuard<'_, File>, Error> {
+        use std::io::Seek;
+        let mut file = self
+            .opened
+            .as_ref()
+            .map(|file| file.lock().unwrap())
+            .filter(|file| engine::handle_revision(file).ok().as_deref() == Some(revision))
+            .ok_or_else(|| {
+                Error::new("revision", "The source changed. Your edits are still open.")
+            })?;
+        file.rewind()?;
+        Ok(file)
+    }
+}
+
+/// A fresh open can checkpoint new annotations immediately. A recovered
+/// draft needs its original working baseline before we can replace it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Baseline {
+    Fresh,
+    Recovering,
+    Ready,
 }
 
 #[derive(Clone)]
@@ -166,8 +199,7 @@ pub struct PilotEdit {
     shaped: HashMap<String, String>,
     /// Bumped by every change to the history: the drafts a crash checkpoint holds name it.
     generation: u64,
-    /// The bytes' annotations are in the history; editing waits for them.
-    imported: bool,
+    baseline: Baseline,
     /// Bumped when a file entry changes which bytes are current: the views read them again (M20).
     bytes: u64,
     /// A page operation runs: editing waits for its result (M18).
@@ -183,6 +215,9 @@ pub struct PilotEdit {
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
 pub struct PreparedNote {
     entity: Entity,
+    style: serde_json::Map<String, Value>,
+    /// The layout box before fitting additional lines, if the shaper grew it.
+    grew_from: Option<geometry::Rect>,
     appearance: Arc<Appearance>,
     #[cfg_attr(
         not(test),
@@ -248,6 +283,8 @@ pub struct NoteDraft {
     // The entity is only a proposal until the user accepts the field.
     // Its identity and appearance survive typing, transfer and recovery.
     base: Arc<Entity>,
+    // Only the properties changed in this editor join the text command.
+    style: serde_json::Map<String, Value>,
     generation: u64,
     pub text: String,
 }
@@ -259,19 +296,34 @@ impl NoteDraft {
         rect: [f64; 4],
         font_size: f64,
     ) -> Result<Self, Error> {
-        Ok(Self {
+        Ok(Self::label(
+            page_index,
+            geometry::Rect::from_pdf(page, rect)?,
+            font_size,
+            0,
+        ))
+    }
+
+    pub(crate) fn label(
+        page_index: u32,
+        rect: geometry::Rect,
+        font_size: f64,
+        rotation: u16,
+    ) -> Self {
+        Self {
             base: Arc::new(entity(
                 Kind::TextBox,
                 page_index,
                 None,
                 json!({
-                    "text": "", "rect": geometry::Rect::from_pdf(page, rect)?,
-                    "fontSize": font_size, "color": "#111827", "rotation": 0,
+                    "text": "", "rect": rect,
+                    "fontSize": font_size, "color": "#111827", "rotation": rotation,
                 }),
             )),
             generation: 0,
+            style: Default::default(),
             text: String::new(),
-        })
+        }
     }
 
     /// The label's text in `color`.
@@ -288,6 +340,21 @@ impl NoteDraft {
 
     pub(crate) fn set_box_rect(&mut self, rect: geometry::Rect) {
         Arc::make_mut(&mut self.base).fields["rect"] = json!(rect);
+    }
+
+    pub(crate) fn label_field(&self, key: &str) -> Option<&Value> {
+        self.style.get(key).or_else(|| self.base.fields.get(key))
+    }
+
+    pub(crate) fn restyle_label(&mut self, key: &str, value: Value) {
+        self.style.insert(key.into(), value);
+    }
+
+    pub(crate) fn style_changed(&self, saved: &Entity) -> bool {
+        self.style.iter().any(|(key, value)| match key.as_str() {
+            "fontSize" => saved.fields.get(key).and_then(Value::as_f64) != value.as_f64(),
+            _ => saved.fields.get(key) != Some(value),
+        })
     }
 
     /// A sticky note placed with its icon's top left at PDF point `at` of `page`, in `color`.
@@ -314,6 +381,7 @@ impl NoteDraft {
                 }),
             )),
             generation: 0,
+            style: Default::default(),
             text: String::new(),
         })
     }
@@ -328,6 +396,7 @@ impl NoteDraft {
         Some(Self {
             text: entity.fields.get(key)?.as_str()?.to_owned(),
             base: Arc::new(entity.clone()),
+            style: Default::default(),
             generation: 0,
         })
     }
@@ -343,6 +412,10 @@ impl NoteDraft {
 
     pub(crate) fn marker(&self) -> Option<geometry::Rect> {
         kinds::bounds(&self.base)
+    }
+
+    pub(crate) fn annotation(&self) -> &Entity {
+        &self.base
     }
 
     pub fn page(&self) -> usize {
@@ -378,17 +451,8 @@ fn ensure_directory<'a>(
         let created = if moved {
             // The file was moved or deleted after it opened: its bytes are still the open handle's. The
             // edits go on a copy of them with no destination, so Save asks for Save As.
-            let opened = document
-                .opened
-                .as_ref()
-                .filter(|file| engine::handle_revision(file).ok().as_deref() == Some(revision))
-                .ok_or_else(changed)?;
-            let mut copy = |out: &mut File| {
-                use std::io::{Seek, SeekFrom};
-                let mut reader = opened;
-                reader.seek(SeekFrom::Start(0))?;
-                std::io::copy(&mut reader, out).map(drop)
-            };
+            let mut opened = document.opened_at(revision)?;
+            let mut copy = |out: &mut File| std::io::copy(&mut *opened, out).map(drop);
             DocumentDirectory::create(
                 store,
                 Name::File(&name),
@@ -417,7 +481,8 @@ impl PilotEdit {
         Self {
             source,
             document: Arc::new(Slot {
-                opened,
+                opened: opened.map(Mutex::new),
+                originals: Default::default(),
                 store,
                 directory: Mutex::new(None),
             }),
@@ -426,7 +491,7 @@ impl PilotEdit {
             appearances: HashMap::new(),
             shaped: HashMap::new(),
             generation: 0,
-            imported: false,
+            baseline: Baseline::Fresh,
             bytes: 0,
             paging: false,
             moved: None,
@@ -446,33 +511,36 @@ impl PilotEdit {
         kinds::read(path)
     }
 
-    /// Reads annotations on a background worker with ED-36 page and record bounds so large
-    /// documents finish promptly and report incomplete inventory when capped.
-    pub fn read_annotations_bounded(
-        path: &Path,
-        total_pages: usize,
-    ) -> Result<(Vec<Entity>, AnnotationInventory), Error> {
-        kinds::read_bounded(
-            path,
-            total_pages,
-            MAX_ANNOTATION_SCAN_PAGES,
-            MAX_ANNOTATION_RECORDS,
-        )
+    /// Applying edits and page operations require the inventory of the original bytes.
+    pub fn ready(&self) -> bool {
+        self.baseline == Baseline::Ready
     }
 
-    /// Whether the bytes' annotations have been read into the history, so editing can start.
-    pub fn ready(&self) -> bool {
-        self.imported
+    /// A generated document already holds its complete working bytes. It can
+    /// still be published if the reader failed, until we have edits to apply.
+    pub fn needs_import_for_save(&self) -> bool {
+        !self.ready() && (!self.unpublished || self.recovering_drafts() || self.history.dirty())
+    }
+
+    pub fn recovering_drafts(&self) -> bool {
+        self.baseline == Baseline::Recovering
+    }
+
+    /// New annotations have their own identities and can join the history
+    /// before the first read. A page operation replaces the current pages.
+    pub fn can_annotate(&self) -> bool {
+        !self.paging
     }
 
     /// Takes the read of the bytes at byte revision `revision`: their annotations become the saved baseline
     /// (only the working one while the working bytes hold unpublished edits). Recovered edits keep their
     /// fields and bind to the object the read reports for their identity.
     pub fn import(&mut self, entities: Vec<Entity>, revision: &str) -> Result<(), Error> {
+        self.remember_labels(&entities, revision);
         self.history
             .read(entities, self.unpublished, Some(revision.to_owned()))
             .map_err(|error| Error::new("history", error))?;
-        self.imported = true;
+        self.baseline = Baseline::Ready;
         self.generation += 1;
         Ok(())
     }
@@ -490,6 +558,7 @@ impl PilotEdit {
         edits.unpublished = directory.snapshot().needs_publication();
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.state().drafts {
+            edits.baseline = Baseline::Recovering;
             let recovered = if crate::version::product_name() == crate::version::NEXT_NAME
                 && drafts["annotationRecovery"]["payload"]["native"] == 1
             {
@@ -923,20 +992,32 @@ impl PilotEdit {
             return Err(Error::new("free-text", "Enter text for this FreeText note"));
         }
         let mut note = Arc::unwrap_or_clone(draft.base);
-        let placing = note.identity.pdf_ref.is_none() && note.fields["text"] == "";
-        if note.fields["text"] != draft.text {
+        let changed = note.fields["text"] != draft.text || !draft.style.is_empty();
+        if changed {
             note.fields.remove("recoveryData");
         }
         note.fields.insert("text".into(), draft.text.into());
-        preview(note, page, placing)
+        note.fields.extend(draft.style.clone());
+        let mut prepared = preview(note, page, changed)?;
+        prepared.style = draft.style;
+        Ok(prepared)
     }
 
     /// Adds a checked note to the history the document holds now, or changes the label it edits.
     pub fn accept_note(&mut self, note: PreparedNote) -> Result<(), Error> {
         let id = note.entity.identity.id.clone();
-        if self.get(&id).is_some() {
-            let mut patch = serde_json::Map::new();
+        if let Some(current) = self.get(&id) {
+            let mut patch = note.style;
             patch.insert("text".into(), note.entity.fields["text"].clone());
+            if let Some(before) = note.grew_from {
+                if kinds::bounds(current) != Some(before) {
+                    return Err(Error::new(
+                        "changed",
+                        "The text box moved. Your draft was kept.",
+                    ));
+                }
+                patch.insert("rect".into(), note.entity.fields["rect"].clone());
+            }
             self.update(&id, patch)?;
         } else {
             self.push(note.entity)?;
@@ -1284,7 +1365,7 @@ impl PilotEdit {
         // cannot put consumed edits back or recreate a discarded directory.
         // Before the bytes' read, a recovered change has no working baseline to
         // name its fields against: the drafts on disk stay until then.
-        if permit.strong_count() == 0 || !self.imported {
+        if permit.strong_count() == 0 || self.recovering_drafts() {
             return Ok(());
         }
         // A real-app drill holds a draft write in flight while the system ends the session (W42).
@@ -1467,33 +1548,42 @@ fn shape_label(note: &Entity, page: PageBox) -> Result<(Vec<u8>, Value), Error> 
     ))
 }
 
-fn preview(mut note: Entity, page: PageBox, placing: bool) -> Result<PreparedNote, Error> {
+fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNote, Error> {
     let (mut bytes, metrics) = shape_label(&note, page)?;
+    let mut grew_from = None;
     // The field and the PDF may wrap at different glyphs. If the writer
-    // shrank a new label, measure at its chosen width with the full page
-    // height, then grow it to the unshrunk lines. Existing frames stay put.
-    if placing
+    // shrank changed text, measure at its chosen width with the full page
+    // height, then grow the box downwards in the label's reading direction.
+    if fit_text
         && let Some(size) = note.fields["fontSize"].as_f64()
         && metrics["fittedFontSize"]
             .as_f64()
             .is_some_and(|fit| fit < size)
-        && let Some(mut rect) = kinds::bounds(&note)
+        && let Some(before) = kinds::bounds(&note)
     {
-        note.fields["rect"] = json!(geometry::Rect {
-            top: 0.,
-            height: 1.,
-            ..rect
-        });
+        let rotation = note.fields["rotation"].as_u64().unwrap_or(0) as u16;
+        let upright = geometry::label_page(page, rotation);
+        let rect = before.label_in(page, upright);
+        note.fields["rect"] = json!(
+            geometry::Rect {
+                top: 0.,
+                height: 1.,
+                ..rect
+            }
+            .label_in(upright, page)
+        );
         let (_, full) = shape_label(&note, page)?;
         let lines = full["lineCount"]
             .as_u64()
             .ok_or_else(|| Error::new("protocol", "Missing FreeText line count"))?;
-        let (_, _, height) = crate::layout::page_transform(page.view_box, 1., 1., page.rotation);
-        rect.height = (label_height(lines as usize) * size / height)
-            .max(rect.height)
-            .min(1.);
-        rect.top = rect.top.min(1. - rect.height);
-        note.fields["rect"] = json!(rect);
+        let (_, _, height) = crate::layout::page_transform(page.view_box, 1., 1., upright.rotation);
+        let fitted = rect
+            .fit_label_height(lines as usize, size / height)
+            .label_in(upright, page);
+        if fitted != before {
+            grew_from = Some(before);
+        }
+        note.fields["rect"] = json!(fitted);
         bytes = shape_label(&note, page)?.0;
     }
     let document = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -1503,6 +1593,8 @@ fn preview(mut note: Entity, page: PageBox, placing: bool) -> Result<PreparedNot
         .collect();
     Ok(PreparedNote {
         entity: note,
+        style: Default::default(),
+        grew_from,
         appearance: Arc::new(Appearance { digest, document }),
         bytes,
     })
@@ -1529,8 +1621,9 @@ impl SaveTicket {
         crate::store::drill::delay_at("save-run");
         let (outcome, result, kept_originals) =
             match ensure_directory(&mut slot, &document, &source, &revision) {
-                Ok(document) => publish(
-                    document,
+                Ok(directory) => publish(
+                    directory,
+                    &document,
                     save_as.as_deref(),
                     &deletes,
                     &written,
@@ -1660,6 +1753,7 @@ fn try_optimize_save_as(
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
+    slot: &Slot,
     save_as: Option<&Path>,
     deletes: &[Removal],
     written: &[Entity],
@@ -1687,7 +1781,7 @@ fn publish(
     let output = if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         None
     } else {
-        match write(&input, deletes, written, metadata, pages, None) {
+        match write(&input, deletes, written, metadata, pages, Some(slot)) {
             Ok(output) => Some(output),
             // Bytes that open but take no appended revision (a terminal startxref past where a strict
             // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
@@ -1712,7 +1806,7 @@ fn publish(
                     Ok(repaired) => repaired,
                     Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 };
-                let written = write(&repaired.1, deletes, written, metadata, pages, None);
+                let written = write(&repaired.1, deletes, written, metadata, pages, Some(slot));
                 rebuilt = Some(repaired);
                 match written {
                     Ok(output) => Some(output),
@@ -1855,7 +1949,7 @@ fn write(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
-    lease: Option<store::lease::ReadLease>,
+    slot: Option<&Slot>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let targets = resolve_targets(input, deletes)?;
     let (first, mut remaining) = kinds::batch(written, &targets, metadata);
@@ -1863,14 +1957,13 @@ fn write(
     if let Value::Object(payload) = &mut payload {
         payload.extend(metadata.clone());
     }
-    let (mut scratch, mut output, mut bindings) = write_batch(input, first, payload)?;
-    drop(lease);
+    let (mut scratch, mut output, mut bindings) = write_batch(input, first, payload, slot)?;
     // Each append reads its predecessor's private PDF. Only the last one reaches
     // the store, after every batch has returned its new object references.
     while !remaining.is_empty() {
         let (batch, tail) = kinds::batch(remaining, &[], &serde_json::Map::new());
         let payload = kinds::payload(batch, &[], pages)?;
-        let (next, path, created) = write_batch(&output, batch, payload)?;
+        let (next, path, created) = write_batch(&output, batch, payload, slot)?;
         scratch = next;
         output = path;
         bindings.extend(created);
@@ -1882,13 +1975,21 @@ fn write(
 fn write_batch(
     input: &Path,
     written: &[Entity],
-    payload: Value,
+    mut payload: Value,
+    slot: Option<&Slot>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
+    let scratch = Scratch::create()?;
+    let source = match slot {
+        Some(slot) => slot.restore_labels(&mut payload, written, &scratch)?,
+        None => None,
+    };
+    let mut inputs = vec![input];
+    inputs.extend(source.as_deref());
+    payload["modifiedAt"] = modified_at().into();
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "saveMutations", "payload": payload
     }});
-    let scratch = Scratch::create()?;
-    let result = engine::run(&[input], &scratch, job)?;
+    let result = engine::run(&inputs, &scratch, job)?;
     let output = result
         .output
         .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
@@ -2128,9 +2229,15 @@ pub(crate) fn read_image(path: &Path) -> Result<Vec<u8>, Error> {
 
 /// A FreeText note's PDF rectangle on its page.
 fn note_rect(entity: &Entity, pages: &[PageBox]) -> Option<[f64; 4]> {
-    let page = pages.get(entity.page_index as usize)?;
-    let rect: geometry::Rect = serde_json::from_value(entity.fields["rect"].clone()).ok()?;
-    rect.pdf(*page).ok()
+    let page = *pages.get(entity.page_index as usize)?;
+    let rect = kinds::bounds(entity)?;
+    let rotation = entity
+        .fields
+        .get("rotation")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let upright = geometry::label_page(page, rotation as u16);
+    rect.label_in(page, upright).pdf(upright).ok()
 }
 
 fn unique_name() -> String {

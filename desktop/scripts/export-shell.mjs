@@ -32,8 +32,75 @@ function flatten(messages, prefix = '') {
 }
 
 const base = flatten(LOCALE_MESSAGES[DEFAULT_LOCALE]);
+// Capture Stable's date format with a single-digit day and hour to distinguish
+// zero-padded fields. Take the month in context (including grammatical case).
+function localDateFormat(code, index) {
+    const formatter = new Intl.DateTimeFormat(code, {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone: 'UTC',
+    });
+    const parts = (month, hour) => formatter.formatToParts(Date.UTC(2026, month, 3, hour, 5));
+    const part = (fields, key) => fields.find(({ type }) => type === key).value;
+    const months = Array.from({ length: 12 }, (_, month) => part(parts(month, 4), 'month'));
+    const sample = parts(0, 4);
+    const twelveHour = sample.some(({ type }) => type === 'dayPeriod');
+    const pattern = sample
+        .map(({ type, value }) => {
+            switch (type) {
+                case 'literal':
+                    // Older Node releases return a narrow space in parts where format() uses a space.
+                    return value.replaceAll('\u202f', ' ');
+                case 'month':
+                    return '{month}';
+                case 'year':
+                    return '{year}';
+                case 'day':
+                    return value.startsWith('0') ? '{day:02}' : '{day}';
+                case 'hour':
+                    return value.startsWith('0') ? '{hour:02}' : '{hour}';
+                case 'minute':
+                    return '{minute:02}';
+                case 'dayPeriod':
+                    return '{period}';
+                default:
+                    throw new Error(`Unexpected date field ${code}.${type}`);
+            }
+        })
+        .join('');
+    const clock = twelveHour
+        ? `
+        let period = if hour < 12 { ${JSON.stringify(part(sample, 'dayPeriod'))} } else { ${JSON.stringify(part(parts(0, 16), 'dayPeriod'))} };
+        let hour = (hour + 11) % 12 + 1;`
+        : '';
+    return `${index} => {
+        let month = ${JSON.stringify(months)}[month_index];${clock}
+        format!(${JSON.stringify(pattern)})
+    },`;
+}
+
+writeFileSync(
+    join(output, 'local_time.rs'),
+    `match language {
+        ${LOCALE_DEFINITIONS.map(({ code }, index) => localDateFormat(code, index)).join('\n')}
+        _ => unreachable!("unknown catalog language"),
+    }`,
+);
+
+function localNumberFormat(code) {
+    const decimal =
+        new Intl.NumberFormat(code, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+            .formatToParts(1.5)
+            .find(({ type }) => type === 'decimal')?.value ?? '.';
+    const group = new Intl.NumberFormat(code).formatToParts(10000).find(({ type }) => type === 'group')?.value ?? '';
+    const groupsFourDigits = new Intl.NumberFormat(code).formatToParts(1000).some(({ type }) => type === 'group');
+    const minGroupDigits = group ? (groupsFourDigits ? 4 : 5) : 0;
+    return `NumberFormat { decimal: ${JSON.stringify(decimal)}, group: ${JSON.stringify(group)}, min_group_digits: ${minGroupDigits} }`;
+}
+
 const chunks = [];
 const names = [];
+const numberFormats = [];
 for (const { code, name } of LOCALE_DEFINITIONS) {
     const messages = LOCALE_MESSAGES[code];
     const values = Object.fromEntries(flatten(messages));
@@ -49,6 +116,7 @@ for (const { code, name } of LOCALE_DEFINITIONS) {
     writeFileSync(join(output, `${code}.json.gz`), gzipSync(JSON.stringify(values), { level: 9 }));
     names.push(`(${JSON.stringify(code)}, ${JSON.stringify(name)})`);
     chunks.push(`include_bytes!("${code}.json.gz")`);
+    numberFormats.push(localNumberFormat(code));
 }
 
 const variants = [];
@@ -70,6 +138,7 @@ writeFileSync(
     `
 pub const LANGUAGES: &[(&str, &str)] = &[${names.join(', ')}];
 const CATALOGS: &[&[u8]] = &[${chunks.join(', ')}];
+const NUMBER_FORMATS: &[NumberFormat] = &[${numberFormats.join(', ')}];
 const DEFAULT: &str = ${JSON.stringify(DEFAULT_LOCALE)};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

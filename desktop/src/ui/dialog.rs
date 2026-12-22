@@ -10,7 +10,7 @@
 //! A caller that already routes these keys turns `keyboard` off and passes
 //! its own `selected`.
 
-use super::tokens;
+use super::{tokens, tooltip::TooltipExt as _};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId, FocusHandle, Hsla,
@@ -197,6 +197,7 @@ impl Dialog {
     }
 
     /// The keys moved the selection to a button.
+    #[allow(dead_code)]
     pub fn on_select(mut self, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(on_select));
         self
@@ -339,7 +340,8 @@ impl RenderOnce for Dialog {
                     .id("dialog-close")
                     .debug_selector(|| "dialog-close".into())
                     .role(Role::Button)
-                    .aria_label(label)
+                    .aria_label(label.clone())
+                    .app_tooltip(label, "")
                     .flex_none()
                     .flex()
                     .items_center()

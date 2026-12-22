@@ -238,6 +238,48 @@ fn a_protected_pdf_opens_with_its_password_and_the_password_stays_out_of_the_sto
     }
 }
 
+/// The same rules for a file whose `/Encrypt` dictionary is direct, which qpdf never writes.
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn a_direct_encrypt_dictionary_opens_displays_and_saves() {
+    let (docs, store) = root("direct-encrypt");
+    let source = docs.join("direct.pdf");
+    // Read when run: hosted desktop jobs compile this from a checkout without `native/`.
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../native/pdf-page-ops/fixtures/direct-encrypt.pdf");
+    fs::copy(fixture, &source).unwrap();
+    let original = fs::read(&source).unwrap();
+    for wrong in [None, Some(secret("Test"))] {
+        assert!(matches!(
+            PilotEdit::unlock(&source, &store, wrong.as_ref()).unwrap(),
+            Unlock::NeedsPassword
+        ));
+    }
+    let mut edits = opened(PilotEdit::unlock(&source, &store, Some(&secret("test"))).unwrap());
+    let copy = working(&edits);
+    assert!(!encrypted(&copy));
+    assert!(text(&copy).contains("Page number 2"));
+    let pages = boxes(&copy);
+    assert_eq!(pages.len(), 2);
+    assert!(!edits.needs_save_as());
+    assert_eq!(fs::read(&source).unwrap(), original);
+    let revision = engine::file_revision(&copy).unwrap();
+    edits
+        .import(PilotEdit::read_annotations(&copy).unwrap(), &revision)
+        .unwrap();
+    edits
+        .highlight(
+            0,
+            pages[0],
+            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
+        )
+        .unwrap();
+    edits.save(None, &revision, &pages).unwrap();
+    assert!(!encrypted(&source));
+    assert!(text(&source).contains("Page number 1"));
+    edits.retire(false).unwrap();
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
 fn restrictions_alone_open_without_a_password_and_a_signed_original_needs_save_as() {

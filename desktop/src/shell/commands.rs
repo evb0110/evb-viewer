@@ -212,11 +212,19 @@ pub enum Origin {
     Agent,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Composition {
+    Note,
+    Review,
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Focus {
     pub document: Option<u64>,
     pub pdf: bool,
     pub editable: bool,
+    /// A new annotation may be made while the original PDF is being read.
+    pub can_annotate: bool,
     pub has_selection: bool,
     pub has_path: bool,
     /// An annotation is selected in the document (M17).
@@ -226,7 +234,7 @@ pub struct Focus {
     pub dirty: bool,
     pub undo: bool,
     pub redo: bool,
-    pub composing: bool,
+    pub composition: Option<Composition>,
     pub busy: bool,
     pub modal: bool,
     pub fullscreen: bool,
@@ -501,6 +509,7 @@ impl Action {
             Action::PreviousPage => "PageUp".into(),
             Action::NextPage => "PageDown".into(),
             Reader(Settings) => mod_key(false, ","),
+            Reader(Fullscreen) if is_mac => "⌃⌘F".into(),
             Reader(Fullscreen) => "F11".into(),
             Reader(Save) => mod_key(false, "S"),
             Reader(SaveAs) => mod_key(true, "S"),
@@ -566,19 +575,59 @@ impl Action {
         )
     }
 
+    /// Commands that first accept the note in this tab. Text editing (including
+    /// Undo and Redo) stays with the field, and zoom keeps the note open.
+    pub fn finishes_note(self) -> bool {
+        use Action::*;
+        use Command::*;
+        matches!(
+            self,
+            Reader(
+                Save | QuickNote
+                    | PageNavigation
+                    | DragMode
+                    | TextSelect
+                    | NavigateBack
+                    | NavigateForward
+                    | Print
+                    | PrintCurrentPage
+            ) | PreviousPage
+                | NextPage
+                | Find
+                | ZoomToArea
+                | Highlight
+                | Underline
+                | StrikeOut
+                | Squiggly
+                | TextBox
+                | Draw
+                | Rectangle
+                | Circle
+                | Line
+                | Arrow
+                | Image
+        )
+    }
+
     pub fn state(self, focus: Focus) -> State {
         use Action::*;
         use Command::*;
         let open = focus.document.is_some();
-        let editing = focus.editable && !focus.composing;
+        let composing = match focus.composition {
+            Some(Composition::Note) => !self.finishes_note(),
+            Some(Composition::Review) => true,
+            None => false,
+        };
+        let editing = focus.editable && !composing;
+        let annotating = (focus.editable || focus.can_annotate) && !composing;
         let selected = match self {
             Reader(Fullscreen) => focus.fullscreen,
             Reader(ContinuousScroll) => focus.continuous,
             Reader(ActualSize) => focus.actual_size,
             Reader(FitWidth) => focus.fit_width,
             Reader(FitHeight) => focus.fit_height,
-            Reader(DragMode) => focus.hand && focus.tool.is_none(),
-            Reader(TextSelect) => !focus.hand && focus.tool.is_none(),
+            Reader(DragMode) => focus.hand && focus.tool.is_none() && !focus.zoom_area,
+            Reader(TextSelect) => !focus.hand && focus.tool.is_none() && !focus.zoom_area,
             Reader(ViewMode) => focus.facing,
             ViewModeSingle => focus.view_mode == crate::layout::ViewMode::Single,
             ViewModeFacing => focus.view_mode == crate::layout::ViewMode::Facing,
@@ -598,10 +647,12 @@ impl Action {
             _ => false,
         };
         let (visible, available) = match self {
-            Reader(OpenFile | Settings | Fullscreen) | Menu => (true, true),
+            Reader(OpenFile | Settings) | Menu => (true, true),
+            // As in Stable, only a document enters it, and anything leaves it.
+            Reader(Fullscreen) => (true, open || focus.fullscreen),
             Close | CloseWindow | ClearRecent => (true, true),
-            PreviousPage => (open, focus.has_previous_page && !focus.composing),
-            NextPage => (open, focus.has_next_page && !focus.composing),
+            PreviousPage => (open, focus.has_previous_page && !composing),
+            NextPage => (open, focus.has_next_page && !composing),
             // Zoom changes the view without ending the note or editing its text.
             Reader(Zoom | ActualSize | FitWidth | FitHeight) | ZoomOut | EqualizePageWidths => {
                 (open, true)
@@ -612,16 +663,18 @@ impl Action {
             | ViewModeFacingFirstSingle
             | ZoomToArea
             | RotateLeft
-            | RotateRight => (open, !focus.composing),
+            | RotateRight => (open, !composing),
             Reader(QuickNote) | Edit | Highlight | Underline | StrikeOut | Squiggly | TextBox
-            | Draw | Rectangle | Circle | Line | Arrow | Image | PasteImage => (focus.pdf, editing),
-            DeleteAnnotation => (focus.pdf, editing && focus.annotation),
-            Copy => (open, !focus.composing && focus.has_selection),
+            | Draw | Rectangle | Circle | Line | Arrow | Image | PasteImage => {
+                (focus.pdf, annotating)
+            }
+            DeleteAnnotation => (focus.pdf, annotating && focus.annotation),
+            Copy => (open, !composing && focus.has_selection),
             CopyPath => (open && focus.has_path, !focus.moving),
-            SelectAll => (focus.pdf, !focus.composing),
-            Find => (open, !focus.composing),
-            Reader(Undo) => (focus.pdf, editing && focus.undo),
-            Reader(Redo) => (focus.pdf, editing && focus.redo),
+            SelectAll => (focus.pdf, !composing),
+            Find => (open, !composing),
+            Reader(Undo) => (focus.pdf, annotating && focus.undo),
+            Reader(Redo) => (focus.pdf, annotating && focus.redo),
             // An unsaved output can be published even when the reader's first open failed.
             Reader(SaveAs) if !open && focus.dirty => (true, !focus.saving),
             // C4 second review: Save As is enabled for a clean PDF as well as a dirty one.
@@ -656,33 +709,30 @@ impl Action {
             CombineFiles => (true, true),
             // A14: the copy is made from the saved bytes, after a Save of any edits.
             Reader(OptimizePdfForInteraction) => (focus.pdf, editing && !focus.saving),
-            Reader(NavigateBack) => (open, focus.back && !focus.composing),
-            Reader(NavigateForward) => (open, focus.forward && !focus.composing),
+            Reader(NavigateBack) => (open, focus.back && !composing),
+            Reader(NavigateForward) => (open, focus.forward && !composing),
             Reader(ToggleSidebar) => (open, true),
             // A12 (M20): the result joins the document's history, so it needs an editable PDF.
             Reader(Ocr) => (focus.pdf, editing),
-            Reader(ToggleTextReview) => (focus.pdf, !focus.composing || focus.review),
-            Reader(CaptureRegion) => (
-                focus.pdf,
-                !focus.composing && !focus.saving && !focus.exporting,
-            ),
+            Reader(ToggleTextReview) => (focus.pdf, !composing || focus.review),
+            Reader(CaptureRegion) => (focus.pdf, !composing && !focus.saving && !focus.exporting),
             Reader(ExportDocx) => (
                 focus.pdf,
-                !focus.composing && (!focus.exporting || focus.exporting_docx),
+                !composing && (!focus.exporting || focus.exporting_docx),
             ),
             Reader(Print | PrintCurrentPage) | ExportImages | ExportTiff | ConvertDjvu => (
                 open && (self != ConvertDjvu || !focus.pdf),
-                !focus.composing && !focus.exporting && !focus.saving,
+                !composing && !focus.exporting && !focus.saving,
             ),
             // A22 (M21): its output is a new document; the source stays as it is.
-            Reader(ScanCleanup) => (focus.pdf, !focus.composing || focus.scan),
+            Reader(ScanCleanup) => (focus.pdf, !composing || focus.scan),
             NewTab | Quit | PenTabletMode | NewWhiteboard => (true, true),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
             SplitRight | SplitDown => (focus.pdf, focus.can_split),
             ToggleAssistant => (
                 focus.assistant_enabled,
-                focus.assistant_enabled && !focus.composing,
+                focus.assistant_enabled && !composing,
             ),
             MaximizePane => (true, focus.can_maximize_pane || focus.pane_maximized),
             // Move needs another tab to leave behind (`canMoveActiveTabToNewWindow`).
@@ -904,7 +954,7 @@ impl Action {
             Some(Self::Arrow)
         } else if any.is::<InsertImage>() {
             Some(Self::Image)
-        } else if any.is::<PasteImage>() || any.is::<field::Paste>() {
+        } else if any.is::<PasteImage>() {
             Some(Self::PasteImage)
         } else if any.is::<DeleteAnnotation>() {
             Some(Self::DeleteAnnotation)
@@ -990,6 +1040,69 @@ impl Action {
     }
 }
 
+/// Settings' shortcut reference, read from the live keymap so it cannot drift
+/// from what the keys do: each command's label key and its primary keys, in
+/// binding order.
+pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
+    let mac = cfg!(target_os = "macos");
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    let mut rows: Vec<(&'static str, Vec<String>)> = Vec::new();
+    for binding in keymap.bindings() {
+        if binding.meta() != Some(APP_BINDINGS_META) {
+            continue;
+        }
+        let action = binding.action().as_any();
+        // The text-aware Edit actions are named for what they do in a field.
+        let label = if action.is::<field::Cut>() {
+            "menu.cut"
+        } else if action.is::<field::Copy>() {
+            "menu.copy"
+        } else if action.is::<field::Paste>() {
+            "menu.paste"
+        } else if action.is::<field::SelectAll>() {
+            "menu.selectAll"
+        } else if let Some(command) = Action::from_gpui_action(binding.action()) {
+            command.descriptor().1
+        } else {
+            continue;
+        };
+        if rows.iter().any(|(known, _)| *known == label) {
+            continue;
+        }
+        let Some(stroke) = binding.keystrokes().first() else {
+            continue;
+        };
+        let modifiers = stroke.modifiers();
+        let mut keys: Vec<String> = [
+            (modifiers.control, if mac { "⌃" } else { "Ctrl" }),
+            (modifiers.alt, if mac { "⌥" } else { "Alt" }),
+            (modifiers.shift, if mac { "⇧" } else { "Shift" }),
+            (modifiers.platform, if mac { "⌘" } else { "Super" }),
+        ]
+        .into_iter()
+        .filter(|(held, _)| *held)
+        .map(|(_, name)| name.to_owned())
+        .collect();
+        keys.push(match stroke.key() {
+            "left" => "←".to_owned(),
+            "right" => "→".to_owned(),
+            "tab" => if mac { "⇥" } else { "Tab" }.to_owned(),
+            "enter" => if mac { "↩" } else { "Enter" }.to_owned(),
+            "-" => "−".to_owned(),
+            key => {
+                let mut chars = key.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default()
+            }
+        });
+        rows.push((label, keys));
+    }
+    rows
+}
+
 /// Binds every application shortcut in GPUI's keymap (`Workspace` context) so
 /// native menus display Stable's key equivalents and keyboard shortcuts take
 /// the exact same action dispatch path as menus (C4, W31, W32).
@@ -1047,6 +1160,9 @@ fn install_key_bindings(cx: &mut App) {
     // Bind primary (displayed) shortcuts first: GPUI's macOS menu builder picks
     // the earliest matching binding for an action as its displayed key equivalent.
     let mut bindings = vec![
+        // Before F11, so the macOS menu shows the system's fullscreen shortcut.
+        #[cfg(target_os = "macos")]
+        load_binding("cmd-ctrl-f", Fullscreen, context, cx),
         load_binding("ctrl-tab", NextTab, context, cx),
         load_binding("ctrl-shift-tab", PreviousTab, context, cx),
         load_binding(secondary!("b"), ToggleSidebar, context, cx),
@@ -1054,6 +1170,8 @@ fn install_key_bindings(cx: &mut App) {
         load_binding(secondary!("\\"), NewPaneRight, context, cx),
         load_binding(secondary!("q"), Quit, context, cx),
         load_binding("f11", Fullscreen, context, cx),
+        load_binding("f3", field::NextMatch, context, cx),
+        load_binding("shift-f3", field::PreviousMatch, context, cx),
         load_binding("f10", AppMenu, context, cx),
         load_binding(secondary!("o"), Open, context, cx),
         load_binding(secondary!("p"), Print, context, cx),
@@ -1144,7 +1262,7 @@ mod tests {
             assert!(
                 !allowed
                     .state(Focus {
-                        composing: true,
+                        composition: Some(Composition::Review),
                         ..edge
                     })
                     .enabled
@@ -1161,10 +1279,7 @@ mod tests {
         let empty = Focus::default();
         for &command in Command::ALL {
             let state = Action::Reader(command).state(empty);
-            assert_eq!(
-                state.enabled,
-                matches!(command, Settings | Fullscreen | OpenFile)
-            );
+            assert_eq!(state.enabled, matches!(command, Settings | OpenFile));
         }
         let pdf = Focus {
             document: Some(3),
@@ -1188,7 +1303,7 @@ mod tests {
         for state in [
             Focus { busy: true, ..pdf },
             Focus {
-                composing: true,
+                composition: Some(Composition::Review),
                 ..pdf
             },
             Focus { modal: true, ..pdf },
@@ -1215,7 +1330,7 @@ mod tests {
         use Command::*;
         let draft = Focus {
             document: Some(3),
-            composing: true,
+            composition: Some(Composition::Note),
             ..Focus::default()
         };
         let modal = Focus {
@@ -1358,7 +1473,6 @@ mod tests {
                 (secondary!("shift-e"), Action::Reader(Command::ExportDocx)),
                 (secondary!("shift-i"), Action::Image),
                 (secondary!("shift-v"), Action::PasteImage),
-                (secondary!("v"), Action::PasteImage),
                 (secondary!("c"), Action::Copy),
                 (secondary!("a"), Action::SelectAll),
                 (secondary!("shift-h"), Action::Highlight),
@@ -1369,6 +1483,24 @@ mod tests {
                 (secondary!("shift-d"), Action::PenTabletMode),
                 (secondary!("shift-b"), Action::NewWhiteboard),
             ];
+            for (keys, expected) in [
+                ("f3", &field::NextMatch as &dyn gpui::Action),
+                ("shift-f3", &field::PreviousMatch),
+            ] {
+                let stroke = Keystroke::parse(keys).unwrap();
+                let (bindings, _) = cx
+                    .key_bindings()
+                    .borrow()
+                    .bindings_for_input(&[stroke], &workspace);
+                assert_eq!(bindings.len(), 1, "{keys} is bound once");
+                assert!(bindings[0].action().partial_eq(expected), "{keys}");
+            }
+            if cfg!(target_os = "macos") {
+                assert_eq!(
+                    resolve("cmd-ctrl-f", &workspace),
+                    Some(Action::Reader(Command::Fullscreen))
+                );
+            }
             for &(keys, expected) in cases {
                 assert_eq!(
                     resolve(keys, &workspace),
@@ -1382,6 +1514,18 @@ mod tests {
                     Some(expected)
                 );
             }
+            // Primary+V binds text paste (`field::Paste`), not PDF-only `PasteImage`.
+            let paste_stroke = Keystroke::parse(secondary!("v")).unwrap();
+            let (paste_bindings, _) = cx
+                .key_bindings()
+                .borrow()
+                .bindings_for_input(&[paste_stroke], &workspace);
+            assert!(
+                paste_bindings
+                    .last()
+                    .is_some_and(|binding| binding.action().as_any().is::<field::Paste>()),
+                "primary+v must bind field::Paste"
+            );
 
             if cfg!(target_os = "macos") {
                 assert_eq!(
@@ -1499,5 +1643,52 @@ mod tests {
                 "foreign bindings must be preserved across layout rebinds"
             );
         });
+    }
+
+    #[test]
+    fn zoom_area_and_annotation_tool_clear_text_select_and_hand_selection() {
+        let base = Focus {
+            document: Some(1),
+            pdf: true,
+            editable: true,
+            ..Focus::default()
+        };
+
+        // Default text-select mode: TextSelect selected, DragMode not.
+        assert!(Action::Reader(Command::TextSelect).state(base).selected);
+        assert!(!Action::Reader(Command::DragMode).state(base).selected);
+
+        // Annotation tool active: neither TextSelect nor DragMode is selected.
+        let annotating = Focus {
+            tool: Some(Action::Highlight),
+            ..base
+        };
+        assert!(
+            !Action::Reader(Command::TextSelect)
+                .state(annotating)
+                .selected
+        );
+        assert!(!Action::Reader(Command::DragMode).state(annotating).selected);
+        assert!(Action::Highlight.state(annotating).selected);
+
+        // Zoom to Area active (whether hand was off or on): neither TextSelect nor DragMode is selected.
+        for hand in [false, true] {
+            let zoom_area = Focus {
+                hand,
+                zoom_area: true,
+                ..base
+            };
+            assert!(Action::ZoomToArea.state(zoom_area).selected);
+            assert!(
+                !Action::Reader(Command::TextSelect)
+                    .state(zoom_area)
+                    .selected,
+                "TextSelect must not look selected while Zoom to Area is active (hand={hand})"
+            );
+            assert!(
+                !Action::Reader(Command::DragMode).state(zoom_area).selected,
+                "Hand must not look selected while Zoom to Area is active (hand={hand})"
+            );
+        }
     }
 }

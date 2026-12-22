@@ -67,9 +67,9 @@ impl Viewer {
         if changed {
             self.commit_edits(edits, cx);
             if let Some(sidebar) = self.tab.sidebar.as_mut() {
-                // Paths shift with an edit: no stale selection or collapsed entry stays.
+                // Paths shift with an edit: no stale selection or opened branch stays.
                 sidebar.outline.selected = None;
-                sidebar.outline.collapsed.clear();
+                sidebar.outline.forget_opened();
             }
             self.record(json!({"event": "agent-metadata-edited", "edit": name}));
         }

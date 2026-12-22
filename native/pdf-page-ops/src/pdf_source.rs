@@ -86,6 +86,40 @@ impl SourcePdfFileOpsExt for SourcePdf<File> {
     }
 }
 
+/// Loads the objects behind `conformance::catalog_xfa_form`: the `/AcroForm`
+/// dictionary and, only when it has `/XFA`, the entries that tell pure from
+/// hybrid. A form without XFA costs this one dictionary.
+fn load_xfa_form_hints<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) -> Result<()> {
+    let catalog = target.document.catalog()?.clone();
+    let Ok(form) = catalog.get(b"AcroForm") else {
+        return Ok(());
+    };
+    let Object::Dictionary(form) = target.ensure_resolved_object(form.clone())? else {
+        return Ok(());
+    };
+    let Ok(xfa) = form.get(b"XFA") else {
+        return Ok(());
+    };
+    target.ensure_resolved_object(xfa.clone())?;
+    if let Ok(value) = catalog.get(b"NeedsRendering") {
+        target.ensure_resolved_object(value.clone())?;
+    }
+    let flags = match form.get(b"SigFlags") {
+        Ok(value) => target.ensure_resolved_object(value.clone())?,
+        Err(_) => Object::Null,
+    };
+    if let Ok(fields) = form.get(b"Fields") {
+        let fields = target.ensure_resolved_object(fields.clone())?;
+        // Signature-only forms are judged by their leaves.
+        if matches!(flags, Object::Integer(flags) if flags & 1 != 0) {
+            let mut seeds = Vec::new();
+            collect_object_references(&fields, &mut seeds);
+            target.load_subgraph_stopping_at_pages(seeds)?;
+        }
+    }
+    Ok(())
+}
+
 fn open_targeted_append_base<S: ByteSource, T>(
     bytes: S,
     len: u64,
@@ -153,6 +187,8 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                 }
                 names = catalog.get(b"Names").ok().cloned();
             }
+            // Only what the XFA notice reads; a form that fails to load gets no notice.
+            let _ = load_xfa_form_hints(&mut target);
             if let Some(names) = names {
                 if let Object::Dictionary(names) = target.ensure_resolved_object(names)? {
                     if let Ok(dests) = names.get(b"Dests") {

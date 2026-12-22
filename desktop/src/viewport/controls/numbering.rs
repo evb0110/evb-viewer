@@ -3,30 +3,24 @@
 //! a start number. Apply is one undoable metadata edit of the shared document, the pages after the target
 //! keep their numbering (`replacePageLabelRange`), and Clear returns every page to its ordinal.
 //!
-//! Every row takes the keyboard: Tab, Up and Down walk them, Left and Right step a choice, typing fills
-//! the range, the prefix and the start, Enter or Space activates a row. The preview line shows the
-//! target and the first page's label as it would be. The focused prefix field owns text input and undo.
-use super::{Dialog, Panel, Viewer};
+//! Lives inline inside the Pages sidebar's collapsible `# Number Pages` footer (matching Stable's
+//! `PdfSidebarPageNumbering.vue`), never as a modal dialog.
+use super::Viewer;
 use crate::{
     field::{self, Field},
     history::metadata::{self, LabelRange},
     page_labels::PageLabels,
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl, Theme},
+    },
+    ui::{self, SegmentOption, Select, SelectChanged, SelectOption},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, Role, SharedString, Window, div, prelude::*,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
+    MouseDownEvent, Role, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use serde_json::json;
-
-const SCOPE: usize = 0;
-const RANGE: usize = 1;
-const STYLE: usize = 2;
-const PREFIX: usize = 3;
-const START: usize = 4;
-const APPLY: usize = 5;
-const CLEAR: usize = 6;
-const ROWS: usize = 7;
 
 /// The styles in the predecessor's menu order; `None` is the prefix alone.
 const STYLES: [(Option<&str>, &str); 6] = [
@@ -38,39 +32,115 @@ const STYLES: [(Option<&str>, &str); 6] = [
     (None, "pageNumbering.prefixOnly"),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
-    Selection,
-    Range,
     All,
+    Range,
+    Selection,
 }
 
-pub(super) struct NumberingDialog {
-    values: Numbering,
+/// Inline Number Pages state owned by the Pages sidebar (`Sidebar.numbering`).
+pub(in crate::viewport) struct SidebarNumbering {
+    scope: Scope,
+    range: Entity<Field>,
+    last_range_text: String,
+    style: usize,
+    style_select: Entity<Select<usize>>,
+    style_locale_marker: String,
     prefix: Entity<Field>,
-    /// The generation of the bytes its pages and labels were read from (T3).
-    generation: u64,
-    _changed: gpui::Subscription,
+    start: u32,
+    _subscriptions: Vec<Subscription>,
 }
 
-impl NumberingDialog {
-    pub(super) fn new(
-        selected: &[usize],
-        current: usize,
-        total: u32,
-        labels: Vec<LabelRange>,
-        generation: u64,
-        cx: &mut Context<Viewer>,
-    ) -> Self {
-        let label = text(cx, "pageNumbering.prefix");
-        let prefix = cx.new(|cx| Field::prefix(label, cx));
-        let changed = cx.observe(&prefix, |_, _, cx| cx.notify());
+impl SidebarNumbering {
+    fn new(selected: &[usize], cx: &mut Context<Viewer>) -> Self {
+        let selection = contiguous_selection(selected);
+        let scope = if selection.is_some() {
+            Scope::Selection
+        } else {
+            Scope::All
+        };
+        let initial_range = match selection {
+            Some((first, last)) if first == last => first.to_string(),
+            Some((first, last)) => format!("{first}-{last}"),
+            None => String::new(),
+        };
+        let range_label = text(cx, "pageNumbering.pageRange");
+        let range = cx.new(|cx| Field::inline_search(&initial_range, range_label, cx));
+        let prefix_label = text(cx, "pageNumbering.prefix");
+        let prefix = cx.new(|cx| Field::prefix(prefix_label, cx).with_inline_style());
+        let style_locale_marker = text(cx, STYLES[0].1);
+        let style_select = Select::new(style_options(cx), Some(0), cx);
+
+        let range_sub = cx.observe(&range, |viewer, field, cx| {
+            let next = field.read(cx).text().to_owned();
+            if let Some(state) = viewer
+                .tab
+                .sidebar
+                .as_mut()
+                .and_then(|s| s.numbering.as_mut())
+                && state.last_range_text != next
+            {
+                state.last_range_text = next;
+                state.scope = Scope::Range;
+            }
+            cx.notify();
+        });
+        let prefix_sub = cx.observe(&prefix, |_, _, cx| cx.notify());
+        let style_sub = cx.subscribe(
+            &style_select,
+            |viewer, _, event: &SelectChanged<usize>, cx| {
+                if let Some(state) = viewer
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .and_then(|s| s.numbering.as_mut())
+                    && event.0 < STYLES.len()
+                {
+                    state.style = event.0;
+                    cx.notify();
+                }
+            },
+        );
+
         Self {
-            values: Numbering::new(selected, current, total, labels),
+            scope,
+            range,
+            last_range_text: initial_range,
+            style: 0,
+            style_select,
+            style_locale_marker,
             prefix,
-            generation,
-            _changed: changed,
+            start: 1,
+            _subscriptions: vec![range_sub, prefix_sub, style_sub],
         }
+    }
+
+    fn sync_locale(&mut self, cx: &mut App) {
+        let marker = text(cx, STYLES[0].1);
+        if self.style_locale_marker != marker {
+            self.style_locale_marker = marker;
+            let options = style_options(cx);
+            self.style_select
+                .update(cx, |select, cx| select.set_options(options, cx));
+        }
+    }
+}
+
+fn style_options(cx: &App) -> Vec<SelectOption<usize>> {
+    STYLES
+        .iter()
+        .enumerate()
+        .map(|(index, (_, key))| SelectOption::new(index, text(cx, key)))
+        .collect()
+}
+
+fn contiguous_selection(selected: &[usize]) -> Option<(u32, u32)> {
+    match (selected.first(), selected.last()) {
+        (Some(&first), Some(&last)) if last + 1 - first == selected.len() => {
+            Some((first as u32, last as u32))
+        }
+        _ => None,
     }
 }
 
@@ -98,13 +168,9 @@ pub(super) fn parse_range(text: &str, total: u32) -> Option<(u32, u32)> {
 
 impl Numbering {
     /// `selected` are the page list's one-based pages; `labels` the document's ranges.
+    #[cfg(test)]
     fn new(selected: &[usize], current: usize, total: u32, labels: Vec<LabelRange>) -> Self {
-        let selection = match (selected.first(), selected.last()) {
-            (Some(&first), Some(&last)) if last + 1 - first == selected.len() => {
-                Some((first as u32, last as u32))
-            }
-            _ => None,
-        };
+        let selection = contiguous_selection(selected);
         let scope = if selected.is_empty() {
             Scope::All
         } else {
@@ -157,13 +223,15 @@ impl Numbering {
         ))
     }
 
-    fn summary(&self, prefix: &str, cx: &App) -> String {
+    fn summary(&self, prefix: &str, selected_empty: bool, cx: &App) -> String {
         let strings = &cx.global::<Settings>().active.strings;
         let Some((first, last)) = self.target() else {
             return strings
                 .text(match self.scope {
+                    Scope::Selection if selected_empty => "pageNumbering.targetNone",
                     Scope::Selection => "pageNumbering.targetUnavailableNonContiguous",
-                    _ => "pageNumbering.targetUnavailableRange",
+                    Scope::Range => "pageNumbering.targetUnavailableRange",
+                    Scope::All => "pageNumbering.targetNone",
                 })
                 .to_owned();
         };
@@ -191,66 +259,6 @@ impl Numbering {
             .unwrap_or_else(|| first.to_string());
         format!("{target} {first} → {preview}")
     }
-
-    fn step(&mut self, row: usize, forward: bool) {
-        let cycle = |value: usize, len: usize| {
-            if forward {
-                (value + 1) % len
-            } else {
-                (value + len - 1) % len
-            }
-        };
-        match row {
-            SCOPE => {
-                let scopes: Vec<Scope> = [Scope::Selection, Scope::Range, Scope::All]
-                    .into_iter()
-                    .filter(|scope| *scope != Scope::Selection || self.selection.is_some())
-                    .collect();
-                let at = scopes.iter().position(|s| *s == self.scope).unwrap_or(0);
-                self.scope = scopes[cycle(at, scopes.len())];
-            }
-            STYLE => self.style = cycle(self.style, STYLES.len()),
-            START => {
-                let start: u64 = self.start.parse().unwrap_or(1);
-                self.start = if forward {
-                    start.saturating_add(1)
-                } else {
-                    start.saturating_sub(1).max(1)
-                }
-                .to_string();
-            }
-            _ => {}
-        }
-    }
-
-    fn type_into(&mut self, row: usize, typed: &str) {
-        match row {
-            RANGE if typed.chars().all(|c| c.is_ascii_digit() || c == '-') => {
-                self.range.push_str(typed);
-                self.scope = Scope::Range;
-            }
-            START if typed.chars().all(|c| c.is_ascii_digit()) && self.start.len() < 10 => {
-                if self.start == "1" {
-                    self.start.clear();
-                }
-                self.start.push_str(typed);
-            }
-            _ => {}
-        }
-    }
-
-    fn erase(&mut self, row: usize) {
-        match row {
-            RANGE => {
-                self.range.pop();
-                self.scope = Scope::Range;
-            }
-            START => {
-                self.start.pop();
-            }
-            _ => {}
-        }
-    }
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -258,23 +266,108 @@ fn text(cx: &App, key: &'static str) -> String {
 }
 
 impl Viewer {
-    fn focus_numbering(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Dialog {
-            panel: Panel::Numbering(d),
-            selected,
-            focus,
-            ..
-        }) = &mut self.controls.dialog
-        else {
+    fn ensure_sidebar_numbering(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
+        let selected: Vec<usize> = self.rail.selection.pages.iter().copied().collect();
+        let has_state = self
+            .tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| s.numbering.is_some());
+        if !has_state {
+            let created = SidebarNumbering::new(&selected, cx);
+            if let Some(sidebar) = self.tab.sidebar.as_mut() {
+                sidebar.numbering = Some(created);
+            }
+        }
+        let sidebar = self.tab.sidebar.as_mut()?;
+        let state = sidebar.numbering.as_mut()?;
+        state.sync_locale(cx);
+        Some(state.range.focus_handle(cx))
+    }
+
+    /// Opens the Pages sidebar, expands the inline Number Pages panel, and
+    /// focuses the range input (matching Stable `PdfSidebarPageNumbering.vue`).
+    pub(in crate::viewport) fn open_number_pages(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {
+            self.toggle_sidebar(window, cx);
+        }
+        if self
+            .tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| s.panel != crate::viewport::tab::Panel::Pages)
+        {
+            self.show_sidebar_panel(crate::viewport::tab::Panel::Pages, window, cx);
+        }
+        if let Some(sidebar) = self.tab.sidebar.as_mut() {
+            sidebar.numbering_open = true;
+        }
+        if let Some(handle) = self.ensure_sidebar_numbering(cx) {
+            window.focus(&handle, cx);
+        }
+        self.record(json!({
+            "event": "sidebar-number-pages-toggle",
+            "open": true
+        }));
+        cx.notify();
+    }
+
+    pub(in crate::viewport) fn toggle_sidebar_numbering(&mut self, cx: &mut Context<Self>) {
+        let next_open = self
+            .tab
+            .sidebar
+            .as_mut()
+            .map(|sidebar| {
+                sidebar.numbering_open = !sidebar.numbering_open;
+                sidebar.numbering_open
+            })
+            .unwrap_or(false);
+        if next_open {
+            self.ensure_sidebar_numbering(cx);
+        }
+        self.record(json!({
+            "event": "sidebar-number-pages-toggle",
+            "open": next_open
+        }));
+        cx.notify();
+    }
+
+    fn numbering_snapshot(&self, state: &SidebarNumbering, cx: &App) -> Option<Numbering> {
+        let doc = self.document.as_ref()?;
+        let labels = doc.edits.as_ref()?.metadata().labels.clone()?;
+        let total = doc.pages.len() as u32;
+        let selected: Vec<usize> = self.rail.selection.pages.iter().copied().collect();
+        Some(Numbering {
+            scope: state.scope,
+            selection: contiguous_selection(&selected),
+            range: state.range.read(cx).text().to_owned(),
+            style: state.style,
+            start: state.start.to_string(),
+            total,
+            labels,
+        })
+    }
+
+    fn apply_label_range(
+        &mut self,
+        total: u32,
+        first: u32,
+        last: u32,
+        replacement: &LabelRange,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, edits)) = self.edit_snapshot() else {
             return;
         };
-        *selected = index;
-        if index == PREFIX {
-            window.focus(&d.prefix.focus_handle(cx), cx);
-        } else {
-            window.focus(focus, cx);
-        }
-        cx.notify();
+        let Some(current) = edits.metadata().labels.as_deref() else {
+            return;
+        };
+        let labels = metadata::replace(total, current, first, last, replacement);
+        self.set_labels("apply", labels, cx);
     }
 
     /// The labels as edited, as one undoable metadata change; `name` is the log's.
@@ -300,240 +393,336 @@ impl Viewer {
         }
     }
 
-    pub(super) fn numbering_row(
-        &mut self,
-        index: usize,
-        delta: isize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.focus_numbering(index, window, cx);
-        let Some(Dialog {
-            panel: Panel::Numbering(d),
-            ..
-        }) = &mut self.controls.dialog
+    pub(in crate::viewport) fn apply_sidebar_numbering(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.tab.sidebar.as_ref().and_then(|s| s.numbering.as_ref()) else {
+            return;
+        };
+        let Some(numbering) = self.numbering_snapshot(state, cx) else {
+            return;
+        };
+        let Some((first, last)) = numbering.target() else {
+            return;
+        };
+        let Some(replacement) = state
+            .prefix
+            .read(cx)
+            .entry()
+            .map(|prefix| numbering.replacement(prefix))
         else {
             return;
         };
-        let generation = d.generation;
-        let numbering = &mut d.values;
-        match index {
-            SCOPE | STYLE | START => numbering.step(index, delta >= 0),
-            APPLY => {
-                let Some(labels) = d
-                    .prefix
-                    .read(cx)
-                    .entry()
-                    .and_then(|prefix| numbering.applied(prefix))
-                else {
-                    return;
-                };
-                self.dismiss(window, cx);
-                if self.targets_current(generation, cx) {
-                    self.set_labels("apply", labels, cx);
-                }
-            }
-            CLEAR => {
-                let labels = metadata::normalize(&[], numbering.total);
-                self.dismiss(window, cx);
-                if self.targets_current(generation, cx) {
-                    self.set_labels("clear", labels, cx);
-                }
-            }
-            _ => {}
-        }
+        self.apply_label_range(numbering.total, first, last, &replacement, cx);
         cx.notify();
     }
 
-    pub(super) fn numbering_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let key = event.keystroke.key.as_str();
-        let m = event.keystroke.modifiers;
-        let Some(Dialog {
-            panel: Panel::Numbering(d),
-            selected,
-            ..
-        }) = &mut self.controls.dialog
-        else {
-            return false;
-        };
-        let selected = *selected;
-        let numbering = &mut d.values;
-        match key {
-            "escape" => self.dismiss(window, cx),
-            "tab" | "down" | "up" => {
-                let back = key == "up" || (key == "tab" && m.shift);
-                let next = (selected + if back { ROWS - 1 } else { 1 }) % ROWS;
-                self.focus_numbering(next, window, cx);
-            }
-            _ if selected == PREFIX => return true,
-            "left" | "right" if matches!(selected, SCOPE | STYLE | START) => {
-                numbering.step(selected, key == "right")
-            }
-            "backspace" => numbering.erase(selected),
-            "enter" if !event.is_held && matches!(selected, RANGE | START) => {
-                self.focus_numbering(APPLY, window, cx)
-            }
-            "enter" | "space" if !event.is_held => self.numbering_row(selected, 1, window, cx),
-            _ if !m.control && !m.platform && !m.alt => {
-                if let Some(typed) = event.keystroke.key_char.as_deref() {
-                    numbering.type_into(selected, typed);
-                }
-            }
-            _ => {}
+    pub(in crate::viewport) fn clear_sidebar_numbering(&mut self, cx: &mut Context<Self>) {
+        let total = self.pages().len() as u32;
+        if total == 0 {
+            return;
         }
+        let labels = metadata::normalize(&[], total);
+        self.set_labels("clear", labels, cx);
         cx.notify();
-        true
     }
 
-    pub(super) fn numbering_overlay(
+    pub(in crate::viewport) fn sync_sidebar_numbering(&mut self, cx: &mut Context<Self>) {
+        if self.tab.sidebar.as_ref().is_some_and(|s| s.numbering_open) {
+            self.ensure_sidebar_numbering(cx);
+        }
+    }
+
+    pub(in crate::viewport) fn render_sidebar_numbering(
         &self,
-        dialog: &Dialog,
-        _: &Window,
+        can_number: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Panel::Numbering(d) = &dialog.panel else {
-            return div().into_any_element();
-        };
-        let numbering = &d.values;
-        let settings = cx.global::<Settings>();
-        let theme = Theme::new(settings.active.dark);
-        let title = text(cx, "pageNumbering.numberPages");
-        let scope = match numbering.scope {
-            Scope::Selection => text(cx, "pageNumbering.scopeSelection"),
-            Scope::Range => text(cx, "pageNumbering.scopeRange"),
-            Scope::All => {
-                text(cx, "pageNumbering.scopeAll").replace("{count}", &numbering.total.to_string())
-            }
-        };
-        let rows: [(String, String, bool); ROWS] = [
-            (text(cx, "pageNumbering.applyTo"), scope, true),
-            (
-                text(cx, "pageNumbering.pageRange"),
-                numbering.range.clone(),
-                false,
-            ),
-            (
-                text(cx, "pageNumbering.style"),
-                text(cx, STYLES[numbering.style].1),
-                true,
-            ),
-            (text(cx, "pageNumbering.prefix"), String::new(), false),
-            (
-                text(cx, "pageNumbering.startAt"),
-                numbering.start.clone(),
-                true,
-            ),
-            (
-                text(cx, "pageNumbering.applyNumbering"),
-                String::new(),
-                false,
-            ),
-            (text(cx, "pageNumbering.clear"), String::new(), false),
-        ];
-        let mut list = div()
-            .id("numbering-rows")
-            .role(Role::Group)
-            .flex()
-            .flex_col()
-            .gap_1();
-        for (index, (label, value, stepped)) in rows.into_iter().enumerate() {
-            let selected = index == dialog.selected;
-            if index == PREFIX {
-                list = list.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .rounded_md()
-                        .px_2()
-                        .gap_3()
-                        .when(selected, |row| row.bg(theme.selected))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
-                                viewer.focus_numbering(PREFIX, window, cx);
-                            }),
-                        )
-                        .capture_action(cx.listener(|viewer, _: &field::Up, window, cx| {
-                            cx.stop_propagation();
-                            viewer.focus_numbering(STYLE, window, cx)
-                        }))
-                        .capture_action(cx.listener(|viewer, _: &field::Down, window, cx| {
-                            cx.stop_propagation();
-                            viewer.focus_numbering(START, window, cx)
-                        }))
-                        .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
-                            viewer.focus_numbering(APPLY, window, cx)
-                        }))
-                        .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
-                            viewer.dismiss(window, cx)
-                        }))
-                        .child(div().min_w_0().whitespace_normal().child(label))
-                        .child(d.prefix.clone()),
-                );
-                continue;
-            }
-            let disabled = index == APPLY && numbering.target().is_none();
-            list = list.child(
-                div()
-                    .id(("numbering-row", index))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!("{label} {value}")))
-                    .aria_selected(selected)
-                    .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
-                    .when(disabled, |s| s.opacity(0.45))
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .rounded_md()
-                    .px_2()
-                    .py_2()
-                    .gap_3()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(theme.selected))
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .child(div().min_w_0().whitespace_normal().child(label))
-                    .child(div().text_color(theme.primary).child(if stepped {
-                        format!("‹ {value} ›")
-                    } else {
-                        value
-                    }))
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        viewer.numbering_row(index, 1, window, cx)
-                    })),
-            );
+    ) -> Option<AnyElement> {
+        if !can_number {
+            return None;
         }
-        let summary = numbering.summary(d.prefix.read(cx).text(), cx);
+        let state = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|s| s.numbering.as_ref())?;
+        let numbering = self.numbering_snapshot(state, cx)?;
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let primary_fg = gpui::rgba(if active.dark {
+            ui::tokens::DARK.primary_fg
+        } else {
+            ui::tokens::LIGHT.primary_fg
+        });
+        let total = numbering.total;
+        let selected_empty = self.rail.selection.pages.is_empty();
+        let target_valid = numbering.target().is_some();
+        let prefix_only = STYLES[state.style].0.is_none();
+        let summary = numbering.summary(state.prefix.read(cx).text(), selected_empty, cx);
+
+        let scope_label = text(cx, "pageNumbering.applyTo");
+        let scope_options = vec![
+            SegmentOption::new(
+                Scope::All,
+                text(cx, "pageNumbering.scopeAll").replace("{count}", &total.to_string()),
+            ),
+            SegmentOption::new(Scope::Range, text(cx, "pageNumbering.scopeRange")),
+            SegmentOption::new(Scope::Selection, text(cx, "pageNumbering.scopeSelection")),
+        ];
         let entity = cx.entity();
-        crate::ui::Dialog::new(&dialog.focus, title)
-            .panel_layout()
-            .keyboard(false)
-            .on_dismiss(text(cx, "common.close"), move |window, cx| {
-                entity.update(cx, |viewer, cx| viewer.dismiss(window, cx))
-            })
-            .child(list)
+        let scope_control = ui::SegmentedControl::new(
+            "sidebar-numbering-scope",
+            scope_label.clone(),
+            scope_options,
+            state.scope,
+        )
+        .on_change(move |scope, _, cx| {
+            entity.update(cx, |viewer, cx| {
+                if let Some(state) = viewer
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .and_then(|s| s.numbering.as_mut())
+                {
+                    state.scope = scope;
+                    cx.notify();
+                }
+            });
+        });
+
+        let range_label = text(cx, "pageNumbering.pageRange");
+        let range_placeholder = text(cx, "pageNumbering.rangePlaceholder");
+        let range_field = ui::text_field(
+            &state.range,
+            "sidebar-numbering-range",
+            range_placeholder,
+            cx,
+        );
+
+        let style_label = text(cx, "pageNumbering.style");
+        let style_field = ui::select(
+            &state.style_select,
+            "sidebar-numbering-style",
+            style_label.clone(),
+            cx,
+        );
+
+        let prefix_label = text(cx, "pageNumbering.prefix");
+        let prefix_placeholder = text(cx, "pageNumbering.prefixPlaceholder");
+        let prefix_field = ui::text_field(
+            &state.prefix,
+            "sidebar-numbering-prefix",
+            prefix_placeholder,
+            cx,
+        );
+
+        let start_label = text(cx, "pageNumbering.startAt");
+        let start_value = state.start;
+        let dec_disabled = prefix_only || start_value <= 1;
+        let start_stepper = div()
+            .id("sidebar-numbering-start")
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(ui::tokens::CONTROL_HEIGHT_SM * scale))
+            .rounded(px(ui::tokens::CONTROL_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.overlay)
+            .when(prefix_only, |s| s.opacity(ui::tokens::OPACITY_DISABLED))
             .child(
                 div()
-                    .id("numbering-summary")
-                    .role(Role::Status)
-                    .aria_label(SharedString::from(summary.clone()))
-                    .text_sm()
-                    .whitespace_normal()
-                    .text_color(if numbering.target().is_some() {
-                        theme.muted
+                    .id("sidebar-numbering-start-dec")
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("{start_label} -")))
+                    .keyboard_control(theme)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(28. * scale))
+                    .h_full()
+                    .text_xs()
+                    .text_color(if dec_disabled {
+                        theme.dimmed
                     } else {
-                        theme.warning
+                        theme.text
                     })
-                    .child(summary),
+                    .when(!dec_disabled, |btn| {
+                        btn.cursor_pointer()
+                            .hover(move |s| s.bg(theme.hover))
+                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                if let Some(state) = viewer
+                                    .tab
+                                    .sidebar
+                                    .as_mut()
+                                    .and_then(|s| s.numbering.as_mut())
+                                {
+                                    state.start = state.start.saturating_sub(1).max(1);
+                                    cx.notify();
+                                }
+                            }))
+                    })
+                    .child("−"),
             )
-            .into_any_element()
+            .child(
+                div()
+                    .flex_1()
+                    .text_center()
+                    .text_xs()
+                    .text_color(theme.text)
+                    .child(start_value.to_string()),
+            )
+            .child(
+                div()
+                    .id("sidebar-numbering-start-inc")
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("{start_label} +")))
+                    .keyboard_control(theme)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(28. * scale))
+                    .h_full()
+                    .text_xs()
+                    .text_color(if prefix_only {
+                        theme.dimmed
+                    } else {
+                        theme.text
+                    })
+                    .when(!prefix_only, |btn| {
+                        btn.cursor_pointer()
+                            .hover(move |s| s.bg(theme.hover))
+                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                if let Some(state) = viewer
+                                    .tab
+                                    .sidebar
+                                    .as_mut()
+                                    .and_then(|s| s.numbering.as_mut())
+                                {
+                                    state.start = state.start.saturating_add(1);
+                                    cx.notify();
+                                }
+                            }))
+                    })
+                    .child("+"),
+            );
+
+        let field_group = |label: String, control: AnyElement| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3. * scale))
+                .child(div().text_xs().text_color(theme.muted).child(label))
+                .child(control)
+        };
+
+        let clear_label = text(cx, "pageNumbering.clear");
+        let apply_label = text(cx, "pageNumbering.applyNumbering");
+
+        Some(
+            div()
+                .id("sidebar-numbering-form")
+                .flex()
+                .flex_col()
+                .gap_2()
+                .on_action(cx.listener(|viewer, _: &field::CommitSearch, _, cx| {
+                    cx.stop_propagation();
+                    viewer.apply_sidebar_numbering(cx);
+                }))
+                .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(sidebar) = viewer.tab.sidebar.as_mut() {
+                        sidebar.numbering_open = false;
+                    }
+                    window.focus(&viewer.focus, cx);
+                    cx.notify();
+                }))
+                .child(field_group(scope_label, scope_control.into_any_element()))
+                .child(field_group(range_label, range_field.into_any_element()))
+                .child(field_group(style_label, style_field.into_any_element()))
+                .child(field_group(prefix_label, prefix_field.into_any_element()))
+                .child(field_group(start_label, start_stepper.into_any_element()))
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("numbering-summary")
+                                .role(Role::Status)
+                                .aria_label(SharedString::from(summary.clone()))
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .whitespace_normal()
+                                .text_color(if target_valid {
+                                    theme.muted
+                                } else {
+                                    theme.warning
+                                })
+                                .child(summary),
+                        )
+                        .child(
+                            div()
+                                .id("sidebar-numbering-clear")
+                                .role(Role::Button)
+                                .aria_label(SharedString::from(clear_label.clone()))
+                                .keyboard_control(theme)
+                                .flex_none()
+                                .text_xs()
+                                .text_color(theme.primary)
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    |_: &MouseDownEvent, window, _| window.prevent_default(),
+                                )
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                    viewer.clear_sidebar_numbering(cx);
+                                }))
+                                .child(clear_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("sidebar-numbering-apply")
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(apply_label.clone()))
+                        .keyboard_control(theme)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme.primary)
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(primary_fg)
+                        .when(!target_valid, |btn| {
+                            btn.opacity(ui::tokens::OPACITY_DISABLED)
+                        })
+                        .when(target_valid, |btn| {
+                            btn.cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    |_: &MouseDownEvent, window, _| window.prevent_default(),
+                                )
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                    viewer.apply_sidebar_numbering(cx);
+                                }))
+                        })
+                        .child(apply_label),
+                )
+                .into_any_element(),
+        )
     }
 }
 
@@ -553,8 +742,8 @@ mod tests {
         // A broken selection names no target; a typed range does.
         let mut broken = Numbering::new(&[2, 5], 1, 10, Vec::new());
         assert_eq!(broken.target(), None);
-        broken.erase(RANGE);
-        broken.type_into(RANGE, "7-9");
+        broken.scope = Scope::Range;
+        broken.range = "7-9".into();
         assert_eq!(
             (broken.scope, broken.target()),
             (Scope::Range, Some((7, 9)))
@@ -563,9 +752,205 @@ mod tests {
         assert_eq!(parse_range("11", 10), None);
         // Roman from 2 on every page.
         let mut all = Numbering::new(&[], 1, 3, Vec::new());
-        all.step(STYLE, true);
+        all.style = 1;
         all.start = "2".into();
         let labels = PageLabels::from_ranges(&all.applied("").unwrap(), 3);
         assert_eq!(labels.label(1).as_deref(), Some("ii"));
+    }
+
+    #[gpui::test]
+    fn number_pages_opens_inline_in_pages_sidebar_without_modal(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::{Action, Origin};
+        use gpui::EntityInputHandler;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("inline-numbering", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                // Enable page labels metadata just like an opened editable PDF.
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut meta = edits.metadata().clone();
+                meta.labels = Some(metadata::normalize(&[], viewer.pages().len() as u32));
+                edits.set_metadata(meta).unwrap();
+                viewer.commit_edits(edits, cx);
+
+                viewer.run_action(Action::NumberPages, Origin::Toolbar, window, cx);
+                assert!(
+                    viewer.controls.dialog_kind().is_none(),
+                    "Number Pages must open inline in the Pages sidebar, not as a modal"
+                );
+                let sidebar = viewer
+                    .tab
+                    .sidebar
+                    .as_ref()
+                    .expect("Pages sidebar should open");
+                assert!(sidebar.open);
+                assert_eq!(sidebar.panel, crate::viewport::tab::Panel::Pages);
+                assert!(
+                    sidebar.numbering_open,
+                    "Number Pages collapsible footer should expand inline"
+                );
+
+                // Typing into the persistent range field automatically switches scope to Range.
+                let range = viewer
+                    .tab
+                    .sidebar
+                    .as_ref()
+                    .unwrap()
+                    .numbering
+                    .as_ref()
+                    .unwrap()
+                    .range
+                    .clone();
+                range.update(cx, |field, cx| {
+                    field.replace_text_in_range(None, "1-2", window, cx);
+                });
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert_eq!(
+                    viewer
+                        .tab
+                        .sidebar
+                        .as_ref()
+                        .unwrap()
+                        .numbering
+                        .as_ref()
+                        .unwrap()
+                        .scope,
+                    Scope::Range,
+                    "typing a range must switch numbering scope to Range"
+                );
+                assert!(
+                    viewer.render_sidebar_numbering(true, cx).is_some(),
+                    "inline numbering controls must render inside the Pages sidebar"
+                );
+
+                // Configure Roman lower starting at 2 with prefix "P-" and apply inline.
+                let state = viewer
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .unwrap()
+                    .numbering
+                    .as_mut()
+                    .expect("inline numbering state initialized");
+                state.scope = Scope::All;
+                state.style = 1; // Roman lower
+                state.start = 2;
+                let prefix = state.prefix.clone();
+                prefix.update(cx, |field, cx| {
+                    field.replace_text_in_range(None, "P-", window, cx);
+                });
+                viewer.apply_sidebar_numbering(cx);
+                assert_eq!(
+                    viewer.document.as_ref().unwrap().labels.label(1).as_deref(),
+                    Some("P-ii"),
+                    "inline Apply must update printed page labels"
+                );
+
+                // Inline Clear restores default ordinal numbering (no custom label override).
+                viewer.clear_sidebar_numbering(cx);
+                assert_eq!(
+                    viewer.document.as_ref().unwrap().labels.label(1),
+                    None,
+                    "inline Clear must reset page labels back to ordinals"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn concurrent_linked_number_pages_dialogs_preserve_disjoint_ranges(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::commands::{Action, Origin};
+        let (linked, cx) = crate::viewport::tab::tests::linked(cx, "concurrent-numbering");
+        let (shared, a, b, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (
+                linked.shared.clone(),
+                linked.a.clone(),
+                linked.b.clone(),
+                linked.dir.clone(),
+            )
+        });
+        // Initialize editable page labels on the shared 4-page PDF.
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                let edits = doc.edits.as_mut().unwrap();
+                let mut meta = edits.metadata().clone();
+                meta.labels = Some(metadata::normalize(&[], 4));
+                edits.set_metadata(meta).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        // Open Number Pages inline in both linked views BEFORE either applies:
+        // A targets page 1 with "INTRO-"; B targets page 3 with "APP-".
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.rail.selection.toggle(1);
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::NumberPages, Origin::Menu, target, window, cx);
+                let prefix = viewer
+                    .tab
+                    .sidebar
+                    .as_ref()
+                    .and_then(|s| s.numbering.as_ref())
+                    .expect("A inline numbering open")
+                    .prefix
+                    .clone();
+                prefix.update(cx, |field, cx| field.set_text("INTRO-", window, cx));
+            });
+            b.update(cx, |viewer, cx| {
+                viewer.rail.selection.toggle(3);
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::NumberPages, Origin::Menu, target, window, cx);
+                let prefix = viewer
+                    .tab
+                    .sidebar
+                    .as_ref()
+                    .and_then(|s| s.numbering.as_ref())
+                    .expect("B inline numbering open")
+                    .prefix
+                    .clone();
+                prefix.update(cx, |field, cx| field.set_text("APP-", window, cx));
+            });
+        });
+
+        // Apply A, then apply B.
+        cx.update(|_, cx| {
+            a.update(cx, |viewer, cx| viewer.apply_sidebar_numbering(cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            b.update(cx, |viewer, cx| viewer.apply_sidebar_numbering(cx));
+        });
+        cx.run_until_parked();
+
+        let ranges = cx.update(|_, cx| {
+            shared
+                .read(cx)
+                .edits
+                .as_ref()
+                .unwrap()
+                .metadata()
+                .labels
+                .clone()
+                .unwrap()
+        });
+        let labels = PageLabels::from_ranges(&ranges, 4);
+        assert_eq!(
+            labels.label(1).as_deref(),
+            Some("INTRO-1"),
+            "applying B on page 3 must preserve A's folio on page 1"
+        );
+        assert_eq!(labels.label(2).as_deref(), Some("2"));
+        assert_eq!(labels.label(3).as_deref(), Some("APP-1"));
+        assert_eq!(labels.label(4).as_deref(), Some("4"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
