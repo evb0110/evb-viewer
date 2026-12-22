@@ -4,7 +4,7 @@
 //! activates a row. D28: margins are points only; Electron also offers millimetres and inches.
 mod selection;
 
-use self::selection::Stage;
+use self::selection::{Geometry, Stage, Unit};
 use super::{Dialog, Panel, Targets, Viewer, numbering::parse_range};
 use crate::{
     layout::PageBox,
@@ -42,6 +42,10 @@ pub(in crate::viewport) struct CropDialog {
     stage: Stage,
     /// Top, bottom, left, right as typed, in points.
     margins: [String; 4],
+    /// Active display unit (`pt`, `mm`, `in`); margins remain stored in physical points.
+    unit: Unit,
+    /// Full page geometry for the drawn page (`mediaBox`, `cropBox`, `rotation`, `userUnit`).
+    geometry: Option<Geometry>,
     /// The command's revision and original selection stay fixed while the dialog is open.
     targets: Targets,
     scope: Scope,
@@ -58,9 +62,14 @@ impl CropDialog {
             [page] => (*page as usize + 1, Scope::Current),
             _ => (current, Scope::Selected),
         };
+        let geometry = pages
+            .get(current.saturating_sub(1))
+            .map(Geometry::from_page_box);
         Self {
             stage: Stage::start(),
             margins: Default::default(),
+            unit: Unit::Pt,
+            geometry,
             targets,
             scope,
             range: String::new(),
@@ -110,7 +119,10 @@ impl CropDialog {
         self.margins[side].parse().unwrap_or(0.)
     }
 
-    /// The margins, when every page they apply to keeps part of itself visible.
+    /// The margins, when the drawn page keeps part of its full MediaBox visible
+    /// (matching Stable `PdfCropDialog.vue:363-368`; the engine preflights every
+    /// other selected page's true MediaBox on Apply so an already-cropped sibling
+    /// page never blocks valid margins).
     fn margins(&self) -> Option<Margins> {
         let margins = Margins {
             top: self.value(0),
@@ -118,11 +130,21 @@ impl CropDialog {
             left: self.value(2),
             right: self.value(3),
         };
-        let fits = self.pages().iter().all(|&page| {
-            self.sizes.get(page as usize).is_some_and(|(w, h)| {
-                margins.left + margins.right < *w && margins.top + margins.bottom < *h
+        let (w, h) = self
+            .geometry
+            .map(|geometry| {
+                let unit = if geometry.user_unit > 0.0 {
+                    geometry.user_unit
+                } else {
+                    1.0
+                };
+                (
+                    geometry.media_box.width * unit,
+                    geometry.media_box.height * unit,
+                )
             })
-        });
+            .or_else(|| self.sizes.get(self.current.saturating_sub(1)).copied())?;
+        let fits = margins.left + margins.right < w && margins.top + margins.bottom < h;
         (margins.valid() && fits).then_some(margins)
     }
 
@@ -452,28 +474,32 @@ mod tests {
     }
 
     #[test]
-    fn margins_must_leave_every_page_visible_and_follow_the_scope() {
+    fn margins_check_drawn_page_media_box_even_when_sibling_page_is_already_cropped() {
         let targets = Targets {
             pages: vec![1],
             generation: 0,
         };
+        // Page 1 has a small visible view_box (e.g. already cropped), while drawn page 2
+        // has a 400 x 200 physical MediaBox (200 x 100 with user_unit = 2).
         let mut second = page(90);
         second.user_unit = 2.;
         let mut crop = CropDialog::new(targets, 2, &[page(0), second]);
         crop.margins = ["40".into(), "40".into(), "130".into(), "10".into()];
-        // Margins cut the unrotated MediaBox. Page 2 is 400 × 200 physical points.
         assert!(crop.margins().is_some());
         crop.margins[0] = "100".into();
         assert!(crop.margins().is_some());
+        // Applying to All pages must still accept margins valid for the drawn page's MediaBox
+        // rather than refusing based on page 1's already-cropped visible view_box.
         crop.scope = Scope::All;
-        assert!(crop.margins().is_none(), "page 1 is only 100 high");
-        crop.step(0, -100.);
+        assert!(crop.margins().is_some());
+        assert_eq!(crop.pages(), [0, 1]);
+        // Margins that collapse the drawn page itself are still refused.
+        crop.margins[0] = "160".into();
+        assert!(crop.margins().is_none(), "no height left on drawn page 2");
+        crop.step(0, -200.);
         assert_eq!(crop.margins[0], "0");
         crop.step(0, -5.);
         assert_eq!(crop.margins[0], "0", "a margin never goes below zero");
-        assert_eq!(crop.pages(), [0, 1]);
-        crop.margins[0] = "60".into();
-        assert!(crop.margins().is_none(), "no height left on page 1");
     }
 
     #[gpui::test]

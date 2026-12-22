@@ -1,21 +1,27 @@
 //! The first step of Crop uses the same placements and inverse PDF transform as annotations.
-//! Read the MediaBox only for the drawn page, since the placement describes its visible CropBox.
+//! Read the full page geometry (`mediaBox`, `cropBox`, `rotation`, `userUnit`) for the drawn
+//! page, since the placement describes its visible CropBox.
 use super::{CropDialog, Dialog, Panel, Scope, Viewer, format_points, text};
 use crate::{
     engine::{self, Scratch},
-    shell::theme::Theme,
+    layout::PageBox,
+    shell::{catalog::Strings, settings::Settings, theme::Theme},
+    ui::tokens,
     viewport::capture::{self, Capture},
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, CursorStyle, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, SharedString, Window,
-    canvas, div, fill, prelude::*, px,
+    canvas, div, fill, point, prelude::*, px, rgba, size,
 };
 use serde::Deserialize;
 use serde_json::json;
 use std::path::Path;
 
 type Rect = Bounds<Pixels>;
+
+const PDF_POINTS_PER_INCH: f64 = 72.0;
+const PDF_POINTS_PER_MM: f64 = 72.0 / 25.4;
 
 pub(super) enum Stage {
     Select(Capture),
@@ -32,22 +38,194 @@ impl Stage {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Geometry {
-    media_box: MediaBox,
-    user_unit: f64,
+/// Display unit for crop margins and live dimensions, matching Stable's `TCropUnit`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(super) enum Unit {
+    #[default]
+    Pt,
+    Mm,
+    In,
 }
 
-#[derive(Deserialize)]
-struct MediaBox {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+impl Unit {
+    #[allow(dead_code)]
+    pub(super) const ALL: [Self; 3] = [Self::Pt, Self::Mm, Self::In];
+
+    pub(super) fn points_to_unit(self, pts: f64) -> f64 {
+        match self {
+            Self::Pt => pts,
+            Self::Mm => pts / PDF_POINTS_PER_MM,
+            Self::In => pts / PDF_POINTS_PER_INCH,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn unit_to_points(self, value: f64) -> f64 {
+        match self {
+            Self::Pt => value,
+            Self::Mm => value * PDF_POINTS_PER_MM,
+            Self::In => value * PDF_POINTS_PER_INCH,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn step(self) -> f64 {
+        match self {
+            Self::Pt | Self::Mm => 1.0,
+            Self::In => 0.01,
+        }
+    }
+
+    pub(super) fn max_fraction_digits(self) -> usize {
+        match self {
+            Self::Pt | Self::Mm => 1,
+            Self::In => 2,
+        }
+    }
+
+    pub(super) fn label_key(self) -> &'static str {
+        match self {
+            Self::Pt => "crop.unitPoints",
+            Self::Mm => "crop.unitMillimeters",
+            Self::In => "crop.unitInches",
+        }
+    }
+
+    pub(super) fn format_points(self, pts: f64, strings: &Strings) -> String {
+        strings.format_decimal(self.points_to_unit(pts), self.max_fraction_digits())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub(super) struct PdfBox {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub(super) struct NormalizedRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+fn default_user_unit() -> f64 {
+    1.0
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Geometry {
+    pub media_box: PdfBox,
+    #[serde(default)]
+    pub crop_box: Option<PdfBox>,
+    #[serde(default)]
+    pub rotation: i32,
+    #[serde(default = "default_user_unit")]
+    pub user_unit: f64,
+}
+
+pub(super) fn normalize_crop_rotation(rotation: i32) -> u16 {
+    match rotation.rem_euclid(360) {
+        90 => 90,
+        180 => 180,
+        270 => 270,
+        _ => 0,
+    }
+}
+
+fn to_display_normalized_point(x: f64, y: f64, media_box: PdfBox, rotation: u16) -> (f64, f64) {
+    let norm_x = ((x - media_box.x) / media_box.width.max(1.0)).clamp(0.0, 1.0);
+    let norm_y = ((y - media_box.y) / media_box.height.max(1.0)).clamp(0.0, 1.0);
+    match rotation {
+        90 => (norm_y, norm_x),
+        180 => (1.0 - norm_x, norm_y),
+        270 => (1.0 - norm_y, 1.0 - norm_x),
+        _ => (norm_x, 1.0 - norm_y),
+    }
+}
+
+/// Maps an unrotated PDF box into normalized display coordinates (`0..=1`),
+/// matching Stable's `boxToDisplayNormalizedRect` (`app/utils/pdfCropCoordinates.ts`).
+#[allow(dead_code)]
+pub(super) fn box_to_display_normalized_rect(
+    box_rect: PdfBox,
+    media_box: PdfBox,
+    rotation: i32,
+) -> NormalizedRect {
+    if media_box.width <= 0.0 || media_box.height <= 0.0 {
+        return NormalizedRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        };
+    }
+    let rot = normalize_crop_rotation(rotation);
+    let corners = [
+        to_display_normalized_point(box_rect.x, box_rect.y, media_box, rot),
+        to_display_normalized_point(box_rect.x + box_rect.width, box_rect.y, media_box, rot),
+        to_display_normalized_point(box_rect.x, box_rect.y + box_rect.height, media_box, rot),
+        to_display_normalized_point(
+            box_rect.x + box_rect.width,
+            box_rect.y + box_rect.height,
+            media_box,
+            rot,
+        ),
+    ];
+    let left = corners
+        .iter()
+        .map(|(x, _)| *x)
+        .fold(f64::INFINITY, f64::min)
+        .clamp(0.0, 1.0);
+    let top = corners
+        .iter()
+        .map(|(_, y)| *y)
+        .fold(f64::INFINITY, f64::min)
+        .clamp(0.0, 1.0);
+    let right = corners
+        .iter()
+        .map(|(x, _)| *x)
+        .fold(f64::NEG_INFINITY, f64::max)
+        .clamp(0.0, 1.0);
+    let bottom = corners
+        .iter()
+        .map(|(_, y)| *y)
+        .fold(f64::NEG_INFINITY, f64::max)
+        .clamp(0.0, 1.0);
+    NormalizedRect {
+        x: left,
+        y: top,
+        width: (right - left).max(0.0),
+        height: (bottom - top).max(0.0),
+    }
 }
 
 impl Geometry {
+    pub(super) fn from_page_box(page: &PageBox) -> Self {
+        let [x0, y0, x1, y1] = page.view_box;
+        Self {
+            media_box: PdfBox {
+                x: x0.min(x1),
+                y: y0.min(y1),
+                width: (x1 - x0).abs(),
+                height: (y1 - y0).abs(),
+            },
+            crop_box: None,
+            rotation: i32::from(page.rotation),
+            user_unit: if page.user_unit > 0.0 {
+                page.user_unit
+            } else {
+                1.0
+            },
+        }
+    }
+
     fn read(path: &Path, page: usize) -> Result<Self, engine::Error> {
         let query = json!({"kind": "pdf-operation",
             "options": {"operation": "getPageGeometry", "pages": [page]}});
@@ -67,6 +245,73 @@ impl Geometry {
         ]
         .map(|side| side.max(0.) * self.user_unit)
     }
+
+    /// Display aspect ratio (`width / height`), accounting for quarter turns.
+    #[allow(dead_code)]
+    pub(super) fn display_aspect_ratio(&self) -> f64 {
+        let quarter = matches!(normalize_crop_rotation(self.rotation), 90 | 270);
+        let width = if quarter {
+            self.media_box.height
+        } else {
+            self.media_box.width
+        }
+        .max(1.0);
+        let height = if quarter {
+            self.media_box.width
+        } else {
+            self.media_box.height
+        }
+        .max(1.0);
+        width / height
+    }
+
+    /// Normalized display rect of the existing `cropBox` if present (`previewCurrentStyle`).
+    #[allow(dead_code)]
+    pub(super) fn current_crop_preview(&self) -> Option<NormalizedRect> {
+        self.crop_box
+            .map(|crop_box| box_to_display_normalized_rect(crop_box, self.media_box, self.rotation))
+    }
+
+    /// Normalized display rect for physical point margins `[top, bottom, left, right]`.
+    #[allow(dead_code)]
+    pub(super) fn margins_preview(&self, physical_margins: [f64; 4]) -> NormalizedRect {
+        let unit = if self.user_unit > 0.0 {
+            self.user_unit
+        } else {
+            1.0
+        };
+        let [top, bottom, left, right] = physical_margins.map(|m| (m / unit).max(0.0));
+        let pdf_box = PdfBox {
+            x: self.media_box.x + left,
+            y: self.media_box.y + bottom,
+            width: (self.media_box.width - left - right).max(0.0),
+            height: (self.media_box.height - top - bottom).max(0.0),
+        };
+        box_to_display_normalized_rect(pdf_box, self.media_box, self.rotation)
+    }
+}
+
+/// Computes the 4 non-overlapping surrounding cutout bands around `cutout` inside `outer`.
+fn cutout_bands(outer: Rect, cutout: Rect) -> [Option<Rect>; 4] {
+    let clamped = cutout.intersect(&outer);
+    if clamped.is_empty() {
+        return [Some(outer), None, None, None];
+    }
+    let band = |origin: Point<Pixels>, bottom_right: Point<Pixels>| {
+        let rect = Bounds::from_corners(origin, bottom_right);
+        (!rect.is_empty()).then_some(rect)
+    };
+    let top = band(outer.origin, point(outer.right(), clamped.top()));
+    let bottom = band(point(outer.left(), clamped.bottom()), outer.bottom_right());
+    let left = band(
+        point(outer.left(), clamped.top()),
+        point(clamped.left(), clamped.bottom()),
+    );
+    let right = band(
+        point(clamped.right(), clamped.top()),
+        point(outer.right(), clamped.bottom()),
+    );
+    [top, bottom, left, right]
 }
 
 impl Viewer {
@@ -201,6 +446,7 @@ impl Viewer {
                     geometry.media_box.width * geometry.user_unit,
                     geometry.media_box.height * geometry.user_unit,
                 );
+                crop.geometry = Some(geometry);
                 crop.margins = geometry
                     .margins(first, last)
                     .map(|value| format_points((value * 100.).round() / 100.));
@@ -215,6 +461,29 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Physical display dimensions `(width_pt, height_pt)` of the active drag selection on `page`.
+    fn crop_selection_dimensions(&self, page: usize, area: Rect) -> Option<(f64, f64)> {
+        let doc = self.document.as_ref()?;
+        let page_box = doc.pages.get(page.checked_sub(1)?)?;
+        let first = doc.text.pdf_point_on(page, area.origin)?;
+        let last = doc.text.pdf_point_on(page, area.bottom_right())?;
+        let user_unit = if page_box.user_unit > 0.0 {
+            page_box.user_unit
+        } else {
+            1.0
+        };
+        let dx = (last[0] - first[0]).abs() * user_unit;
+        let dy = (last[1] - first[1]).abs() * user_unit;
+        if matches!(
+            normalize_crop_rotation(i32::from(page_box.rotation)),
+            90 | 270
+        ) {
+            Some((dy, dx))
+        } else {
+            Some((dx, dy))
+        }
+    }
+
     pub(super) fn crop_selection(
         &self,
         dialog: &Dialog,
@@ -222,12 +491,44 @@ impl Viewer {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let active = &cx.global::<Settings>().active;
+        let scale = active.scale();
+        let pad = |value: f32| px(value * scale);
+        let palette = if active.dark {
+            tokens::DARK
+        } else {
+            tokens::LIGHT
+        };
+        // Stable `PdfCropOverlay.vue`: `--app-crop-cutout-fill` dims outside the cutout.
+        let cutout_fill = rgba(palette.bg).opacity(if active.dark { 0.48 } else { 0.55 });
         let hint = text(cx, "toolbar.cropHint");
         let cancel = text(cx, "common.cancel");
         let area = match &crop.stage {
             Stage::Select(selection) => selection.area(),
             _ => None,
         };
+        let dimensions_label = area.and_then(|rect| {
+            let (width_pt, height_pt) = self.crop_selection_dimensions(crop.current, rect)?;
+            let strings = &active.strings;
+            let unit_label = strings.text(crop.unit.label_key());
+            Some(format!(
+                "{} × {} {}",
+                crop.unit.format_points(width_pt, strings),
+                crop.unit.format_points(height_pt, strings),
+                unit_label
+            ))
+        });
+        let overlay_origin = self
+            .page_hitbox
+            .as_ref()
+            .map(|hitbox| hitbox.bounds.origin)
+            .unwrap_or_default();
+        let overlay_size = self
+            .page_hitbox
+            .as_ref()
+            .map(|hitbox| hitbox.bounds.size)
+            .unwrap_or_else(|| size(px(0.), px(0.)));
+
         div()
             .id(&dialog.focus)
             .track_focus(&dialog.focus)
@@ -240,7 +541,7 @@ impl Viewer {
             .flex()
             .justify_center()
             .items_start()
-            .pt_2()
+            .pt(pad(10.0))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
@@ -260,14 +561,19 @@ impl Viewer {
                 cx.listener(|viewer, _, window, cx| viewer.dismiss(window, cx)),
             )
             .when_some(area, |el, area| {
+                let border_width = pad(tokens::DROP_INDICATOR_HEIGHT);
                 el.child(
                     canvas(
                         |_, _, _| (),
-                        move |_, _, window, _| {
+                        move |bounds, _, window, _| {
+                            for band in cutout_bands(bounds, area).into_iter().flatten() {
+                                window.paint_quad(fill(band, cutout_fill));
+                            }
                             window.paint_quad(
-                                fill(area, theme.primary.opacity(0.16))
-                                    .border_widths(px(1.))
-                                    .border_color(theme.primary),
+                                fill(area, gpui::transparent_black())
+                                    .border_widths(border_width)
+                                    .border_color(theme.primary)
+                                    .corner_radii(px(1.)),
                             );
                         },
                     )
@@ -275,31 +581,85 @@ impl Viewer {
                     .inset_0(),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .rounded_md()
-                    .shadow_md()
-                    .bg(theme.overlay)
-                    .text_color(theme.text)
-                    .px_3()
-                    .py_2()
-                    .child(hint)
-                    .child(
-                        div()
-                            .id("cancel-crop")
-                            .role(Role::Button)
-                            .cursor_pointer()
-                            .text_color(theme.primary)
-                            .child(cancel)
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                viewer.dismiss(window, cx)
-                            })),
-                    ),
-            )
+            .when_some(area.zip(dimensions_label), |el, (rect, label)| {
+                let rel_left = (rect.left() - overlay_origin.x).max(pad(tokens::SPACE_3XL));
+                let badge_height = pad(24.0);
+                let gap = pad(tokens::SPACE_SM);
+                let below = rect.bottom() - overlay_origin.y + gap;
+                let max_top = (overlay_size.height - badge_height - gap).max(gap);
+                let rel_top = if below <= max_top {
+                    below
+                } else {
+                    (rect.top() - overlay_origin.y - badge_height - gap).max(gap)
+                };
+                el.child(
+                    div()
+                        .id("crop-live-dimensions")
+                        .debug_selector(|| "crop-live-dimensions".into())
+                        .role(Role::Status)
+                        .aria_label(SharedString::from(label.clone()))
+                        .absolute()
+                        .left(rel_left)
+                        .top(rel_top)
+                        .px(pad(tokens::SPACE_3XL))
+                        .py(pad(tokens::SPACE_XS))
+                        .rounded(pad(tokens::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.overlay)
+                        .text_color(theme.strong)
+                        .text_size(pad(tokens::TEXT_SIZE_KICKER))
+                        .shadow_sm()
+                        .whitespace_nowrap()
+                        .child(label),
+                )
+            })
+            .when(area.is_none(), |el| {
+                el.child(
+                    div()
+                        .id("crop-hint")
+                        .debug_selector(|| "crop-hint".into())
+                        .flex()
+                        .items_center()
+                        .gap(pad(tokens::SPACE_3XL))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow_sm()
+                        .bg(theme.overlay)
+                        .text_color(theme.muted)
+                        .text_size(pad(tokens::TEXT_SIZE_KICKER))
+                        .px(pad(tokens::SPACE_9XL))
+                        .py(pad(tokens::SPACE_SM))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(hint)
+                        .child(
+                            div()
+                                .id("cancel-crop")
+                                .debug_selector(|| "cancel-crop".into())
+                                .role(Role::Button)
+                                .aria_label(SharedString::from(cancel.clone()))
+                                .cursor_pointer()
+                                .rounded(pad(tokens::CONTROL_RADIUS))
+                                .border_1()
+                                .border_color(theme.strong_border)
+                                .bg(theme.overlay)
+                                .hover(move |s| s.bg(theme.hover))
+                                .text_color(theme.text)
+                                .px(pad(tokens::SPACE_3XL))
+                                .py(pad(tokens::SPACE_XS))
+                                .child(cancel)
+                                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                    viewer.dismiss(window, cx)
+                                })),
+                        ),
+                )
+            })
             .into_any_element()
     }
 }
@@ -307,16 +667,19 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::catalog::{Strings, language};
 
     #[test]
     fn drawing_inside_a_crop_uses_physical_media_margins_in_either_direction() {
         let page = Geometry {
-            media_box: MediaBox {
+            media_box: PdfBox {
                 x: -10.,
                 y: 20.,
                 width: 612.,
                 height: 792.,
             },
+            crop_box: None,
+            rotation: 0,
             user_unit: 2.,
         };
         for (first, last) in [
@@ -327,5 +690,134 @@ mod tests {
         ] {
             assert_eq!(page.margins(first, last), [204., 180., 220., 174.]);
         }
+    }
+
+    #[test]
+    fn geometry_deserializes_crop_box_rotation_and_maps_preview_across_rotations() {
+        let parsed: Geometry = serde_json::from_value(json!({
+            "mediaBox": { "x": 0.0, "y": 0.0, "width": 200.0, "height": 400.0 },
+            "cropBox": { "x": 20.0, "y": 40.0, "width": 100.0, "height": 200.0 },
+            "rotation": 90,
+            "userUnit": 2.0,
+        }))
+        .unwrap();
+        assert_eq!(parsed.rotation, 90);
+        assert!((parsed.display_aspect_ratio() - 2.0).abs() < 1e-6);
+
+        let current = parsed.current_crop_preview().expect("cropBox preview");
+        // For 90 deg: display x <- normY (40..240 / 400 = 0.1..0.6), display y <- normX (20..120 / 200 = 0.1..0.6).
+        assert!((current.x - 0.1).abs() < 1e-6);
+        assert!((current.y - 0.1).abs() < 1e-6);
+        assert!((current.width - 0.5).abs() < 1e-6);
+        assert!((current.height - 0.5).abs() < 1e-6);
+
+        // Unrotated margins [top=80, bottom=40, left=40, right=60] in physical points (userUnit=2 -> half in PDF units).
+        let unrotated = Geometry {
+            rotation: 0,
+            ..parsed
+        };
+        let preview = unrotated.margins_preview([80.0, 40.0, 40.0, 60.0]);
+        assert!((preview.x - 0.1).abs() < 1e-6);
+        assert!((preview.y - 0.1).abs() < 1e-6);
+        assert!((preview.width - 0.75).abs() < 1e-6);
+        assert!((preview.height - 0.85).abs() < 1e-6);
+    }
+
+    #[test]
+    fn crop_units_convert_and_format_with_locale_decimal_separator() {
+        let en = Strings::default();
+        let de = Strings::new(language("de"));
+        assert!((Unit::In.points_to_unit(72.0) - 1.0).abs() < 1e-9);
+        assert!((Unit::Mm.points_to_unit(72.0) - 25.4).abs() < 1e-9);
+        assert!((Unit::In.unit_to_points(1.5) - 108.0).abs() < 1e-9);
+        assert_eq!(Unit::Mm.format_points(72.0, &en), "25.4");
+        assert_eq!(Unit::Mm.format_points(72.0, &de), "25,4");
+        assert_eq!(Unit::In.format_points(90.0, &de), "1,25");
+        assert_eq!(Unit::Pt.step(), 1.0);
+        assert_eq!(Unit::Mm.step(), 1.0);
+        assert_eq!(Unit::In.step(), 0.01);
+    }
+
+    #[test]
+    fn cutout_bands_partition_outer_area_around_selection_without_overlap() {
+        let outer = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(200.)));
+        let inner = Bounds::new(point(px(20.), px(30.)), size(px(40.), px(50.)));
+        let bands: Vec<Rect> = cutout_bands(outer, inner).into_iter().flatten().collect();
+        assert_eq!(bands.len(), 4);
+        let band_area: f32 = bands
+            .iter()
+            .map(|r| f32::from(r.size.width) * f32::from(r.size.height))
+            .sum();
+        let expected = 100. * 200. - 40. * 50.;
+        assert!((band_area - expected).abs() < 0.01);
+        for band in &bands {
+            assert!(band.intersect(&inner).is_empty());
+        }
+    }
+
+    #[gpui::test]
+    fn crop_overlay_hides_hint_dims_outside_and_shows_live_dimensions_while_dragging(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
+        use gpui::Modifiers;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-overlay", cx);
+        let page_bounds = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::Reader(Command::Crop),
+                    Origin::Keyboard,
+                    target,
+                    window,
+                    cx,
+                );
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .placement(1)
+                    .unwrap()
+                    .bounds
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Before dragging: hint pill and Cancel button are visible; no live dimensions yet.
+        assert!(cx.debug_bounds("crop-hint").is_some());
+        assert!(cx.debug_bounds("cancel-crop").is_some());
+        assert!(cx.debug_bounds("crop-live-dimensions").is_none());
+
+        // Start drag across page 1: hint hides and live dimensions pill appears.
+        let start = page_bounds.origin + point(px(16.), px(16.));
+        let mid = page_bounds.origin + point(px(96.), px(116.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(mid, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(
+            cx.debug_bounds("crop-hint").is_none(),
+            "hint pill should hide while dragging"
+        );
+        assert!(
+            cx.debug_bounds("crop-live-dimensions").is_some(),
+            "live dimensions pill should show while dragging"
+        );
+
+        // Escape cancels drag cleanly.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).controls.dialog_kind()),
+            None
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
