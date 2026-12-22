@@ -104,7 +104,6 @@ impl DialogButton {
 
     /// Place this button on the leading edge of the footer while keeping it in
     /// the dialog's button focus and selection order.
-    #[allow(dead_code)]
     pub fn leading(mut self) -> Self {
         self.leading = true;
         self
@@ -189,14 +188,12 @@ impl Dialog {
     }
 
     /// Show or hide the hairline border below the header (default on).
-    #[allow(dead_code)]
     pub fn header_border(mut self, show: bool) -> Self {
         self.header_border = show;
         self
     }
 
     /// Optional status or accessory element placed on the leading edge of the footer.
-    #[allow(dead_code)]
     pub fn footer_leading(mut self, element: impl IntoElement) -> Self {
         self.footer_leading = Some(element.into_any_element());
         self

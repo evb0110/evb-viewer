@@ -164,6 +164,9 @@ pub(in crate::viewport) struct OcrDialog {
     announce_result: bool,
     /// A refusal to start, as a message key.
     refusal: Option<&'static str>,
+    /// Whether the user has started keyboard navigation on the current page.
+    /// Keeps the initial open state visually calm (no focus ring until Tab/Arrows).
+    keyboard_nav: bool,
     _changes: Vec<Subscription>,
 }
 
@@ -280,6 +283,7 @@ impl Viewer {
                 read_at: None,
                 announce_result: false,
                 refusal: None,
+                keyboard_nav: false,
                 _changes: changes,
             })),
             window,
@@ -558,6 +562,7 @@ impl Viewer {
         };
         dialog.page = page;
         dialog.announce_result = false;
+        dialog.keyboard_nav = false;
         dialog.draft = (page != Page::Main).then_some(settings);
         let search = dialog.search.clone();
         search.update(cx, |field, cx| {
@@ -781,10 +786,16 @@ impl Viewer {
                     (state.selected + 1) % len
                 };
                 state.scroll.scroll_to_item(state.selected);
+                if let Panel::Ocr(ocr) = &mut state.panel {
+                    ocr.keyboard_nav = true;
+                }
                 window.focus(&state.focus, cx);
                 cx.notify();
             }
             "left" | "right" if !in_field => {
+                if let Panel::Ocr(ocr) = &mut state.panel {
+                    ocr.keyboard_nav = true;
+                }
                 if let Some(&act) = targets.get(state.selected)
                     && CHOICES.contains(&act)
                 {
@@ -880,6 +891,7 @@ impl Viewer {
                     .gap(pad(tokens::SPACE_6XL))
                     .min_h(pad(tokens::COMPACT_LIST_ROW_HEIGHT))
                     .py(pad(tokens::SPACE_3XL))
+                    .rounded(pad(tokens::RADIUS_SM))
                     .when(selected, |s| {
                         s.shadow(inset_focus_ring(
                             theme.primary,
@@ -1078,7 +1090,7 @@ impl Viewer {
         let total = self.pages().len() as u32;
         let targets = self.ocr_targets(cx);
         let modal_focused = dialog.focus.is_focused(window);
-        let active_target = modal_focused
+        let active_target = (modal_focused && ocr.keyboard_nav)
             .then(|| targets.get(dialog.selected).copied())
             .flatten();
 
@@ -1559,11 +1571,10 @@ impl Viewer {
                             .text_color(theme.muted)
                             .child(t("ocr.languagePicker.inventoryLoading")),
                     );
-                    footer_buttons.push(FooterAction::new(
-                        Act::EditorCancel,
-                        ButtonKind::Ghost,
-                        t("common.cancel"),
-                    ));
+                    footer_buttons.push(
+                        FooterAction::new(Act::EditorCancel, ButtonKind::Ghost, t("common.cancel"))
+                            .leading(),
+                    );
                     footer_buttons.push(
                         FooterAction::new(Act::EditorDone, ButtonKind::Primary, t("ocr.done"))
                             .enabled(false),
@@ -1870,11 +1881,10 @@ impl Viewer {
                         );
                     }
                     body = body.child(available);
-                    footer_buttons.push(FooterAction::new(
-                        Act::EditorCancel,
-                        ButtonKind::Ghost,
-                        t("common.cancel"),
-                    ));
+                    footer_buttons.push(
+                        FooterAction::new(Act::EditorCancel, ButtonKind::Ghost, t("common.cancel"))
+                            .leading(),
+                    );
                     footer_buttons.push(FooterAction::new(
                         Act::EditorDone,
                         ButtonKind::Primary,
