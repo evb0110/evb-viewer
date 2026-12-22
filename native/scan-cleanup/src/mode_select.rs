@@ -38,7 +38,7 @@ const BLANK_MAX_ROBUST_LUMINANCE_RANGE: f64 = 48.0;
 /// Width of the leaf edge band that carries scanner rails and fold shadow
 /// rather than page content. Page margins at any scan resolution are wider
 /// than this, so no printed matter falls inside the band.
-const BLANK_EDGE_BAND_FRACTION: f64 = 0.04;
+pub(crate) const BLANK_EDGE_BAND_FRACTION: f64 = 0.04;
 /// Coarse grid used to find page-scale pale continuous-tone regions without
 /// promoting isolated scanner noise.
 const PALE_TONE_GRID_SIZE: usize = 64;
