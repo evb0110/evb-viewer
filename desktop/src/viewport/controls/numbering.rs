@@ -657,7 +657,57 @@ impl Viewer {
                         viewer.apply_sidebar_numbering(cx);
                     }))
             })
-            .child(apply_label)
+            .child(apply_label);
+
+        // The target line stays with Apply: it names the pages Apply will number.
+        let footer = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("numbering-summary")
+                            .role(Role::Status)
+                            .aria_label(SharedString::from(summary.clone()))
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .whitespace_normal()
+                            .text_color(if target_valid {
+                                theme.muted
+                            } else {
+                                theme.warning
+                            })
+                            .child(summary),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-numbering-clear")
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(clear_label.clone()))
+                            .keyboard_control(theme)
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.primary)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                viewer.clear_sidebar_numbering(cx);
+                            }))
+                            .child(clear_label),
+                    ),
+            )
+            .child(apply)
             .into_any_element();
 
         Some((
@@ -684,50 +734,8 @@ impl Viewer {
                 .child(field_group(style_label, style_field.into_any_element()))
                 .child(field_group(prefix_label, prefix_field.into_any_element()))
                 .child(field_group(start_label, start_stepper.into_any_element()))
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("numbering-summary")
-                                .role(Role::Status)
-                                .aria_label(SharedString::from(summary.clone()))
-                                .flex_1()
-                                .min_w_0()
-                                .text_xs()
-                                .whitespace_normal()
-                                .text_color(if target_valid {
-                                    theme.muted
-                                } else {
-                                    theme.warning
-                                })
-                                .child(summary),
-                        )
-                        .child(
-                            div()
-                                .id("sidebar-numbering-clear")
-                                .role(Role::Button)
-                                .aria_label(SharedString::from(clear_label.clone()))
-                                .keyboard_control(theme)
-                                .flex_none()
-                                .text_xs()
-                                .text_color(theme.primary)
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    |_: &MouseDownEvent, window, _| window.prevent_default(),
-                                )
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                    viewer.clear_sidebar_numbering(cx);
-                                }))
-                                .child(clear_label),
-                        ),
-                )
                 .into_any_element(),
-            apply,
+            footer,
         ))
     }
 }
