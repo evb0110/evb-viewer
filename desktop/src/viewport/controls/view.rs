@@ -3556,6 +3556,19 @@ mod tests {
         assert!(cx.update(|window, cx| view.read(cx).focus.is_focused(window)));
         cx.simulate_click(annotate, none);
         assert!(opened_by(cx, "toolbar-annotate"));
+
+        // "..." opens a sheet, not a menu; a second press on the button only closes it.
+        let more = button(cx, "menu");
+        let sheet = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| view.read(cx).controls.dialog_kind() == Some("more-tools"))
+        };
+        cx.simulate_mouse_down(more, MouseButton::Left, none);
+        assert!(sheet(cx) && !cx.read(|cx| view.read(cx).menu_open(cx)));
+        cx.simulate_mouse_up(more, MouseButton::Left, none);
+        assert!(sheet(cx), "the release changes nothing");
+        cx.simulate_click(more, none);
+        cx.run_until_parked();
+        assert!(!sheet(cx) && !cx.read(|cx| view.read(cx).menu_open(cx)));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
