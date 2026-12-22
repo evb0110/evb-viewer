@@ -55,6 +55,23 @@ pub fn read_page(path: &Path, number: u32) -> Result<Read, Error> {
         .map_or(Read::Empty, |(_, read)| read))
 }
 
+/// Builds a review `Page` from a pure EVB OCR layer's decoded lines.
+pub(crate) fn from_evb_ocr_lines(number: u32, lines: &[layout::Line]) -> Read {
+    let text = search::text::ocr_lines_text(lines.iter().map(|line| line.text.as_str()));
+    if text.trim().is_empty() {
+        Read::Empty
+    } else {
+        let (layout, word_map) = layout::read_mapped(lines);
+        Read::Page(Page {
+            number,
+            digest: digest(number, &text),
+            layout: Some(layout),
+            word_map: Some(word_map),
+            text,
+        })
+    }
+}
+
 /// Reads `numbers` of `path` with two engine runs: the OCR layers of all, then the text of the rest.
 /// Pages past the document's end are left out.
 pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Error> {
@@ -87,20 +104,7 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
             && page.unsupported.is_none()
             && let Some(lines) = page.evb_ocr_lines
         {
-            let text = search::text::ocr_lines_text(lines.iter().map(|line| line.text.as_str()));
-            read.insert(
-                number,
-                if text.trim().is_empty() {
-                    Read::Empty
-                } else {
-                    Read::Page(Page {
-                        number,
-                        digest: digest(number, &text),
-                        layout: Some(layout::read(&lines)),
-                        text,
-                    })
-                },
-            );
+            read.insert(number, from_evb_ocr_lines(number, &lines));
         }
     }
     let rest: Vec<u32> = numbers
@@ -136,6 +140,7 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
                         number,
                         digest: digest(number, &text),
                         layout: None,
+                        word_map: None,
                         text,
                     }),
                     PageText::Text { .. } => Read::Empty,

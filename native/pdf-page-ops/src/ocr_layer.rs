@@ -83,6 +83,10 @@ pub(crate) struct OcrTextLayerFile<S> {
         bound(deserialize = "S: Deserialize<'de>")
     )]
     pub(crate) pages: Vec<OcrTextLayerPage<S>>,
+    /// When true (`replace-evb`), remove only EVB-marked OCR streams and keep other producers'
+    /// hidden text untouched. Defaults to false for wire compatibility (`replace-all`/`missing-only`).
+    #[serde(default)]
+    pub(crate) preserve_foreign_hidden_text: bool,
 }
 
 #[derive(Deserialize)]
@@ -2118,6 +2122,7 @@ fn apply_ocr_text_layer_with_resolver<S>(
     resolver: &PageTreeResolver,
     pages: &[OcrTextLayerPage<S>],
     font_cache: &mut OcrFontCache,
+    strip_mode: StripHiddenText,
     mut load_layer: impl FnMut(&S) -> Result<OcrStructuredPageLayer>,
 ) -> Result<()> {
     assert_plaintext_base(
@@ -2186,6 +2191,7 @@ fn apply_ocr_text_layer_with_resolver<S>(
             scale,
             &layer,
             font_cache,
+            strip_mode,
         )? {
             ensure_pdf_15_catalog_version_for_actual_text(incremental)?;
         }
@@ -2219,6 +2225,11 @@ pub(crate) fn write_ocr_text_layer_path(
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
     let mut xref_budget = source_pdf.xref_budget();
     let mut incremental = source_pdf.take_append_base()?;
+    let strip_mode = if instructions.preserve_foreign_hidden_text {
+        StripHiddenText::EvbOnly
+    } else {
+        StripHiddenText::All
+    };
     let resolver = PageTreeResolver::new(&incremental.previous_document)?;
     apply_ocr_text_layer_with_resolver(
         &mut incremental,
@@ -2226,6 +2237,7 @@ pub(crate) fn write_ocr_text_layer_path(
         &resolver,
         first_batch,
         &mut font_cache,
+        strip_mode,
         |path: &PathBuf| load_ocr_page_layer(path),
     )?;
     let first_revision_bytes = build_incremental_revision(&mut incremental)?;
@@ -2268,6 +2280,7 @@ pub(crate) fn write_ocr_text_layer_path(
                     &resolver,
                     batch,
                     &mut font_cache,
+                    strip_mode,
                     |path: &PathBuf| load_ocr_page_layer(path),
                 )?;
                 let revision_bytes = build_incremental_revision(&mut incremental)?;
@@ -2299,6 +2312,7 @@ fn ocr_text_layer_base<S: ByteSource, P>(
     len: u64,
     pages: &[OcrTextLayerPage<P>],
     font_cache: &mut OcrFontCache,
+    strip_mode: StripHiddenText,
     load_layer: impl FnMut(&P) -> Result<OcrStructuredPageLayer>,
 ) -> Result<(IncrementalDocument, u32)> {
     let mut source = SourcePdf::open_append_base(source, len)
@@ -2313,6 +2327,7 @@ fn ocr_text_layer_base<S: ByteSource, P>(
         &resolver,
         pages,
         font_cache,
+        strip_mode,
         load_layer,
     )?;
     Ok((incremental, page_count))
@@ -2332,12 +2347,18 @@ pub(crate) fn ocr_text_layer_to_source<S: ByteSource>(
     let instructions: OcrTextLayerFile<usize> =
         parse_json_sidecar_bytes(instructions, "OCR text-layer instructions")?;
     validate_ocr_text_layer(&instructions)?;
+    let strip_mode = if instructions.preserve_foreign_hidden_text {
+        StripHiddenText::EvbOnly
+    } else {
+        StripHiddenText::All
+    };
     let mut font_cache = OcrFontCache::default();
     let (mut incremental, page_count) = ocr_text_layer_base(
         source,
         len,
         &instructions.pages,
         &mut font_cache,
+        strip_mode,
         |&index| parse_ocr_page_layer(&page_layer(index)?, &format!("{index}")),
     )?;
     let revision = appended_revision_bytes(&mut incremental)?;
@@ -2364,6 +2385,11 @@ pub(crate) fn ocr_text_layer_to_source_batched<S: ByteSource>(
     let instructions: OcrTextLayerFile<usize> =
         parse_json_sidecar_bytes(instructions, "OCR text-layer instructions")?;
     validate_ocr_text_layer(&instructions)?;
+    let strip_mode = if instructions.preserve_foreign_hidden_text {
+        StripHiddenText::EvbOnly
+    } else {
+        StripHiddenText::All
+    };
     let mut font_cache = OcrFontCache::default();
     let load_page = |&index: &usize| -> Result<OcrStructuredPageLayer> {
         parse_ocr_page_layer(&page_layer(index)?, &format!("{index}"))
@@ -2384,6 +2410,7 @@ pub(crate) fn ocr_text_layer_to_source_batched<S: ByteSource>(
             &resolver,
             batch,
             &mut font_cache,
+            strip_mode,
             load_page,
         )?;
         let revision = appended_revision_bytes(&mut incremental)?;
@@ -2969,7 +2996,8 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             .unwrap();
         prepare_incremental_overlay_page(&mut incremental, page_id).unwrap();
         let structural = Some(&source as StructuralSource);
-        strip_previous_ocr_text(&mut incremental, structural, page_id).unwrap();
+        strip_previous_ocr_text(&mut incremental, structural, page_id, StripHiddenText::All)
+            .unwrap();
         incremental
             .new_document
             .get_page_contents(page_id)
@@ -3695,6 +3723,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             &output_path,
             &OcrTextLayerFile {
                 pages: page_instructions,
+                preserve_foreign_hidden_text: false,
             },
         )
         .unwrap();
@@ -6511,6 +6540,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
                 &mut incremental,
                 Some(&source as StructuralSource),
                 page_id,
+                StripHiddenText::All,
             )
             .err()
             .expect("strip_previous_ocr_text must refuse malformed Tr");

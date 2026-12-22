@@ -14,6 +14,8 @@ pub struct Page {
     pub number: u32,
     pub text: String,
     pub layout: Option<Layout>,
+    /// Original stored EVB OCR word ordinal for each token of each layout paragraph (`layout::read_mapped`).
+    pub word_map: Option<layout::WordMap>,
     /// The page text changes with every new reading of it; drafts are kept per digest.
     pub digest: String,
 }
@@ -58,15 +60,12 @@ pub struct ReviewRegion {
 }
 
 fn is_space(c: char) -> bool {
-    // JavaScript's `\s`: Unicode White_Space without NEL, plus the byte order mark.
-    (c.is_whitespace() && c != '\u{0085}') || c == '\u{FEFF}'
+    layout::is_space(c)
 }
 
 /// `/\S+/gu`
 fn words(text: &str) -> Vec<&str> {
-    text.split(is_space)
-        .filter(|word| !word.is_empty())
-        .collect()
+    layout::split_words(text)
 }
 
 /// `text.replace(/\S+/gu, '#')`
@@ -339,23 +338,25 @@ pub fn review_layout(page: &Page) -> (Vec<Paragraph>, Vec<ReviewRegion>) {
 }
 
 /// `ocrCorrection`: the words of a page whose edits keep every word in place, as the engine's
-/// `ocrCorrection` mutation; none when any edit adds, removes or moves a word.
+/// `ocrCorrection` mutation; none when any edit adds, removes, moves, or modifies a merged/unmapped word.
 pub fn correction(page: &Page, paragraphs: &[Paragraph]) -> Option<Value> {
-    page.layout.as_ref()?;
-    let original = words(&page.text);
-    let mut changes = Vec::new();
-    let mut offset = 0;
-    for paragraph in paragraphs {
+    let word_map = page.word_map.as_ref()?;
+    if word_map.len() != paragraphs.len() {
+        return None;
+    }
+    let mut changes: Vec<(usize, &str, &str)> = Vec::new();
+    for (paragraph, stored_indices) in paragraphs.iter().zip(word_map) {
         let before = words(&paragraph.source);
         let after = words(&paragraph.text);
-        if before.len() != after.len() || shape(&paragraph.source) != shape(&paragraph.text) {
+        if before.len() != after.len()
+            || before.len() != stored_indices.len()
+            || shape(&paragraph.source) != shape(&paragraph.text)
+        {
             return None;
         }
-        for (word, replacement) in before.iter().zip(&after) {
-            if original.get(offset) != Some(word) {
-                return None;
-            }
+        for ((word, replacement), &stored_index) in before.iter().zip(&after).zip(stored_indices) {
             if word != replacement {
+                let index = stored_index?;
                 if replacement.encode_utf16().count() > 4096
                     || replacement
                         .chars()
@@ -363,13 +364,24 @@ pub fn correction(page: &Page, paragraphs: &[Paragraph]) -> Option<Value> {
                 {
                     return None;
                 }
-                changes.push(json!({"index": offset, "before": word, "after": replacement}));
+                changes.push((index, *word, *replacement));
             }
-            offset += 1;
         }
     }
-    (!changes.is_empty() && offset == original.len())
-        .then(|| json!({"pageIndex": page.number - 1, "words": changes}))
+    if changes.is_empty() {
+        return None;
+    }
+    changes.sort_by_key(|&(index, _, _)| index);
+    if changes.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return None;
+    }
+    Some(json!({
+        "pageIndex": page.number - 1,
+        "words": changes
+            .into_iter()
+            .map(|(index, before, after)| json!({"index": index, "before": before, "after": after}))
+            .collect::<Vec<_>>(),
+    }))
 }
 
 fn align_paragraphs_sequentially<'a>(
@@ -767,11 +779,40 @@ impl Drafts {
 mod tests {
     use super::*;
 
+    fn sequential_word_map(layout: &Layout) -> layout::WordMap {
+        let mut next = 0usize;
+        let mut map = Vec::new();
+        for region in &layout.regions {
+            let mut push = |paragraphs: &[String]| {
+                for paragraph in paragraphs {
+                    let count = words(paragraph).len();
+                    map.push((next..next + count).map(Some).collect());
+                    next += count;
+                }
+            };
+            match &region.table {
+                Some(table) => {
+                    for cell in &table.cells {
+                        push(&cell.paragraphs);
+                    }
+                }
+                None => {
+                    for column in &region.columns {
+                        push(column);
+                    }
+                }
+            }
+        }
+        map
+    }
+
     fn page(text: &str, layout: Option<Layout>) -> Page {
+        let word_map = layout.as_ref().map(sequential_word_map);
         Page {
             number: 2,
             text: text.to_owned(),
             layout,
+            word_map,
             digest: "d".into(),
         }
     }
@@ -843,9 +884,11 @@ Per"
         draft.step(false);
         assert_eq!(draft.paragraphs[0].text, "one too");
         drafts.put(&reviewed, draft);
+        let updated_layout = one_column(&["one too"]);
         let updated = Page {
             text: "one too".into(),
-            layout: Some(one_column(&["one too"])),
+            word_map: Some(sequential_word_map(&updated_layout)),
+            layout: Some(updated_layout),
             digest: "e".into(),
             ..reviewed.clone()
         };
@@ -917,6 +960,246 @@ Per"
         assert_eq!(
             lines(&page_with_header, &partial.paragraphs),
             "HEADER 42\n\nFirst corrected body\nline two\n\nFOOTER"
+        );
+    }
+
+    fn ocr_line(block: u32, text: &str, left: f64, right: f64, baseline: f64) -> layout::Line {
+        layout::Line {
+            block,
+            text: text.to_owned(),
+            left,
+            right,
+            baseline,
+            size: 12.0,
+            role: None,
+            heading_level: None,
+            paragraph_break: None,
+            table_cell: None,
+        }
+    }
+
+    fn ocr_page(lines: &[layout::Line]) -> Page {
+        let super::super::catalog::Read::Page(page) =
+            super::super::catalog::from_evb_ocr_lines(1, lines)
+        else {
+            panic!("expected a non-empty OCR page");
+        };
+        page
+    }
+
+    #[test]
+    fn correction_uses_original_stored_word_indices_across_line_end_hyphens() {
+        // 1. Two equal neighbours after a line-end hyphen: editing only the second `12` must
+        // target stored word 7 (not 6).
+        let equal = ocr_page(&[
+            ocr_line(0, "Two years of well-", 20.0, 200.0, 200.0),
+            ocr_line(0, "known amounts 12 12", 20.0, 200.0, 180.0),
+        ]);
+        let mut draft = Draft::new(&equal);
+        assert_eq!(
+            draft.paragraphs[0].source,
+            "Two years of wellknown amounts 12 12"
+        );
+        draft.edit(
+            0,
+            "Two years of wellknown amounts 12 13".into(),
+            Choice::Auto,
+        );
+        assert_eq!(
+            correction(&equal, &draft.paragraphs),
+            Some(json!({"pageIndex": 0, "words": [{"index": 7, "before": "12", "after": "13"}]})),
+            "two equal neighbours after hyphen must target stored word 7"
+        );
+
+        // 2. Unequal neighbours after a line-end hyphen: editing `12` must target stored word 7.
+        let unequal = ocr_page(&[
+            ocr_line(0, "Two years of well-", 20.0, 200.0, 200.0),
+            ocr_line(0, "known amounts 11 12", 20.0, 200.0, 180.0),
+        ]);
+        let mut draft = Draft::new(&unequal);
+        draft.edit(
+            0,
+            "Two years of wellknown amounts 11 13".into(),
+            Choice::Auto,
+        );
+        assert_eq!(
+            correction(&unequal, &draft.paragraphs),
+            Some(json!({"pageIndex": 0, "words": [{"index": 7, "before": "12", "after": "13"}]})),
+            "unequal neighbours after hyphen must target stored word 7"
+        );
+
+        // 3. Hyphen on an earlier paragraph (and inside an earlier heading).
+        let earlier_para = ocr_page(&[
+            ocr_line(0, "well-", 20.0, 200.0, 220.0),
+            ocr_line(0, "known", 20.0, 200.0, 200.0),
+            ocr_line(1, "Amounts 12 12", 20.0, 200.0, 160.0),
+        ]);
+        let mut draft = Draft::new(&earlier_para);
+        assert_eq!(draft.paragraphs.len(), 2);
+        draft.edit(1, "Amounts 12 13".into(), Choice::Auto);
+        assert_eq!(
+            correction(&earlier_para, &draft.paragraphs),
+            Some(json!({"pageIndex": 0, "words": [{"index": 4, "before": "12", "after": "13"}]})),
+            "hyphen on earlier paragraph must not shift later paragraph indices"
+        );
+
+        let mut heading_line_0 = ocr_line(0, "Intro-", 20.0, 200.0, 220.0);
+        heading_line_0.role = Some(layout::Role::Heading);
+        let mut heading_line_1 = ocr_line(0, "duction", 20.0, 200.0, 200.0);
+        heading_line_1.role = Some(layout::Role::Heading);
+        let heading_page = ocr_page(&[
+            heading_line_0,
+            heading_line_1,
+            ocr_line(1, "Alpha 12 12", 20.0, 200.0, 160.0),
+        ]);
+        let mut draft = Draft::new(&heading_page);
+        draft.edit(1, "Alpha 12 13".into(), Choice::Auto);
+        assert_eq!(
+            correction(&heading_page, &draft.paragraphs),
+            Some(json!({"pageIndex": 0, "words": [{"index": 4, "before": "12", "after": "13"}]})),
+            "hyphen inside heading must not shift later body indices"
+        );
+
+        // 4. Editing a hyphen-joined word itself must be refused (export-only), never guessed.
+        let mut draft = Draft::new(&equal);
+        draft.edit(
+            0,
+            "Two years of well-known amounts 12 12".into(),
+            Choice::Auto,
+        );
+        assert_eq!(
+            correction(&equal, &draft.paragraphs),
+            None,
+            "editing hyphen-joined word must be refused"
+        );
+        let mut draft = Draft::new(&heading_page);
+        draft.edit(0, "Intro-duction".into(), Choice::Auto);
+        assert_eq!(
+            correction(&heading_page, &draft.paragraphs),
+            None,
+            "editing hyphen-joined heading word must be refused"
+        );
+
+        // 5. Control: no hyphen.
+        let no_hyphen = ocr_page(&[
+            ocr_line(0, "Two years of well", 20.0, 200.0, 200.0),
+            ocr_line(0, "known amounts 12 12", 20.0, 200.0, 180.0),
+        ]);
+        let mut draft = Draft::new(&no_hyphen);
+        draft.edit(
+            0,
+            "Two years of well known amounts 12 13".into(),
+            Choice::Auto,
+        );
+        assert_eq!(
+            correction(&no_hyphen, &draft.paragraphs),
+            Some(json!({"pageIndex": 0, "words": [{"index": 7, "before": "12", "after": "13"}]})),
+            "no-hyphen control must target stored word 7"
+        );
+    }
+
+    #[test]
+    fn correction_handles_search_only_normalizations_reordering_and_split_words() {
+        // Uppercase after hyphen: search normalization removes `-\n`, layout keeps two words.
+        let upper = ocr_page(&[
+            ocr_line(0, "Well-", 20.0, 200.0, 200.0),
+            ocr_line(0, "Known 12 12", 20.0, 200.0, 180.0),
+        ]);
+        let mut draft = Draft::new(&upper);
+        draft.edit(0, "Well- Known 12 13".into(), Choice::Auto);
+        assert_eq!(
+            correction(&upper, &draft.paragraphs),
+            Some(json!({"pageIndex": 0, "words": [{"index": 3, "before": "12", "after": "13"}]})),
+        );
+
+        // Soft hyphen or bidi format character stripped by `ocr_lines_text` must not break or shift
+        // stored word indices.
+        let soft = ocr_page(&[ocr_line(
+            0,
+            "co\u{00ad}op \u{200f}12 12",
+            20.0,
+            200.0,
+            200.0,
+        )]);
+        let mut draft = Draft::new(&soft);
+        draft.edit(0, "co\u{00ad}op \u{200f}12 13".into(), Choice::Auto);
+        assert_eq!(
+            correction(&soft, &draft.paragraphs),
+            Some(json!({"pageIndex": 0, "words": [{"index": 2, "before": "12", "after": "13"}]})),
+        );
+
+        // Repeated-segment text truncated by `ocr_lines_text`'s `collapse_repeated`: editing a word
+        // in the third copy still targets its exact stored index.
+        let chunk = "Archive register line with fifty five characters ok.";
+        let repeated = ocr_page(&[
+            ocr_line(0, chunk, 20.0, 300.0, 240.0),
+            ocr_line(1, chunk, 20.0, 300.0, 200.0),
+            ocr_line(2, chunk, 20.0, 300.0, 160.0),
+        ]);
+        let mut draft = Draft::new(&repeated);
+        assert_eq!(draft.paragraphs.len(), 3);
+        draft.edit(
+            2,
+            "Archive register line with fifty five characters no.".into(),
+            Choice::Auto,
+        );
+        assert_eq!(
+            correction(&repeated, &draft.paragraphs),
+            Some(
+                json!({"pageIndex": 0, "words": [{"index": 23, "before": "ok.", "after": "no."}]})
+            ),
+        );
+
+        // Reordered table cells: stored order is cell (0,1) then (0,0), layout sorts by (row, col).
+        let mut right_cell = ocr_line(0, "Second 12", 200.0, 320.0, 200.0);
+        right_cell.role = Some(layout::Role::Table);
+        right_cell.table_cell = Some(layout::TableCell {
+            table_id: 0,
+            row: 0,
+            col: 1,
+            row_span: None,
+            col_span: None,
+        });
+        let mut left_cell = ocr_line(1, "First 12", 20.0, 140.0, 200.0);
+        left_cell.role = Some(layout::Role::Table);
+        left_cell.table_cell = Some(layout::TableCell {
+            table_id: 0,
+            row: 0,
+            col: 0,
+            row_span: None,
+            col_span: None,
+        });
+        let table = ocr_page(&[right_cell, left_cell]);
+        let mut draft = Draft::new(&table);
+        // Layout puts col 0 ("First 12") at paragraph 0 and col 1 ("Second 12") at paragraph 1.
+        draft.edit(0, "First 14".into(), Choice::Auto);
+        draft.edit(1, "Second 13".into(), Choice::Auto);
+        assert_eq!(
+            correction(&table, &draft.paragraphs),
+            Some(json!({
+                "pageIndex": 0,
+                "words": [
+                    {"index": 1, "before": "12", "after": "13"},
+                    {"index": 3, "before": "12", "after": "14"},
+                ]
+            })),
+            "reordered table edits must use original stored indices sorted ascending"
+        );
+
+        // BOM splitting one stored word into two review tokens: editing the split line is refused,
+        // while a later line still keeps its original stored index.
+        let bom_split = ocr_page(&[
+            ocr_line(0, "a\u{feff}b ok", 20.0, 200.0, 200.0),
+            ocr_line(1, "Next 12 12", 20.0, 200.0, 160.0),
+        ]);
+        let mut draft = Draft::new(&bom_split);
+        draft.edit(0, "x\u{feff}b ok".into(), Choice::Auto);
+        assert_eq!(correction(&bom_split, &draft.paragraphs), None);
+        let mut draft = Draft::new(&bom_split);
+        draft.edit(1, "Next 12 13".into(), Choice::Auto);
+        assert_eq!(
+            correction(&bom_split, &draft.paragraphs),
+            Some(json!({"pageIndex": 0, "words": [{"index": 4, "before": "12", "after": "13"}]})),
         );
     }
 }

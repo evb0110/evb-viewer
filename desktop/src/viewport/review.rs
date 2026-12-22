@@ -2268,11 +2268,40 @@ pub(super) mod tests {
     use gpui::{Keystroke, Modifiers, MouseMoveEvent, TestAppContext, point};
     use std::fs;
 
+    fn sequential_word_map(layout: &Layout) -> crate::ocr::layout::WordMap {
+        let mut next = 0usize;
+        let mut map = Vec::new();
+        for region in &layout.regions {
+            let mut push = |paragraphs: &[String]| {
+                for paragraph in paragraphs {
+                    let count = crate::ocr::layout::split_words(paragraph).len();
+                    map.push((next..next + count).map(Some).collect());
+                    next += count;
+                }
+            };
+            match &region.table {
+                Some(table) => {
+                    for cell in &table.cells {
+                        push(&cell.paragraphs);
+                    }
+                }
+                None => {
+                    for column in &region.columns {
+                        push(column);
+                    }
+                }
+            }
+        }
+        map
+    }
+
     pub(in crate::viewport) fn sample_page(text: &str, layout: Option<Layout>) -> Page {
+        let word_map = layout.as_ref().map(sequential_word_map);
         Page {
             number: 1,
             text: text.to_owned(),
             layout,
+            word_map,
             digest: "review-test-digest".to_owned(),
         }
     }
@@ -3019,18 +3048,20 @@ pub(super) mod tests {
     }
 
     fn seeded_paragraphs_page(paragraphs: &[&str]) -> Page {
+        let layout = Layout {
+            regions: vec![LayoutRegion {
+                columns: vec![paragraphs.iter().map(|p| (*p).to_owned()).collect()],
+                direction: Direction::Ltr,
+                kind: None,
+                heading_level: None,
+                table: None,
+            }],
+        };
         Page {
             number: 1,
             text: paragraphs.join("\n"),
-            layout: Some(Layout {
-                regions: vec![LayoutRegion {
-                    columns: vec![paragraphs.iter().map(|p| (*p).to_owned()).collect()],
-                    direction: Direction::Ltr,
-                    kind: None,
-                    heading_level: None,
-                    table: None,
-                }],
-            }),
+            word_map: Some(sequential_word_map(&layout)),
+            layout: Some(layout),
             digest: "review-digest".into(),
         }
     }
