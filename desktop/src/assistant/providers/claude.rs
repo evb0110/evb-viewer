@@ -410,7 +410,6 @@ impl Session for Claude {
             .stop(Duration::from_millis(500));
     }
 
-    #[cfg(all(test, unix))]
     fn process_id(&self) -> Option<u32> {
         Some(self.provider.lock().unwrap().id())
     }

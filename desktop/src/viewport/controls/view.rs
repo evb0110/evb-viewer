@@ -2704,6 +2704,9 @@ impl Viewer {
         {
             return Some(self.combine_page_element(page, theme, scale, window, cx));
         }
+        if self.controls.task_manager_page.is_some() && self.controls.dialog.is_none() {
+            return Some(self.task_manager_page_element(theme, scale, window, cx));
+        }
         let Some(dialog) = &self.controls.dialog else {
             if self.document.is_some()
                 || !matches!(self.status, Status::Empty)

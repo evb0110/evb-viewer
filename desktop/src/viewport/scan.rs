@@ -976,6 +976,12 @@ impl Workspace {
         }
         true
     }
+
+    /// Empties rebuildable scan preview and raw page image caches.
+    pub(super) fn clear_caches(&mut self) {
+        self.raw_cache = LruCache::new(RAW_CACHE_LIMIT);
+        self.preview_cache = LruCache::new(PREVIEW_CACHE_LIMIT);
+    }
 }
 
 fn text(cx: &App, key: &'static str) -> String {

@@ -140,6 +140,10 @@ impl Server {
         self.address.port()
     }
 
+    pub fn active_requests(&self) -> usize {
+        self.shared.connections.load(Ordering::Relaxed)
+    }
+
     /// Stops accepting, cancels every request in flight and releases the port.
     pub fn stop(&mut self) {
         if self.shared.stopping.swap(true, Ordering::SeqCst) {

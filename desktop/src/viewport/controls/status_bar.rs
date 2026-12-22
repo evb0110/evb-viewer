@@ -186,7 +186,8 @@ impl Viewer {
         let scale = active.scale();
         let strings = active.strings.clone();
 
-        let is_start_tool = self.is_settings_page() || self.is_combine_page();
+        let is_start_tool =
+            self.is_settings_page() || self.is_combine_page() || self.is_task_manager_page();
         let has_document = !is_start_tool && self.document.is_some();
         let visual_pending = matches!(self.status, Status::Opening | Status::Presenting);
 

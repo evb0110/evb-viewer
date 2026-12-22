@@ -216,6 +216,11 @@ impl Conversation {
             .as_ref()
             .and_then(|s| s.process_id())
     }
+
+    /// The provider's process, or `None` while a worker talks to it. Never waits.
+    pub fn idle_process_id(&self) -> Option<u32> {
+        self.process.try_lock().ok()?.as_ref()?.process_id()
+    }
 }
 
 /// A tagged provider event for the UI thread.
@@ -538,6 +543,27 @@ impl Chats {
                 }
             });
         }
+    }
+
+    /// Ends the provider's process and keeps the conversation: the next message starts a process
+    /// that resumes it.
+    pub fn stop_provider_process(&mut self, key: &Key) {
+        // The turn's grant ends, and a message still waiting stays in the transcript.
+        self.stop(key);
+        let Some(conversation) = self.conversations.get_mut(key) else {
+            return;
+        };
+        conversation.turn = None;
+        conversation.tool = None;
+        conversation.status = Status::Idle;
+        let process = conversation.process.clone();
+        thread::spawn(move || {
+            // Not held while the process ends: the UI thread takes this lock too.
+            let session = process.lock().unwrap().take();
+            if let Some(mut session) = session {
+                session.stop();
+            }
+        });
     }
 
     /// Retire every provider instance when its document tab goes away.

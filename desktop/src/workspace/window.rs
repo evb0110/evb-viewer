@@ -2054,7 +2054,10 @@ impl WorkspaceWindow {
                     Ok(path) => {
                         let has_doc = self.active_viewer().is_some_and(|v| {
                             let v = v.read(cx);
-                            !v.vacant() && !v.is_settings_page() && !v.is_combine_page()
+                            !v.vacant()
+                                && !v.is_settings_page()
+                                && !v.is_combine_page()
+                                && !v.is_task_manager_page()
                         });
                         if has_doc {
                             self.split(Direction::Right, false, window, cx);
@@ -2075,6 +2078,43 @@ impl WorkspaceWindow {
                             .to_owned();
                         self.add_notices(vec![format!("{message} ({error})")], cx);
                     }
+                }
+            }
+            Action::TaskManager => {
+                if let Some(tab) = self
+                    .model
+                    .tabs()
+                    .into_iter()
+                    .find(|tab| self.tabs[tab].read(cx).is_task_manager_page())
+                {
+                    self.activate(&tab, window, cx);
+                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
+                        viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
+                    }
+                    return;
+                }
+                if let Some(viewer) = self.active_viewer().cloned()
+                    && viewer.read(cx).vacant()
+                {
+                    viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
+                    return;
+                }
+                if let Some(tab) = self
+                    .model
+                    .tabs()
+                    .into_iter()
+                    .find(|tab| self.tabs[tab].read(cx).vacant())
+                {
+                    self.activate(&tab, window, cx);
+                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
+                        viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
+                    }
+                    return;
+                }
+                let id = self.add(Seed::blank(), false, window, cx);
+                self.activate(&id, window, cx);
+                if let Some(viewer) = self.tabs.get(&id).cloned() {
+                    viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
                 }
             }
             Action::CombineFiles => {
@@ -4528,6 +4568,7 @@ impl Render for WorkspaceWindow {
             commands::RepairAndSave => Action::RepairAndSave,
             commands::OptimizePdf => Action::Reader(Command::OptimizePdfForInteraction),
             commands::CombineFiles => Action::CombineFiles,
+            commands::TaskManager => Action::TaskManager,
             commands::Find => Action::Find,
             commands::PageNavigation => Action::Reader(Command::PageNavigation),
             commands::PreviousPage => Action::PreviousPage,

@@ -164,6 +164,70 @@ pub fn enabled(cx: &App) -> bool {
     cx.try_global::<Assistant>().is_some_and(|a| a.applied.0)
 }
 
+/// Read-only snapshot of running assistant programs and servers for Task Manager.
+#[derive(Default)]
+pub struct TaskManagerAssistantInfo {
+    pub programs: Vec<AssistantProgramInfo>,
+    pub external_server: Option<AssistantServerInfo>,
+    pub embedded_server: Option<AssistantServerInfo>,
+}
+
+pub struct AssistantProgramInfo {
+    pub key: super::chat::Key,
+    pub driver_label: &'static str,
+    pub pid: u32,
+    pub status: super::chat::Status,
+    pub tool: Option<String>,
+}
+
+pub struct AssistantServerInfo {
+    pub port: u16,
+    pub active_requests: usize,
+}
+
+/// Never waits for a worker that starts or stops a provider or a server.
+pub fn task_manager_info(cx: &App) -> TaskManagerAssistantInfo {
+    let Some(assistant) = cx.try_global::<Assistant>() else {
+        return TaskManagerAssistantInfo::default();
+    };
+    let chats = assistant.chats.iter().flat_map(|c| &c.conversations);
+    let mut programs: Vec<_> = chats
+        .filter_map(|(key, conversation)| {
+            Some(AssistantProgramInfo {
+                key: key.clone(),
+                driver_label: conversation.driver.label(),
+                pid: conversation.idle_process_id()?,
+                status: conversation.status.clone(),
+                tool: conversation.tool.clone(),
+            })
+        })
+        .collect();
+    programs.sort_by(|a, b| {
+        (&a.key.instance, &a.key.owner.tab).cmp(&(&b.key.instance, &b.key.owner.tab))
+    });
+    let info = |running: &server::Running| AssistantServerInfo {
+        port: running.server.port(),
+        active_requests: running.server.active_requests(),
+    };
+    TaskManagerAssistantInfo {
+        programs,
+        external_server: assistant.external.as_ref().map(info),
+        embedded_server: assistant
+            .embedded
+            .try_lock()
+            .ok()
+            .and_then(|running| running.as_ref().map(info)),
+    }
+}
+
+/// Ends one provider's process and keeps its conversation.
+pub fn stop_provider(key: &super::chat::Key, cx: &mut App) {
+    if let Some(chats) = &mut cx.global_mut::<Assistant>().chats {
+        chats.stop_provider_process(key);
+    }
+    cx.refresh_windows();
+}
+
 /// Installs the owner. `profile` is `None` for diagnostic runs: they get no
 /// server, provider or usage count.
 pub fn install(profile: Option<PathBuf>, automation: bool, cx: &mut App) {
