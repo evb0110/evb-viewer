@@ -181,6 +181,14 @@ pub(super) const SWATCHES: [&str; 9] = [
     "#ec4899",
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BusyKind {
+    /// A Save / Save As publish is running on a worker (`SharedDocument::saving` is true).
+    Saving,
+    /// Finishing a text label on a worker or an open native Save As file picker.
+    Other,
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) sliders: Vec<super::styles::ToolSlider>,
@@ -202,7 +210,7 @@ pub(super) struct Editor {
     /// Decoded pending images, for the paint.
     pub(super) rasters: std::cell::RefCell<super::figures::Rasters>,
     draft: Option<Draft>,
-    busy: bool,
+    busy: Option<BusyKind>,
     message: String,
     /// A notice from the locale catalogue, shown in place of `message`.
     notice: Option<&'static str>,
@@ -248,13 +256,13 @@ impl Editor {
             && owner != tab
         {
             self.draft = None;
-            self.busy = false;
+            self.busy = None;
             self.feedback_key("");
         }
     }
 
     pub(super) fn reset_tools(&mut self) {
-        if !self.busy && self.draft.is_none() {
+        if self.busy.is_none() && self.draft.is_none() {
             *self = Self::default();
         }
     }
@@ -312,16 +320,22 @@ impl Editor {
     }
 
     pub(super) fn blocked(&self) -> bool {
-        self.busy || self.composing() || self.image.is_some()
+        self.busy.is_some() || self.composing() || self.image.is_some()
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.busy
+        self.busy.is_some()
+    }
+
+    /// Busy for a local operation other than an in-flight `publish` Save (e.g.
+    /// shaping a committed FreeText label or an open native Save As picker).
+    pub(super) fn busy_non_save(&self) -> bool {
+        self.busy == Some(BusyKind::Other)
     }
 
     #[cfg(test)]
     pub(super) fn set_busy_for_test(&mut self, busy: bool) {
-        self.busy = busy;
+        self.busy = busy.then_some(BusyKind::Other);
     }
 
     /// The note being written, for a crash checkpoint or a tab move.
@@ -687,7 +701,7 @@ impl Viewer {
 
     /// A press with the draw tool starts a stroke on the page under it.
     pub(super) fn stroke_from(&mut self, position: Point<Pixels>) -> bool {
-        if self.editor.tool != Some(Tool::Draw) || self.editor.busy {
+        if self.editor.tool != Some(Tool::Draw) || self.editor.busy() {
             return false;
         }
         let Some(doc) = &self.document else {
@@ -766,7 +780,7 @@ impl Viewer {
                 draft.field.focus_handle(cx),
             )
         }) {
-            if self.editor.busy {
+            if self.editor.busy() {
                 return true;
             }
             let hit_note = self
@@ -798,7 +812,7 @@ impl Viewer {
             return true;
         }
         let tool = match self.editor.tool {
-            Some(tool @ (Tool::Note | Tool::Text)) if !self.editor.busy => tool,
+            Some(tool @ (Tool::Note | Tool::Text)) if !self.editor.busy() => tool,
             _ => return false,
         };
         if tool == Tool::Note
@@ -946,7 +960,7 @@ impl Viewer {
     }
 
     pub(super) fn cancel_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.busy {
+        if self.editor.busy() {
             return;
         }
         if let Some(draft) = self.editor.draft.take() {
@@ -970,7 +984,7 @@ impl Viewer {
     }
 
     fn finish_note(&mut self, intent: FinishNote, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.busy {
+        if self.editor.busy() {
             if matches!(intent, FinishNote::Then(_)) {
                 self.settle_close(false, cx);
             }
@@ -1065,8 +1079,9 @@ impl Viewer {
             finish(self, result, window, cx);
             return;
         }
-        self.editor.busy = true;
+        self.editor.busy = Some(BusyKind::Other);
         self.editor.feedback_key("noteWindow.saving");
+        self.sync_loading_delays(cx);
         let worker = cx
             .background_executor()
             .spawn(async move { PilotEdit::prepare_note(note, page) });
@@ -1078,7 +1093,8 @@ impl Viewer {
                     viewer.settle_close(false, cx);
                     return;
                 }
-                viewer.editor.busy = false;
+                viewer.editor.busy = None;
+                viewer.sync_loading_delays(cx);
                 let result = result.and_then(|note| {
                     // A plain commit joins the latest history. A command also
                     // names the bytes and edits shown when it was requested.
@@ -1127,10 +1143,11 @@ impl Viewer {
 
     #[cfg(test)]
     pub(crate) fn settle_close_for_test(&mut self, published: bool, cx: &mut Context<Self>) {
-        self.editor.busy = false;
+        self.editor.busy = None;
         if let Some(shared) = self.shared().cloned() {
             shared.update(cx, |shared, _| shared.saving = false);
         }
+        self.sync_loading_delays(cx);
         self.settle_close(published, cx);
     }
 
@@ -1229,8 +1246,9 @@ impl Viewer {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
         let destination = cx.prompt_for_new_path(&directory, name.as_deref());
-        self.editor.busy = true;
+        self.editor.busy = Some(BusyKind::Other);
         self.editor.feedback_key("");
+        self.sync_loading_delays(cx);
         let id = self.document.as_ref().map(|doc| doc.id);
         cx.spawn(async move |this, cx| {
             let choice = destination
@@ -1243,7 +1261,8 @@ impl Viewer {
                 {
                     return;
                 }
-                viewer.editor.busy = false;
+                viewer.editor.busy = None;
+                viewer.sync_loading_delays(cx);
                 match choice {
                     Ok(Some(path)) => viewer.publish(Some(path), false, cx),
                     Ok(None) => {
@@ -1336,14 +1355,16 @@ impl Viewer {
             }
             Some(Ok(ticket)) => ticket,
         };
-        self.editor.busy = true;
+        self.editor.busy = Some(BusyKind::Saving);
         self.editor.feedback_key("");
+        self.sync_loading_delays(cx);
         let work = cx.background_executor().spawn(async move { ticket.run() });
         cx.spawn(async move |this, cx| {
             let done = work.await;
             let result = shared.update(cx, |shared, cx| shared.finish_save(done, cx));
             let _ = this.update(cx, |viewer, cx| {
-                viewer.editor.busy = false;
+                viewer.editor.busy = None;
+                viewer.sync_loading_delays(cx);
                 if viewer.shared() != Some(&shared) {
                     viewer.settle_close(false, cx);
                     return;
