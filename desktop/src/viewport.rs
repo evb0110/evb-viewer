@@ -205,6 +205,10 @@ struct Document {
 }
 
 impl Document {
+    pub(in crate::viewport) fn xfa_form(&self) -> Option<crate::engine::XfaForm> {
+        self.reader.catalog.as_ref()?.xfa_form
+    }
+
     fn appearance_on(&self, page: u32) -> u64 {
         self.changed_pages
             .get(&page)

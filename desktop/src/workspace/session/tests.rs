@@ -3168,3 +3168,57 @@ fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::Tes
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn an_xfa_form_is_announced_once_until_its_notice_is_closed(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("xfa-notice");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("form.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf_catalog(
+            path.clone(),
+            page,
+            serde_json::json!({"xfaForm": "pure"}),
+        );
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |workspace, _, _| {
+            workspace.agent_tabs().1.remove(0).3.clone()
+        })
+        .unwrap();
+    let notice = |cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            viewer
+                .read(cx)
+                .collect_toasts("tab-1", &viewer, cx)
+                .into_iter()
+                .find(|item| item.id == "viewer-xfa-tab-1")
+        })
+    };
+    let item = notice(cx).expect("a pure XFA form is announced");
+    assert_eq!(item.lifetime, crate::ui::ToastLifetime::Persistent);
+    let description = cx.update(|cx| {
+        cx.global::<Settings>()
+            .active
+            .strings
+            .text("errors.file.xfaFormUnsupportedDescription")
+            .to_owned()
+    });
+    assert_eq!(item.description.as_deref(), Some(description.as_str()));
+
+    let dismiss = item.on_dismiss.expect("the notice can be closed");
+    handle
+        .update(cx, |_, window, cx| dismiss(window, cx))
+        .unwrap();
+    assert!(notice(cx).is_none(), "a closed notice stays closed");
+}

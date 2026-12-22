@@ -61,6 +61,24 @@ impl Readers {
         self.inert_pdf_pages(path, vec![page])
     }
 
+    /// `inert_pdf` whose catalog read reported `catalog`.
+    #[cfg(test)]
+    pub(crate) fn inert_pdf_catalog(
+        &self,
+        path: std::path::PathBuf,
+        page: PageBox,
+        catalog: serde_json::Value,
+    ) -> super::Opened {
+        let mut opened = self.inert_pdf(path, page);
+        // The registry holds only a weak reference, so give it the edited reader.
+        let mut reader = Reader::inert(opened.grant.clone(), vec![page]);
+        let inner = Arc::get_mut(&mut reader).unwrap();
+        inner.revision = opened.revision.clone();
+        inner.catalog = Some(serde_json::from_value(catalog).unwrap());
+        opened.reader = reader;
+        opened
+    }
+
     /// `inert_pdf` with these pages.
     #[cfg(test)]
     pub(crate) fn inert_pdf_pages(
