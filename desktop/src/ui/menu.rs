@@ -401,9 +401,6 @@ impl<T: Clone + 'static> IconBarPanel<T> {
             }
         };
         self.highlighted = Some(next);
-        if let (Some(scroll), RichFocus::Row(index)) = (&self.toolbar_scroll, next) {
-            scroll.scroll_to_item(index);
-        }
         cx.notify();
     }
 
@@ -899,6 +896,9 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
             self.submenu = None;
         }
         self.highlighted = Some(next);
+        if let (Some(scroll), RichFocus::Row(index)) = (&self.toolbar_scroll, next) {
+            scroll.scroll_to_item(index);
+        }
         cx.notify();
     }
 
