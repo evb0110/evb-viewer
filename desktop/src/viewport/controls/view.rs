@@ -3063,6 +3063,7 @@ impl Viewer {
             }
             Panel::Ocr(_)
             | Panel::Crop(_)
+            | Panel::Equalize(_)
             | Panel::Output(_)
             | Panel::Password(_)
             | Panel::Unprotected(_)
