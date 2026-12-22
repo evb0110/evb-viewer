@@ -25,7 +25,7 @@ mod placement;
 pub(super) use eraser::Eraser;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Grip {
+pub(super) enum Grip {
     Move,
     Resize(Handle),
     Rotate,
@@ -43,24 +43,79 @@ pub(super) struct Carry {
     press: Option<Point<Pixels>>,
     grip: Grip,
     shift: bool,
+    /// A field can have grown while typing. Drag its displayed box, not
+    /// the older rectangle held by the document.
+    inline: Option<Rect>,
 }
 
 impl Carry {
-    fn resize(&self, entity: &Entity, page: PageBox) -> Option<Rect> {
+    pub(super) fn label_box(
+        &self,
+        doc: &Document,
+        entity: &Entity,
+        text: &str,
+        size: f64,
+        window: &Window,
+    ) -> Option<(Rect, f64)> {
+        let placed = Placed::of(doc, entity)?;
+        let mut frame = Frame::of(entity, placed.page)?;
+        if let Some(rect) = self.inline {
+            frame.rect = rect;
+        }
+        if self.press.is_some() || self.start == self.last {
+            return Some((frame.rect, size));
+        }
         let Grip::Resize(handle) = self.grip else {
-            return None;
+            let (dx, dy) = kinds::clamp_delta(frame.visible(), self.offset());
+            return Some((frame.rect.translated(dx, dy), size));
         };
-        Some(Frame::of(entity, page)?.resize(
+        let limits = super::styles::TEXT_SIZE;
+        Some(frame.resize_label(
             handle,
             self.offset(),
-            self.shift && entity.kind == Kind::PlacedImage,
+            size,
+            (limits.min, limits.max),
+            |width| {
+                crate::field::Field::label_lines(window, text, width, size as f32 * placed.scale())
+            },
         ))
+    }
+
+    fn selection_patch(
+        &self,
+        entity: &Entity,
+        doc: &Document,
+        window: &Window,
+    ) -> Option<serde_json::Map<String, Value>> {
+        if entity.kind != Kind::TextBox || !matches!(self.grip, Grip::Resize(_)) {
+            return self.patch(entity, doc.pages[entity.page_index as usize]);
+        }
+        let size = entity.fields.get("fontSize")?.as_f64()?;
+        let (rect, next) = self.label_box(
+            doc,
+            entity,
+            entity.fields.get("text")?.as_str()?,
+            size,
+            window,
+        )?;
+        let mut patch = kinds::resized(entity, rect)?;
+        if next != size {
+            patch.insert("fontSize".into(), json!(next));
+        }
+        Some(patch)
     }
 
     /// The same preview is used for an existing selection and a new paste.
     fn patch(&self, entity: &Entity, page: PageBox) -> Option<serde_json::Map<String, Value>> {
         match self.grip {
-            Grip::Resize(_) => kinds::resized(entity, self.resize(entity, page)?),
+            Grip::Resize(handle) => kinds::resized(
+                entity,
+                Frame::of(entity, page)?.resize(
+                    handle,
+                    self.offset(),
+                    self.shift && entity.kind == Kind::PlacedImage,
+                ),
+            ),
             Grip::Rotate => Frame::of(entity, page)?.turn_drag(self.start, self.last, self.shift),
             Grip::Move => {
                 let (dx, dy) = self.offset();
@@ -97,15 +152,16 @@ impl Document {
         Some(Placed::of(self, note.annotation())?.scale())
     }
 
-    pub(super) fn label_bounds(
+    pub(super) fn label_handles(
         &self,
         note: &NoteDraft,
         rect: Rect,
-    ) -> Option<gpui::Bounds<Pixels>> {
+    ) -> Option<(gpui::Bounds<Pixels>, [Point<Pixels>; 8])> {
         let placed = Placed::of(self, note.annotation())?;
         let mut frame = Frame::of(note.annotation(), placed.page)?;
         frame.rect = rect;
-        Some(placement::enclosing(frame_corners(&placed, frame)))
+        let grips = HANDLES.map(|handle| placed.window(frame.at(handle)));
+        Some((placement::enclosing([0, 2, 4, 6].map(|i| grips[i])), grips))
     }
 
     /// The top right of the annotation as painted, including the view rotation.
@@ -208,8 +264,31 @@ impl Viewer {
             press: Some(position),
             grip,
             shift: false,
+            inline: None,
         });
         true
+    }
+
+    pub(super) fn start_label_drag(&mut self, position: Point<Pixels>, grip: Grip, rect: Rect) {
+        self.editor.pointer = evb_pointer::current().source;
+        let Some(note) = self.editor.label_draft().filter(|_| !self.editor.busy()) else {
+            return;
+        };
+        let Some(doc) = &self.document else { return };
+        let Some(pdf) = doc.text.pdf_point_on(note.page(), position) else {
+            return;
+        };
+        let at = marker_point(doc.pages[note.page() - 1], pdf);
+        self.editor.carry = Some(Carry {
+            id: note.id().to_owned(),
+            page_index: note.annotation().page_index,
+            start: at,
+            last: at,
+            press: Some(position),
+            grip,
+            shift: false,
+            inline: Some(rect),
+        });
     }
 
     /// Modified presses on empty paper still extend text or zoom to an area.
@@ -309,6 +388,7 @@ impl Viewer {
                 press: Some(position),
                 grip: Grip::Move,
                 shift: false,
+                inline: None,
             });
         }
         movable
@@ -328,7 +408,7 @@ impl Viewer {
                 return true;
             }
             carry.press = None;
-            if self.editor.image.is_none() {
+            if carry.inline.is_none() && self.editor.image.is_none() {
                 doc.refresh_slices(Some(&self.editor.selected));
             }
         }
@@ -343,6 +423,7 @@ impl Viewer {
             carry.last = marker_point(page, pdf);
             carry.shift = shift;
             if carry.grip == Grip::Move
+                && carry.inline.is_none()
                 && let Some(edits) = &doc.edits
             {
                 let (dx, dy) = self
@@ -366,6 +447,7 @@ impl Viewer {
     pub(super) fn take_carry(&mut self) -> Option<Carry> {
         let carry = self.editor.carry.take()?;
         if carry.press.is_none()
+            && carry.inline.is_none()
             && self.editor.image.is_none()
             && let Some(doc) = &mut self.document
         {
@@ -375,12 +457,16 @@ impl Viewer {
     }
 
     /// Ends a carry: the move joins the history as one command.
-    pub(super) fn drop_carry(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn drop_carry(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let Some(carry) = self.take_carry() else {
             return false;
         };
         let (dx, dy) = carry.offset();
         if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
+            return true;
+        }
+        if carry.inline.is_some() {
+            self.drop_label(&carry, window, cx);
             return true;
         }
         if let Some(draft) = self.editor.image.as_mut() {
@@ -391,20 +477,21 @@ impl Viewer {
             return true;
         }
         if matches!(carry.grip, Grip::Resize(_)) {
-            let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
+            let Some((doc, mut edits)) = self.edit_snapshot() else {
                 return true;
             };
-            let page = self.document.as_ref().unwrap().pages[carry.page_index as usize];
-            let rect = edits
+            let Some(patch) = edits
                 .get(&carry.id)
-                .and_then(|entity| carry.resize(entity, page));
-            match rect.map(|rect| edits.resize(&carry.id, rect)) {
-                Some(Ok(true)) => {
+                .and_then(|entity| carry.selection_patch(entity, doc, window))
+            else {
+                return true;
+            };
+            match edits.update(&carry.id, patch) {
+                Ok(()) => {
                     self.record(json!({"event":"annotation-resized"}));
                     self.commit_edits(edits, cx);
                 }
-                Some(Err(error)) => self.editor.feedback(error.message),
-                _ => {}
+                Err(error) => self.editor.feedback(error.message),
             }
             return true;
         }
@@ -585,7 +672,7 @@ impl Viewer {
                 continue;
             };
             let mut moved = entity.clone();
-            if let Some(patch) = carry.patch(entity, doc.pages[entity.page_index as usize]) {
+            if let Some(patch) = carry.selection_patch(entity, doc, window) {
                 moved.fields.extend(patch);
             }
             if !paint_raster(window, doc, &moved, self.rotation, &self.editor.rasters) {
@@ -667,13 +754,13 @@ const SELECTION_OUTLINE: u32 = crate::ui::tokens::LIGHT.toolbar_focus_ring;
 const SELECTION_HANDLE_FILL: u32 = crate::ui::tokens::LIGHT.bg;
 const SELECTION_OUTLINE_WIDTH: f32 = 1.0;
 const SELECTION_HANDLE_SIZE: f32 = crate::ui::tokens::SPACE_6XL;
-const SELECTION_HANDLE_RADIUS: f32 = 2.0;
+pub(super) const SELECTION_HANDLE_RADIUS: f32 = 2.0;
 
 fn selection_color() -> Hsla {
     gpui::rgba(SELECTION_OUTLINE).into()
 }
 
-fn selection_handle_bounds(center: Point<Pixels>) -> gpui::Bounds<Pixels> {
+pub(super) fn selection_handle_bounds(center: Point<Pixels>) -> gpui::Bounds<Pixels> {
     let half = px(SELECTION_HANDLE_SIZE * 0.5);
     gpui::Bounds::from_corners(center - point(half, half), center + point(half, half))
 }

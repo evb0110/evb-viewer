@@ -896,6 +896,7 @@ impl Viewer {
             return;
         }
         if let Some(draft) = self.editor.draft.take() {
+            self.editor.carry = None;
             if !draft.note.sticky_note()
                 && let Some(doc) = &mut self.document
             {
@@ -932,6 +933,7 @@ impl Viewer {
         let Some(draft) = &self.editor.draft else {
             return;
         };
+        self.editor.carry = None;
         let Some((doc, edits)) = self
             .document
             .as_ref()

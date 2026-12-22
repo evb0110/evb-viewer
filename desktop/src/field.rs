@@ -957,6 +957,22 @@ impl Field {
         (f64::from((widest + 1.) / em), layout.lines.len())
     }
 
+    /// A side drag also wraps a selected label without opening its field.
+    pub(crate) fn label_lines(window: &Window, text: &str, width_em: f64, em: f32) -> usize {
+        lay_out(
+            window.text_system(),
+            text,
+            (width_em as f32 * em).max(1.),
+            BaseDirection::Auto,
+            None,
+            gpui::black(),
+            em,
+            None,
+        )
+        .lines
+        .len()
+    }
+
     fn layout(&self, window: &mut Window) -> Layout<Piece> {
         self.layout_at(window, self.width, self.font_size)
     }

@@ -622,6 +622,35 @@ fn electron_editors_on_saved_annotations_reopen_with_their_text() {
 }
 
 #[test]
+fn label_grips_recover_a_move_separately_from_the_saved_or_pending_box() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    for pending in [false, true] {
+        if pending {
+            edits
+                .update("anno_t1", Map::from_iter([("text".into(), json!("First"))]))
+                .unwrap();
+        }
+        let base = edits.get("anno_t1").unwrap();
+        let mut note = NoteDraft::editing(base).unwrap();
+        let moved = json!({"left":0.15,"top":0.22,"width":0.5,"height":0.18});
+        note.restyle_label("rect", moved.clone());
+        let notes = NoteDrafts::from([("tab".into(), note)]);
+        let record = encode(&edits, &notes, "book", 2).unwrap();
+        let recovered = decode(&record, &directory(), &manifest(), "tab", |_| {
+            Some(square_page())
+        })
+        .unwrap();
+        let draft = &recovered.notes["tab"];
+        assert_eq!(draft.label_field("rect"), Some(&moved));
+        assert!(draft.style_changed(base));
+        if pending {
+            assert_eq!(recovered.entities[0].fields["rect"], base.fields["rect"]);
+        }
+    }
+}
+
+#[test]
 fn an_open_label_keeps_its_style_in_v3_and_bad_paint_cannot_lose_text() {
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
     edits.import(read_of_the_same_bytes(), "2").unwrap();

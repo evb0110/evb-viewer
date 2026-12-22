@@ -881,6 +881,134 @@ fn reopen_label(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+fn drag_label(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+    cx.simulate_mouse_down(from, Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Left, Modifiers::none());
+    cx.simulate_mouse_up(to, Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn label_grips_move_and_resize_without_leaving_the_field(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("draft-label-grips", cx);
+    cx.simulate_accessibility_activation();
+    reopen_label(&view, cx);
+    cx.simulate_input(" draft");
+    cx.run_until_parked();
+    let bounds = |cx: &mut VisualTestContext| cx.debug_bounds("label-editor").unwrap();
+    let before = bounds(cx);
+    let grip = cx.debug_bounds("label-move").expect("move grip").center();
+    assert!(grip.y < before.top());
+    let delta = point(px(22.), px(35.));
+    cx.simulate_mouse_down(grip, Left, Modifiers::none());
+    cx.simulate_mouse_move(grip + delta, Left, Modifiers::none());
+    cx.run_until_parked();
+    let moved = bounds(cx);
+    assert!((moved.left() - before.left() - delta.x).abs() < px(1.));
+    assert!((moved.top() - before.top() - delta.y).abs() < px(1.));
+    cx.simulate_mouse_up(grip + delta, Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(bounds(cx), moved);
+    let right = point(moved.right(), moved.center().y);
+    drag_label(cx, right, right - point(moved.size.width * 0.3, px(0.)));
+    let wrapped = bounds(cx);
+    assert!((wrapped.size.width - before.size.width * 0.7).abs() < px(1.));
+    cx.read(|cx| {
+        let note = view.read(cx).note_draft(cx).unwrap();
+        assert_eq!(note.label_field("fontSize").unwrap().as_f64(), Some(14.));
+    });
+    let end = wrapped.bottom_right();
+    drag_label(cx, end, end + (end - wrapped.origin) * 0.25);
+    let scaled = bounds(cx);
+    assert!((scaled.size.width - wrapped.size.width * 1.25).abs() < px(1.));
+    assert!((scaled.size.height - wrapped.size.height * 1.25).abs() < px(1.));
+    cx.simulate_input("!");
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        assert!(viewer.editor.draft_focus(cx).unwrap().is_focused(window));
+        let note = viewer.note_draft(cx).unwrap();
+        assert_eq!(note.text, "Original draft!");
+        assert!((note.label_field("fontSize").unwrap().as_f64().unwrap() - 17.5).abs() < 0.05);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        assert_eq!(edits.get("caption").unwrap().fields["text"], "Original");
+        assert!(!edits.can_undo());
+        assert_eq!(
+            viewer.document.as_ref().unwrap().changed_pages[&1].0["edits"]["entries"][0]["action"],
+            "delete"
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("label-move").is_none());
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn label_grips_follow_a_new_field_on_all_eight_edges_and_corners(cx: &mut gpui::TestAppContext) {
+    use evb_pointer::{PointerSample, Source};
+    let (dir, view, cx) = editable_tab("new-label-grips", cx);
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
+    cx.run_until_parked();
+    let start = at(&view, cx, 0.25, 0.16);
+    // Place it with the pen and pick up a handle with the mouse.
+    PointerSample::new(Source::Pen).dispatch(|| {
+        drag_label(cx, start, start + point(px(150.), px(0.)));
+    });
+    cx.simulate_input("New");
+    cx.run_until_parked();
+    let label = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).note_draft(cx).unwrap());
+    let size =
+        |cx: &VisualTestContext| label(cx).label_field("fontSize").unwrap().as_f64().unwrap();
+    for [x, y] in crate::pilot_edit::kinds::handles::HANDLES {
+        let (x, y) = (x as f32, y as f32);
+        let original = cx.debug_bounds("label-editor").unwrap();
+        let half = point(
+            original.size.width * 0.5 * x,
+            original.size.height * 0.5 * y,
+        );
+        let grip = original.center() + half;
+        let was = size(cx);
+        drag_label(cx, grip, grip + point(px(12. * x), px(9. * y)));
+        let after = cx
+            .debug_bounds("label-editor")
+            .expect("drag closed the field");
+        assert_ne!(original, after, "handle {x},{y}");
+        if x == 0. || y == 0. {
+            assert_eq!(size(cx), was);
+        } else {
+            assert!(size(cx) > was, "handle {x},{y}");
+        }
+        assert_eq!(label(cx).text, "New");
+    }
+    clean(&view, cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("label-editor").is_none());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn label_grips_scale_a_selected_label_about_its_opposite_corner(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("selected-label-grips", cx);
+    reopen_label(&view, cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let start = at(&view, cx, 0.7, 0.21);
+    let end = at(&view, cx, 0.8, 0.222);
+    drag_label(cx, start, end);
+    cx.read(|cx| {
+        let (_, mut edits) = view.read(cx).edit_snapshot().unwrap();
+        let resized = edits.get("caption").unwrap();
+        let rect = crate::pilot_edit::kinds::bounds(resized).unwrap();
+        assert!((rect.left - 0.2).abs() < 0.001 && (rect.top - 0.15).abs() < 0.001);
+        assert!((rect.width - 0.6).abs() < 0.001 && (rect.height - 0.072).abs() < 0.001);
+        assert!((resized.fields["fontSize"].as_f64().unwrap() - 16.8).abs() < 0.01);
+        assert!(edits.undo() && !edits.dirty());
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn inline_label_replaces_only_the_edited_appearance_until_escape(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("inline-label-reopen", cx);

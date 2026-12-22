@@ -441,21 +441,29 @@ pub(super) fn encode(
             "generation": note.generation, "ownerTabId": tab,
         });
         if entity.kind == Kind::TextBox {
-            draft["geometry"] = entity.fields["rect"].clone();
+            draft["geometry"] = note
+                .style
+                .get("rect")
+                .unwrap_or(&entity.fields["rect"])
+                .clone();
         }
+        // Geometry has its own v3 field. Keep the original box on the
+        // annotation so cancelling a recovered drag restores its position.
+        let mut style = note.style.clone();
+        style.remove("rect");
         if !changes.contains_key(&id) {
             // The working bytes hold any committed style. The v3 entity
             // can carry the proposal, including for older readers.
-            entity.fields.extend(note.style.clone());
+            entity.fields.extend(style);
             if held.is_none() {
                 changes.insert(id, json!(entity.changed_since(None)));
             }
             entities.push(entity);
-        } else if entity.identity.pdf_ref.is_none() && !note.style.is_empty() {
+        } else if entity.identity.pdf_ref.is_none() && !style.is_empty() {
             // Keep the first edit intact for Cancel and Undo. N5 already
             // rejected this pair for a newly created label, but requires
             // exactly the old editor keys for a PDF-backed one.
-            draft["style"] = json!(note.style);
+            draft["style"] = json!(style);
         }
         drafts.push(draft);
     }
@@ -873,7 +881,12 @@ pub(crate) fn decode(
             return Err(UNSUPPORTED.into());
         };
         if let Some(marker) = editor.geometry {
-            entity.fields.insert("rect".into(), json!(marker));
+            if fresh && !pending {
+                // A new, uncommitted field has no earlier box to restore.
+                entity.fields.insert("rect".into(), json!(marker));
+            } else if super::kinds::bounds(&entity) != Some(marker) {
+                style.insert("rect".into(), json!(marker));
+            }
         }
         if entity.kind == Kind::TextBox
             && fresh
