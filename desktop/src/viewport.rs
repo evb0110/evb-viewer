@@ -2228,6 +2228,38 @@ impl Viewer {
         // Only the reading surface turns a page with Space. GPUI turns
         // Enter/Space on a focused button into one click on key release.
         if !self.focus.is_focused(window) {
+            // Match Stable (`usePageShortcuts.ts`): when a toolbar button has
+            // keyboard focus from Tab (or Escape returning to the trigger),
+            // PageDown/PageUp/Home/End still turn pages while Space and Enter
+            // press the focused button.
+            let modifiers = event.keystroke.modifiers;
+            if self.document.is_some()
+                && !self.editor.composing()
+                && !self.controls.entering_page()
+                && self.controls.zoom_popover_field().is_none()
+                && !self.controls.menu_open(cx)
+                && self.controls.dialog_kind().is_none()
+                && !self.is_settings_page()
+                && !self.is_combine_page()
+                && !modifiers.modified()
+                && !event.prefer_character_input
+                && self.controls.toolbar_focus.contains_focused(window, cx)
+            {
+                let key = event.keystroke.key.as_str();
+                match key {
+                    "pagedown" => self.turn(true),
+                    "pageup" => self.turn(false),
+                    "home" => self.jump(1),
+                    "end" => self.jump(self.pages().len()),
+                    _ => return,
+                }
+                self.input(
+                    "key",
+                    json!({"key": key, "secondary": false, "shift": false}),
+                );
+                cx.stop_propagation();
+                cx.notify();
+            }
             return;
         }
         // C3: Shift+F10 or the Menu key opens the canvas context menu at focus.
@@ -4027,8 +4059,8 @@ impl Render for Viewer {
         self.sync_loading_delays(cx);
         if self.controls.take_menu_stale() {
             self.close_menu(window, cx);
-            self.close_page_editor(false, window, cx);
-            self.close_zoom_popover(false, window, cx);
+            self.close_page_editor(controls::FocusReturn::None, window, cx);
+            self.close_zoom_popover(controls::FocusReturn::None, window, cx);
         }
         self.sync_inline_editors(window, cx);
         // Only shown tabs render (`health.rs`); a view shown again takes
@@ -4354,16 +4386,16 @@ impl Render for Viewer {
                 }
             }))
             .on_action(cx.listener(|viewer, _: &field::CommitPage, window, cx| {
-                viewer.commit_page_editor(true, window, cx)
+                viewer.commit_page_editor(controls::FocusReturn::Page, window, cx)
             }))
             .on_action(cx.listener(|viewer, _: &field::CancelPage, window, cx| {
-                viewer.cancel_page_editor(true, window, cx)
+                viewer.cancel_page_editor(controls::FocusReturn::Button, window, cx)
             }))
             .on_action(cx.listener(|viewer, _: &field::CommitZoom, window, cx| {
                 viewer.commit_zoom_custom(window, cx)
             }))
             .on_action(cx.listener(|viewer, _: &field::CancelZoom, window, cx| {
-                viewer.close_zoom_popover(true, window, cx)
+                viewer.close_zoom_popover(controls::FocusReturn::Button, window, cx)
             }))
             .on_action(cx.listener(|viewer, _: &field::CommitNote, window, cx| {
                 viewer.commit_note(window, cx)
