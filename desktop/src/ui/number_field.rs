@@ -13,9 +13,12 @@
 //! - Keyboard stepping: Up/Down (`±step`), PageUp/PageDown (`±10*step`),
 //!   Home/End (`min`/`max`), Enter (commit), Escape (revert).
 
-use super::tokens::{
-    CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
-    ICON_SIZE_XS, OPACITY_DISABLED, SPACE_3XS, SPACE_6XL, SPACE_SM, TEXT_SIZE_BODY_SM,
+use super::{
+    tokens::{
+        CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
+        ICON_SIZE_XS, OPACITY_DISABLED, SPACE_3XS, SPACE_6XL, SPACE_SM, TEXT_SIZE_BODY_SM,
+    },
+    tooltip::TooltipExt as _,
 };
 use crate::{
     field::Field,
@@ -84,6 +87,26 @@ impl NumberFieldConfig {
         infer_step_precision(self.step)
     }
 
+    fn in_range(self, value: f64) -> bool {
+        if let Some(min) = self.min
+            && value < min
+        {
+            return false;
+        }
+        if let Some(max) = self.max
+            && value > max
+        {
+            return false;
+        }
+        true
+    }
+
+    fn round(self, value: f64) -> f64 {
+        let factor = 10_f64.powi(i32::from(self.effective_precision()));
+        let rounded = (value * factor).round() / factor;
+        if rounded == 0.0 { 0.0 } else { rounded }
+    }
+
     fn clamp_and_round(self, value: f64) -> f64 {
         let mut clamped = value;
         if let Some(min) = self.min {
@@ -92,9 +115,7 @@ impl NumberFieldConfig {
         if let Some(max) = self.max {
             clamped = clamped.min(max);
         }
-        let factor = 10_f64.powi(i32::from(self.effective_precision()));
-        let rounded = (clamped * factor).round() / factor;
-        if rounded == 0.0 { 0.0 } else { rounded }
+        self.round(clamped)
     }
 }
 
@@ -175,6 +196,9 @@ pub struct NumberCommitted(pub Option<f64>);
 pub struct NumberField {
     field: Entity<Field>,
     config: NumberFieldConfig,
+    /// Last committed baseline (restored on Escape; used to avoid redundant commit events).
+    committed: Option<f64>,
+    /// Live in-range numeric value while editing.
     value: Option<f64>,
     last_text: String,
     unit_suffix: Option<String>,
@@ -195,6 +219,11 @@ fn active_decimal_separator(cx: &App) -> &'static str {
         .map_or(".", |settings| settings.active.strings.decimal_separator())
 }
 
+fn active_scale(cx: &App) -> f32 {
+    cx.try_global::<Settings>()
+        .map_or(1.0, |settings| settings.active.scale())
+}
+
 impl NumberField {
     pub fn new(
         config: NumberFieldConfig,
@@ -205,11 +234,12 @@ impl NumberField {
         let label = label.into();
         let value = initial.map(|v| config.clamp_and_round(v));
         let sep = active_decimal_separator(cx);
+        let scale = active_scale(cx);
         let text = value
             .map(|v| format_localized_number(v, config.effective_precision(), sep))
             .unwrap_or_default();
         cx.new(|cx| {
-            let field = cx.new(|cx| Field::inline_number(&text, label, true, cx));
+            let field = cx.new(|cx| Field::inline_number(&text, label, true, scale, cx));
             let observe = cx.observe(&field, |this: &mut Self, field, cx| {
                 let next_text = field.read(cx).text().to_owned();
                 if next_text == this.last_text {
@@ -223,11 +253,14 @@ impl NumberField {
                     }
                 } else if let Some(parsed) =
                     parse_localized_number(&next_text, this.unit_suffix.as_deref())
+                    && this.config.in_range(parsed)
                 {
-                    let clamped = this.config.clamp_and_round(parsed);
-                    if this.value != Some(clamped) {
-                        this.value = Some(clamped);
-                        cx.emit(NumberChanged(Some(clamped)));
+                    // Defer out-of-range clamping to commit so typing partial multi-digit
+                    // numbers never overwrites the committed baseline or disables steppers.
+                    let rounded = this.config.round(parsed);
+                    if this.value != Some(rounded) {
+                        this.value = Some(rounded);
+                        cx.emit(NumberChanged(Some(rounded)));
                     }
                 }
                 cx.notify();
@@ -235,6 +268,7 @@ impl NumberField {
             Self {
                 field,
                 config,
+                committed: value,
                 value,
                 last_text: text,
                 unit_suffix: None,
@@ -255,6 +289,29 @@ impl NumberField {
         self.value
     }
 
+    /// Updates range, step, and decimal precision in place while preserving value
+    /// and focus, without emitting change or commit events.
+    pub fn set_config(
+        &mut self,
+        config: NumberFieldConfig,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.config = config;
+        self.committed = self.committed.map(|v| config.clamp_and_round(v));
+        self.value = self.value.map(|v| config.clamp_and_round(v));
+        let sep = active_decimal_separator(cx);
+        let formatted = self
+            .value
+            .map(|v| format_localized_number(v, config.effective_precision(), sep))
+            .unwrap_or_default();
+        self.last_text = formatted.clone();
+        self.field.update(cx, |field, cx| {
+            field.sync_text(&formatted, false, window, cx);
+        });
+        cx.notify();
+    }
+
     /// Programmatically syncs the value without emitting events.
     pub fn set_value(
         &mut self,
@@ -267,6 +324,7 @@ impl NumberField {
         let formatted = clamped
             .map(|v| format_localized_number(v, self.config.effective_precision(), sep))
             .unwrap_or_default();
+        self.committed = clamped;
         self.value = clamped;
         self.last_text = formatted.clone();
         self.field.update(cx, |field, cx| {
@@ -275,92 +333,108 @@ impl NumberField {
         cx.notify();
     }
 
-    /// Steps the current value by `delta` (clamped and rounded), emitting both
-    /// [`NumberChanged`] and [`NumberCommitted`].
+    /// Steps the current value by `delta` (clamped and rounded), emitting
+    /// [`NumberChanged`] / [`NumberCommitted`] when the value changes.
     pub fn step_by(&mut self, delta: f64, window: &mut Window, cx: &mut Context<Self>) {
-        let base = self
-            .value
-            .or_else(|| {
-                parse_localized_number(self.field.read(cx).text(), self.unit_suffix.as_deref())
-            })
-            .unwrap_or_else(|| self.config.min.unwrap_or(0.0).max(0.0));
+        let base = parse_localized_number(self.field.read(cx).text(), self.unit_suffix.as_deref())
+            .or(self.value)
+            .or(self.committed)
+            .unwrap_or_else(|| self.config.min.unwrap_or(0.0));
         let next = self.config.clamp_and_round(base + delta);
         let sep = active_decimal_separator(cx);
         let formatted = format_localized_number(next, self.config.effective_precision(), sep);
-        let changed = self.value != Some(next);
+        let value_changed = self.value != Some(next);
+        let committed_changed = self.committed != Some(next);
+        self.committed = Some(next);
         self.value = Some(next);
         self.last_text = formatted.clone();
         self.field.update(cx, |field, cx| {
             field.sync_text(&formatted, false, Some(window), cx);
         });
-        if changed {
+        if value_changed {
             cx.emit(NumberChanged(Some(next)));
         }
-        cx.emit(NumberCommitted(Some(next)));
+        if committed_changed {
+            cx.emit(NumberCommitted(Some(next)));
+        }
         cx.notify();
     }
 
-    /// Jumps to `target` (e.g. Home -> min, End -> max) and commits.
+    /// Jumps to `target` (e.g. Home -> min, End -> max) and commits if changed.
     pub fn jump_to(&mut self, target: f64, window: &mut Window, cx: &mut Context<Self>) {
         let next = self.config.clamp_and_round(target);
         let sep = active_decimal_separator(cx);
         let formatted = format_localized_number(next, self.config.effective_precision(), sep);
-        let changed = self.value != Some(next);
+        let value_changed = self.value != Some(next);
+        let committed_changed = self.committed != Some(next);
+        self.committed = Some(next);
         self.value = Some(next);
         self.last_text = formatted.clone();
         self.field.update(cx, |field, cx| {
             field.sync_text(&formatted, false, Some(window), cx);
         });
-        if changed {
+        if value_changed {
             cx.emit(NumberChanged(Some(next)));
         }
-        cx.emit(NumberCommitted(Some(next)));
+        if committed_changed {
+            cx.emit(NumberCommitted(Some(next)));
+        }
         cx.notify();
     }
 
     /// Parses and clamps the current input text, normalizes its display formatting,
-    /// and emits [`NumberCommitted`]. Invalid non-empty text reverts to the last valid value.
+    /// and emits [`NumberCommitted`] only when the committed value changed.
+    /// Invalid non-empty text reverts to the last committed baseline.
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.field.read(cx).text().to_owned();
         let next = if raw.trim().is_empty() {
             if self.config.allow_empty {
                 None
             } else {
-                self.value
+                self.committed
             }
         } else if let Some(parsed) = parse_localized_number(&raw, self.unit_suffix.as_deref()) {
             Some(self.config.clamp_and_round(parsed))
         } else {
-            self.value
+            self.committed
         };
         let sep = active_decimal_separator(cx);
         let formatted = next
             .map(|v| format_localized_number(v, self.config.effective_precision(), sep))
             .unwrap_or_default();
-        let changed = self.value != next;
+        let value_changed = self.value != next;
+        let committed_changed = self.committed != next;
+        self.committed = next;
         self.value = next;
         self.last_text = formatted.clone();
         self.field.update(cx, |field, cx| {
             field.sync_text(&formatted, false, Some(window), cx);
         });
-        if changed {
+        if value_changed {
             cx.emit(NumberChanged(next));
         }
-        cx.emit(NumberCommitted(next));
+        if committed_changed {
+            cx.emit(NumberCommitted(next));
+        }
         cx.notify();
     }
 
-    /// Reverts uncommitted edits back to the last valid value.
+    /// Reverts uncommitted edits back to the last committed baseline.
     pub fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sep = active_decimal_separator(cx);
         let formatted = self
-            .value
+            .committed
             .map(|v| format_localized_number(v, self.config.effective_precision(), sep))
             .unwrap_or_default();
+        let value_changed = self.value != self.committed;
+        self.value = self.committed;
         self.last_text = formatted.clone();
         self.field.update(cx, |field, cx| {
             field.sync_text(&formatted, false, Some(window), cx);
         });
+        if value_changed {
+            cx.emit(NumberChanged(self.committed));
+        }
         cx.notify();
     }
 }
@@ -477,8 +551,18 @@ impl RenderOnce for NumberFieldElement {
                 read.unit_suffix.as_deref() != self.unit_suffix.as_deref(),
             )
         };
+        let centered = self.steppers;
+        let needs_layout = field.read(cx).needs_inline_number_layout(centered, scale);
+        let needs_disabled = field.read(cx).is_disabled() != self.disabled;
+        if needs_layout || needs_disabled {
+            let disabled = self.disabled;
+            field.update(cx, |f, cx| {
+                f.set_inline_number_layout(centered, scale, cx);
+                f.set_disabled(disabled, Some(window), cx);
+            });
+        }
         let field_focus = field.focus_handle(cx);
-        let focused = field_focus.is_focused(window);
+        let focused = !self.disabled && field_focus.is_focused(window);
         let is_empty = field.read(cx).text().is_empty();
 
         // Track focus transitions to commit on blur.
@@ -564,7 +648,11 @@ impl RenderOnce for NumberFieldElement {
                 .id((self.id.clone(), suffix))
                 .debug_selector(|| format!("{}-{suffix}", self.id))
                 .role(Role::Button)
-                .aria_label(btn_label)
+                .aria_label(btn_label.clone())
+                .app_tooltip(btn_label, "")
+                .when(btn_disabled, |el| {
+                    el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                })
                 .flex()
                 .flex_none()
                 .items_center()
@@ -629,7 +717,10 @@ impl RenderOnce for NumberFieldElement {
                     inset: false,
                 }])
             })
-            .when(self.disabled, |el| el.opacity(OPACITY_DISABLED))
+            .when(self.disabled, |el| {
+                el.opacity(OPACITY_DISABLED)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
             .on_click(move |_, window, cx| {
                 if !disabled {
                     window.focus(&click_focus, cx);
@@ -719,7 +810,7 @@ impl RenderOnce for NumberFieldElement {
             .flex_1()
             .min_w_0()
             .items_center()
-            .justify_center()
+            .when(self.steppers, |el| el.justify_center())
             .overflow_hidden()
             .child(div().flex_1().min_w_0().child(field))
             .when(is_empty && self.placeholder.is_some(), |el| {
@@ -729,7 +820,7 @@ impl RenderOnce for NumberFieldElement {
                         .inset_0()
                         .flex()
                         .items_center()
-                        .justify_center()
+                        .when(self.steppers, |el| el.justify_center())
                         .overflow_hidden()
                         .text_size(s(TEXT_SIZE_BODY_SM))
                         .text_color(theme.dimmed)
@@ -895,5 +986,183 @@ mod tests {
             Some(15.0)
         );
         assert_eq!(cx.debug_bounds("margin-num").unwrap(), bounds_before);
+    }
+
+    #[gpui::test]
+    fn number_field_escape_reverts_out_of_range_draft_blur_skips_unchanged_and_set_config_keeps_focus(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+        });
+        let handle = cx.open_window(size(px(280.), px(120.)), |_, cx| {
+            let number = NumberField::new(
+                NumberFieldConfig::range(10.0, 100.0, 1.0),
+                Some(50.0),
+                "Crop width",
+                cx,
+            );
+            cx.subscribe(
+                &number,
+                |this: &mut NumberHarness, _, ev: &NumberCommitted, cx| {
+                    this.committed.push(ev.0);
+                    cx.notify();
+                },
+            )
+            .detach();
+            NumberHarness {
+                number,
+                committed: Vec::new(),
+            }
+        });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // Focus field, simulate typing an out-of-range prefix ("2" when min=10), then Escape.
+        cx.update(|window, cx| {
+            let field = view.read(cx).number.read(cx).field().clone();
+            let fh = field.focus_handle(cx);
+            window.focus(&fh, cx);
+            field.update(cx, |f, cx| f.sync_text("2", false, Some(window), cx));
+        });
+        cx.run_until_parked();
+        // Out-of-range draft did not overwrite value to 10.
+        assert_eq!(
+            view.read_with(&cx, |h, cx| h.number.read(cx).value()),
+            Some(50.0)
+        );
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(&cx, |h, cx| h
+                .number
+                .read(cx)
+                .field()
+                .read(cx)
+                .text()
+                .to_owned()),
+            "50"
+        );
+        assert!(view.read_with(&cx, |h, _| h.committed.is_empty()));
+
+        // Blur without changes must not emit NumberCommitted.
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert!(view.read_with(&cx, |h, _| h.committed.is_empty()));
+
+        // Focus again and update config in place (e.g. unit switch mm -> in): focus stays and no edit emits.
+        cx.update(|window, cx| {
+            let number = view.read(cx).number.clone();
+            let fh = number.focus_handle(cx);
+            window.focus(&fh, cx);
+            number.update(cx, |n, cx| {
+                n.set_config(
+                    NumberFieldConfig::range(0.0, 100.0, 0.05).precision(2),
+                    Some(window),
+                    cx,
+                );
+            });
+            assert!(fh.is_focused(window));
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(&cx, |h, _| h.committed.is_empty()));
+        assert_eq!(
+            view.read_with(&cx, |h, cx| h.number.read(cx).value()),
+            Some(50.0)
+        );
+    }
+
+    #[gpui::test]
+    fn step_from_none_respects_negative_range_bounds(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+        });
+        let handle = cx.open_window(size(px(240.), px(100.)), |_, cx| {
+            let number = NumberField::new(
+                NumberFieldConfig::range(-10.0, -2.0, 1.0).allow_empty(true),
+                None,
+                "Negative range",
+                cx,
+            );
+            NumberHarness {
+                number,
+                committed: Vec::new(),
+            }
+        });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            let number = view.read(cx).number.clone();
+            number.update(cx, |n, cx| n.step_by(1.0, window, cx));
+        });
+        assert_eq!(
+            view.read_with(&cx, |h, cx| h.number.read(cx).value()),
+            Some(-9.0)
+        );
+    }
+
+    #[gpui::test]
+    fn disabled_number_field_refuses_focus_and_text_input(cx: &mut TestAppContext) {
+        struct DisabledHarness {
+            number: Entity<NumberField>,
+        }
+        impl Render for DisabledHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().p(px(12.)).w(px(200.)).child(
+                    number_field(
+                        &self.number,
+                        "disabled-num",
+                        "Disabled",
+                        "Decrease",
+                        "Increase",
+                        cx,
+                    )
+                    .disabled(true),
+                )
+            }
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+        });
+        let handle = cx.open_window(size(px(240.), px(100.)), |_, cx| DisabledHarness {
+            number: NumberField::new(
+                NumberFieldConfig::range(0.0, 100.0, 1.0),
+                Some(25.0),
+                "Disabled",
+                cx,
+            ),
+        });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let box_bounds = cx.debug_bounds("disabled-num").unwrap();
+        cx.simulate_click(box_bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            !cx.update(|window, cx| view.read(cx).number.focus_handle(cx).is_focused(window)),
+            "disabled NumberField must not take focus"
+        );
+        cx.simulate_keystrokes("9 up");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(&cx, |h, cx| h.number.read(cx).value()),
+            Some(25.0)
+        );
     }
 }
