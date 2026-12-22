@@ -1197,7 +1197,14 @@ fn render_assistant_band(
     } else {
         layout.main_width
     };
-    let detail = render_provider_detail(state, selected_instance, detail_width, layout, cx);
+    let detail = render_provider_detail(
+        state,
+        selected_instance,
+        &instances,
+        detail_width,
+        layout,
+        cx,
+    );
 
     let split_host = div()
         .id("settings-assistant-split")
@@ -1240,6 +1247,7 @@ fn render_assistant_band(
 fn render_provider_detail(
     state: &Entity<AssistantSettingsState>,
     instance: Option<&Instance>,
+    instances: &[Instance],
     detail_width: f32,
     layout: AssistantSectionLayout,
     cx: &App,
@@ -1294,13 +1302,12 @@ fn render_provider_detail(
                 .items_center()
                 .gap(px(tokens::SPACE_3XL * scale))
                 .min_w_0()
-                .child(
-                    svg()
-                        .path("ph:sparkle")
-                        .size(px(tokens::ICON_SIZE_MD * scale))
-                        .flex_none()
-                        .text_color(theme.primary),
-                )
+                .child(assistant::panel::provider_icon::render_provider_icon(
+                    instance.driver,
+                    &assistant::panel::provider_icon::instance_badge(instance, instances),
+                    tokens::ICON_SIZE_MD * scale,
+                    theme,
+                ))
                 .child(
                     div()
                         .min_w_0()
@@ -1421,11 +1428,45 @@ fn render_provider_detail(
                 .child(strings.text("assistant.runtime").to_owned()),
         );
     for (idx, row) in runtime_rows.into_iter().enumerate() {
+        let row_id = row.id;
+        let tooltip_value = (!row.is_default && !row.is_secret).then(|| row.value.clone());
+        let mut value_box = div()
+            .id(SharedString::from(format!(
+                "settings-runtime-{row_id}-value"
+            )))
+            .debug_selector(move || format!("settings-runtime-{row_id}-value"))
+            .flex_1()
+            .min_w_0()
+            .px(px(tokens::SPACE_3XL * scale))
+            .py(px(tokens::SPACE_XS * scale))
+            .rounded(px(tokens::RADIUS_XS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.elevated)
+            .font_family(tokens::FONT_MONO[0])
+            .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+            .text_color(if row.is_default {
+                theme.muted
+            } else {
+                theme.text
+            })
+            .truncate()
+            .child(row.value);
+        if let Some(full_value) = tooltip_value {
+            value_box = value_box.app_tooltip(full_value, "");
+        }
+
         let value_el = div()
             .flex()
             .items_center()
             .gap(px(tokens::SPACE_SM * scale))
             .min_w_0()
+            .when(detail_two_col, |d| {
+                // Match Stable's `.detail-row-control` (`flex: 0 1 16rem` / `18rem` for secret).
+                let control_w = if row.is_secret { 288.0 } else { 256.0 };
+                d.w(px(control_w * scale)).flex_none()
+            })
+            .when(!detail_two_col, |d| d.w_full())
             .when(row.is_secret, |d| {
                 d.child(
                     Badge::new(strings.text("assistant.secret").to_owned())
@@ -1434,33 +1475,17 @@ fn render_provider_detail(
                         .size(BadgeSize::Xs),
                 )
             })
-            .child(
-                div()
-                    .min_w_0()
-                    .px(px(tokens::SPACE_3XL * scale))
-                    .py(px(tokens::SPACE_XS * scale))
-                    .rounded(px(tokens::RADIUS_XS))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.elevated)
-                    .font_family(tokens::FONT_MONO[0])
-                    .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                    .text_color(if row.is_default {
-                        theme.muted
-                    } else {
-                        theme.text
-                    })
-                    .whitespace_normal()
-                    .child(row.value),
-            );
+            .child(value_box);
 
         runtime_section = runtime_section.child(
             div()
-                .id(SharedString::from(format!("settings-runtime-{}", row.id)))
+                .id(SharedString::from(format!("settings-runtime-{row_id}")))
+                .w_full()
+                .min_w_0()
                 .flex()
                 .when(detail_two_col, |d| {
                     d.flex_row()
-                        .items_start()
+                        .items_center()
                         .justify_between()
                         .gap(px(tokens::SPACE_9XL * scale))
                 })
@@ -1474,10 +1499,11 @@ fn render_provider_detail(
                 })
                 .child(
                     div()
+                        .debug_selector(move || format!("settings-runtime-{row_id}-copy"))
                         .flex()
                         .flex_col()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(160.0 * scale))
                         .gap(px(tokens::SPACE_3XS * scale))
                         .child(
                             div()
@@ -2573,6 +2599,43 @@ mod tests {
         assert!(
             f32::from(narrow_detail.top()) >= f32::from(narrow_rail.bottom()) - 1.0,
             "narrow layout must stack detail below rail: rail={narrow_rail:?} detail={narrow_detail:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn runtime_long_binary_path_does_not_crush_label_column(cx: &mut TestAppContext) {
+        let (_host, mut cx) = setup_host(cx);
+        cx.update(|_, cx| {
+            let assistant = cx.global_mut::<Assistant>();
+            if let Some(instances) = assistant.instances.as_mut()
+                && let Some(first) = instances.first_mut()
+            {
+                first.binary_path = Some(PathBuf::from(
+                    "/home/evb/.cache/fleet-preland/cargo-pool/evb-viewer/pool-3/wt/.devkit/stable-assistant-ref/codex-stub.mjs",
+                ));
+            }
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let detail = cx.debug_bounds("settings-assistant-detail").unwrap();
+        let copy = cx
+            .debug_bounds("settings-runtime-binary-path-copy")
+            .unwrap();
+        let value = cx
+            .debug_bounds("settings-runtime-binary-path-value")
+            .unwrap();
+        assert!(
+            f32::from(copy.size.width) >= 160.0,
+            "runtime label column must not collapse beside a long binary path: copy={copy:?} value={value:?} detail={detail:?}"
+        );
+        assert!(
+            f32::from(copy.size.height) < 80.0,
+            "runtime label column must not wrap letter-by-letter: copy={copy:?}"
+        );
+        assert!(
+            f32::from(value.right()) <= f32::from(detail.right()) + 1.0,
+            "runtime value box must stay inside detail pane: value={value:?} detail={detail:?}"
         );
     }
 
