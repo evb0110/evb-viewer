@@ -11,7 +11,7 @@
 //! tooltips appear on keyboard focus as well.
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Bounds, DispatchPhase, Edges, ElementId,
+    AnyElement, AnyView, App, AppContext as _, Bounds, DispatchPhase, Edges, ElementId, Global,
     InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement, Pixels, Render,
     SharedString, StatefulInteractiveElement, Styled as _, Window, anchored, canvas, deferred, div,
     point, prelude::FluentBuilder as _, px,
@@ -20,7 +20,6 @@ use gpui_component::{ActiveTheme as _, tooltip::Tooltip};
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
-    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -33,24 +32,30 @@ const MAX_WIDTH: f32 = 352.;
 /// Paint priority for keyboard-focus tooltips (below menus at 100).
 const FOCUS_TOOLTIP_PRIORITY: usize = 95;
 
-static DISMISSED: AtomicBool = AtomicBool::new(false);
-
-/// Hides active tooltips (called on Escape, press, or scroll).
-#[allow(dead_code)]
-pub fn dismiss_active_tooltips() {
-    DISMISSED.store(true, Ordering::Relaxed);
+#[derive(Default)]
+struct TooltipState {
+    dismissed: bool,
 }
 
-/// Re-arms tooltips when pointer hover or keyboard focus moves to a new target.
+impl Global for TooltipState {}
+
+/// Hides active tooltips in `cx` (called on Escape, press, or scroll).
 #[allow(dead_code)]
-pub fn arm_tooltips() {
-    DISMISSED.store(false, Ordering::Relaxed);
+pub fn dismiss_active_tooltips(cx: &mut App) {
+    cx.default_global::<TooltipState>().dismissed = true;
 }
 
-/// Whether tooltips are currently suppressed by Escape/press dismissal.
+/// Re-arms tooltips in `cx` when pointer hover or keyboard focus moves to a new target.
 #[allow(dead_code)]
-pub fn is_dismissed() -> bool {
-    DISMISSED.load(Ordering::Relaxed)
+pub fn arm_tooltips(cx: &mut App) {
+    cx.default_global::<TooltipState>().dismissed = false;
+}
+
+/// Whether tooltips are currently suppressed by Escape/press dismissal in `cx`.
+#[allow(dead_code)]
+pub fn is_dismissed(cx: &App) -> bool {
+    cx.try_global::<TooltipState>()
+        .is_some_and(|state| state.dismissed)
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -85,8 +90,8 @@ struct AppTooltipView {
 }
 
 impl Render for AppTooltipView {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        if super::menu::any_open() || is_dismissed() {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        if super::menu::any_open(cx) || is_dismissed(cx) {
             return div().into_any_element();
         }
         let Some(live) = self.live.upgrade() else {
@@ -207,18 +212,18 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
                     *prepaint_slot.borrow_mut() = Some(weak.clone());
                     weak
                 },
-                move |bounds, weak, window, _| {
+                move |bounds, weak, window, cx| {
                     // Only attach a mouse-move listener when this element was
                     // clicked (waiting for pointer leave to re-arm) or Escape
                     // globally dismissed tooltips. Idle and scrolling lists of
                     // hundreds of elements add zero extra mouse listeners.
-                    let needs_rearm = is_dismissed()
+                    let needs_rearm = is_dismissed(cx)
                         || weak.upgrade().is_some_and(|live| live.borrow().dismissed);
                     if !needs_rearm {
                         return;
                     }
                     let visible = bounds.intersect(&window.content_mask().bounds);
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase != DispatchPhase::Bubble {
                             return;
                         }
@@ -227,9 +232,9 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
                         };
                         let mut live = live.borrow_mut();
                         if visible.contains(&event.position) {
-                            if is_dismissed() && !live.pointer_inside {
+                            if is_dismissed(cx) && !live.pointer_inside {
                                 live.pointer_inside = true;
-                                arm_tooltips();
+                                arm_tooltips(cx);
                                 window.refresh();
                             }
                         } else {
@@ -263,7 +268,7 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
         })
         .tooltip_show_delay(delay)
         .tooltip(move |window, cx| {
-            if super::menu::any_open() || is_dismissed() {
+            if super::menu::any_open(cx) || is_dismissed(cx) {
                 return cx.new(|_| Hidden).into();
             }
             let Some(weak) = build_slot.borrow().clone() else {
@@ -314,7 +319,7 @@ pub fn focus_tooltip_overlay(
     bounds: Bounds<Pixels>,
     cx: &App,
 ) -> Option<AnyElement> {
-    if super::menu::any_open() || is_dismissed() {
+    if super::menu::any_open(cx) || is_dismissed(cx) {
         return None;
     }
     let theme = cx.theme();
@@ -415,7 +420,6 @@ mod tests {
         rows: Vec<&'static str>,
         unique_ids: bool,
     ) -> (VisualTestContext, gpui::Entity<RowListProbe>) {
-        arm_tooltips();
         cx.update(|cx| {
             cx.set_global(crate::shell::settings::Settings::load(None));
             crate::ui::install(cx);
@@ -541,13 +545,13 @@ mod tests {
             "hovered row should show its tooltip"
         );
 
-        dismiss_active_tooltips();
+        cx.update(|_, cx| dismiss_active_tooltips(cx));
         assert_eq!(
             tooltip_quads_painted(&mut cx),
             0,
             "an already-visible tooltip must hide immediately on dismiss"
         );
-        arm_tooltips();
+        cx.update(|_, cx| arm_tooltips(cx));
     }
 
     #[gpui::test]
@@ -578,6 +582,19 @@ mod tests {
         assert!(
             tooltip_quads_painted(&mut cx) > 0,
             "leaving and re-entering should re-arm the tooltip"
+        );
+    }
+
+    #[gpui::test]
+    fn tooltip_dismiss_and_open_menu_state_are_isolated_per_app(
+        first: &mut TestAppContext,
+        second: &mut TestAppContext,
+    ) {
+        first.update(dismiss_active_tooltips);
+        assert!(first.read(is_dismissed));
+        assert!(
+            !second.read(is_dismissed),
+            "dismissing tooltips in one App must not hide tooltips in another App"
         );
     }
 }

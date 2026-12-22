@@ -328,14 +328,14 @@ impl RenderOnce for IconButton {
             .when_some(self.border_color, |el, color| {
                 el.border_1().border_color(color)
             })
-            .on_hover(|entered, _, _| {
+            .on_hover(|entered, _, cx| {
                 if *entered {
-                    arm_tooltips();
+                    arm_tooltips(cx);
                 }
             })
-            .on_key_down(|event: &KeyDownEvent, _, _| {
+            .on_key_down(|event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    dismiss_active_tooltips();
+                    dismiss_active_tooltips(cx);
                 }
             })
             .app_tooltip_with(
@@ -382,7 +382,7 @@ impl RenderOnce for IconButton {
         };
         button = button.child(visual);
 
-        if keyboard_focused && !super::menu::any_open() && !super::tooltip::is_dismissed() {
+        if keyboard_focused && !super::menu::any_open(cx) && !super::tooltip::is_dismissed(cx) {
             let tip_label = tip_text;
             let tip_shortcut = shortcut;
             let tip_detail = detail;
@@ -467,12 +467,14 @@ mod tests {
         });
 
         // Escape suppresses tooltips; arm re-enables them.
-        arm_tooltips();
-        assert!(!super::super::tooltip::is_dismissed());
-        dismiss_active_tooltips();
-        assert!(super::super::tooltip::is_dismissed());
-        arm_tooltips();
-        assert!(!super::super::tooltip::is_dismissed());
+        cx.update(|_, cx| {
+            arm_tooltips(cx);
+            assert!(!super::super::tooltip::is_dismissed(cx));
+            dismiss_active_tooltips(cx);
+            assert!(super::super::tooltip::is_dismissed(cx));
+            arm_tooltips(cx);
+            assert!(!super::super::tooltip::is_dismissed(cx));
+        });
 
         // Disabled button renders cleanly with disabled_reason tooltip attached.
         cx.update(|window, cx| {
