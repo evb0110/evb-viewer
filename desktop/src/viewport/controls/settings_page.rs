@@ -254,6 +254,7 @@ pub(super) struct SettingsPage {
     swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
     pub(super) shortcuts_open: bool,
+    pub(super) about_open: bool,
     synced_language: usize,
     last_author: String,
     #[cfg(test)]
@@ -377,6 +378,7 @@ impl SettingsPage {
             swatches: std::array::from_fn(|_| cx.focus_handle()),
             scroll: ScrollHandle::new(),
             shortcuts_open: false,
+            about_open: false,
             synced_language: lang_idx,
             last_author: author_text,
             #[cfg(test)]
@@ -579,7 +581,8 @@ impl Viewer {
 
     /// Brings the open Settings page to About, its last section.
     pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = &self.controls.settings_page {
+        if let Some(page) = &mut self.controls.settings_page {
+            page.about_open = false;
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.scroll.scroll_to_bottom();
             cx.notify();
@@ -810,7 +813,7 @@ impl Viewer {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .h_full()
+                    .when(layout.side_rail, |d| d.h_full())
                     .child(main_content),
             );
 
@@ -920,6 +923,200 @@ impl Viewer {
                                     }
                                 }))
                                 .child(retry_label),
+                        ),
+                )
+                .into_any_element();
+            return self.start_shell(StartRailSection::Settings, main, window, cx);
+        }
+
+        let is_nightly = {
+            #[cfg(test)]
+            {
+                page.nightly_override.unwrap_or_else(is_nightly_build)
+            }
+            #[cfg(not(test))]
+            {
+                is_nightly_build()
+            }
+        };
+
+        // Dedicated About & Acknowledgements view matching Stable's `/about` page
+        // (`app/pages/about.vue`), omitting Sentry and Privacy Policy because Next
+        // sends no telemetry or diagnostics.
+        if page.about_open {
+            let display_font = ui::display_font(cx);
+            let primary_hover: Hsla = rgba(palette.primary_hover).into();
+            let nightly_label = t("updates.nightly");
+            let link = |id: &'static str, label: String| {
+                div()
+                    .id(id)
+                    .debug_selector(move || id.to_owned())
+                    .role(Role::Link)
+                    .aria_label(label.clone())
+                    .keyboard_control(theme)
+                    .rounded(px(tokens::RADIUS_XS))
+                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                    .text_color(theme.primary)
+                    .underline()
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(primary_hover))
+                    .child(label)
+            };
+            let version_row = div()
+                .id("settings-about-version")
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens::SPACE_SM * scale))
+                .child(
+                    div()
+                        .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.muted)
+                        .child(t("about.version").replace("{version}", evb_updater::APP_VERSION)),
+                )
+                .when(is_nightly, |row| {
+                    row.child(
+                        div()
+                            .id("settings-about-nightly-badge")
+                            .debug_selector(|| "settings-about-nightly-badge".into())
+                            .child(
+                                ui::Badge::new(nightly_label)
+                                    .tone(ui::BadgeTone::Primary)
+                                    .variant(ui::BadgeVariant::Subtle)
+                                    .size(ui::BadgeSize::Xs),
+                            ),
+                    )
+                });
+            let back_label = t("about.backToViewer");
+            let main = div()
+                .id("settings-about-page")
+                .debug_selector(|| "settings-about-page".into())
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scroll()
+                .on_action(cx.listener(|viewer, _: &field::CancelSearch, _, cx| {
+                    if let Some(page) = viewer.controls.settings_page.as_mut() {
+                        page.about_open = false;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(tokens::SPACE_12XL * scale))
+                        .w_full()
+                        .max_w(px(tokens::CONTENT_WIDTH_LG * scale))
+                        .pb(px(tokens::SPACE_15XL * scale))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(tokens::SPACE_MD * scale))
+                                .pb(px(tokens::SPACE_12XL * scale))
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .child(
+                                    div()
+                                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.muted)
+                                        .child(t("about.eyebrow")),
+                                )
+                                .child(
+                                    div()
+                                        .id("settings-about-title")
+                                        .role(Role::Heading)
+                                        .font_family(display_font)
+                                        .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(theme.strong)
+                                        .child(t("about.title")),
+                                )
+                                .child(version_row),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(tokens::SPACE_MD * scale))
+                                .child(
+                                    div()
+                                        .id("settings-about-legal-heading")
+                                        .role(Role::Heading)
+                                        .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.strong)
+                                        .child(t("about.legalHeading")),
+                                )
+                                .child(
+                                    div().flex().child(
+                                        link("settings-about-license", t("about.licenseLinkLabel"))
+                                            .on_click(|_, _, cx| cx.open_url(LICENSE_URL)),
+                                    ),
+                                )
+                                .child(
+                                    div().flex().child(
+                                        link(
+                                            "settings-about-notices",
+                                            t("about.thirdPartyNoticesLinkLabel"),
+                                        )
+                                        .on_click(|_, _, cx| open_third_party_notices(cx)),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .pt(px(tokens::SPACE_9XL * scale))
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .child(
+                                    div()
+                                        .id("settings-about-back")
+                                        .debug_selector(|| "settings-about-back".into())
+                                        .role(Role::Button)
+                                        .aria_label(back_label.clone())
+                                        .keyboard_control(theme)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(tokens::SPACE_MD * scale))
+                                        .px(px(tokens::SPACE_9XL * scale))
+                                        .py(px(tokens::SPACE_MD * scale))
+                                        .rounded(px(tokens::CONTROL_RADIUS))
+                                        .bg(rgba(palette.bg))
+                                        .border_1()
+                                        .border_color(theme.strong_border)
+                                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(theme.hover))
+                                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                                            window.prevent_default()
+                                        })
+                                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                            if let Some(page) =
+                                                viewer.controls.settings_page.as_mut()
+                                            {
+                                                page.about_open = false;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path("ph:arrow-left")
+                                                .size(px(tokens::CONTROL_ICON_SM * scale))
+                                                .flex_none()
+                                                .text_color(theme.text),
+                                        )
+                                        .child(back_label),
+                                ),
                         ),
                 )
                 .into_any_element();
@@ -1795,26 +1992,17 @@ impl Viewer {
             ));
         }
 
-        // 8. About (Next does not depend on or report to Sentry; W13 is deferred).
-        // Omit `settings.aboutDescription` because its text refers to the Sentry
-        // acknowledgement, which Next does not include.
+        // 8. About (Stable `SettingsContent.vue`: version + Nightly badge +
+        // "Open About and Acknowledgements →" button; Next omits Sentry copy).
         let about_title = t("settings.aboutTitle");
+        let open_about_label = t("settings.openAbout");
         let nightly_label = t("updates.nightly");
         let legal_title = t("about.legalHeading");
         let license_label = t("about.licenseLinkLabel");
         let notices_label = t("about.thirdPartyNoticesLinkLabel");
-        let is_nightly = {
-            #[cfg(test)]
-            {
-                page.nightly_override.unwrap_or_else(is_nightly_build)
-            }
-            #[cfg(not(test))]
-            {
-                is_nightly_build()
-            }
-        };
         let mut about_haystacks = vec![
             about_title.as_str(),
+            &open_about_label,
             evb_updater::APP_VERSION,
             &legal_title,
             &license_label,
@@ -1824,30 +2012,6 @@ impl Viewer {
             about_haystacks.push(&nightly_label);
         }
         if matches_query(&query, &about_haystacks) {
-            let primary_hover: Hsla = rgba(palette.primary_hover).into();
-            let link = |id: &'static str, label: String| {
-                div()
-                    .id(id)
-                    .debug_selector(move || id.to_owned())
-                    .role(Role::Link)
-                    .aria_label(label.clone())
-                    .keyboard_control(theme)
-                    .rounded(px(tokens::RADIUS_XS))
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                    .text_color(theme.primary)
-                    .underline()
-                    .cursor_pointer()
-                    .hover(move |s| s.text_color(primary_hover))
-                    .child(label)
-            };
-            let heading = |title: String| {
-                div()
-                    .pt(px(tokens::SPACE_9XL * scale))
-                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.strong)
-                    .child(title)
-            };
             let version_row = div()
                 .id("settings-about-version")
                 .flex()
@@ -1874,6 +2038,43 @@ impl Viewer {
                             ),
                     )
                 });
+            let open_about_btn = div()
+                .id("settings-open-about")
+                .debug_selector(|| "settings-open-about".into())
+                .role(Role::Button)
+                .aria_label(open_about_label.clone())
+                .keyboard_control(theme)
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_MD * scale))
+                .px(px(tokens::SPACE_9XL * scale))
+                .py(px(tokens::SPACE_MD * scale))
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .bg(rgba(palette.bg))
+                .border_1()
+                .border_color(theme.strong_border)
+                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text)
+                .cursor_pointer()
+                .hover(move |s| s.bg(theme.hover))
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.prevent_default()
+                })
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    if let Some(page) = viewer.controls.settings_page.as_mut() {
+                        page.about_open = true;
+                        cx.notify();
+                    }
+                }))
+                .child(open_about_label)
+                .child(
+                    svg()
+                        .path("ph:arrow-right")
+                        .size(px(tokens::CONTROL_ICON_SM * scale))
+                        .flex_none()
+                        .text_color(theme.text),
+                );
             sections.push(section_band(
                 "settings-section-about",
                 about_title,
@@ -1881,21 +2082,9 @@ impl Viewer {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(tokens::SPACE_SM * scale))
+                        .gap(px(tokens::SPACE_9XL * scale))
                         .child(version_row)
-                        .child(heading(legal_title))
-                        .child(
-                            div().flex().child(
-                                link("settings-about-license", license_label)
-                                    .on_click(|_, _, cx| cx.open_url(LICENSE_URL)),
-                            ),
-                        )
-                        .child(
-                            div().flex().child(
-                                link("settings-about-notices", notices_label)
-                                    .on_click(|_, _, cx| open_third_party_notices(cx)),
-                            ),
-                        )
+                        .child(div().flex().child(open_about_btn))
                         .into_any_element(),
                 ],
             ));
@@ -1904,9 +2093,13 @@ impl Viewer {
         let search_band = div()
             .id("settings-filter")
             .debug_selector(|| "settings-filter".into())
+            .flex()
+            .flex_col()
             .flex_none()
             .w_full()
+            .pt(px(tokens::SPACE_SM * scale))
             .pb(px(tokens::SPACE_9XL * scale))
+            .bg(start_bg(active.dark))
             .border_b_1()
             .border_color(theme.border)
             .child(
@@ -1924,11 +2117,13 @@ impl Viewer {
 
         let mut bands = div()
             .id("settings-grid")
+            .debug_selector(|| "settings-grid".into())
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .overflow_hidden()
             .overflow_y_scroll()
             .track_scroll(&page.scroll);
 
@@ -1959,7 +2154,7 @@ impl Viewer {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .h_full()
+            .overflow_hidden()
             .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
                 let had_text = viewer
                     .controls
@@ -2039,6 +2234,17 @@ mod tests {
             labels.sort_unstable();
             labels.dedup();
             assert_eq!(labels.len(), rows.len(), "one row per command");
+            let order: Vec<&str> = rows.iter().take(4).map(|(label, _)| *label).collect();
+            assert_eq!(
+                order,
+                vec![
+                    "toolbar.openPdf",
+                    "toolbar.save",
+                    "toolbar.saveAs",
+                    "menu.find",
+                ],
+                "shortcuts must start in Stable's document-first order"
+            );
         });
     }
 
@@ -2318,7 +2524,7 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1024.), px(900.)));
         open_on_empty_tab(&view, cx);
 
-        // Scroll to About and verify stable build omits Nightly badge and Sentry link.
+        // Scroll to About and verify stable build shows Open About button and omits Nightly badge/Sentry.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 if let Some(page) = viewer.controls.settings_page.as_mut() {
@@ -2328,10 +2534,26 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("settings-about-license").is_some());
-        assert!(cx.debug_bounds("settings-about-notices").is_some());
+        let open_about = cx
+            .debug_bounds("settings-open-about")
+            .expect("About section must show Open About and Acknowledgements button");
         assert!(cx.debug_bounds("settings-about-nightly-badge").is_none());
         assert!(cx.debug_bounds("settings-about-sentry").is_none());
+
+        // Clicking Open About opens the truthful About sub-view with License and Third-party notices.
+        cx.simulate_click(open_about.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-about-page").is_some());
+        assert!(cx.debug_bounds("settings-about-license").is_some());
+        assert!(cx.debug_bounds("settings-about-notices").is_some());
+        assert!(cx.debug_bounds("settings-about-sentry").is_none());
+        let back = cx
+            .debug_bounds("settings-about-back")
+            .expect("About view must render Back to Viewer button");
+        cx.simulate_click(back.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-about-page").is_none());
+        assert!(cx.debug_bounds("settings-open-about").is_some());
 
         // Nightly build shows the subtle Nightly pill badge beside the version line.
         cx.update(|_, cx| {
@@ -2348,6 +2570,22 @@ mod tests {
             "nightly builds must show the Nightly badge beside the version line"
         );
         assert!(cx.debug_bounds("settings-about-sentry").is_none());
+
+        // Verify narrow 680x760 layout keeps the search header strictly above the scroll grid.
+        cx.simulate_resize(gpui::size(px(680.), px(760.)));
+        cx.run_until_parked();
+        let filter_bounds = cx
+            .debug_bounds("settings-filter")
+            .expect("settings-filter bounds");
+        let grid_bounds = cx
+            .debug_bounds("settings-grid")
+            .expect("settings-grid bounds");
+        assert!(
+            grid_bounds.top() >= filter_bounds.bottom(),
+            "settings scroll grid ({:?}) must sit below search header ({:?})",
+            grid_bounds.top(),
+            filter_bounds.bottom()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2481,8 +2719,12 @@ mod tests {
             "settings.checkForUpdates",
             "updates.nightly",
             "settings.aboutTitle",
+            "settings.openAbout",
             "settings.shortcuts",
             "settings.shortcutsDescription",
+            "about.eyebrow",
+            "about.title",
+            "about.backToViewer",
             "about.legalHeading",
             "about.licenseLinkLabel",
             "about.thirdPartyNoticesLinkLabel",
