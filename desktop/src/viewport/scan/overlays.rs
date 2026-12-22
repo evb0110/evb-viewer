@@ -630,9 +630,9 @@ pub(super) fn paint_spread_cutter(
         line_color,
     ));
 
-    // Centered vertical rounded grab pill (`16px x 26px`, 6-dot vertical grip, matching CutterOverlay.vue).
-    let pill_w = 16.0_f32;
-    let pill_h = 26.0_f32;
+    // Centered rounded grab pill (`24px x 17px`, 6-dot grip, matching CutterOverlay.vue).
+    let pill_w = 24.0_f32;
+    let pill_h = 17.0_f32;
     let cy_f = f32::from(line.top + (line.bottom - line.top) * 0.5);
     let pill_x = seam_x - pill_w * 0.5;
     let pill_y = cy_f - pill_h * 0.5;
