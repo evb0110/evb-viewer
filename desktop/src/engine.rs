@@ -1104,13 +1104,24 @@ mod tests {
         assert_eq!(sizes.page_count, 4);
         assert_eq!(sizes.pages[1].height_points, 1008.0);
 
-        // Optional future/engine fields (such as D49's `hasViewport`) decode cleanly without error.
-        let with_extra = NOLDEKE.replace(
+        // `hasViewport` decodes into `PageSize::has_viewport` (D49), and unknown future fields
+        // decode cleanly without error.
+        let with_viewport = NOLDEKE.replace(
             r#""pageNumber":2,"#,
             r#""pageNumber":2,"hasViewport":true,"#,
         );
-        let sizes_extra = parse_page_sizes_reply(with_extra.as_bytes()).unwrap();
-        assert_eq!(sizes_extra, sizes);
+        let sizes_viewport = parse_page_sizes_reply(with_viewport.as_bytes()).unwrap();
+        assert!(sizes_viewport.pages[1].has_viewport);
+        let mut expected_viewport = sizes.clone();
+        expected_viewport.pages[1].has_viewport = true;
+        assert_eq!(sizes_viewport, expected_viewport);
+
+        let with_unknown = NOLDEKE.replace(
+            r#""pageNumber":2,"#,
+            r#""pageNumber":2,"futureFlag":true,"#,
+        );
+        let sizes_unknown = parse_page_sizes_reply(with_unknown.as_bytes()).unwrap();
+        assert_eq!(sizes_unknown, sizes);
     }
 
     #[test]
