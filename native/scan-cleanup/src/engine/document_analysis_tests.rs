@@ -340,7 +340,8 @@ fn an_undersized_crop_alone_never_starts_an_alternate_analysis() {
 #[test]
 fn a_batch_analyzes_a_bounded_number_of_alternate_views() {
     let view = portrait_crop_of_landscape_sheet();
-    let pages = (0..MAX_ALTERNATE_VIEW_PAGES + 4)
+    let total = MAX_ALTERNATE_VIEW_PAGES + 4;
+    let pages = (0..total)
         .map(|_| AnalysisPage {
             document_prior: None,
             alternate_view: Some(&view),
@@ -348,7 +349,7 @@ fn a_batch_analyzes_a_bounded_number_of_alternate_views() {
         })
         .collect();
     let document = document(pages);
-    let analyses = jobs(next_analysis_step(&document, &[]).unwrap())
+    let mut analyses = jobs(next_analysis_step(&document, &[]).unwrap())
         .into_iter()
         .map(|job| {
             analyzed(
@@ -357,11 +358,32 @@ fn a_batch_analyzes_a_bounded_number_of_alternate_views() {
             )
         })
         .collect::<Vec<_>>();
-    let alternates = jobs(next_analysis_step(&document, &analyses).unwrap());
+    let first_batch = jobs(next_analysis_step(&document, &analyses).unwrap());
     assert_eq!(
-        alternates.iter().map(|job| job.index).collect::<Vec<_>>(),
+        first_batch.iter().map(|job| job.index).collect::<Vec<_>>(),
         (0..MAX_ALTERNATE_VIEW_PAGES).collect::<Vec<_>>()
     );
+    analyses.extend(
+        first_batch
+            .into_iter()
+            .map(|job| analyzed(job, proven_spread(job.index))),
+    );
+
+    let second_batch = jobs(next_analysis_step(&document, &analyses).unwrap());
+    assert_eq!(
+        second_batch.iter().map(|job| job.index).collect::<Vec<_>>(),
+        (MAX_ALTERNATE_VIEW_PAGES..total).collect::<Vec<_>>()
+    );
+    analyses.extend(
+        second_batch
+            .into_iter()
+            .map(|job| analyzed(job, proven_spread(job.index))),
+    );
+
+    let result = finished(next_analysis_step(&document, &analyses).unwrap());
+    assert_eq!(result.len(), total);
+    assert!(result.iter().all(|page| page.alternate_view
+        && page.layout_classification == LayoutClassification::TwoPageSpread));
 }
 
 #[test]
