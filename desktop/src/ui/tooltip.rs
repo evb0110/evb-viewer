@@ -208,8 +208,17 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
                     weak
                 },
                 move |bounds, weak, window, _| {
+                    // Only attach a mouse-move listener when this element was
+                    // clicked (waiting for pointer leave to re-arm) or Escape
+                    // globally dismissed tooltips. Idle and scrolling lists of
+                    // hundreds of elements add zero extra mouse listeners.
+                    let needs_rearm = is_dismissed()
+                        || weak.upgrade().is_some_and(|live| live.borrow().dismissed);
+                    if !needs_rearm {
+                        return;
+                    }
                     let visible = bounds.intersect(&window.content_mask().bounds);
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, _| {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
                         if phase != DispatchPhase::Bubble {
                             return;
                         }
@@ -218,14 +227,17 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
                         };
                         let mut live = live.borrow_mut();
                         if visible.contains(&event.position) {
-                            if !live.pointer_inside {
+                            if is_dismissed() && !live.pointer_inside {
                                 live.pointer_inside = true;
-                                live.dismissed = false;
                                 arm_tooltips();
+                                window.refresh();
                             }
-                        } else if live.pointer_inside {
+                        } else {
                             live.pointer_inside = false;
-                            live.dismissed = false;
+                            if live.dismissed {
+                                live.dismissed = false;
+                                window.refresh();
+                            }
                         }
                     });
                 },
@@ -240,9 +252,11 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
                 return;
             };
             let mut live = live.borrow_mut();
+            let was_dismissed = live.dismissed;
             live.dismissed = true;
+            live.pointer_inside = true;
             live.generation = live.generation.wrapping_add(1);
-            if live.shown {
+            if live.shown || !was_dismissed {
                 live.shown = false;
                 window.refresh();
             }

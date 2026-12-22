@@ -362,12 +362,10 @@ impl RenderOnce for IconButton {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
-                    dismiss_active_tooltips();
                     window.prevent_default();
                 });
             if let Some(handler) = self.on_click {
                 button = button.on_click(move |event, window, cx| {
-                    dismiss_active_tooltips();
                     handler(event, window, cx);
                 });
             }
