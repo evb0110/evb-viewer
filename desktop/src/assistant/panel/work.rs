@@ -15,8 +15,8 @@ use crate::{
     ui::{mono_font, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, FocusHandle, KeyDownEvent, MouseButton, Role, SharedString,
-    Window, div, prelude::*, px, svg,
+    AnyElement, App, ClickEvent, FocusHandle, MouseButton, Role, SharedString, Window, div,
+    prelude::*, px, svg,
 };
 use std::rc::Rc;
 
@@ -249,13 +249,12 @@ impl RenderOnce for WorkGroupTrigger {
         };
         let focus_handle: FocusHandle = window
             .use_keyed_state(("assistant-work-focus", group_id), cx, |_, cx| {
-                cx.focus_handle()
+                cx.focus_handle().tab_stop(true)
             })
             .read(cx)
             .clone();
         let click_focus = focus_handle.clone();
         let click_toggle = self.on_toggle.clone();
-        let key_toggle = self.on_toggle;
         let hover_fg = theme.text;
 
         div()
@@ -283,14 +282,6 @@ impl RenderOnce for WorkGroupTrigger {
             .on_click(move |_: &ClickEvent, window, cx| {
                 window.focus(&click_focus, cx);
                 click_toggle(!open, window, cx);
-            })
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    && !event.keystroke.modifiers.modified()
-                {
-                    cx.stop_propagation();
-                    key_toggle(!open, window, cx);
-                }
             })
             .child(
                 div()
@@ -830,7 +821,17 @@ mod tests {
         }
 
         // Keyboard Enter collapses without shifting trigger.
-        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+            let keystroke = gpui::Keystroke::parse("enter").unwrap();
+            window.dispatch_keystroke(keystroke.clone(), cx);
+            window.dispatch_event(
+                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                cx,
+            );
+        });
         cx.run_until_parked();
         assert!(!view.read_with(&cx, |h, _| h.open));
         cx.update(|window, cx| window.draw(cx).clear(cx));

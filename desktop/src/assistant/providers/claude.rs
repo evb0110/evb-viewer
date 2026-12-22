@@ -11,7 +11,7 @@
 //! that exposes anything else is refused. Stop is the CLI's interrupt
 //! control request; resume is `--resume` with the session id.
 use super::{Event, Events, Session, Start};
-use crate::assistant::process::{Line, Provider, Spec};
+use crate::assistant::process::{Line, Provider, Spec, receive_before};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -464,8 +464,7 @@ pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<super::Repo
             .map_err(|e| format!("Claude stopped reading: {e}"))?;
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            let line = match received.recv_timeout(left) {
+            let line = match receive_before(&received, deadline) {
                 Ok(Line::Text(line)) => line,
                 Ok(Line::Oversized) => continue,
                 Ok(Line::Closed) | Err(_) => {
