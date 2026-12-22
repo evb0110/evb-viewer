@@ -139,6 +139,11 @@ fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
     }
 }
 
+pub struct Combined {
+    pub output: jobs::Output,
+    pub source_text_not_preserved: bool,
+}
+
 /// Combine: `inputs` into one PDF through the job supervisor, which `stop` cancels at any point.
 /// `None` when it was stopped. A file the engine cannot read is named in the error (code `input`), and
 /// nothing is made; every input stays as it was.
@@ -149,12 +154,13 @@ pub fn combine(
     match_widths: bool,
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
-) -> Result<jobs::Output, Option<Error>> {
+) -> Result<Combined, Option<Error>> {
     if inputs.is_empty() || !inputs.iter().all(|input| combinable(input)) {
         return Err(Some(Error::new("invalid-request", "Unsupported input")));
     }
     // Each conversion is a job of its own, which `stop` kills and whose output the next start
     // removes if this process dies.
+    let mut source_text_not_preserved = false;
     let (effective, _converted) =
         expand_indirect(inputs, &|| stop.stopped(), &mut |files, job| {
             let spec = Spec {
@@ -163,16 +169,19 @@ pub fn combine(
                 inputs: files,
                 resumable: false,
             };
-            let (output, _) = supervisor.run(spec, stop, &mut |_, _| {})?;
+            let (output, report) = supervisor.run(spec, stop, &mut |_, _| {})?;
+            source_text_not_preserved |= report["sourceTextNotPreserved"].as_bool() == Some(true);
             let output = output.ok_or_else(no_pdf)?;
             Ok((output.path.clone(), output))
         })?;
     if stop.stopped() {
         return Err(None);
     }
+    let mut job = job(&effective, match_widths);
+    job["options"]["reportSourceText"] = json!(true);
     let spec = Spec {
         owner,
-        job: job(&effective, match_widths),
+        job,
         inputs: effective,
         resumable: false,
     };
@@ -184,7 +193,11 @@ pub fn combine(
     let (output, report) = ran.map_err(|error| error.map(|error| named(error, inputs, done)))?;
     let output = output.ok_or_else(no_pdf)?;
     checked(&output.path, &report).map_err(Some)?;
-    Ok(output)
+    source_text_not_preserved |= report["sourceTextNotPreserved"].as_bool() == Some(true);
+    Ok(Combined {
+        output,
+        source_text_not_preserved,
+    })
 }
 
 /// `sources` as one PDF, for an insertion or an image opened as a document: a single PDF as it is,

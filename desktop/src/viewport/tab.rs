@@ -293,7 +293,10 @@ pub enum TabEvent {
     /// The protected PDF at this path needs the window for its password question (M18).
     Unlock(PathBuf),
     /// An explicit command such as Combine opens its result in front.
-    OpenDocument(Entity<SharedDocument>),
+    OpenDocument {
+        document: Entity<SharedDocument>,
+        source_text_not_preserved: bool,
+    },
     /// Another view of this tab's document opens beside it, at `view`'s place.
     OpenView {
         document: Option<Entity<SharedDocument>>,

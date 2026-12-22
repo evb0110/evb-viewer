@@ -2154,8 +2154,30 @@ impl WorkspaceWindow {
                 }
                 cx.notify();
             }
-            TabEvent::OpenDocument(document) => {
-                self.open_shared(document.clone(), None, window, cx)
+            TabEvent::OpenDocument {
+                document,
+                source_text_not_preserved,
+            } => {
+                self.open_shared(document.clone(), None, window, cx);
+                if *source_text_not_preserved {
+                    let message = cx
+                        .global::<Settings>()
+                        .active
+                        .strings
+                        .text("djvu.sourceTextOmitted");
+                    // The remaining sentences describe a standalone conversion.
+                    let message = message
+                        .split_inclusive(". ")
+                        .next()
+                        .unwrap_or(message)
+                        .trim_end();
+                    let item = ui::ToastItem::new(
+                        "combine-djvu-text",
+                        ui::ToastTone::Warning,
+                        format!("DjVu · {message}"),
+                    );
+                    self.toasts.update(cx, |host, cx| host.push(item, cx));
+                }
             }
             TabEvent::OpenView {
                 document,

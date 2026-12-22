@@ -80,6 +80,48 @@ fn a_mixed_combine_writes_the_same_pdf_from_parts_on_disk() {
 }
 
 #[test]
+fn combine_reports_omitted_djvu_text_only_when_requested_and_present() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch = std::env::temp_dir().join(format!("evb-combine-text-{}", std::process::id()));
+    for (djvu, request_report, expected) in [
+        (Some("search-marker.djvu"), true, Some(&Value::Bool(true))),
+        (Some("search-marker.djvu"), false, None),
+        (Some("bitonal-faint-pencil.djvu"), true, None),
+        (None, true, None),
+    ] {
+        let names = [
+            "tests/fixtures/release/packaged-core-smoke.pdf".to_owned(),
+            "tests/fixtures/browser/rtl-ocr/pointed-hebrew-scan.png".to_owned(),
+        ];
+        let names: Vec<_> = names
+            .into_iter()
+            .chain(djvu.map(|file| format!("tests/fixtures/djvu/sources/{file}")))
+            .collect();
+        let mut request = json!({
+            "inputs": names.iter().map(|name| root.join(name)).collect::<Vec<_>>(),
+            "scratch": scratch,
+            "job": { "kind": "images-to-pdf", "options": { "names": names } }
+        });
+        if request_report {
+            request["job"]["options"]["reportSourceText"] = json!(true);
+        }
+        let event = serde_json::to_value(run(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|_, _| {},
+        ))
+        .unwrap();
+        assert_eq!(event["type"], "result", "{event}");
+        assert_eq!(
+            event["result"]["report"].get("sourceTextNotPreserved"),
+            expected,
+            "{djvu:?}, report requested: {request_report}"
+        );
+        fs::remove_dir_all(&scratch).unwrap();
+    }
+}
+
+#[test]
 fn fingerprint() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let golden: Value =

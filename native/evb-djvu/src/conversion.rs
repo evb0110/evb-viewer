@@ -140,9 +140,9 @@ pub fn convert_part(
     index: usize,
     name: &str,
     progress: impl FnMut(u32, u32) -> bool,
-) -> Result<()> {
+) -> Result<bool> {
     let mut writer: Box<dyn Write + '_> = Box::new(std::io::sink());
-    run(
+    let result = run(
         &host.input(index)?,
         &Default::default(),
         |id| Err(Error::Missing(id.to_owned())),
@@ -154,7 +154,7 @@ pub fn convert_part(
         },
         None,
     )?;
-    Ok(())
+    Ok(result.source_text_not_preserved)
 }
 
 /// Components are the DIRM IDs of already authorized snapshots, never paths.

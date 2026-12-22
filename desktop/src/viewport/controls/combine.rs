@@ -47,6 +47,7 @@ pub(in crate::viewport) struct PendingCombine {
     edits: PilotEdit,
     name: PathBuf,
     pages: u64,
+    source_text_not_preserved: bool,
 }
 
 impl PendingCombine {
@@ -95,7 +96,7 @@ impl Drop for CombinePage {
 
 enum Ran {
     Progress(u32, u32),
-    Done(Box<Result<(PilotEdit, PathBuf, u64), Option<Error>>>),
+    Done(Box<Result<PendingCombine, Option<Error>>>),
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -496,7 +497,8 @@ impl Viewer {
                         },
                     )
                 })
-                .and_then(|output| {
+                .and_then(|combined| {
+                    let output = &combined.output;
                     let name = combine::combined_name(&files);
                     let pages = crate::engine::read_page_sizes(&output.path)
                         .map_err(Some)?
@@ -509,7 +511,12 @@ impl Viewer {
                         let _ = edits.retire(true);
                         return Err(None);
                     }
-                    Ok((edits, name, pages))
+                    Ok(PendingCombine {
+                        edits,
+                        name,
+                        pages,
+                        source_text_not_preserved: combined.source_text_not_preserved,
+                    })
                 });
             let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
         });
@@ -539,7 +546,10 @@ impl Viewer {
             page.selected = None;
             page.announcement = None;
         }
-        cx.emit(super::super::TabEvent::OpenDocument(made));
+        cx.emit(super::super::TabEvent::OpenDocument {
+            document: made,
+            source_text_not_preserved: pending.source_text_not_preserved,
+        });
         cx.notify();
     }
 
@@ -618,9 +628,7 @@ impl Viewer {
                     page.running = None;
                 }
                 match result {
-                    Ok((edits, name, pages)) => {
-                        self.open_combined_result(PendingCombine { edits, name, pages }, cx);
-                    }
+                    Ok(pending) => self.open_combined_result(pending, cx),
                     Err(None) => self.record(json!({"event": "combine-cancelled"})),
                     Err(Some(error)) => {
                         let file = (error.code == "input").then(|| error.message.clone());

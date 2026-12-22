@@ -179,6 +179,8 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
         seen.push((done, total))
     })
     .unwrap();
+    assert!(!output.source_text_not_preserved);
+    let output = output.output;
     assert_eq!(
         texts(&output.path),
         ["Alpha 1", "Alpha 2", "", "Bravo 1", ""],
@@ -190,7 +192,9 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
         seen.last().is_some_and(|(done, total)| done == total),
         "{seen:?}"
     );
-    let plain = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_, _| {}).unwrap();
+    let plain = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_, _| {})
+        .unwrap()
+        .output;
     assert_ne!(
         widths(&plain.path)[2],
         595.276,
@@ -300,7 +304,9 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
             path
         })
         .collect();
-    let scan = combine::combine(&supervisor, 1, &pages, false, &stop, &mut |_, _| {}).unwrap();
+    let scan = combine::combine(&supervisor, 1, &pages, false, &stop, &mut |_, _| {})
+        .unwrap()
+        .output;
     let source = docs.join("scan.pdf");
     fs::copy(&scan.path, &source).unwrap();
     let original = fs::read(&source).unwrap();
@@ -442,8 +448,9 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
     pdf(&book, "Book", 2, "", &[]);
     let djvu = fixture("djvu/sources/indirect/index.djvu");
     let pages = |inputs: &[PathBuf]| {
-        let output =
-            combine::combine(&supervisor, 1, inputs, false, &stop, &mut |_, _| {}).unwrap();
+        let output = combine::combine(&supervisor, 1, inputs, false, &stop, &mut |_, _| {})
+            .unwrap()
+            .output;
         assert!(qpdf_check(&output.path), "{inputs:?}");
         engine::read_page_sizes(&output.path).unwrap().pages.len()
     };
@@ -473,7 +480,9 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
         .chain(singles.iter().map(|(input, _)| input.clone()))
         .chain(std::iter::once(djvu.clone()))
         .collect();
-    let output = combine::combine(&supervisor, 1, &mixed, true, &stop, &mut |_, _| {}).unwrap();
+    let output = combine::combine(&supervisor, 1, &mixed, true, &stop, &mut |_, _| {})
+        .unwrap()
+        .output;
     let total = 2 + singles.iter().map(|(_, n)| n).sum::<usize>() + djvu_pages;
     assert_eq!(
         engine::read_page_sizes(&output.path).unwrap().pages.len(),
@@ -730,7 +739,8 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
             &jobs::Stop::default(),
             &mut |_, _| {},
         )
-        .unwrap();
+        .unwrap()
+        .output;
         println!("{name}: completed in {:?}", started.elapsed());
         assert!(engine::read_page_sizes(&output.path).unwrap().pages.len() >= 80);
         drop(output);

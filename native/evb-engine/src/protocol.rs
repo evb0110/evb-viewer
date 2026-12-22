@@ -106,6 +106,9 @@ pub struct ImageOptions {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub image_page_width_points: Option<f64>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub report_source_text: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -121,6 +124,9 @@ pub struct Fingerprint {
 #[serde(rename_all = "camelCase")]
 pub struct ImageReport {
     pub page_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub source_text_not_preserved: Option<bool>,
 }
 
 #[derive(Serialize)]
