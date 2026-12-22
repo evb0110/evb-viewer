@@ -18,6 +18,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement, Styled, Window, div, point,
     prelude::FluentBuilder, px, rgba, svg,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use std::rc::Rc;
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -305,7 +306,9 @@ impl RenderOnce for Dialog {
         let selected = self.selected;
 
         let mut header = div()
+            .debug_selector(|| "dialog-header".into())
             .flex()
+            .flex_none()
             .items_start()
             .gap(pad(tokens::SPACE_LG))
             .min_h(pad(tokens::OVERLAY_HEADER_HEIGHT))
@@ -390,18 +393,18 @@ impl RenderOnce for Dialog {
 
         let has_body = !self.body.is_empty();
         let body = div()
-            .id("dialog-body")
             .debug_selector(|| "dialog-body".into())
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .gap(pad(tokens::SPACE_3XL))
-            .overflow_y_scroll()
             .px(pad(inline))
             .py(pad(body_padding))
             .text_size(pad(tokens::FONT_SIZE_SM))
-            .children(self.body);
+            .children(self.body)
+            .overflow_y_scrollbar()
+            .id("dialog-body");
 
         let footer = (!buttons.is_empty()).then(|| {
             div()
@@ -442,7 +445,9 @@ impl RenderOnce for Dialog {
                         .debug_selector(|| format!("dialog-button-{index}"))
                         .role(Role::Button)
                         .aria_label(button.label.clone())
-                        .aria_selected(Some(index) == selected)
+                        // A selected state would make UIA offer SelectionItem
+                        // instead of Invoke, so the ring reports focus instead.
+                        .when(ring, |s| s.aria_active_descendant())
                         .flex()
                         .items_center()
                         .justify_center()
@@ -517,7 +522,8 @@ impl RenderOnce for Dialog {
             .flex_col()
             .overflow_hidden()
             .w(px(width))
-            .max_h(px((f32::from(viewport.height) - gutter).max(0.)))
+            .max_w_full()
+            .max_h_full()
             .rounded(pad(tokens::RADIUS_3XL))
             .bg(theme.overlay)
             .text_color(theme.text)
@@ -564,9 +570,13 @@ impl RenderOnce for Dialog {
         }
         let dismiss = self.on_dismiss;
         let on_bounds = self.on_bounds;
+        let v_gutter = if wide { gutter } else { gutter * 0.5 };
         div()
             .absolute()
             .inset_0()
+            .overflow_hidden()
+            .px(px(gutter * 0.5))
+            .py(px(v_gutter))
             .occlude()
             .flex()
             .items_center()
@@ -682,6 +692,42 @@ mod tests {
         }
     }
 
+    /// UIA offers Invoke only to a button without a selected state, so the
+    /// keyboard ring must reach assistive technology as focus.
+    #[gpui::test]
+    fn footer_buttons_stay_invocable_and_the_ring_reports_focus(cx: &mut TestAppContext) {
+        let (host, cx) = setup(cx);
+        cx.simulate_accessibility_activation();
+        host.update(cx, |host, cx| {
+            host.selected = Some(2);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let button = |name: &str| {
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .find(|(_, node)| {
+                        node["aria"]["role"] == "Button" && node["aria"]["label"] == name
+                    })
+                    .unwrap_or_else(|| panic!("no {name} button in {tree}"))
+            };
+            for name in ["Cancel", "Discard", "Save"] {
+                let (_, node) = button(name);
+                assert!(node["aria"].get("selected").is_none(), "{name}: {node}");
+            }
+            let (save, node) = button("Save");
+            let actions = node["aria"]["on_action"].as_array().unwrap();
+            assert!(actions.contains(&"Click".into()), "{node}");
+            assert_eq!(tree["active_descendant_focus"], save.as_str());
+        });
+    }
+
     #[gpui::test]
     fn custom_panels_keep_their_original_padding_and_close_target(cx: &mut TestAppContext) {
         let (host, cx) = setup(cx);
@@ -748,5 +794,195 @@ mod tests {
         assert_eq!(*seen.borrow(), ["save", "save", "cancel", "dismiss"]);
         let focus = cx.read(|cx| host.read(cx).focus.clone());
         cx.update(|window, _| assert!(focus.is_focused(window), "focus never left the dialog"));
+    }
+
+    /// A dialog mounted inside a pane below a tab bar (or in a 600px window or half-height
+    /// split pane) must stay inside its container with visible top/bottom gutter, keep
+    /// header and footer fixed inside bounds, scroll only the body with a visible scrollbar
+    /// when overflowing, open at the top, and preserve natural height for short dialogs.
+    #[gpui::test]
+    fn dialog_fits_inset_container_short_window_and_split_pane_and_scrolls_body(
+        cx: &mut TestAppContext,
+    ) {
+        struct InsetHost {
+            focus: FocusHandle,
+            body_height: f32,
+            top_bar: f32,
+            surface_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+        impl gpui::Focusable for InsetHost {
+            fn focus_handle(&self, _: &App) -> FocusHandle {
+                self.focus.clone()
+            }
+        }
+        impl Render for InsetHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let surface_bounds = self.surface_bounds.clone();
+                let dialog = Dialog::new(&self.focus, "Convert DjVu to PDF")
+                    .on_dismiss("Close", |_, _| {})
+                    .on_bounds(move |bounds, _| {
+                        *surface_bounds.borrow_mut() = Some(bounds);
+                    })
+                    .button(DialogButton::ghost("Cancel", |_, _| {}))
+                    .button(DialogButton::primary("Convert", |_, _| {}))
+                    .child(
+                        div()
+                            .debug_selector(|| "dialog-top-item".into())
+                            .flex_none()
+                            .h(px(32.))
+                            .child("Top content"),
+                    )
+                    .when(self.body_height > 40., |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .h(px(self.body_height))
+                                .child("Tall middle body"),
+                        )
+                    });
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_none().h(px(self.top_bar)).child("Tab bar"))
+                    .child(
+                        div()
+                            .debug_selector(|| "pane-container".into())
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(dialog),
+                    )
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let surface_bounds: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::default();
+        let (host, cx) = cx.add_window_view(|_, cx| InsetHost {
+            focus: cx.focus_handle(),
+            body_height: 32.,
+            top_bar: 40.,
+            surface_bounds: surface_bounds.clone(),
+        });
+
+        // 1. Short dialog in a tall window keeps its natural height (does not stretch to full height).
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let short_surface = surface_bounds
+            .borrow()
+            .expect("short dialog surface bounds");
+        assert!(
+            short_surface.size.height < px(320.),
+            "short dialog must keep natural height in a tall window, got {:?}",
+            short_surface.size.height
+        );
+
+        // 2. Tall dialog fits inside 1200x760 (inset below tab bar), 1024x600, half-height
+        //    split pane (top_bar=380 in 760 -> 380px pane), and narrow 540x460.
+        host.update(cx, |h, cx| {
+            h.body_height = 1200.;
+            cx.notify();
+        });
+        for (w, h, top_bar, min_v_margin) in [
+            (1200., 760., 40., 32.),
+            (1024., 600., 40., 32.),
+            (1024., 760., 380., 32.),
+            (540., 460., 40., 16.),
+        ] {
+            host.update(cx, |host, cx| {
+                host.top_bar = top_bar;
+                cx.notify();
+            });
+            cx.simulate_resize(gpui::size(px(w), px(h)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let pane = cx.debug_bounds("pane-container").unwrap();
+            let surface = surface_bounds.borrow().expect("tall dialog surface bounds");
+            let header = cx.debug_bounds("dialog-header").unwrap();
+            let top = cx.debug_bounds("dialog-top-item").unwrap();
+            let cancel = cx.debug_bounds("dialog-button-0").unwrap();
+            let apply = cx.debug_bounds("dialog-button-1").unwrap();
+            assert!(
+                surface.top() >= pane.top() + px(min_v_margin),
+                "{w}x{h} (top_bar={top_bar}): surface top {:?} encroached pane top {:?}",
+                surface.top(),
+                pane.top()
+            );
+            assert!(
+                surface.bottom() <= pane.bottom() - px(min_v_margin),
+                "{w}x{h} (top_bar={top_bar}): surface bottom {:?} clipped near pane bottom {:?}",
+                surface.bottom(),
+                pane.bottom()
+            );
+            assert!(
+                cancel.bottom() <= surface.bottom() && apply.bottom() <= surface.bottom(),
+                "{w}x{h}: footer buttons must stay inside dialog surface"
+            );
+            assert!(
+                top.top() >= header.bottom() && top.bottom() <= cancel.top(),
+                "{w}x{h}: dialog must open at top of body (top={:?}, header={:?}, cancel={:?})",
+                top,
+                header,
+                cancel
+            );
+
+            // Wheel scrolling over the middle body scrolls content while header & footer stay fixed.
+            let mid = point(surface.center().x, (header.bottom() + cancel.top()) * 0.5);
+            cx.simulate_event(gpui::ScrollEvent {
+                position: mid,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-160.))),
+                modifiers: gpui::Modifiers::none(),
+                touch_phase: gpui::TouchPhase::Moved,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            let top_after = cx.debug_bounds("dialog-top-item").unwrap();
+            let header_after = cx.debug_bounds("dialog-header").unwrap();
+            let apply_after = cx.debug_bounds("dialog-button-1").unwrap();
+            assert!(
+                top_after.top() < top.top() - px(40.),
+                "{w}x{h}: wheel scroll must scroll dialog body (before={:?}, after={:?})",
+                top.top(),
+                top_after.top()
+            );
+            assert_eq!(
+                header_after, header,
+                "{w}x{h}: header must stay fixed on scroll"
+            );
+            assert_eq!(
+                apply_after, apply,
+                "{w}x{h}: footer must stay fixed on scroll"
+            );
+
+            // Visible scrollbar thumb is painted when the body overflows.
+            cx.update(|window, cx| {
+                let thumb: Hsla = rgba(if cx.global::<Settings>().active.dark {
+                    tokens::DARK.scrollbar_thumb
+                } else {
+                    tokens::LIGHT.scrollbar_thumb
+                })
+                .into();
+                let has_thumb = window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background == gpui::solid_background(thumb));
+                assert!(
+                    has_thumb,
+                    "{w}x{h}: overflowing dialog body must paint a visible scrollbar thumb"
+                );
+            });
+
+            // Reset scroll to top before next size.
+            cx.simulate_event(gpui::ScrollEvent {
+                position: mid,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(240.))),
+                modifiers: gpui::Modifiers::none(),
+                touch_phase: gpui::TouchPhase::Moved,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        }
     }
 }
