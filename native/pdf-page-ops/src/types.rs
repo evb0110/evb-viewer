@@ -713,7 +713,7 @@ mod protocol_schema_tests {
         let point = r#"{"x":0.2,"y":0.2}"#;
         let stroke = format!(
             "[{}]",
-            std::iter::repeat_n(point, MAX_SHAPE_MUTATION_POINTS)
+            std::iter::repeat_n(point, 20_000)
                 .collect::<Vec<_>>()
                 .join(",")
         );
@@ -742,7 +742,7 @@ mod protocol_schema_tests {
         // 5 shapes * (1 shape + 1 stroke + 19,998 points) = 100,000 sidecar items (exact admission ceiling).
         let admissible_stroke = format!(
             "[{}]",
-            std::iter::repeat_n(point, MAX_SHAPE_MUTATION_POINTS - 2)
+            std::iter::repeat_n(point, 19_998)
                 .collect::<Vec<_>>()
                 .join(",")
         );
