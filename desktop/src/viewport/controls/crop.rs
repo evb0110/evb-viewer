@@ -1027,7 +1027,8 @@ impl Viewer {
             strings.text("crop.units").to_owned(),
             active_unit_index,
         )
-        .horizontal();
+        .horizontal()
+        .hide_legend(true);
         for (index, unit_option) in Unit::ALL.into_iter().enumerate() {
             let entity = view.clone();
             units_section = units_section.option(ui::ChoiceRow::new(
@@ -1147,7 +1148,23 @@ impl Viewer {
             );
         }
 
-        layout = layout.child(units_section).child(scope_section);
+        layout = layout
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(pad(tokens::SPACE_SM))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_size(pad(tokens::TEXT_SIZE_BODY))
+                            .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
+                            .text_color(theme.strong)
+                            .child(strings.text("crop.units").to_owned()),
+                    )
+                    .child(units_section),
+            )
+            .child(scope_section);
 
         let selected_button = active_stop.and_then(|stop| match stop {
             FocusStop::Remove => Some(0),
@@ -1605,6 +1622,7 @@ mod tests {
     ) {
         use gpui::Modifiers;
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-scope-shift", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -1633,6 +1651,13 @@ mod tests {
         let range_bounds = cx
             .debug_bounds("crop-range-input")
             .expect("permanent range input");
+        let body = cx
+            .debug_bounds("dialog-body")
+            .expect("scrolling dialog body");
+        assert!(
+            range_bounds.bottom() <= body.bottom(),
+            "{range_bounds:?} exceeds {body:?}"
+        );
         let footer_leading = cx
             .debug_bounds("dialog-footer-leading")
             .expect("leading footer");
