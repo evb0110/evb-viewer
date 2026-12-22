@@ -2103,9 +2103,7 @@ impl Viewer {
             .keyboard(false)
             .child(body);
         if matches!(dialog.state, State::Choosing | State::Notice(..)) {
-            modal = modal
-                .height(tokens::OPTIMIZE_DIALOG_HEIGHT)
-                .body_scroll(&dialog.body_scroll);
+            modal = modal.body_scroll(&dialog.body_scroll);
         }
         if is_running {
             modal = modal.body_vertical_padding(tokens::SPACE_9XL, tokens::SPACE_9XL);
@@ -3975,9 +3973,6 @@ mod tests {
                 });
                 window.draw(cx).clear(cx);
             });
-            let preset = cx.debug_bounds("optimize-presets-0").unwrap();
-            let header = cx.debug_bounds("dialog-header").unwrap();
-            let body = cx.debug_bounds("dialog-body").unwrap();
             let trigger = cx
                 .debug_bounds("optimize-custom-disclosure-trigger")
                 .unwrap();
@@ -3985,20 +3980,19 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
 
-            let footer_button = cx.debug_bounds("dialog-button-0").unwrap();
+            let body = cx.debug_bounds("dialog-body").unwrap();
             let dpi = cx.debug_bounds("optimize-max-resolution-row").unwrap();
             assert!(
-                dpi.bottom() <= footer_button.top(),
-                "{width}x{height}: {dpi:?}"
+                dpi.top() >= body.top() && dpi.bottom() <= body.bottom(),
+                "{width}x{height}: {dpi:?} lies outside {body:?}"
             );
-            assert_eq!(cx.debug_bounds("dialog-header").unwrap(), header);
-            let body_after = cx.debug_bounds("dialog-body").unwrap();
-            let preset_after = cx.debug_bounds("optimize-presets-0").unwrap();
-            assert_eq!(body_after, body);
             if height == 1080. {
-                assert_eq!(preset_after, preset);
-            } else {
-                assert!(preset_after.top() < preset.top());
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, _| {
+                        let (_, dialog) = viewer.optimize_dialog().unwrap();
+                        assert_eq!(dialog.body_scroll.offset().y, px(0.));
+                    });
+                });
             }
             let _ = std::fs::remove_dir_all(dir);
         }
