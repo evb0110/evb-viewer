@@ -2195,10 +2195,12 @@ fn convert_progress_reports_distinct_phases_and_excludes_skipped_sheets(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::cell::RefCell;
 
+    type ProgressEvent = (u32, u32, Option<&'static str>, Option<u32>);
+
     struct ProgressHost {
         dir: PathBuf,
         src: PathBuf,
-        events: RefCell<Vec<(u32, u32, Option<&'static str>, Option<u32>)>>,
+        events: RefCell<Vec<ProgressEvent>>,
     }
 
     impl Host for ProgressHost {
