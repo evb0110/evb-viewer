@@ -223,9 +223,40 @@ describe('agent documentText', () => {
                 page: 1,
                 hasText: true,
                 textLength: 4,
+                charOffset: 0,
+                returnedChars: 1,
+                nextCharOffset: 1,
                 truncated: true,
                 source: 'direct-pdf',
                 text: 'a',
+            },
+        ]);
+
+        mocks.readPdfPageTexts.mockResolvedValueOnce([
+            {
+                pageNumber: 1,
+                text: 'a😀b',
+            },
+        ]);
+        const next = await readAgentDocumentPages(fakeWindow, {
+            tab,
+            options: {
+                pages: [1],
+                maxCharsPerPage: 3,
+                charOffset: 1,
+            },
+        });
+        expect(next.pages).toEqual([
+            {
+                page: 1,
+                hasText: true,
+                textLength: 4,
+                charOffset: 1,
+                returnedChars: 3,
+                nextCharOffset: null,
+                truncated: false,
+                source: 'direct-pdf',
+                text: '😀b',
             },
         ]);
     });

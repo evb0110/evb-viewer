@@ -161,6 +161,7 @@ function getTabPageCount(tab: IAgentTabSnapshot) {
 
 function getDocumentSearchOptions(params: unknown, tab?: IAgentTabSnapshot): IAgentDocumentSearchOptions {
     const maxResults = getOptionalFiniteNumber(params, 'maxResults');
+    const offset = getOptionalFiniteNumber(params, 'offset');
     const matchCase = getOptionalBoolean(params, 'matchCase');
     const wholeWord = getOptionalBoolean(params, 'wholeWord');
     const useRegex = getOptionalBoolean(params, 'useRegex');
@@ -168,6 +169,7 @@ function getDocumentSearchOptions(params: unknown, tab?: IAgentTabSnapshot): IAg
     return {
         query: getRequiredQuery(params),
         ...(maxResults === undefined ? {} : { maxResults }),
+        ...(offset === undefined ? {} : { offset }),
         ...(pages.length === 0 ? {} : { pages }),
         ...(matchCase === undefined ? {} : { matchCase }),
         ...(wholeWord === undefined ? {} : { wholeWord }),
@@ -181,9 +183,11 @@ async function executeReadDocumentPages(params: unknown, options: IProcessMcpReq
     const pageCount = getTabPageCount(tab);
     const plan = planDocumentPageRead(params, tab.currentPage ?? (pageCount !== null ? 1 : null), pageCount);
     const maxCharsPerPage = getOptionalFiniteNumber(params, 'maxCharsPerPage');
+    const charOffset = getOptionalFiniteNumber(params, 'charOffset');
     const readOptions: IAgentDocumentPageReadOptions = {
         pages: plan.pages,
         ...(maxCharsPerPage === undefined ? {} : { maxCharsPerPage }),
+        ...(charOffset === undefined ? {} : { charOffset }),
     };
     const result = await readDocumentPages(
         {

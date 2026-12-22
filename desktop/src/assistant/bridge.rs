@@ -5,6 +5,7 @@
 //! engine reader.
 use super::{
     http::Cancel,
+    limits::{JOB_DISPATCH_TIMEOUT as JOB_TIMEOUT, READ_TIMEOUT, SAVE_TIMEOUT},
     mcp::{DIALOG, PASSIVE, VISUAL},
     workspace::{Command, Guard, Kind, Outcome, PaneView, TabView, Workspace, WorkspaceView},
 };
@@ -20,10 +21,6 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-
-const JOB_TIMEOUT: Duration = Duration::from_secs(30);
-const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub type Job = Box<dyn FnOnce(&mut App) + Send>;
 /// Each tab's id and the bytes its view reads at which engine revision.

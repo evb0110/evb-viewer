@@ -9,7 +9,7 @@ use super::{
     Event, Events, Session, Start,
     rpc::{Incoming, Rpc},
 };
-use crate::assistant::{process::Spec, server::EMBEDDED_NAME};
+use crate::assistant::{limits::TOOL_TIMEOUT_SECONDS, process::Spec, server::EMBEDDED_NAME};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -19,7 +19,6 @@ use std::{
 
 const INITIALIZE: Duration = Duration::from_secs(30);
 const CONTROL: Duration = Duration::from_secs(20);
-const TOOL_TIMEOUT_SECONDS: u32 = 300;
 const DISABLED_FEATURES: &[&str] = &[
     "apps",
     "memories",

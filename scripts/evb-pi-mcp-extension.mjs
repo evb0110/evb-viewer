@@ -19,7 +19,8 @@ const VERIFY_NONCE_ENV = 'EVB_PI_VERIFY_NONCE';
 const VERIFY_STATUS_KEY = 'evb-mcp-isolation';
 const FAIL_CLOSED_EXIT_CODE = 7;
 const STARTUP_TIMEOUT_MS = 10_000;
-const TOOL_CALL_TIMEOUT_MS = 120_000;
+// Matches desktop/src/assistant/limits.rs::TOOL_CALL_TIMEOUT (4 hours, covering long OCR jobs).
+const TOOL_CALL_TIMEOUT_MS = 14_400_000;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 /** @param {string} rawUrl */

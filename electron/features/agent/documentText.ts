@@ -19,12 +19,14 @@ import { assertWorkingCopyRevisionCurrent, getWorkingCopyRevision } from '@elect
 export interface IAgentDocumentSearchOptions extends ISearchMatchOptions {
     query: string;
     maxResults?: number;
+    offset?: number;
     pages?: number[];
 }
 
 export interface IAgentDocumentPageReadOptions {
     pages: number[];
     maxCharsPerPage?: number;
+    charOffset?: number;
 }
 
 export interface IAgentDocumentTextOperationInput<TOptions> {
@@ -46,15 +48,32 @@ function normalizePositiveInteger(value: number | null | undefined, fallback: nu
     return Math.min(max, Math.max(1, Math.trunc(value)));
 }
 
-function sliceUtf16Safe(text: string, maxUnits: number) {
-    if (text.length <= maxUnits) {
-        return text;
+function normalizeNonNegativeInteger(value: number | null | undefined) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return 0;
     }
-    const lastCodeUnit = maxUnits > 0 ? text.charCodeAt(maxUnits - 1) : 0;
-    const nextCodeUnit = text.charCodeAt(maxUnits);
-    const cut =
-        lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff && nextCodeUnit >= 0xdc00 && nextCodeUnit <= 0xdfff ? maxUnits - 1 : maxUnits;
-    return text.slice(0, cut);
+    return Math.max(0, Math.trunc(value));
+}
+
+function sliceUtf16Safe(text: string, startOffset: number, maxUnits: number) {
+    const clampedStart = Math.min(text.length, Math.max(0, startOffset));
+    const safeStart =
+        clampedStart > 0 &&
+        clampedStart < text.length &&
+        text.charCodeAt(clampedStart - 1) >= 0xd800 &&
+        text.charCodeAt(clampedStart - 1) <= 0xdbff &&
+        text.charCodeAt(clampedStart) >= 0xdc00 &&
+        text.charCodeAt(clampedStart) <= 0xdfff
+            ? clampedStart + 1
+            : clampedStart;
+    const end = Math.min(text.length, safeStart + maxUnits);
+    if (end >= text.length) {
+        return { start: safeStart, end: text.length, slice: text.slice(safeStart) };
+    }
+    const lastCodeUnit = end > safeStart ? text.charCodeAt(end - 1) : 0;
+    const nextCodeUnit = text.charCodeAt(end);
+    const safeEnd = lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff && nextCodeUnit >= 0xdc00 && nextCodeUnit <= 0xdfff ? end - 1 : end;
+    return { start: safeStart, end: safeEnd, slice: text.slice(safeStart, safeEnd) };
 }
 
 function getTabPageCount(tab: IAgentTabSnapshot) {
@@ -197,6 +216,7 @@ export async function searchAgentDocument(
     };
     validateSearchQuery(query, options);
     const maxResults = normalizePositiveInteger(input.options.maxResults, DEFAULT_SEARCH_RESULT_LIMIT, MAX_SEARCH_RESULT_LIMIT);
+    const offset = normalizeNonNegativeInteger(input.options.offset);
     const pageCount = getTabPageCount(input.tab);
     const pages = input.options.pages
         ? Array.from(new Set(input.options.pages.map((page) => Math.trunc(page))))
@@ -220,7 +240,8 @@ export async function searchAgentDocument(
     if (pages && pages.length > 0 && pages.length <= MAX_BOUNDED_SEARCH_PAGES) {
         const existing = await searchExistingIndex(document, query, scopedQueryOptions, searchContext);
         if (existing !== null) {
-            const results = existing.results.slice(0, maxResults);
+            const results = existing.results.slice(offset, offset + maxResults);
+            const toolTruncated = offset + results.length < existing.results.length;
             return {
                 tabId: input.tab.tabId,
                 fileName: input.tab.fileName,
@@ -230,11 +251,13 @@ export async function searchAgentDocument(
                 query,
                 options: scopedQueryOptions,
                 results,
+                offset,
+                nextOffset: toolTruncated ? offset + results.length : null,
                 returnedResults: results.length,
                 totalAvailableResults: existing.results.length,
-                truncated: existing.truncated || existing.results.length > results.length,
+                truncated: existing.truncated || toolTruncated,
                 searchTruncated: existing.truncated,
-                toolTruncated: existing.results.length > results.length,
+                toolTruncated,
                 textStatus: buildTextStatus(existing.coverage),
             };
         }
@@ -242,7 +265,8 @@ export async function searchAgentDocument(
         const readPages = await readPdfPageTexts(resolvedPdfPath, pages, signal, { visiblePageOnly: true });
         const pageTexts = mapReadPageTextsOrThrow(readPages, pages);
         const boundedResponse = await searchPdfPages(document, pageTexts, query, scopedQueryOptions, searchContext);
-        const results = boundedResponse.results.slice(0, maxResults);
+        const results = boundedResponse.results.slice(offset, offset + maxResults);
+        const toolTruncated = offset + results.length < boundedResponse.results.length;
         return {
             tabId: input.tab.tabId,
             fileName: input.tab.fileName,
@@ -252,17 +276,20 @@ export async function searchAgentDocument(
             query,
             options: scopedQueryOptions,
             results,
+            offset,
+            nextOffset: toolTruncated ? offset + results.length : null,
             returnedResults: results.length,
             totalAvailableResults: boundedResponse.results.length,
-            truncated: boundedResponse.truncated || boundedResponse.results.length > results.length,
+            truncated: boundedResponse.truncated || toolTruncated,
             searchTruncated: boundedResponse.truncated,
-            toolTruncated: boundedResponse.results.length > results.length,
+            toolTruncated,
             textStatus: buildRequestedPagesTextStatus(pageTexts, pages),
         };
     }
 
     const response = await searchIndexedDocument(document, query, scopedQueryOptions, searchContext);
-    const results = response.results.slice(0, maxResults);
+    const results = response.results.slice(offset, offset + maxResults);
+    const toolTruncated = offset + results.length < response.results.length;
     return {
         tabId: input.tab.tabId,
         fileName: input.tab.fileName,
@@ -272,27 +299,33 @@ export async function searchAgentDocument(
         query,
         options: scopedQueryOptions,
         results,
+        offset,
+        nextOffset: toolTruncated ? offset + results.length : null,
         returnedResults: results.length,
         totalAvailableResults: response.results.length,
-        truncated: response.truncated || response.results.length > results.length,
+        truncated: response.truncated || toolTruncated,
         searchTruncated: response.truncated,
-        toolTruncated: response.results.length > results.length,
+        toolTruncated,
         textStatus: buildTextStatus(response.coverage),
     };
 }
 
-function buildPageTextResponse(page: IPageText, maxCharsPerPage: number) {
+function buildPageTextResponse(page: IPageText, maxCharsPerPage: number, charOffset: number) {
     const normalizedText = page.text.replace(/\r\n?/g, '\n').trim();
-    const truncated = normalizedText.length > maxCharsPerPage;
+    const { start, end, slice } = sliceUtf16Safe(normalizedText, charOffset, maxCharsPerPage);
+    const truncated = end < normalizedText.length;
     return {
         page: page.pageNumber,
         hasText: normalizedText.length > 0,
         ...(page.textUnavailable ? { textUnavailable: true } : {}),
         ...(page.incompleteText ? { incompleteText: true } : {}),
         textLength: normalizedText.length,
+        charOffset: start,
+        returnedChars: slice.length,
+        nextCharOffset: truncated ? end : null,
         truncated,
         source: 'direct-pdf' as const,
-        text: truncated ? sliceUtf16Safe(normalizedText, maxCharsPerPage) : normalizedText,
+        text: slice,
     };
 }
 
@@ -304,6 +337,7 @@ export async function readAgentDocumentPages(
     const { requestedPath, resolvedPdfPath } = await resolveAgentDocument(window, input.tab, signal);
     const pageCount = getTabPageCount(input.tab);
     const maxCharsPerPage = normalizePositiveInteger(input.options.maxCharsPerPage, DEFAULT_PAGE_TEXT_CHARS, MAX_PAGE_TEXT_CHARS);
+    const charOffset = normalizeNonNegativeInteger(input.options.charOffset);
     const requestedPages = Array.from(new Set(input.options.pages.map((page) => Math.trunc(page))))
         .filter((page) => page >= 1 && (pageCount === undefined || page <= pageCount))
         .sort((left, right) => left - right);
@@ -324,7 +358,7 @@ export async function readAgentDocumentPages(
         resolvedPdfPath,
         pageCount: pageCount ?? requestedPages.at(-1) ?? 0,
         source: 'direct-pdf' as const,
-        pages: pageTexts.map((page) => buildPageTextResponse(page, maxCharsPerPage)),
+        pages: pageTexts.map((page) => buildPageTextResponse(page, maxCharsPerPage, charOffset)),
         textStatus: buildRequestedPagesTextStatus(pageTexts, requestedPages),
     };
 }

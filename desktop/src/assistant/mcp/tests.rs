@@ -869,3 +869,75 @@ fn page_resource_refuses_pages_outside_the_document() {
     );
     assert_eq!(zero["error"]["code"], -32603);
 }
+
+#[test]
+fn read_pages_and_search_paginate_completely_with_offsets() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    fake.page_texts
+        .lock()
+        .unwrap()
+        .insert(1, "αβγδεζηθικ".into());
+    fake.page_texts
+        .lock()
+        .unwrap()
+        .insert(2, "hit-1 hit-2 hit-3 hit-4 hit-5".into());
+    let cancel = Cancel::default();
+    let id = identity();
+    let cx = Context {
+        identity: &id,
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &cancel,
+    };
+
+    // Page text continuation with charOffset reconstructs full multibyte page verbatim.
+    let mut assembled = String::new();
+    let mut next_char_offset = Some(0u64);
+    while let Some(offset) = next_char_offset {
+        let res = tool(
+            &cx,
+            "evb_read_document_pages",
+            json!({"tabId": "tab-a", "pages": [1], "maxCharsPerPage": 4, "charOffset": offset}),
+        );
+        let page = &res["structuredContent"]["pages"][0];
+        assert_eq!(page["charOffset"], offset);
+        assert_eq!(page["textLength"], 10);
+        assembled.push_str(page["text"].as_str().unwrap());
+        next_char_offset = page["nextCharOffset"].as_u64();
+        assert_eq!(page["truncated"], next_char_offset.is_some());
+    }
+    assert_eq!(assembled, "αβγδεζηθικ");
+
+    // Offset beyond page end returns empty slice with truncated=false and nextCharOffset=null.
+    let past_end = tool(
+        &cx,
+        "evb_read_document_pages",
+        json!({"tabId": "tab-a", "pages": [1], "maxCharsPerPage": 4, "charOffset": 50}),
+    );
+    let page = &past_end["structuredContent"]["pages"][0];
+    assert_eq!(page["text"], "");
+    assert_eq!(page["charOffset"], 10);
+    assert_eq!(page["returnedChars"], 0);
+    assert_eq!(page["truncated"], false);
+    assert!(page["nextCharOffset"].is_null());
+
+    // Search continuation with offset yields every match with zero silent cuts.
+    let mut collected = Vec::new();
+    let mut next_offset = Some(0u64);
+    while let Some(offset) = next_offset {
+        let res = tool(
+            &cx,
+            "evb_search_document",
+            json!({"tabId": "tab-a", "pages": [2], "query": "hit", "maxResults": 2, "offset": offset}),
+        );
+        let body = &res["structuredContent"];
+        assert_eq!(body["totalMatches"], 5);
+        assert_eq!(body["offset"], offset);
+        for item in body["results"].as_array().unwrap() {
+            collected.push(item["excerpt"].as_str().unwrap().to_owned());
+        }
+        next_offset = body["nextOffset"].as_u64();
+        assert_eq!(body["truncated"], next_offset.is_some());
+    }
+    assert_eq!(collected.len(), 5);
+}

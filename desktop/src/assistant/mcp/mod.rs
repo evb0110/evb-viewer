@@ -478,6 +478,11 @@ impl Context<'_> {
             .and_then(Value::as_f64)
             .filter(|n| n.is_finite() && *n >= 1.0)
             .map_or(MAX_CHARS_PER_PAGE, |n| (n as usize).min(MAX_CHARS_CAP));
+        let char_offset = params
+            .get("charOffset")
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .map_or(0, |n| n.trunc() as usize);
         let texts = self.workspace.read_pages(&tab, &plan.pages, self.cancel)?;
         cancelled(self.cancel)?;
         let mut result = Map::new();
@@ -488,18 +493,20 @@ impl Context<'_> {
                 .into_iter()
                 .map(|(page, text)| {
                     let chars = text.chars().count();
-                    let truncated = chars > max;
+                    let start = char_offset.min(chars);
                     let has_text = !text.trim().is_empty();
-                    let text: String = if truncated {
-                        text.chars().take(max).collect()
-                    } else {
-                        text
-                    };
+                    let slice: String = text.chars().skip(start).take(max).collect();
+                    let returned_chars = slice.chars().count();
+                    let next_offset = start.saturating_add(returned_chars);
+                    let truncated = next_offset < chars;
                     json!({
                         "page": page,
-                        "text": text,
+                        "text": slice,
                         "textLength": chars,
                         "charCount": chars,
+                        "charOffset": start,
+                        "returnedChars": returned_chars,
+                        "nextCharOffset": if truncated { Value::from(next_offset) } else { Value::Null },
                         "truncated": truncated,
                         "hasText": has_text,
                     })
@@ -533,6 +540,11 @@ impl Context<'_> {
             .and_then(Value::as_f64)
             .filter(|n| n.is_finite() && *n >= 1.0)
             .map_or(50, |n| (n as usize).min(MAX_SEARCH_RESULTS));
+        let result_offset = params
+            .get("offset")
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .map_or(0, |n| n.trunc() as usize);
         let mut scope =
             pages::search_pages(params.as_object().unwrap_or(&Map::new()), tab.total_pages)?;
         if scope.is_empty() {
@@ -561,8 +573,9 @@ impl Context<'_> {
                     {
                         continue;
                     }
+                    let match_index = total;
                     total += 1;
-                    if results.len() < limit {
+                    if match_index >= result_offset && results.len() < limit {
                         let start = haystack[..offset]
                             .char_indices()
                             .rev()
@@ -579,11 +592,18 @@ impl Context<'_> {
             }
             cancelled(self.cancel)?;
         }
-        Ok(
-            json!({"tabId": tab.tab_id, "query": query, "totalMatches": total,
-            "results": results, "searchedPageCount": scope.len(),
-            "truncated": total > results.len()}),
-        )
+        let next_offset = result_offset.saturating_add(results.len());
+        let truncated = next_offset < total;
+        Ok(json!({
+            "tabId": tab.tab_id,
+            "query": query,
+            "totalMatches": total,
+            "offset": result_offset,
+            "nextOffset": if truncated { Value::from(next_offset) } else { Value::Null },
+            "results": results,
+            "searchedPageCount": scope.len(),
+            "truncated": truncated,
+        }))
     }
 }
 

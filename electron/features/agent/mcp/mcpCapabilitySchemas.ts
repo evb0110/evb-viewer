@@ -55,6 +55,7 @@ export const SEARCH_INPUT_SCHEMA = v.strictObject({
     tabId: v.optional(TAB_ID_SCHEMA),
     query: v.pipe(v.string(), v.description('Text or regex query to search for in the PDF.')),
     maxResults: v.optional(v.pipe(v.number(), v.description('Maximum results to return. Defaults to 25 and is capped at 100.'))),
+    offset: v.optional(v.pipe(v.number(), v.description('Zero-based match offset for paginating past maxResults. Defaults to 0.'))),
     pages: v.optional(
         v.pipe(
             v.array(v.number()),
@@ -92,6 +93,12 @@ export const READ_PAGES_INPUT_SCHEMA = v.strictObject({
     endPage: v.optional(v.pipe(v.number(), v.description('Optional last page in a one-based inclusive range.'))),
     maxCharsPerPage: v.optional(
         v.pipe(v.number(), v.description('Maximum characters to return per page. Defaults to 6000 and is capped at 30000.')),
+    ),
+    charOffset: v.optional(
+        v.pipe(
+            v.number(),
+            v.description('Zero-based character offset into each page text for continuing past maxCharsPerPage. Defaults to 0.'),
+        ),
     ),
 });
 export const CAPTURE_PAGE_IMAGE_INPUT_SCHEMA = v.strictObject({

@@ -860,6 +860,7 @@ export default {
         removeImageAttachment: '{name} verwijderen',
         imageUnsupported: '{name} is geen afbeelding.',
         imageTooLarge: '{name} overschrijdt de limiet van {size}.',
+        imageDimensionsTooLarge: '{name} ({width}×{height}) overschrijdt de afbeeldingslimiet van {maxPixels} MP / {maxEdge} px.',
         imageAttachmentLimit: 'U kunt maximaal {count} afbeeldingen per bericht bijvoegen.',
         imageReadFailed: 'Kan {name} niet lezen.',
         previewImage: '{name} bekijken',
