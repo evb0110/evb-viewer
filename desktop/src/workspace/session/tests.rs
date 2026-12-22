@@ -85,7 +85,7 @@ fn an_oversized_batch_after_last_window_close_reopens_once_with_the_notice(
 
 fn submit_oversized_batch(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
-        let paths = (0..69)
+        let paths = (0..261)
             .map(|i| PathBuf::from(format!("synthetic-{i}.pdf")))
             .chain([PathBuf::from("synthetic-0.pdf")])
             .collect();
@@ -98,8 +98,8 @@ fn submit_oversized_batch(cx: &mut gpui::TestAppContext) {
             .global::<Settings>()
             .active
             .strings
-            .count("errors.file.openLimit", 69)
-            .replace("{limit}", "64");
+            .count("errors.file.openLimit", 261)
+            .replace("{limit}", "256");
         let windows = workspaces(cx);
         assert_eq!(windows.len(), 1);
         let window = windows[0].read(cx).unwrap();

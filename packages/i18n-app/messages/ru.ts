@@ -2449,6 +2449,7 @@ export default {
             passwordPromptLabel: 'Пароль',
             passwordPromptOpen: 'Открыть',
             passwordPromptIncorrect: 'Неверный пароль. Попробуйте ещё раз.',
+            passwordPromptTooLong: 'Пароль превышает ограничение в {limit} байт.',
             unsupportedEncryption: 'Этот PDF использует шифрование, которое EVB Viewer не может открыть.',
             djvuRasterLimit: 'Страница DjVu слишком велика для показа в полном разрешении.',
             djvuComponentsRequired:

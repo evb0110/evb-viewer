@@ -49,7 +49,7 @@ pub use pages::{
     EqualizeOutcome, EqualizePage, Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name,
 };
 mod protected;
-pub use protected::{Secret, Unlock, opens_prepared};
+pub use protected::{MAX_PASSWORD_BYTES, Secret, Unlock, opens_prepared};
 #[cfg(test)]
 mod combine_process_tests;
 #[cfg(test)]

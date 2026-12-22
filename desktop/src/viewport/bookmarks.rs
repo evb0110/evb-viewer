@@ -1238,10 +1238,10 @@ enum OutlineSource<'a> {
         items: Option<&'a [Value]>,
         ready: bool,
     },
-    /// Read-only DjVu outline (SB-B3).
+    /// Read-only DjVu outline (SB-B3); `None` when outline failed to load.
     Djvu {
         key: (u64, u64),
-        items: &'a [Value],
+        items: Option<&'a [Value]>,
     },
     None,
 }
@@ -1254,7 +1254,7 @@ impl Viewer {
         match &document.source {
             Source::Djvu(view) => OutlineSource::Djvu {
                 key: (document.id, 0),
-                items: view.outline.as_slice(),
+                items: view.outline.as_deref().map(Vec::as_slice),
             },
             Source::Pdf(_) => {
                 let Some(edits) = document.edits.as_ref() else {
@@ -1285,7 +1285,10 @@ impl Viewer {
     fn sync_outline(&mut self) -> Option<(Arc<Vec<Row>>, BTreeSet<Path>, bool)> {
         let (source_key, is_djvu, owned_items) =
             match self.outline_source() {
-                OutlineSource::Djvu { key, items } => {
+                OutlineSource::Djvu {
+                    key,
+                    items: Some(items),
+                } => {
                     let needs_rebuild = self.tab.sidebar.as_ref().is_none_or(|s| {
                         s.outline.cache.as_ref().is_none_or(|c| c.source_key != key)
                     });
@@ -1301,7 +1304,9 @@ impl Viewer {
                     });
                     (key, false, needs_rebuild.then(|| items.to_vec()))
                 }
-                OutlineSource::Pdf { items: None, .. } | OutlineSource::None => {
+                OutlineSource::Djvu { items: None, .. }
+                | OutlineSource::Pdf { items: None, .. }
+                | OutlineSource::None => {
                     if let Some(outline) = self.outline() {
                         outline.cache = None;
                     }
@@ -2366,7 +2371,7 @@ impl Viewer {
         let Some((shown, active_paths, is_djvu)) = synced else {
             let unavailable = matches!(
                 self.outline_source(),
-                OutlineSource::Pdf { ready: true, .. }
+                OutlineSource::Pdf { ready: true, .. } | OutlineSource::Djvu { items: None, .. }
             );
             let show_loading = self.bookmarks_loading.active(!unavailable, cx);
             let message = if unavailable {
