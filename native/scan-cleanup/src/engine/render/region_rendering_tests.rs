@@ -1094,3 +1094,149 @@ fn fail_closed_blank_in_auto_mode_emits_bilevel_white_bw() {
     }
     assert!(out.color_image.is_none());
 }
+
+#[test]
+fn auto_dewarp_abstains_when_colored_footer_falls_outside_text_envelope() {
+    use crate::engine::render::clean_page_with_color;
+    use crate::io::png::RgbImage;
+    use crate::{
+        CleanupOptions, ExperimentalOptions, LayoutMode, ManualZones, NormalizedZonePoint,
+        NormalizedZonePolygon, OutputMode, PictureZone, PictureZoneLayer,
+    };
+
+    let build_curved_page = |footer_rgb: Option<[u8; 3]>| {
+        let mut color = RgbImage::new(360, 300, [245, 245, 245]);
+        let mut gray = GrayImage::new(360, 300, 245);
+        for line in 0..7 {
+            for column in 0..14 {
+                let left = 38 + column * 21;
+                let normalized = (left as f64 / 360.0 - 0.5) * 2.0;
+                let top = 45 + line * 32 + (20.0 * normalized * normalized).round() as usize;
+                for y in top..top + 13 {
+                    for x in left..left + 9 {
+                        if x < left + 3 || y < top + 3 || y >= top + 10 {
+                            color.set(x, y, [24, 24, 24]);
+                            gray.set(x, y, 24);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(rgb) = footer_rgb {
+            let luma = ((u32::from(rgb[0]) * 77 + u32::from(rgb[1]) * 150 + u32::from(rgb[2]) * 29)
+                >> 8) as u8;
+            for y in 275..289 {
+                for x in 90..196 {
+                    color.set(x, y, rgb);
+                    gray.set(x, y, luma);
+                }
+            }
+        }
+        (gray, color)
+    };
+
+    let base_options = CleanupOptions {
+        dpi: 150.0,
+        source_dpi: Some(150.0),
+        layout: LayoutMode::Single,
+        output_mode: OutputMode::Color,
+        crop_content: false,
+        match_page_size: false,
+        normalize_illumination: false,
+        despeckle: false,
+        experimental: ExperimentalOptions {
+            auto_dewarp: true,
+            auto_dewarp_depth: None,
+        },
+        ..CleanupOptions::default()
+    };
+
+    // Control: curved text alone still accepts auto-dewarp.
+    let (plain_gray, plain_color) = build_curved_page(None);
+    let plain_result = clean_page_with_color(&plain_gray, Some(&plain_color), &base_options, 0)
+        .expect("curved text page should clean");
+    assert!(
+        plain_result.outputs[0].metadata.dewarp_model.is_some(),
+        "curved text without outside content should still auto-dewarp"
+    );
+
+    // Blue footer illustration outside the text envelope must not be cut away.
+    let (blue_gray, blue_color) = build_curved_page(Some([30, 80, 220]));
+    let blue_result = clean_page_with_color(&blue_gray, Some(&blue_color), &base_options, 0)
+        .expect("curved text page with blue footer should clean");
+    let blue_pixels = blue_result.outputs[0]
+        .color_image
+        .as_ref()
+        .expect("color output expected")
+        .data()
+        .chunks_exact(3)
+        .filter(|rgb| {
+            rgb[2] > 120 && rgb[2] > rgb[0].saturating_add(60) && rgb[2] > rgb[1].saturating_add(50)
+        })
+        .count();
+    assert!(
+        blue_result.outputs[0].metadata.dewarp_model.is_none(),
+        "auto-dewarp should abstain when a footer illustration falls outside its envelope"
+    );
+    assert!(
+        blue_pixels >= 1000,
+        "blue footer illustration was cut away by auto-dewarp: {blue_pixels} blue pixels"
+    );
+
+    // High-luminance yellow footer (invisible to grayscale thresholding) must also veto auto-dewarp.
+    let (yellow_gray, yellow_color) = build_curved_page(Some([250, 235, 30]));
+    let yellow_result = clean_page_with_color(&yellow_gray, Some(&yellow_color), &base_options, 0)
+        .expect("curved text page with yellow footer should clean");
+    let yellow_pixels = yellow_result.outputs[0]
+        .color_image
+        .as_ref()
+        .expect("color output expected")
+        .data()
+        .chunks_exact(3)
+        .filter(|rgb| rgb[0] > 200 && rgb[1] > 180 && rgb[2] < 100)
+        .count();
+    assert!(
+        yellow_result.outputs[0].metadata.dewarp_model.is_none(),
+        "auto-dewarp should abstain when a bright colored footer falls outside its envelope"
+    );
+    assert!(
+        yellow_pixels >= 1000,
+        "yellow footer was cut away by auto-dewarp: {yellow_pixels} yellow pixels"
+    );
+
+    // Explicit manual Picture zone covering the footer must also preserve it.
+    let mut zoned_options = base_options;
+    zoned_options.manual_zones = ManualZones {
+        picture: vec![PictureZone {
+            layer: PictureZoneLayer::Painter2,
+            polygon: NormalizedZonePolygon {
+                points: vec![
+                    NormalizedZonePoint {
+                        x: 85.0 / 360.0,
+                        y: 270.0 / 300.0,
+                    },
+                    NormalizedZonePoint {
+                        x: 200.0 / 360.0,
+                        y: 270.0 / 300.0,
+                    },
+                    NormalizedZonePoint {
+                        x: 200.0 / 360.0,
+                        y: 294.0 / 300.0,
+                    },
+                    NormalizedZonePoint {
+                        x: 85.0 / 360.0,
+                        y: 294.0 / 300.0,
+                    },
+                ],
+                rotation: crate::OrthogonalRotation::None,
+            },
+        }],
+        fill: Vec::new(),
+    };
+    let zoned_result = clean_page_with_color(&blue_gray, Some(&blue_color), &zoned_options, 0)
+        .expect("zoned page should clean");
+    assert!(
+        zoned_result.outputs[0].metadata.dewarp_model.is_none(),
+        "auto-dewarp should abstain when an explicit Picture zone falls outside its envelope"
+    );
+}

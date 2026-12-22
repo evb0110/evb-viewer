@@ -201,6 +201,12 @@ pub fn effective(input: &V) -> V {
         {
             result["sourceCleanupGeometry"] = g.clone()
         }
+    } else if matches!(configured, "keep-left" | "keep-right")
+        && p["manualSplit"].is_null()
+        && !split.is_null()
+        && split["rotationDegrees"] == p["rotationDegrees"]
+    {
+        result["automaticSplit"] = split.clone();
     }
     result
 }
@@ -345,4 +351,60 @@ fn typescript_policy() {
         canonical(&mut expected);
         assert_eq!(actual, expected, "{args}");
     }
+}
+
+#[test]
+fn keep_half_replays_matching_automatic_split_without_inventing_one() {
+    let base = json!({
+        "options": {
+            "preserveOriginalQuality": false,
+            "layoutMode": "auto",
+            "outputMode": "color",
+            "crop": false,
+            "matchPageSize": false,
+            "pageAlignment": "top-center",
+            "marginsMm": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0},
+            "despeckle": false,
+            "skipBlankPages": false,
+            "pageOverrides": {}
+        },
+        "pageOverride": {
+            "rotationDegrees": 0,
+            "layoutOverride": "keep-left",
+            "excluded": false,
+            "manualSplit": null
+        },
+        "dpi": 150,
+        "observedLayout": "two-page-spread",
+        "automaticSplit": {"xNormalized": 0.56, "rotationDegrees": 0},
+        "qualityPath": "raster"
+    });
+
+    // Previously detected off-center cut on the same sheet and rotation is preserved.
+    let kept_left = effective(&base);
+    assert_eq!(kept_left["layout"], "keep-left");
+    assert_eq!(kept_left["automaticSplit"]["xNormalized"], 0.56);
+
+    let mut right_input = base.clone();
+    right_input["pageOverride"]["layoutOverride"] = json!("keep-right");
+    let kept_right = effective(&right_input);
+    assert_eq!(kept_right["layout"], "keep-right");
+    assert_eq!(kept_right["automaticSplit"]["xNormalized"], 0.56);
+
+    // Rotation mismatch must not replay a stale cut.
+    let mut rotated = base.clone();
+    rotated["pageOverride"]["rotationDegrees"] = json!(90);
+    assert!(effective(&rotated).get("automaticSplit").is_none());
+
+    // A sheet never measured has no automaticSplit and stays unseeded.
+    let mut unmeasured = base.clone();
+    unmeasured["automaticSplit"] = V::Null;
+    assert!(effective(&unmeasured).get("automaticSplit").is_none());
+
+    // An explicit manualSplit overrides automaticSplit.
+    let mut manual = base;
+    manual["pageOverride"]["manualSplit"] = json!({"xNormalized": 0.42, "rotationDegrees": 0});
+    let with_manual = effective(&manual);
+    assert_eq!(with_manual["manualSplit"]["xNormalized"], 0.42);
+    assert!(with_manual.get("automaticSplit").is_none());
 }

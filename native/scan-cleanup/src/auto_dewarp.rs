@@ -143,7 +143,9 @@ pub fn detect_curves_at_dpi_with_depth(
     // pair of lines. Keep the guard in working-raster coordinates so every
     // component used to build the envelope is checked before publication.
     let plausible_components = plausible_text_components(&text, geometry.width);
-    if !contains_text_components(&working_options, &plausible_components) {
+    if !contains_text_components(&working_options, &plausible_components)
+        || !contains_non_text_foreground(&working_options, &text, geometry.width)
+    {
         return no_model(0.0);
     }
     let absolute_improvement = identity_score - model_score;
@@ -426,29 +428,137 @@ fn has_text_component_distribution(text: &BinaryImage, content_width: f64) -> bo
         && plausible.len() * 2 >= components.components().len().min(plausible.len() * 3)
 }
 
+fn is_plausible_text_component(
+    component: &Component,
+    raster_width: usize,
+    raster_height: usize,
+    content_width: f64,
+) -> bool {
+    let width = component.right - component.left + 1;
+    let height = component.bottom - component.top + 1;
+    let aspect_ratio = width as f64 / height as f64;
+    component.left > 0
+        && component.top > 0
+        && component.right + 1 < raster_width
+        && component.bottom + 1 < raster_height
+        && width >= 2
+        && height >= 2
+        && width as f64 <= content_width * 0.2
+        && height <= raster_height.max(1) / 8
+        && component.area >= 6
+        && (TEXT_COMPONENT_MIN_ASPECT_RATIO..=TEXT_COMPONENT_MAX_ASPECT_RATIO)
+            .contains(&aspect_ratio)
+}
+
 fn plausible_text_components(text: &BinaryImage, content_width: f64) -> Vec<Component> {
     let components = ComponentMap::from_binary(text);
     components
         .components()
         .iter()
         .filter(|component| {
-            let width = component.right - component.left + 1;
-            let height = component.bottom - component.top + 1;
-            let aspect_ratio = width as f64 / height as f64;
-            component.left > 0
-                && component.top > 0
-                && component.right + 1 < text.width()
-                && component.bottom + 1 < text.height()
-                && width >= 2
-                && height >= 2
-                && width as f64 <= content_width * 0.2
-                && height <= text.height().max(1) / 8
-                && component.area >= 6
-                && (TEXT_COMPONENT_MIN_ASPECT_RATIO..=TEXT_COMPONENT_MAX_ASPECT_RATIO)
-                    .contains(&aspect_ratio)
+            is_plausible_text_component(component, text.width(), text.height(), content_width)
         })
         .cloned()
         .collect()
+}
+
+fn point_inside_model(model: &DewarpOptions, x: f64, y: f64) -> bool {
+    const ENVELOPE_TOLERANCE: f64 = 2.0;
+    let (Some(top_first), Some(top_last), Some(bottom_first), Some(bottom_last)) = (
+        model.top_curve.first(),
+        model.top_curve.last(),
+        model.bottom_curve.first(),
+        model.bottom_curve.last(),
+    ) else {
+        return false;
+    };
+    let top_y = sample_curve_y(&model.top_curve, x);
+    let bottom_y = sample_curve_y(&model.bottom_curve, x);
+    if !top_y.is_finite()
+        || !bottom_y.is_finite()
+        || y < top_y - ENVELOPE_TOLERANCE
+        || y > bottom_y + ENVELOPE_TOLERANCE
+    {
+        return false;
+    }
+    let t = ((y - top_y) / (bottom_y - top_y).max(1.0)).clamp(0.0, 1.0);
+    let left_x = top_first.x + (bottom_first.x - top_first.x) * t;
+    let right_x = top_last.x + (bottom_last.x - top_last.x) * t;
+    left_x.is_finite()
+        && right_x.is_finite()
+        && x >= left_x - ENVELOPE_TOLERANCE
+        && x <= right_x + ENVELOPE_TOLERANCE
+}
+
+/// Returns whether every visible pixel in `mask` (from components with at least
+/// `min_component_area` pixels) lies inside the source quadrilateral sampled by
+/// `model`. Used to veto automatic dewarp rather than cutting away uncovered
+/// pictures, colored marks, or manual preservation zones.
+pub(crate) fn model_covers_mask(
+    model: &DewarpOptions,
+    mask: &BinaryImage,
+    min_component_area: usize,
+) -> bool {
+    if mask.count_black() == 0 {
+        return true;
+    }
+    if min_component_area <= 1 {
+        for y in 0..mask.height() {
+            for x in 0..mask.width() {
+                if mask.get(x, y) && !point_inside_model(model, x as f64, y as f64) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    let components = ComponentMap::from_binary(mask);
+    for component in components.components() {
+        if component.area < min_component_area {
+            continue;
+        }
+        for y in component.top..=component.bottom {
+            for x in component.left..=component.right {
+                if components.label_at(x, y) == component.label
+                    && !point_inside_model(model, x as f64, y as f64)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn contains_non_text_foreground(
+    model: &DewarpOptions,
+    text: &BinaryImage,
+    content_width: f64,
+) -> bool {
+    let (rails, _) = crate::edge_artifacts::side_edge_rails(text, None);
+    let cleaned = text.subtract(&rails);
+    let components = ComponentMap::from_binary(&cleaned);
+    for component in components.components() {
+        if component.area < 16
+            || component.left == 0
+            || component.top == 0
+            || component.right + 1 == text.width()
+            || component.bottom + 1 == text.height()
+            || is_plausible_text_component(component, text.width(), text.height(), content_width)
+        {
+            continue;
+        }
+        for y in component.top..=component.bottom {
+            for x in component.left..=component.right {
+                if components.label_at(x, y) == component.label
+                    && !point_inside_model(model, x as f64, y as f64)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 fn contains_text_components(model: &DewarpOptions, components: &[Component]) -> bool {

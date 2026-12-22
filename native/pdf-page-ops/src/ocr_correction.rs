@@ -38,11 +38,55 @@ pub(crate) fn apply(document: &mut impl PdfObjectStore, edit: &OcrCorrection) ->
     let mut index = 0;
     let mut start = 0;
     let mut hidden = false;
+    let mut font_size = 1.0f64;
+    let mut prev_word_unspaced = false;
     for (pos, op) in ops.iter().enumerate() {
         match op.operator.as_str() {
-            "BT" => hidden = false,
+            "BT" => {
+                hidden = false;
+                prev_word_unspaced = false;
+            }
+            "T*" | "'" | "\"" => prev_word_unspaced = false,
+            "Tf" => {
+                if let Some(size) = op
+                    .operands
+                    .get(1)
+                    .and_then(|value| object_to_f64(value).ok())
+                {
+                    font_size = size.abs().max(f64::EPSILON);
+                }
+            }
+            "Td" | "TD" => {
+                if op
+                    .operands
+                    .get(1)
+                    .and_then(|value| object_to_f64(value).ok())
+                    .is_some_and(|y| y.abs() > font_size * 0.5)
+                {
+                    prev_word_unspaced = false;
+                }
+            }
             "Tr" => hidden = matches!(op.operands.as_slice(), [Object::Integer(3)]),
             "Tz" if hidden && pos > 0 => {
+                if prev_word_unspaced {
+                    return Err(
+                        "OCR layer contains adjacent unspaced words that cannot be indexed safely"
+                            .into(),
+                    );
+                }
+                let word = read_word(ops, pos)?;
+                let trimmed = word.text.trim_end();
+                if trimmed.is_empty()
+                    || trimmed
+                        .chars()
+                        .any(|ch| ch.is_whitespace() || ch == '\u{FEFF}')
+                {
+                    return Err(
+                        "OCR layer contains a multi-word token that cannot be corrected by word index"
+                            .into(),
+                    );
+                }
+                prev_word_unspaced = !word.text.ends_with(char::is_whitespace);
                 if let Some(change) = changes.next_if(|change| change.index == index) {
                     if pos - 1 < start {
                         return Err("Overlapping OCR words".into());
@@ -50,7 +94,7 @@ pub(crate) fn apply(document: &mut impl PdfObjectStore, edit: &OcrCorrection) ->
                     for item in &ops[start..pos - 1] {
                         output.push(item.clone())?;
                     }
-                    start = replace_word(ops, pos, change, &mut output)?;
+                    start = replace_word(&word, ops, change, &mut output)?;
                     if changes.peek().is_none() {
                         break;
                     }
@@ -83,27 +127,21 @@ pub(crate) fn apply(document: &mut impl PdfObjectStore, edit: &OcrCorrection) ->
     Ok(())
 }
 
-// Each BMP word starts with Tf Tz. LTR has one show, RTL one per
-// character, with font-size steps around the shows. Invert word_operations
-// to reuse the exact frame, including the original skew and horizontal scale.
-fn replace_word(
-    ops: &[ContentOperation],
-    pos: usize,
-    change: &OcrWordCorrection,
-    out: &mut LayerContent,
-) -> Result<usize> {
+struct ParsedWord<'a> {
+    font: &'a [u8],
+    size: f64,
+    scale: f64,
+    matrix: PdfMatrix,
+    text: String,
+    cursor: usize,
+}
+
+fn read_word<'a>(ops: &'a [ContentOperation], pos: usize) -> Result<ParsedWord<'a>> {
     let select = &ops[pos - 1];
     let [Object::Name(font), size] = select.operands.as_slice() else {
         return Err("Missing OCR font".into());
     };
-    if select.operator != "Tf"
-        || !font.starts_with(b"EVBOcr_f")
-        || change.after.is_empty()
-        || change
-            .after
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control() || ch.len_utf16() != 1)
-    {
+    if select.operator != "Tf" || !font.starts_with(b"EVBOcr_f") {
         return Err("Unsupported OCR word or font".into());
     }
     let size = object_to_f64(size)?;
@@ -139,11 +177,42 @@ fn replace_word(
         }
         cursor += 1;
     }
-    let m = matrix.ok_or("Missing OCR word placement")?;
+    let matrix = matrix.ok_or("Missing OCR word placement")?;
     let text = String::from_utf16(&codes)?;
-    if text.trim_end() != change.before || change.before.is_empty() {
+    Ok(ParsedWord {
+        font,
+        size,
+        scale,
+        matrix,
+        text,
+        cursor,
+    })
+}
+
+// Each BMP word starts with Tf Tz. LTR has one show, RTL one per
+// character, with font-size steps around the shows. Invert word_operations
+// to reuse the exact frame, including the original skew and horizontal scale.
+fn replace_word(
+    parsed: &ParsedWord<'_>,
+    ops: &[ContentOperation],
+    change: &OcrWordCorrection,
+    out: &mut LayerContent,
+) -> Result<usize> {
+    if change.after.is_empty()
+        || change
+            .after
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || ch.len_utf16() != 1)
+    {
+        return Err("Unsupported OCR word or font".into());
+    }
+    if parsed.text.trim_end() != change.before || change.before.is_empty() {
         return Err("OCR text no longer matches this word".into());
     }
+    let m = parsed.matrix;
+    let size = parsed.size;
+    let scale = parsed.scale;
+    let mut cursor = parsed.cursor;
     let advance_scale = m.a.hypot(m.b);
     let mirrored = m.a * m.d - m.b * m.c < 0.0;
     if mirrored && ops.get(cursor).is_some_and(|op| op.operator == "Tf") {
@@ -175,7 +244,7 @@ fn replace_word(
     };
     let word = OcrStructuredWord {
         text: change.after.clone(),
-        space_after: text.ends_with(' '),
+        space_after: parsed.text.ends_with(' '),
         bbox: [0.0, 0.0, length, frame.height],
         direction: if mirrored {
             OcrTextDirection::Rtl
@@ -187,7 +256,7 @@ fn replace_word(
         &word,
         &frame,
         &OcrPageFonts {
-            bmp: Some(font.clone()),
+            bmp: Some(parsed.font.to_vec()),
             companion: None,
         },
         out,

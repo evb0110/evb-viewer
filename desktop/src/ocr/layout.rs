@@ -126,6 +126,24 @@ pub struct Layout {
     pub regions: Vec<Region>,
 }
 
+/// For each paragraph in `Layout` (in `review_layout` order), the original 0-based stored word
+/// ordinal in the EVB OCR stream for each whitespace-delimited token, or `None` when a token
+/// resulted from merging/splitting stored words (e.g. a line-end hyphen) and cannot be written
+/// back to one stored word.
+pub type WordMap = Vec<Vec<Option<usize>>>;
+
+/// JavaScript's `\s`: Unicode White_Space without NEL, plus the byte order mark.
+pub(crate) fn is_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{0085}') || c == '\u{FEFF}'
+}
+
+/// `/\S+/gu`
+pub(crate) fn split_words(text: &str) -> Vec<&str> {
+    text.split(is_space)
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
 /// `\p{L}`
 pub fn is_letter_char(c: char) -> bool {
     is_letter(c)
@@ -182,6 +200,8 @@ pub fn starts_lowercase(text: &str) -> bool {
 struct LineOf {
     block: u32,
     text: String,
+    /// Original stored word ordinal for each `split_words(text.trim())` token.
+    words: Vec<Option<usize>>,
     low: f64,
     high: f64,
     baseline: f64,
@@ -204,26 +224,42 @@ struct Block {
     table_cell: Option<TableCell>,
 }
 
-fn line_of(line: &Line) -> LineOf {
-    LineOf {
-        block: line.block,
-        text: line.text.clone(),
-        low: line.left.min(line.right),
-        high: line.left.max(line.right),
-        baseline: line.baseline,
-        size: line.size,
-        direction: if line.left == line.right {
-            strong_direction(&line.text).unwrap_or(Direction::Ltr)
-        } else if line.left > line.right {
-            Direction::Rtl
-        } else {
-            Direction::Ltr
-        },
-        role: line.role,
-        heading_level: line.heading_level,
-        paragraph_break: line.paragraph_break,
-        table_cell: line.table_cell,
-    }
+fn lines_of(lines: &[Line]) -> Vec<LineOf> {
+    let mut next_index = 0usize;
+    lines
+        .iter()
+        .map(|line| {
+            let raw: Vec<&str> = line.text.split_whitespace().collect();
+            let base = next_index;
+            next_index += raw.len();
+            let review_tokens = split_words(line.text.trim());
+            let words = if review_tokens == raw {
+                (base..base + raw.len()).map(Some).collect()
+            } else {
+                vec![None; review_tokens.len()]
+            };
+            LineOf {
+                block: line.block,
+                text: line.text.clone(),
+                words,
+                low: line.left.min(line.right),
+                high: line.left.max(line.right),
+                baseline: line.baseline,
+                size: line.size,
+                direction: if line.left == line.right {
+                    strong_direction(&line.text).unwrap_or(Direction::Ltr)
+                } else if line.left > line.right {
+                    Direction::Rtl
+                } else {
+                    Direction::Ltr
+                },
+                role: line.role,
+                heading_level: line.heading_level,
+                paragraph_break: line.paragraph_break,
+                table_cell: line.table_cell,
+            }
+        })
+        .collect()
 }
 
 /// `withRunningTitle`: lifts a separated first line aligned with a tagged header into the title.
@@ -273,6 +309,10 @@ fn with_running_title(lines: Vec<LineOf>) -> Vec<LineOf> {
             .map(|&i| lines[i].text.as_str())
             .collect::<Vec<_>>()
             .join(" "),
+        words: sorted
+            .iter()
+            .flat_map(|&i| lines[i].words.iter().copied())
+            .collect(),
         low: parts
             .iter()
             .map(|&i| lines[i].low)
@@ -300,7 +340,7 @@ fn with_running_title(lines: Vec<LineOf>) -> Vec<LineOf> {
 
 fn blocks_of(lines: &[Line]) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
-    for line in with_running_title(lines.iter().map(line_of).collect()) {
+    for line in with_running_title(lines_of(lines)) {
         match blocks.last_mut() {
             Some(last) if last.lines[0].block == line.block => {
                 last.low = last.low.min(line.low);
@@ -421,11 +461,35 @@ fn looks_like_untagged_heading(block: &Block, body: Option<f64>) -> bool {
     !matches!(text.trim_end().chars().last(), Some(',' | ';' | '-'))
 }
 
+/// Appends `line_text` and its stored-word indices to an existing paragraph. When `hyphen_join`
+/// removes a line-end hyphen, the two joined words become a single unmappable (`None`) token so
+/// later words keep their exact stored indices while edits to the joined word are refused.
+fn append_line_to_paragraph(
+    text: &mut String,
+    words: &mut Vec<Option<usize>>,
+    line_text: &str,
+    line_words: &[Option<usize>],
+    hyphen_join: bool,
+) {
+    if hyphen_join {
+        text.pop();
+        text.push_str(line_text);
+        if let Some(last) = words.last_mut() {
+            *last = None;
+        }
+        words.extend(line_words.iter().skip(1).copied());
+    } else {
+        text.push(' ');
+        text.push_str(line_text);
+        words.extend_from_slice(line_words);
+    }
+}
+
 /// `paragraphsOf`: a column's paragraphs, joining lines, hyphenated words and continued sentences.
 fn paragraphs_of<'a>(
     blocks: impl IntoIterator<Item = &'a Block>,
     direction: Direction,
-) -> Vec<String> {
+) -> (Vec<String>, WordMap) {
     let lines: Vec<(&LineOf, bool)> = blocks
         .into_iter()
         .flat_map(|block| {
@@ -462,6 +526,7 @@ fn paragraphs_of<'a>(
         )
     };
     let mut paragraphs: Vec<String> = Vec::new();
+    let mut word_map: WordMap = Vec::new();
     for (index, (line, starts_block)) in lines.iter().enumerate() {
         let text = line.text.trim();
         let indented = start(line) > near(index, &start) + INDENT_SHARE * line.size
@@ -472,82 +537,94 @@ fn paragraphs_of<'a>(
             .last()
             .is_some_and(|previous| ends_hyphenated(previous));
         let lower = starts_lowercase(text);
-        match paragraphs.last_mut() {
-            Some(previous) if hyphenated && lower && !indented && !after_short => {
-                previous.pop();
-                previous.push_str(text);
+        match paragraphs.last_mut().zip(word_map.last_mut()) {
+            Some((previous, previous_words))
+                if hyphenated && lower && !indented && !after_short =>
+            {
+                append_line_to_paragraph(previous, previous_words, text, &line.words, true);
             }
-            None => paragraphs.push(text.to_owned()),
+            None => {
+                paragraphs.push(text.to_owned());
+                word_map.push(line.words.clone());
+            }
             Some(_)
                 if line.paragraph_break == Some(true)
                     || indented
                     || after_short
                     || (*starts_block && !hyphenated && !lower) =>
             {
-                paragraphs.push(text.to_owned())
+                paragraphs.push(text.to_owned());
+                word_map.push(line.words.clone());
             }
-            Some(previous) => {
-                previous.push(' ');
-                previous.push_str(text);
+            Some((previous, previous_words)) => {
+                append_line_to_paragraph(previous, previous_words, text, &line.words, false);
             }
         }
     }
-    paragraphs
+    (paragraphs, word_map)
 }
 
 /// A region of columns given left to right, listed in the order the region reads them.
-fn region_of(columns: Vec<Vec<&Block>>, kind: Option<Kind>) -> Region {
+fn region_of(columns: Vec<Vec<&Block>>, kind: Option<Kind>) -> (Region, WordMap) {
     let direction = direction_of(columns.iter().flatten().copied());
     let mut ordered = columns;
     if direction == Direction::Rtl {
         ordered.reverse();
     }
-    Region {
-        columns: ordered
-            .iter()
-            .map(|blocks| {
-                paragraphs_of(blocks.iter().copied(), direction_of(blocks.iter().copied()))
-            })
-            .collect(),
-        direction,
-        kind,
-        heading_level: None,
-        table: None,
+    let mut column_paragraphs = Vec::with_capacity(ordered.len());
+    let mut word_map = Vec::new();
+    for blocks in &ordered {
+        let (paragraphs, words) =
+            paragraphs_of(blocks.iter().copied(), direction_of(blocks.iter().copied()));
+        column_paragraphs.push(paragraphs);
+        word_map.extend(words);
     }
+    (
+        Region {
+            columns: column_paragraphs,
+            direction,
+            kind,
+            heading_level: None,
+            table: None,
+        },
+        word_map,
+    )
 }
 
-fn heading_region_of(block: &Block, body: Option<f64>) -> Region {
+fn heading_region_of(block: &Block, body: Option<f64>) -> (Region, WordMap) {
     let mut joined = String::new();
-    for text in block
-        .lines
-        .iter()
-        .map(|line| line.text.trim())
-        .filter(|t| !t.is_empty())
-    {
+    let mut words = Vec::new();
+    for line in &block.lines {
+        let text = line.text.trim();
+        if text.is_empty() {
+            continue;
+        }
         if joined.is_empty() {
             joined = text.to_owned();
-        } else if ends_hyphenated(&joined) && starts_lowercase(text) {
-            joined.pop();
-            joined.push_str(text);
+            words = line.words.clone();
         } else {
-            joined.push(' ');
-            joined.push_str(text);
+            let hyphen_join = ends_hyphenated(&joined) && starts_lowercase(text);
+            append_line_to_paragraph(&mut joined, &mut words, text, &line.words, hyphen_join);
         }
     }
-    Region {
-        columns: vec![if joined.is_empty() {
-            vec![]
-        } else {
-            vec![joined]
-        }],
-        direction: direction_of([block]),
-        kind: Some(Kind::Heading),
-        heading_level: Some(infer_heading_level(block, body)),
-        table: None,
-    }
+    let (columns, word_map) = if joined.is_empty() {
+        (vec![vec![]], vec![])
+    } else {
+        (vec![vec![joined]], vec![words])
+    };
+    (
+        Region {
+            columns,
+            direction: direction_of([block]),
+            kind: Some(Kind::Heading),
+            heading_level: Some(infer_heading_level(block, body)),
+            table: None,
+        },
+        word_map,
+    )
 }
 
-fn table_region_of(blocks: &[&Block]) -> Region {
+fn table_region_of(blocks: &[&Block]) -> (Region, WordMap) {
     let direction = direction_of(blocks.iter().copied());
     let (mut rows, mut cols) = (0, 0);
     let mut grouped: Vec<(TableCell, Vec<&Block>)> = Vec::new();
@@ -571,14 +648,16 @@ fn table_region_of(blocks: &[&Block]) -> Region {
     // Stable, as `Array.prototype.sort`: equal keys keep their first-seen order.
     grouped.sort_by_key(|(cell, _)| (cell.row, cell.col));
     let mut cells = Vec::new();
+    let mut word_map = Vec::new();
     let mut fallback: BTreeMap<u32, Vec<String>> = BTreeMap::new();
     for (cell, members) in &grouped {
         let cell_direction = direction_of(members.iter().copied());
-        let paragraphs = paragraphs_of(members.iter().copied(), cell_direction);
+        let (paragraphs, cell_words) = paragraphs_of(members.iter().copied(), cell_direction);
         let summary = paragraphs.join(" ").trim().to_owned();
         if !summary.is_empty() {
             fallback.entry(cell.row).or_default().push(summary);
         }
+        word_map.extend(cell_words);
         cells.push(Cell {
             row: cell.row,
             col: cell.col,
@@ -589,17 +668,20 @@ fn table_region_of(blocks: &[&Block]) -> Region {
         });
     }
     let lines: Vec<String> = fallback.into_values().map(|row| row.join("\t")).collect();
-    Region {
-        columns: vec![if lines.is_empty() {
-            vec![String::new()]
-        } else {
-            lines
-        }],
-        direction,
-        kind: Some(Kind::Table),
-        heading_level: None,
-        table: Some(Table { rows, cols, cells }),
-    }
+    (
+        Region {
+            columns: vec![if lines.is_empty() {
+                vec![String::new()]
+            } else {
+                lines
+            }],
+            direction,
+            kind: Some(Kind::Table),
+            heading_level: None,
+            table: Some(Table { rows, cols, cells }),
+        },
+        word_map,
+    )
 }
 
 fn is_plain_prose(region: &Region) -> bool {
@@ -613,10 +695,16 @@ enum Side {
 }
 
 /// `readOcrLayerLayout`.
+#[cfg(test)]
 pub fn read(lines: &[Line]) -> Layout {
+    read_mapped(lines).0
+}
+
+/// `readOcrLayerLayout`, carrying each layout paragraph's original stored word ordinals.
+pub fn read_mapped(lines: &[Line]) -> (Layout, WordMap) {
     let blocks = blocks_of(lines);
     if blocks.is_empty() {
-        return Layout::default();
+        return (Layout::default(), Vec::new());
     }
     let body = estimate_body_size(&blocks);
     let page_low = blocks.iter().map(|b| b.low).fold(f64::INFINITY, f64::min);
@@ -643,7 +731,7 @@ pub fn read(lines: &[Line]) -> Layout {
         |b: &Block| b.role.is_none() && narrow(b) && (b.low < band_low || b.high > band_high);
     let flow: Vec<&Block> = blocks.iter().filter(|b| !implicit_aside(b)).collect();
     let mut asides: Vec<&Block> = blocks.iter().filter(|b| implicit_aside(b)).collect();
-    let mut regions: Vec<Region> = Vec::new();
+    let mut regions: Vec<(Region, WordMap)> = Vec::new();
 
     if !flow.is_empty() {
         let prose: Vec<&Block> = flow.iter().copied().filter(|b| is_body(b)).collect();
@@ -678,7 +766,8 @@ pub fn read(lines: &[Line]) -> Layout {
         let two_columns = flow.iter().any(|b| side_of(b) == Some(Side::Left))
             && flow.iter().any(|b| side_of(b) == Some(Side::Right));
         let mut open: Option<Vec<(Side, Vec<&Block>)>> = None;
-        let close = |open: &mut Option<Vec<(Side, Vec<&Block>)>>, regions: &mut Vec<Region>| {
+        let close = |open: &mut Option<Vec<(Side, Vec<&Block>)>>,
+                     regions: &mut Vec<(Region, WordMap)>| {
             let Some(current) = open.take() else {
                 return;
             };
@@ -782,10 +871,10 @@ pub fn read(lines: &[Line]) -> Layout {
     if !asides.is_empty() {
         regions.push(region_of(vec![asides], None));
     }
-    let mut merged: Vec<Region> = Vec::new();
-    for region in regions
+    let mut merged: Vec<(Region, WordMap)> = Vec::new();
+    for (region, words) in regions
         .into_iter()
-        .filter(|r| r.kind == Some(Kind::Table) || r.columns.iter().any(|c| !c.is_empty()))
+        .filter(|(r, _)| r.kind == Some(Kind::Table) || r.columns.iter().any(|c| !c.is_empty()))
     {
         let mergeable = |previous: &Region| {
             previous.columns.len() == 1
@@ -795,15 +884,20 @@ pub fn read(lines: &[Line]) -> Layout {
                     || (previous.kind == Some(Kind::Note) && region.kind == Some(Kind::Note)))
         };
         match merged.last_mut() {
-            Some(previous) if mergeable(previous) => {
+            Some((previous, previous_words)) if mergeable(previous) => {
                 let more = region.columns.into_iter().next().unwrap_or_default();
                 previous.columns[0].extend(more);
                 previous.direction = region.direction;
+                previous_words.extend(words);
             }
-            _ => merged.push(region),
+            _ => merged.push((region, words)),
         }
     }
-    Layout { regions: merged }
+    let (regions, word_maps): (Vec<_>, Vec<_>) = merged.into_iter().unzip();
+    (
+        Layout { regions },
+        word_maps.into_iter().flatten().collect(),
+    )
 }
 
 #[cfg(test)]

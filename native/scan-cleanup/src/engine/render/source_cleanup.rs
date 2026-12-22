@@ -92,6 +92,17 @@ pub(super) fn resolve(
     };
     let x_height = calibration.valid.then_some(calibration.x_height_px);
     let ink = std::cell::LazyCell::new(|| local_ink(rotated, effective_dpi));
+    let unseeded_keep_half_spread =
+        matches!(options.layout, LayoutMode::KeepLeft | LayoutMode::KeepRight)
+            && options.manual_split_x.is_none()
+            && options.automatic_split.is_none()
+            && !matches!(
+                split.diagnostics.fold_band,
+                crate::split::FoldBand::Unmeasured {
+                    reason: crate::split::FoldBandUnmeasuredReason::NoFoldEvidence,
+                    ..
+                }
+            );
     let ownership = match options
         .source_cleanup_geometry
         .as_ref()
@@ -110,6 +121,7 @@ pub(super) fn resolve(
                 binding_hints: &hints,
                 seam_supported: (split.classification == LayoutClassification::TwoPageSpread
                     && split.decision_basis != LayoutDecisionBasis::AbstentionFallback)
+                    || unseeded_keep_half_spread
                     || (split.classification == LayoutClassification::PageWithOffcut
                         && !matches!(
                             split.decision_basis,
@@ -131,7 +143,10 @@ pub(super) fn resolve(
         );
     let leaf_boundaries = if sealed.is_some() {
         sealed
-    } else if split.classification == LayoutClassification::TwoPageSpread || automatic_offcut {
+    } else if split.classification == LayoutClassification::TwoPageSpread
+        || automatic_offcut
+        || unseeded_keep_half_spread
+    {
         let binary = threshold_global(layout_plane, threshold);
         let mut cutter_owned = ownership.cutter_support_mask(width, height);
         if let Some(cutter) = split
@@ -214,6 +229,7 @@ pub(super) fn resolve(
                     analysis_width: width,
                     full_width,
                     full_height,
+                    unseeded_keep_half_spread,
                 },
             )
         }
@@ -268,6 +284,7 @@ struct CertifyContext<'a> {
     analysis_width: usize,
     full_width: usize,
     full_height: usize,
+    unseeded_keep_half_spread: bool,
 }
 
 /// Certifies the page's cut before either leaf is measured. Operator cuts
@@ -287,6 +304,7 @@ fn certify_cut(
         analysis_width,
         full_width,
         full_height,
+        unseeded_keep_half_spread,
     } = context;
     let cutter = split.cutter_x?;
     let rounded = cutter
@@ -307,7 +325,8 @@ fn certify_cut(
     // exists (for example, a full-bleed continuous-tone spread).
     let operator_cut = options.manual_split_x.is_some()
         || options.ocr_mode
-        || !matches!(options.layout, LayoutMode::Auto | LayoutMode::TwoPage);
+        || (!matches!(options.layout, LayoutMode::Auto | LayoutMode::TwoPage)
+            && !unseeded_keep_half_spread);
     let collapse_unsafe_fold = |split: &mut SplitResult| {
         if fold.1 - fold.0 > 0.5 && !support.clean(cut_columns(fold.0), cut_columns(fold.1) + 1) {
             split.collapse_fold_band(full_width, full_height);
@@ -350,7 +369,9 @@ fn certify_cut(
     let certify = |support: &ProtectedSupport| support.certify(cut, fold, corridor, expected);
     let Some(certified) = certify(support).or_else(|| scanner_support().as_ref().and_then(certify))
     else {
-        if can_withdraw {
+        if unseeded_keep_half_spread {
+            split.fallback_keep_half_to_middle(full_width, full_height);
+        } else if can_withdraw {
             split.withdraw_uncertified_cut(full_width, full_height, document_prior);
         } else {
             collapse_unsafe_fold(split);
@@ -363,6 +384,12 @@ fn certify_cut(
         CutterCertification::Repaired => {
             split.move_to_certified_cut(certified.x / scale_x, certified.x, full_width, full_height)
         }
+    }
+    if unseeded_keep_half_spread {
+        split.diagnostics.fold_band = crate::split::FoldBand::unmeasured(
+            crate::split::FoldBandUnmeasuredReason::NotApplicable,
+        );
+        return None;
     }
     let cutter = split.cutter_x?;
     let (left, right) = split.diagnostics.fold_band.edges(cutter, full_width);

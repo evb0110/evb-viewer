@@ -8,6 +8,7 @@ use crate::ocr_layer::{
     ocr_text_layer_to_source_batched, parse_ocr_page_layer,
     visibility::{evb_ocr_strip_increment_json_from_source, OcrTextVisibilitySession},
 };
+pub use crate::ocr_layer_contents::StripHiddenText;
 use crate::pdf_source::viewer::ViewerSourceSession;
 use crate::pdf_source::{ByteSource, ScanCleanupSourceSession};
 use crate::scan_cleanup_pdf::{
@@ -326,7 +327,11 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
             .collect())
     }
 
-    pub fn strip_evb_ocr_increment(&self, page_numbers: &[u32]) -> Result<Vec<u8>> {
+    pub fn strip_evb_ocr_increment(
+        &self,
+        page_numbers: &[u32],
+        strip_mode: StripHiddenText,
+    ) -> Result<Vec<u8>> {
         if page_numbers.is_empty() {
             return Ok(Vec::new());
         }
@@ -337,6 +342,7 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
             },
             self.len,
             page_numbers,
+            strip_mode,
         )?;
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -770,6 +776,7 @@ pub fn validate_layer_json(bytes: &[u8]) -> Result<()> {
 pub fn write_searchable_pdf<H: Host>(
     host: &H,
     page_numbers: &[u32],
+    strip_hidden_text: StripHiddenText,
     load_layer: impl Fn(usize) -> Result<Vec<u8>>,
 ) -> Result<(u32, String)> {
     #[derive(Serialize)]
@@ -779,8 +786,11 @@ pub fn write_searchable_pdf<H: Host>(
         source: usize,
     }
     #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
     struct Instructions {
         pages: Vec<PageRef>,
+        #[serde(skip_serializing_if = "StripHiddenText::is_all")]
+        strip_hidden_text: StripHiddenText,
     }
 
     let len = host.input_len(0)?;
@@ -793,6 +803,7 @@ pub fn write_searchable_pdf<H: Host>(
                 source: index,
             })
             .collect(),
+        strip_hidden_text,
     })?;
 
     let result = (|| -> Result<(u32, String)> {
