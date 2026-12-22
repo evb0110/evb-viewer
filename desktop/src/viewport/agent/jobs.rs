@@ -301,6 +301,35 @@ impl Viewer {
         })
     }
 
+    fn agent_export_wait(
+        &mut self,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Run, String> {
+        self.clear_export_result();
+        self.agent_dispatch(action, window, cx)?;
+        let viewer = cx.entity();
+        Ok(Run::Wait(Wait {
+            poll: Box::new(move |cx| {
+                let view = viewer.read(cx);
+                if view.dialog_json_kind() == Some("output")
+                    || view.controls.picking()
+                    || view.exporting()
+                {
+                    return None;
+                }
+                Some(match view.export_result() {
+                    Some(Ok(())) => Ok(json!({})),
+                    Some(Err(message)) => Err(message),
+                    None => Err("The export did not complete.".into()),
+                })
+            }),
+            abort: None,
+            timeout: PAGE_OP_TIMEOUT,
+        }))
+    }
+
     fn agent_maintenance(&self, kind: &str, cx: &App) -> Value {
         let tab = self.agent_tab(cx);
         let path = tab.path.map(|p| p.to_string_lossy().into_owned());
@@ -647,17 +676,14 @@ impl Viewer {
                 done(json!({}))
             }
             "export.docx" => {
-                self.agent_dispatch(Action::Reader(Reader::ExportDocx), window, cx)?;
-                done(json!({}))
+                if self.exporting_docx() {
+                    self.agent_dispatch(Action::Reader(Reader::ExportDocx), window, cx)?;
+                    return done(json!({}));
+                }
+                self.agent_export_wait(Action::Reader(Reader::ExportDocx), window, cx)
             }
-            "export.images" => {
-                self.agent_dispatch(Action::ExportImages, window, cx)?;
-                done(json!({}))
-            }
-            "export.multi_page_tiff" => {
-                self.agent_dispatch(Action::ExportTiff, window, cx)?;
-                done(json!({}))
-            }
+            "export.images" => self.agent_export_wait(Action::ExportImages, window, cx),
+            "export.multi_page_tiff" => self.agent_export_wait(Action::ExportTiff, window, cx),
             "page_ops.rotate_cw_selected" => {
                 let answer = self.agent_selection();
                 self.agent_page_op(Action::RotatePagesClockwise, answer, window, cx)
@@ -674,17 +700,23 @@ impl Viewer {
                 if self.agent_djvu() {
                     return self.agent_page_op(Action::ExtractPages, Value::Null, window, cx);
                 }
-                let answer = self.agent_selection();
-                self.agent_dispatch(Action::ExtractPages, window, cx)?;
-                // The document does not change: the operation is done once its file is chosen.
-                let viewer = cx.entity();
-                Ok(Run::Wait(Wait {
-                    poll: Box::new(move |cx| {
-                        (!viewer.read(cx).controls.picking()).then(|| Ok(answer.clone()))
-                    }),
-                    abort: None,
-                    timeout: PAGE_OP_TIMEOUT,
-                }))
+                let focus = self.focus_state(window, cx);
+                let state = Action::ExtractPages.state(focus);
+                if !state.enabled {
+                    return Err(format!(
+                        "The {} command is not available for tab {} now.",
+                        Action::ExtractPages.descriptor().0,
+                        self.tab.id
+                    ));
+                }
+                let targets = self.selected_page_targets();
+                if targets.pages.is_empty() {
+                    return Err("The page operation did not complete.".into());
+                }
+                let payload = self.agent_selection();
+                let (answer, wait) = later(PAGE_OP_TIMEOUT);
+                self.extract_pages(targets, Some((answer, payload)), cx);
+                Ok(Run::Wait(wait))
             }
             "page_ops.insert_pages" => {
                 if self.agent_djvu() {
@@ -814,5 +846,141 @@ mod tests {
         .unwrap();
         assert_eq!(options.languages.unwrap(), ["eng", "deu"]);
         assert!(!options.open);
+    }
+
+    #[gpui::test]
+    fn extract_selected_reports_error_on_cancel_and_waits_for_finish_extract_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("extract-cancel", cx);
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
+        });
+        let mut wait = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.rail.selection.toggle(1);
+                match viewer
+                    .agent_action("page_ops.extract_selected", &Map::new(), false, window, cx)
+                    .expect("extract_selected should start")
+                {
+                    Run::Wait(wait) => wait,
+                    Run::Done(value) => panic!("expected Wait, got Done({value})"),
+                }
+            })
+        });
+        assert!(cx.did_prompt_for_new_path());
+        assert!(
+            cx.update(|_, cx| (wait.poll)(cx)).is_none(),
+            "must stay pending while picker is open"
+        );
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        let outcome = cx
+            .update(|_, cx| (wait.poll)(cx))
+            .expect("cancel must settle wait");
+        assert!(
+            outcome.is_err(),
+            "cancelled extract must return Err, got {outcome:?}"
+        );
+
+        // Verify finish_extract_pages settles success only on Ok and error on Err.
+        let (ok_answer, mut ok_wait) = later(PAGE_OP_TIMEOUT);
+        let (err_answer, mut err_wait) = later(PAGE_OP_TIMEOUT);
+        let saved = dir.join("extracted.pdf");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!((ok_wait.poll)(cx).is_none());
+                viewer.finish_extract_pages(
+                    Ok(saved),
+                    Some((ok_answer, json!({"selectedPages": [1]}))),
+                    cx,
+                );
+                viewer.finish_extract_pages(
+                    Err(crate::engine::Error::new("io", "disk full")),
+                    Some((err_answer, json!({"selectedPages": [1]}))),
+                    cx,
+                );
+            });
+            assert_eq!(
+                (ok_wait.poll)(cx).unwrap().unwrap(),
+                json!({"selectedPages": [1]})
+            );
+            assert!((err_wait.poll)(cx).unwrap().is_err());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn export_actions_wait_for_completion_and_fail_on_dialog_cancel(cx: &mut gpui::TestAppContext) {
+        for action_id in ["export.docx", "export.images", "export.multi_page_tiff"] {
+            let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(action_id, cx);
+            let mut wait = cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    match viewer
+                        .agent_action(action_id, &Map::new(), false, window, cx)
+                        .expect("export action should start")
+                    {
+                        Run::Wait(wait) => wait,
+                        Run::Done(value) => {
+                            panic!("{action_id}: expected Wait, got early Done({value})")
+                        }
+                    }
+                })
+            });
+            assert!(
+                cx.update(|_, cx| (wait.poll)(cx)).is_none(),
+                "{action_id}: must stay pending while dialog or picker is active"
+            );
+            // Dismiss dialog or cancel picker -> must report error, not early success.
+            if cx.did_prompt_for_new_path() {
+                cx.simulate_new_path_selection(|_| None);
+                cx.run_until_parked();
+            } else {
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| viewer.dismiss(window, cx));
+                });
+            }
+            let cancelled = cx
+                .update(|_, cx| (wait.poll)(cx))
+                .expect("cancelling export must settle wait");
+            assert!(
+                cancelled.is_err(),
+                "{action_id}: cancelled export must return Err, got {cancelled:?}"
+            );
+
+            // While running it stays pending, and settles Ok(()) only once running finishes with Ok.
+            let mut wait = cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let wait = match viewer
+                        .agent_action(action_id, &Map::new(), false, window, cx)
+                        .expect("export action should start again")
+                    {
+                        Run::Wait(wait) => wait,
+                        Run::Done(value) => panic!("{action_id}: expected Wait, got {value}"),
+                    };
+                    viewer.dismiss(window, cx);
+                    viewer.set_exporting_for_test(true);
+                    wait
+                })
+            });
+            if cx.did_prompt_for_new_path() {
+                cx.simulate_new_path_selection(|_| None);
+                cx.run_until_parked();
+            }
+            assert!(
+                cx.update(|_, cx| (wait.poll)(cx)).is_none(),
+                "{action_id}: must stay pending while export is running"
+            );
+            let finished = cx.update(|_, cx| {
+                view.update(cx, |viewer, _| {
+                    viewer.set_exporting_for_test(false);
+                    viewer.set_export_result_for_test(Some(Ok(())));
+                });
+                (wait.poll)(cx)
+            });
+            assert_eq!(finished.unwrap().unwrap(), json!({}));
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }

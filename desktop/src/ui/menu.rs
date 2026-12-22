@@ -209,7 +209,7 @@ impl Drop for Shown {
 }
 
 /// Whether a menu is open in `cx`, so a tooltip stays hidden behind it (Stable hides it).
-pub(super) fn any_open(cx: &App) -> bool {
+pub fn any_open(cx: &App) -> bool {
     cx.try_global::<OpenMenus>()
         .is_some_and(|open| open.0.get() > 0)
 }
@@ -217,6 +217,7 @@ pub(super) fn any_open(cx: &App) -> bool {
 enum OpenContent<T: 'static> {
     Popup {
         popup: Entity<PopupMenu>,
+        pending_select_first: std::rc::Rc<std::cell::Cell<bool>>,
         _dismiss: Subscription,
     },
     Panel {
@@ -639,15 +640,17 @@ impl<T: Clone + 'static> Menu<T> {
             return;
         }
 
+        let max_height = menu_max_height(window);
         let popup = PopupMenu::build(window, cx, |menu, window, cx| {
             let menu = menu
                 .accessibility_label(label)
                 .min_w(px(min_width))
+                .max_h(max_height)
                 .check_side(Side::Right)
                 .when_some(previous.clone(), |menu, previous| {
                     menu.action_context(previous)
                 });
-            fill(menu, entries, &this, window, cx)
+            fill(menu, entries, &this, "root", max_height, window, cx)
         });
         let dismiss = cx.subscribe_in(&popup, window, |menu, popup, _: &DismissEvent, _, cx| {
             if menu.open.as_ref().is_some_and(
@@ -664,12 +667,39 @@ impl<T: Clone + 'static> Menu<T> {
             _shown: Shown::new(cx),
             content: OpenContent::Popup {
                 popup,
+                pending_select_first: std::rc::Rc::new(std::cell::Cell::new(false)),
                 _dismiss: dismiss,
             },
             anchor,
             previous,
         });
         cx.notify();
+    }
+
+    /// Mark the first enabled row in an open menu (for keyboard opens such as
+    /// `F10`, bare `Alt`, or `Alt+<letter>` so `Right` / `Enter` work immediately
+    /// without pressing `Down` first).
+    pub fn select_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        match &open.content {
+            OpenContent::Popup {
+                popup,
+                pending_select_first,
+                ..
+            } => {
+                popup.focus_handle(cx).focus(window, cx);
+                pending_select_first.set(true);
+                cx.notify();
+            }
+            OpenContent::Panel { panel, .. } => {
+                panel.update(cx, |panel, cx| {
+                    panel.highlighted = panel.first_enabled_item();
+                    cx.notify();
+                });
+            }
+        }
     }
 
     /// Close the menu, as when what it acts on is gone. Focus returns where
@@ -777,10 +807,16 @@ pub fn validate_section_icons<T>(entries: &[MenuEntry<T>]) -> Result<(), String>
     )
 }
 
+fn menu_max_height(window: &Window) -> gpui::Pixels {
+    (window.viewport_size().height - px(16.)).max(px(160.))
+}
+
 fn fill<T: Clone + 'static>(
     mut menu: PopupMenu,
     entries: Vec<MenuEntry<T>>,
     owner: &gpui::WeakEntity<Menu<T>>,
+    prefix: &str,
+    max_height: gpui::Pixels,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
@@ -803,7 +839,7 @@ fn fill<T: Clone + 'static>(
             None => iconic.then_some(icon),
         }
     };
-    for entry in entries {
+    for (ix, entry) in entries.into_iter().enumerate() {
         menu = match entry {
             MenuEntry::Separator => menu.separator(),
             MenuEntry::Label(label) => menu.label(label),
@@ -815,12 +851,16 @@ fn fill<T: Clone + 'static>(
                 entries,
             } => {
                 let owner = owner.clone();
+                let sub_prefix = format!("{prefix}-{ix}");
                 let sub = PopupMenu::build(window, cx, move |sub, window, cx| {
                     fill(
                         sub.min_w(px(crate::ui::tokens::MENU_MIN_WIDTH))
+                            .max_h(max_height)
                             .check_side(Side::Right),
                         entries,
                         &owner,
+                        &sub_prefix,
+                        max_height,
                         window,
                         cx,
                     )
@@ -833,17 +873,26 @@ fn fill<T: Clone + 'static>(
             }
             MenuEntry::Item(item) => {
                 // Stable (`AppDropdownMenuItemBody.vue`): a checked row keeps its
-                // leading icon and shows the checkmark on the trailing side via
-                // `PopupMenu::check_side(Side::Right)` + `PopupMenuItem::checked`.
+                // leading icon and shows the checkmark on the trailing side.
+                // `row()` draws the checkmark and exposes `aria_toggled` directly
+                // instead of calling `PopupMenuItem::checked`, because
+                // `gpui-component`'s `PopupMenu::set_opens_on_checked_item(false)`
+                // is crate-private and leaving `opens_on_checked_item = true`
+                // scrolls long command menus and submenus under the pointer.
                 let leading = icon(item.icon, item.danger, item.disabled);
-                menu.item(row(item, owner.clone()).when_some(leading, PopupMenuItem::icon))
+                let row_id = SharedString::from(format!("menu-row-{prefix}-{ix}"));
+                menu.item(row(item, row_id, owner.clone()).when_some(leading, PopupMenuItem::icon))
             }
         };
     }
     menu
 }
 
-fn row<T: Clone + 'static>(item: MenuItem<T>, owner: gpui::WeakEntity<Menu<T>>) -> PopupMenuItem {
+fn row<T: Clone + 'static>(
+    item: MenuItem<T>,
+    row_id: SharedString,
+    owner: gpui::WeakEntity<Menu<T>>,
+) -> PopupMenuItem {
     let MenuItem {
         value,
         label,
@@ -854,11 +903,17 @@ fn row<T: Clone + 'static>(item: MenuItem<T>, owner: gpui::WeakEntity<Menu<T>>) 
         danger,
     } = item;
     let name = label.clone();
+    let selector_label = label.clone();
     PopupMenuItem::element(move |_, cx| {
         let theme = cx.theme();
         let (text, muted, error) = (theme.foreground, theme.muted_foreground, theme.danger);
+        let selector_label = selector_label.clone();
         // Stable keeps a disabled row's colours and fades it (`--app-opacity-disabled`).
         div()
+            .id(row_id.clone())
+            .when(cfg!(test), move |row| {
+                row.debug_selector(move || format!("menu-row-{selector_label}"))
+            })
             .flex()
             .flex_1()
             .min_w_0()
@@ -867,6 +922,13 @@ fn row<T: Clone + 'static>(item: MenuItem<T>, owner: gpui::WeakEntity<Menu<T>>) 
             .gap_3()
             .text_color(if danger && !disabled { error } else { text })
             .when(disabled, |row| row.opacity(OPACITY_DISABLED))
+            .when_some(checked, |row, is_checked| {
+                row.aria_toggled(if is_checked {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                })
+            })
             .child(
                 div()
                     .flex_1()
@@ -885,10 +947,18 @@ fn row<T: Clone + 'static>(item: MenuItem<T>, owner: gpui::WeakEntity<Menu<T>>) 
                         .child(shortcut.clone()),
                 )
             })
+            .when(checked == Some(true), |row| {
+                row.child(
+                    svg()
+                        .path("ph:check")
+                        .size(px(14.0))
+                        .flex_none()
+                        .text_color(if danger && !disabled { error } else { text }),
+                )
+            })
     })
     .accessibility_label(name)
     .disabled(disabled)
-    .when_some(checked, |row, checked| row.checked(checked))
     .on_click(move |_, _, cx| {
         let value = value.clone();
         let _ = owner.update(cx, |_, cx| cx.emit(MenuChosen(value)));
@@ -911,7 +981,29 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
         ),
     };
     let child: AnyElement = match &open.content {
-        OpenContent::Popup { popup, .. } => popup.clone().into_any_element(),
+        OpenContent::Popup {
+            popup,
+            pending_select_first,
+            ..
+        } => {
+            let popup_handle = popup.clone();
+            let pending = pending_select_first.clone();
+            div()
+                .on_children_prepainted(move |_, window, cx| {
+                    if pending.replace(false) {
+                        let popup_handle = popup_handle.clone();
+                        window.defer(cx, move |window, cx| {
+                            if popup_handle.focus_handle(cx).is_focused(window)
+                                && let Ok(down) = gpui::Keystroke::parse("down")
+                            {
+                                window.dispatch_keystroke(down, cx);
+                            }
+                        });
+                    }
+                })
+                .child(popup.clone())
+                .into_any_element()
+        }
         OpenContent::Panel { panel, .. } => panel.clone().into_any_element(),
     };
     Some(
@@ -1378,5 +1470,276 @@ mod tests {
         cx.simulate_click(point(px(100.), px(80.)), gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(seen.borrow().as_slice(), &["chosen another-view", "closed"]);
+    }
+
+    #[gpui::test]
+    fn long_menu_with_checked_item_below_fold_stays_at_top_on_hover_and_clicks_first_entry(
+        cx: &mut TestAppContext,
+    ) {
+        let (host, cx, seen) = setup(cx);
+        let mut entries: Vec<MenuEntry<&'static str>> = vec![
+            MenuItem::new("zoom-in", "Zoom In")
+                .shortcut("Ctrl+=")
+                .into(),
+            MenuItem::new("zoom-out", "Zoom Out")
+                .shortcut("Ctrl+-")
+                .into(),
+        ];
+        for i in 0..22 {
+            entries.push(MenuItem::new("other", format!("Item {i}")).into());
+        }
+        entries.push(
+            MenuItem::new("checked-below", "Single Page")
+                .checked(true)
+                .into(),
+        );
+        for i in 0..8 {
+            entries.push(MenuItem::new("tail", format!("Tail {i}")).into());
+        }
+
+        cx.update(|window, cx| {
+            let (menu, focus) = {
+                let host = host.read(cx);
+                (host.menu.clone(), host.focus.clone())
+            };
+            window.focus(&focus, cx);
+            menu.update(cx, |menu, cx| {
+                menu.open(
+                    "View",
+                    entries,
+                    MenuAnchor::Point(point(px(20.), px(20.))),
+                    240.,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        let before = cx
+            .debug_bounds("menu-row-Zoom In")
+            .expect("Zoom In row must be present when long menu opens");
+        let center = before.center();
+
+        // Hover the first entry and pump frames; nothing may auto-scroll under the pointer.
+        cx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let after_hover = cx
+            .debug_bounds("menu-row-Zoom In")
+            .expect("Zoom In row must stay in bounds");
+        assert!(
+            (f32::from(after_hover.origin.y) - f32::from(before.origin.y)).abs() < 1.0,
+            "hovering first entry in a long menu with a checked item below the fold must not scroll it: before={before:?}, after_hover={after_hover:?}"
+        );
+
+        // Clicking at that point must run exactly the first entry.
+        cx.simulate_click(center, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(seen.borrow().as_slice(), &["chosen zoom-in", "closed"]);
+    }
+
+    #[gpui::test]
+    fn long_submenu_with_checked_items_stays_put_on_hover_and_still_scrolls_with_wheel(
+        cx: &mut TestAppContext,
+    ) {
+        let (host, cx, seen) = setup(cx);
+        let mut sub_entries: Vec<MenuEntry<&'static str>> = vec![
+            MenuItem::new("zoom-in", "Zoom In")
+                .shortcut("Ctrl+=")
+                .into(),
+            MenuItem::new("zoom-out", "Zoom Out")
+                .shortcut("Ctrl+-")
+                .into(),
+            MenuEntry::Separator,
+            MenuItem::new("actual-size", "Actual Size").into(),
+            MenuItem::new("fit-width", "Fit Width").checked(true).into(),
+            MenuItem::new("fit-height", "Fit Height").into(),
+            MenuEntry::Separator,
+            MenuItem::new("continuous", "Continuous Scroll")
+                .checked(true)
+                .into(),
+            MenuItem::new("single", "Single Page").checked(true).into(),
+            MenuItem::new("facing", "Facing Pages").into(),
+        ];
+        for i in 0..22 {
+            sub_entries.push(MenuItem::new("extra", format!("Extra {i}")).into());
+        }
+        let entries = vec![
+            MenuItem::new("file", "File").into(),
+            MenuEntry::Submenu {
+                label: "View".into(),
+                icon: None,
+                disabled: false,
+                entries: sub_entries,
+            },
+        ];
+
+        cx.update(|window, cx| {
+            let (menu, focus) = {
+                let host = host.read(cx);
+                (host.menu.clone(), host.focus.clone())
+            };
+            window.focus(&focus, cx);
+            menu.update(cx, |menu, cx| {
+                menu.open(
+                    "Menu",
+                    entries,
+                    MenuAnchor::Point(point(px(20.), px(20.))),
+                    220.,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        // Hover "View" (the row immediately below "File") to open its long scrollable submenu.
+        let file_bounds = cx
+            .debug_bounds("menu-row-File")
+            .expect("File row must be present");
+        let view_trigger = point(file_bounds.center().x, file_bounds.bottom() + px(18.0));
+        cx.simulate_mouse_move(view_trigger, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        let before = cx
+            .debug_bounds("menu-row-Zoom In")
+            .expect("Zoom In row must be visible at top of View submenu");
+        let zoom_center = before.center();
+
+        // Moving pointer onto "Zoom In" must NOT scroll the submenu upward.
+        cx.simulate_mouse_move(zoom_center, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let after_hover = cx
+            .debug_bounds("menu-row-Zoom In")
+            .expect("Zoom In after hover");
+        assert!(
+            (f32::from(after_hover.origin.y) - f32::from(before.origin.y)).abs() < 1.0,
+            "hovering Zoom In in View submenu must not yank it upward: before={before:?}, after_hover={after_hover:?}"
+        );
+
+        // Wheel scroll down MUST still scroll the long submenu!
+        cx.simulate_event(gpui::ScrollEvent {
+            position: zoom_center,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let after_wheel = cx
+            .debug_bounds("menu-row-Zoom In")
+            .expect("Zoom In after wheel");
+        assert!(
+            f32::from(after_wheel.origin.y) < f32::from(before.origin.y) - 20.0,
+            "wheel scroll must still scroll a long submenu: before={before:?}, after_wheel={after_wheel:?}"
+        );
+
+        // Scroll back to top and verify clicking Zoom In executes zoom-in.
+        cx.simulate_event(gpui::ScrollEvent {
+            position: zoom_center,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(240.))),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.simulate_click(zoom_center, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(seen.borrow().as_slice(), &["chosen zoom-in", "closed"]);
+    }
+
+    #[gpui::test]
+    fn tall_submenu_uses_free_window_height_beyond_half_window(cx: &mut TestAppContext) {
+        let (host, cx, _seen) = setup(cx);
+        let sub_entries: Vec<MenuEntry<&'static str>> = (0..24)
+            .map(|i| MenuItem::new("row", format!("Row {i}")).into())
+            .collect();
+        let entries = vec![
+            MenuItem::new("file", "File").into(),
+            MenuEntry::Submenu {
+                label: "View".into(),
+                icon: None,
+                disabled: false,
+                entries: sub_entries,
+            },
+        ];
+
+        cx.update(|window, cx| {
+            let (menu, focus) = {
+                let host = host.read(cx);
+                (host.menu.clone(), host.focus.clone())
+            };
+            window.focus(&focus, cx);
+            menu.update(cx, |menu, cx| {
+                menu.open(
+                    "Menu",
+                    entries,
+                    MenuAnchor::Point(point(px(20.), px(20.))),
+                    220.,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        let file_bounds = cx
+            .debug_bounds("menu-row-File")
+            .expect("File row must be present");
+        cx.simulate_mouse_move(
+            point(file_bounds.center().x, file_bounds.bottom() + px(18.0)),
+            None,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+
+        let viewport_h = f32::from(cx.update(|window, _| window.viewport_size().height));
+        let first = cx.debug_bounds("menu-row-Row 0").expect("Row 0");
+        let row_14 = cx.debug_bounds("menu-row-Row 14").expect("Row 14");
+        // Row 14 sits well past half the viewport height (~380px default cap);
+        // using free window height keeps it inside the visible window instead of clipping it at 50%.
+        assert!(
+            f32::from(row_14.bottom()) > viewport_h * 0.5 + 40.0
+                && f32::from(row_14.bottom()) <= viewport_h,
+            "tall submenu must use free window height beyond 50% (viewport_h={viewport_h}, first={first:?}, row_14={row_14:?})"
+        );
+    }
+
+    #[gpui::test]
+    fn select_first_marks_first_row_so_right_opens_submenu_without_down(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        let entries = vec![
+            MenuEntry::Submenu {
+                label: "File".into(),
+                icon: None,
+                disabled: false,
+                entries: vec![MenuItem::new("open-file", "Open File...").into()],
+            },
+            MenuItem::new("other", "Other").into(),
+        ];
+
+        cx.update(|window, cx| {
+            let (menu, focus) = {
+                let host = host.read(cx);
+                (host.menu.clone(), host.focus.clone())
+            };
+            window.focus(&focus, cx);
+            menu.update(cx, |menu, cx| {
+                menu.open(
+                    "Menu",
+                    entries,
+                    MenuAnchor::Point(point(px(20.), px(20.))),
+                    220.,
+                    window,
+                    cx,
+                );
+                menu.select_first(window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        // Right immediately opens the File submenu and Enter chooses its first row (no Down needed).
+        press(cx, "right enter");
+        assert_eq!(seen.borrow().as_slice(), &["chosen open-file", "closed"]);
     }
 }

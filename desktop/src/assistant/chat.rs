@@ -23,12 +23,12 @@ use super::{
     providers::{self, Blocked, Driver, Event, Instance, Session},
     scope::{Binding, Scopes},
     secrets::Store,
+    shell_environment::ShellEnvironment,
     workspace::Guard,
 };
 use futures::channel::mpsc::UnboundedSender;
 use std::{
     collections::HashMap,
-    ffi::OsString,
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
@@ -76,6 +76,13 @@ impl Notice {
             text = text.replace(&format!("{{{name}}}"), value);
         }
         text
+    }
+
+    pub(super) fn missing_node(driver: Driver) -> Self {
+        Self::new(
+            "dialogs.agentAssistant.nodeMissing",
+            &[("provider", driver.label())],
+        )
     }
 
     fn english(&self) -> String {
@@ -219,15 +226,11 @@ pub struct Tagged {
 }
 
 /// What starting a provider needs. Owned by the app; read on worker threads.
-/// Reads one variable of the app's environment.
-pub type Lookup = Box<dyn Fn(&str) -> Option<OsString> + Send + Sync>;
-
 pub struct Environment {
     pub secrets: Store,
     pub profile: Option<PathBuf>,
     pub cwd: PathBuf,
-    pub base_env: Vec<(OsString, OsString)>,
-    pub lookup: Lookup,
+    pub shell: Arc<ShellEnvironment>,
     /// The embedded server's URL, started on first use.
     pub server_url: Box<dyn Fn() -> Result<String, String> + Send + Sync>,
 }
@@ -713,31 +716,30 @@ fn start(
     events: UnboundedSender<Tagged>,
 ) -> Result<Box<dyn Session>, Notice> {
     let label = instance.display_name.as_str();
-    let launch = providers::prepare(
-        instance,
-        &environment.secrets,
-        &environment.base_env,
-        &*environment.lookup,
-    )
-    .map_err(|blocked| match blocked {
-        Blocked::Missing => Notice::new(
-            match instance.driver {
-                Driver::Codex => "dialogs.agentAssistant.codexMissing",
-                Driver::Claude => "dialogs.agentAssistant.claudeMissing",
-                Driver::Pi => "dialogs.agentAssistant.piMissing",
-            },
-            &[],
-        ),
-        Blocked::Disabled => Notice::new("dialogs.agentAssistant.instanceUnavailable", &[]),
-        Blocked::Reauthorize(name) => Notice::new(
-            "dialogs.agentAssistant.secretUnreadable",
-            &[("label", label), ("name", &name)],
-        ),
-        Blocked::Storage(_) => Notice::new("dialogs.agentAssistant.secureStorageUnavailable", &[]),
-        Blocked::SecretArguments => {
-            Notice::new("dialogs.agentAssistant.argsUnreadable", &[("label", label)])
-        }
-    })?;
+    let launch = providers::prepare(instance, &environment.secrets, &environment.shell).map_err(
+        |blocked| match blocked {
+            Blocked::Missing => Notice::new(
+                match instance.driver {
+                    Driver::Codex => "dialogs.agentAssistant.codexMissing",
+                    Driver::Claude => "dialogs.agentAssistant.claudeMissing",
+                    Driver::Pi => "dialogs.agentAssistant.piMissing",
+                },
+                &[],
+            ),
+            Blocked::MissingNode => Notice::missing_node(instance.driver),
+            Blocked::Disabled => Notice::new("dialogs.agentAssistant.instanceUnavailable", &[]),
+            Blocked::Reauthorize(name) => Notice::new(
+                "dialogs.agentAssistant.secretUnreadable",
+                &[("label", label), ("name", &name)],
+            ),
+            Blocked::Storage(_) => {
+                Notice::new("dialogs.agentAssistant.secureStorageUnavailable", &[])
+            }
+            Blocked::SecretArguments => {
+                Notice::new("dialogs.agentAssistant.argsUnreadable", &[("label", label)])
+            }
+        },
+    )?;
     let reported = |detail: String| {
         Notice::new(
             "dialogs.agentAssistant.providerReported",

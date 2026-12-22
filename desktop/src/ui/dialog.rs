@@ -43,6 +43,7 @@ pub struct DialogButton {
     icon: Option<SharedString>,
     kind: ButtonKind,
     disabled: bool,
+    leading: bool,
     on_press: Handler,
 }
 
@@ -57,6 +58,7 @@ impl DialogButton {
             icon: None,
             kind,
             disabled: false,
+            leading: false,
             on_press: Rc::new(on_press),
         }
     }
@@ -99,6 +101,14 @@ impl DialogButton {
         self.disabled = disabled;
         self
     }
+
+    /// Place this button on the leading edge of the footer while keeping it in
+    /// the dialog's button focus and selection order.
+    #[allow(dead_code)]
+    pub fn leading(mut self) -> Self {
+        self.leading = true;
+        self
+    }
 }
 
 /// A modal dialog over its view. Render it as the last child of the view it
@@ -109,10 +119,12 @@ pub struct Dialog {
     title: SharedString,
     description: Option<SharedString>,
     body: Vec<AnyElement>,
+    footer_leading: Option<AnyElement>,
     buttons: Vec<DialogButton>,
     selected: Option<usize>,
     keyboard: bool,
     panel_layout: bool,
+    header_border: bool,
     close_ring: bool,
     width: f32,
     close_label: Option<SharedString>,
@@ -131,10 +143,12 @@ impl Dialog {
             title: title.into(),
             description: None,
             body: Vec::new(),
+            footer_leading: None,
             buttons: Vec::new(),
             selected: None,
             keyboard: true,
             panel_layout: false,
+            header_border: true,
             close_ring: true,
             width: tokens::MODAL_MAX_WIDTH,
             close_label: None,
@@ -171,6 +185,20 @@ impl Dialog {
     pub fn panel_layout(mut self) -> Self {
         self.panel_layout = true;
         self.close_ring = false;
+        self
+    }
+
+    /// Show or hide the hairline border below the header (default on).
+    #[allow(dead_code)]
+    pub fn header_border(mut self, show: bool) -> Self {
+        self.header_border = show;
+        self
+    }
+
+    /// Optional status or accessory element placed on the leading edge of the footer.
+    #[allow(dead_code)]
+    pub fn footer_leading(mut self, element: impl IntoElement) -> Self {
+        self.footer_leading = Some(element.into_any_element());
         self
     }
 
@@ -305,14 +333,16 @@ impl RenderOnce for Dialog {
         let selected = self.selected;
 
         let mut header = div()
+            .debug_selector(|| "dialog-header".into())
             .flex()
             .items_start()
             .gap(pad(tokens::SPACE_LG))
             .min_h(pad(tokens::OVERLAY_HEADER_HEIGHT))
             .px(pad(inline))
             .py(pad(chrome))
-            .border_b_1()
-            .border_color(theme.border)
+            .when(self.header_border, |s| {
+                s.border_b_1().border_color(theme.border)
+            })
             .child(
                 div()
                     .flex()
@@ -403,106 +433,147 @@ impl RenderOnce for Dialog {
             .text_size(pad(tokens::FONT_SIZE_SM))
             .children(self.body);
 
-        let footer = (!buttons.is_empty()).then(|| {
+        let has_leading =
+            self.footer_leading.is_some() || buttons.iter().any(|button| button.leading);
+        let render_button = |(index, button): (usize, &DialogButton)| {
+            let (bg, fg, border, hover) = match button.kind {
+                ButtonKind::Primary => (
+                    theme.primary,
+                    color(palette.primary_fg),
+                    theme.primary,
+                    color(palette.primary_hover),
+                ),
+                ButtonKind::Danger => (
+                    theme.error,
+                    color(palette.primary_fg),
+                    theme.error,
+                    theme.error.opacity(0.9),
+                ),
+                ButtonKind::Secondary => {
+                    (theme.overlay, theme.text, theme.strong_border, theme.hover)
+                }
+                ButtonKind::Ghost => (theme.overlay, theme.text, theme.overlay, theme.hover),
+            };
+            let press = button.on_press.clone();
+            let ring = Some(index) == selected;
             div()
+                .id(("dialog-button", index))
+                .debug_selector(|| format!("dialog-button-{index}"))
+                .role(Role::Button)
+                .aria_label(button.label.clone())
+                .aria_selected(Some(index) == selected)
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(pad(tokens::CONTROL_HEIGHT_SM))
+                .rounded(pad(tokens::CONTROL_RADIUS))
+                .bg(bg)
+                .when(button.kind != ButtonKind::Ghost, |s| {
+                    s.border_1().border_color(border)
+                })
+                .when_else(
+                    button.kind == ButtonKind::Ghost || button.icon.is_some(),
+                    |s| {
+                        s.px(pad(tokens::SPACE_6XL))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                    },
+                    |s| s.px(pad(tokens::SPACE_12XL)),
+                )
+                .text_color(fg)
+                .text_size(pad(tokens::FONT_SIZE_SM))
+                .when(ring, move |s| {
+                    s.shadow(vec![
+                        BoxShadow {
+                            color: theme.chrome,
+                            offset: point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(1.),
+                            inset: false,
+                        },
+                        BoxShadow {
+                            color: theme.primary,
+                            offset: point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(tokens::FOCUS_RING_WIDTH),
+                            inset: false,
+                        },
+                    ])
+                })
+                .when(button.disabled, |s| {
+                    s.opacity(tokens::OPACITY_DISABLED)
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                })
+                .when(!button.disabled, move |s| {
+                    s.cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(move |_: &ClickEvent, window, cx| press(window, cx))
+                })
+                .when_some(button.icon.clone(), |s, path| {
+                    s.gap(pad(tokens::SPACE_3XL)).child(
+                        svg()
+                            .path(path)
+                            .flex_none()
+                            .size(pad(tokens::CONTROL_ICON_SM))
+                            .text_color(fg),
+                    )
+                })
+                .child(button.label.clone())
+        };
+        let footer = (!buttons.is_empty() || self.footer_leading.is_some()).then(|| {
+            let mut row = div()
                 .flex()
                 .flex_none()
                 .flex_wrap()
-                .justify_end()
+                .items_center()
                 .gap(pad(tokens::SPACE_3XL))
                 .px(pad(inline))
                 .py(pad(chrome))
                 .border_t_1()
-                .border_color(theme.border)
-                .children(buttons.iter().enumerate().map(|(index, button)| {
-                    let (bg, fg, border, hover) = match button.kind {
-                        ButtonKind::Primary => (
-                            theme.primary,
-                            color(palette.primary_fg),
-                            theme.primary,
-                            color(palette.primary_hover),
-                        ),
-                        ButtonKind::Danger => (
-                            theme.error,
-                            color(palette.primary_fg),
-                            theme.error,
-                            theme.error.opacity(0.9),
-                        ),
-                        ButtonKind::Secondary => {
-                            (theme.overlay, theme.text, theme.strong_border, theme.hover)
-                        }
-                        ButtonKind::Ghost => {
-                            (theme.overlay, theme.text, theme.overlay, theme.hover)
-                        }
-                    };
-                    let press = button.on_press.clone();
-                    let ring = Some(index) == selected;
+                .border_color(theme.border);
+            if has_leading {
+                let leading_buttons: Vec<_> = buttons
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, button)| button.leading)
+                    .map(render_button)
+                    .collect();
+                let trailing_buttons: Vec<_> = buttons
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, button)| !button.leading)
+                    .map(render_button)
+                    .collect();
+                row = row.justify_between().child(
                     div()
-                        .id(("dialog-button", index))
-                        .debug_selector(|| format!("dialog-button-{index}"))
-                        .role(Role::Button)
-                        .aria_label(button.label.clone())
-                        .aria_selected(Some(index) == selected)
+                        .debug_selector(|| "dialog-footer-leading".into())
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .justify_center()
-                        .h(pad(tokens::CONTROL_HEIGHT_SM))
-                        .rounded(pad(tokens::CONTROL_RADIUS))
-                        .bg(bg)
-                        .when(button.kind != ButtonKind::Ghost, |s| {
-                            s.border_1().border_color(border)
-                        })
-                        .when_else(
-                            button.kind == ButtonKind::Ghost || button.icon.is_some(),
-                            |s| {
-                                s.px(pad(tokens::SPACE_6XL))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                            },
-                            |s| s.px(pad(tokens::SPACE_12XL)),
-                        )
-                        .text_color(fg)
-                        .text_size(pad(tokens::FONT_SIZE_SM))
-                        .when(ring, move |s| {
-                            s.shadow(vec![
-                                BoxShadow {
-                                    color: theme.chrome,
-                                    offset: point(px(0.), px(0.)),
-                                    blur_radius: px(0.),
-                                    spread_radius: px(1.),
-                                    inset: false,
-                                },
-                                BoxShadow {
-                                    color: theme.primary,
-                                    offset: point(px(0.), px(0.)),
-                                    blur_radius: px(0.),
-                                    spread_radius: px(tokens::FOCUS_RING_WIDTH),
-                                    inset: false,
-                                },
-                            ])
-                        })
-                        .when(button.disabled, |s| {
-                            s.opacity(tokens::OPACITY_DISABLED)
-                                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                        })
-                        .when(!button.disabled, move |s| {
-                            s.cursor_pointer()
-                                .hover(move |s| s.bg(hover))
-                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
-                                .on_click(move |_: &ClickEvent, window, cx| press(window, cx))
-                        })
-                        .when_some(button.icon.clone(), |s, path| {
-                            s.gap(pad(tokens::SPACE_3XL)).child(
-                                svg()
-                                    .path(path)
-                                    .flex_none()
-                                    .size(pad(tokens::CONTROL_ICON_SM))
-                                    .text_color(fg),
-                            )
-                        })
-                        .child(button.label.clone())
-                }))
+                        .gap(pad(tokens::SPACE_3XL))
+                        .min_w_0()
+                        .children(self.footer_leading)
+                        .children(leading_buttons),
+                );
+                if !trailing_buttons.is_empty() {
+                    row = row.child(
+                        div()
+                            .debug_selector(|| "dialog-footer-trailing".into())
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap(pad(tokens::SPACE_3XL))
+                            .ml_auto()
+                            .children(trailing_buttons),
+                    );
+                }
+            } else {
+                row = row
+                    .justify_end()
+                    .children(buttons.iter().enumerate().map(render_button));
+            }
+            row
         });
 
         let mut surface = div()
@@ -599,6 +670,9 @@ mod tests {
         focus: FocusHandle,
         selected: Option<usize>,
         panel: bool,
+        header_border: bool,
+        leading_slot: bool,
+        leading_button: bool,
         seen: Rc<RefCell<Vec<String>>>,
     }
 
@@ -616,23 +690,35 @@ mod tests {
                 move |_: &mut Window, _: &mut App| seen.borrow_mut().push(what.into())
             };
             let host = cx.entity();
-            div().size_full().relative().child(
-                Dialog::new(&self.focus, "Close window with unsaved changes?")
-                    .when(self.panel, Dialog::panel_layout)
-                    .description("There are unsaved changes.")
-                    .child(div().debug_selector(|| "content".into()).child("Changes"))
-                    .selected(self.selected)
-                    .on_dismiss("Close", log("dismiss"))
-                    .on_select(move |index, _, cx| {
-                        host.update(cx, |host, cx| {
-                            host.selected = Some(index);
-                            cx.notify();
-                        })
+            let first = if self.leading_button {
+                DialogButton::secondary("Remove", log("remove")).leading()
+            } else {
+                DialogButton::ghost("Cancel", log("cancel"))
+            };
+            let mut dialog = Dialog::new(&self.focus, "Close window with unsaved changes?")
+                .when(self.panel, Dialog::panel_layout)
+                .header_border(self.header_border)
+                .description("There are unsaved changes.")
+                .child(div().debug_selector(|| "content".into()).child("Changes"))
+                .selected(self.selected)
+                .on_dismiss("Close", log("dismiss"))
+                .on_select(move |index, _, cx| {
+                    host.update(cx, |host, cx| {
+                        host.selected = Some(index);
+                        cx.notify();
                     })
-                    .button(DialogButton::ghost("Cancel", log("cancel")))
-                    .button(DialogButton::danger("Discard", log("discard")).disabled(true))
-                    .button(DialogButton::primary("Save", log("save")).icon("ph:floppy-disk")),
-            )
+                })
+                .button(first)
+                .button(DialogButton::danger("Discard", log("discard")).disabled(true))
+                .button(DialogButton::primary("Save", log("save")).icon("ph:floppy-disk"));
+            if self.leading_slot {
+                dialog = dialog.footer_leading(
+                    div()
+                        .debug_selector(|| "leading-status".into())
+                        .child("1 pack to download"),
+                );
+            }
+            div().size_full().relative().child(dialog)
         }
     }
 
@@ -645,6 +731,9 @@ mod tests {
             focus: cx.focus_handle(),
             selected: None,
             panel: false,
+            header_border: true,
+            leading_slot: false,
+            leading_button: false,
             seen: Rc::default(),
         });
         cx.update(|window, cx| {
@@ -748,5 +837,55 @@ mod tests {
         assert_eq!(*seen.borrow(), ["save", "save", "cancel", "dismiss"]);
         let focus = cx.read(|cx| host.read(cx).focus.clone());
         cx.update(|window, _| assert!(focus.is_focused(window), "focus never left the dialog"));
+    }
+
+    #[gpui::test]
+    fn header_border_can_be_hidden_and_footer_leading_aligns_opposite_trailing_buttons(
+        cx: &mut TestAppContext,
+    ) {
+        let (host, cx) = setup(cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(684.)));
+
+        // Borderless header omits the bottom hairline on the header quad.
+        host.update(cx, |host, cx| {
+            host.header_border = false;
+            host.leading_slot = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let header = cx.debug_bounds("dialog-header").unwrap();
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let has_bottom_border = window.painted_quads().iter().any(|quad| {
+                quad.bounds == header.scale(scale)
+                    && quad.border_widths.bottom > gpui::ScaledPixels(0.)
+            });
+            assert!(
+                !has_bottom_border,
+                "borderless header should not paint bottom border"
+            );
+        });
+        let status = cx.debug_bounds("leading-status").unwrap();
+        let save = cx.debug_bounds("dialog-button-2").unwrap();
+        let content = cx.debug_bounds("content").unwrap();
+        assert_eq!(status.left(), content.left());
+        assert_eq!(save.right(), content.right());
+        assert!(status.right() < save.left());
+
+        // Leading button sits on the left and stays reachable by Tab and Enter.
+        host.update(cx, |host, cx| {
+            host.leading_slot = false;
+            host.leading_button = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let remove = cx.debug_bounds("dialog-button-0").unwrap();
+        let save = cx.debug_bounds("dialog-button-2").unwrap();
+        assert_eq!(remove.left(), content.left());
+        assert_eq!(save.right(), content.right());
+        assert!(remove.right() < save.left());
+        press(cx, "tab enter");
+        let seen = cx.read(|cx| host.read(cx).seen.clone());
+        assert_eq!(*seen.borrow(), ["remove"]);
     }
 }

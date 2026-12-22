@@ -986,3 +986,218 @@ fn e148_original_images_keep_the_plate_and_clip_outside_text() {
     assert!(!text.contains("Outside"), "text outside the crop survives");
     assert!(saved_ink(&cleaned.output.path, page, 150.0).tallest_column_share > 0.5);
 }
+
+fn minimal_spread_pdf(pages: &[(u32, u32, &[u8])]) -> Vec<u8> {
+    // Builds a minimal valid PDF where each page is a single DeviceGray image XObject at 72 DPI
+    // (1 pixel = 1 point), with no external tool dependencies.
+    let mut out = Vec::new();
+    let mut offsets = vec![0usize];
+    out.extend_from_slice(b"%PDF-1.4\n");
+    let page_count = pages.len();
+    // Object 1: Catalog, Object 2: Pages, then per page: Page (3 + 3*i), Contents (4 + 3*i), Image (5 + 3*i).
+    let kids: Vec<String> = (0..page_count)
+        .map(|i| format!("{} 0 R", 3 + i * 3))
+        .collect();
+    let push_obj = |out: &mut Vec<u8>, offsets: &mut Vec<usize>, id: usize, body: &[u8]| {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    };
+    push_obj(
+        &mut out,
+        &mut offsets,
+        1,
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+    );
+    push_obj(
+        &mut out,
+        &mut offsets,
+        2,
+        format!(
+            "<< /Type /Pages /Count {page_count} /Kids [{}] >>",
+            kids.join(" ")
+        )
+        .as_bytes(),
+    );
+    for (i, &(w, h, gray)) in pages.iter().enumerate() {
+        let page_id = 3 + i * 3;
+        let content_id = page_id + 1;
+        let img_id = page_id + 2;
+        push_obj(
+            &mut out,
+            &mut offsets,
+            page_id,
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] \
+                 /Resources << /XObject << /Im0 {img_id} 0 R >> >> /Contents {content_id} 0 R >>"
+            )
+            .as_bytes(),
+        );
+        let stream = format!("q {w} 0 0 {h} 0 0 cm /Im0 Do Q");
+        push_obj(
+            &mut out,
+            &mut offsets,
+            content_id,
+            format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            )
+            .as_bytes(),
+        );
+        let mut img_obj = format!(
+            "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} \
+             /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
+            gray.len()
+        )
+        .into_bytes();
+        img_obj.extend_from_slice(gray);
+        img_obj.extend_from_slice(b"\nendstream");
+        push_obj(&mut out, &mut offsets, img_id, &img_obj);
+    }
+    let xref_pos = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+    for &off in &offsets[1..] {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+            offsets.len()
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn synthetic_spread_raster(w: u32, h: u32, text_pad_x: u32, text_pad_y: u32) -> Vec<u8> {
+    let mut gray = vec![250u8; (w * h) as usize];
+    let half = w / 2;
+    // Draw a subtle fold shadow down the center gutter and crisp simulated text lines on both halves.
+    for y in 0..h {
+        for dx in 0..6 {
+            let x = half.saturating_sub(3) + dx;
+            if x < w {
+                gray[(y * w + x) as usize] = 205;
+            }
+        }
+    }
+    for side in 0..2 {
+        let x0 = side * half + text_pad_x;
+        let x1 = (side + 1) * half - text_pad_x;
+        let mut y = text_pad_y;
+        while y + 6 < h - text_pad_y {
+            for dy in 0..4 {
+                for x in x0..x1 {
+                    if (x / 6) % 5 != 0 {
+                        gray[((y + dy) * w + x) as usize] = 15;
+                    }
+                }
+            }
+            y += 14;
+        }
+    }
+    gray
+}
+
+fn normalized_ink_bbox(img: &image::RgbaImage) -> (f64, f64, f64, f64) {
+    let (w, h) = img.dimensions();
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0u32, 0u32);
+    for (x, y, px) in img.enumerate_pixels() {
+        let luma = (u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])) / 3;
+        if luma < 140 {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    }
+    assert!(min_x < max_x && min_y < max_y, "no dark ink found");
+    (
+        f64::from(min_x) / f64::from(w),
+        f64::from(max_x) / f64::from(w),
+        f64::from(min_y) / f64::from(h),
+        f64::from(max_y) / f64::from(h),
+    )
+}
+
+/// Verifies that `PreviewOutput::composed()` matches the actual written PDF pages produced by
+/// `scan-convert` when `matchPageSize` rescales a wider two-page spread onto a matched book canvas.
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn matched_canvas_preview_matches_written_pdf_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    // Pages 1..3 are normal spreads (800x560); page 4 is a wider spread (1200x560) whose halves
+    // must be scaled down onto the matched canvas rather than clipped on the right.
+    let normal = synthetic_spread_raster(800, 560, 36, 40);
+    let wide = synthetic_spread_raster(1200, 560, 24, 40);
+    let pdf_bytes = minimal_spread_pdf(&[
+        (800, 560, &normal),
+        (800, 560, &normal),
+        (800, 560, &normal),
+        (1200, 560, &wide),
+    ]);
+    let source = dir.path().join("synthetic-matched-spread.pdf");
+    std::fs::write(&source, pdf_bytes).unwrap();
+    let basis = Basis {
+        input: source,
+        generation: 0,
+    };
+    let options = Options {
+        output_mode: OutputMode::Bw,
+        layout_mode: LayoutMode::ForceTwoPage,
+        match_page_size: true,
+        ..Default::default()
+    };
+    let records = detect(&basis, &options);
+    let shown = preview(&basis, &options, Some(&records), 4);
+    assert_eq!(shown.outputs.len(), 2, "spread splits into two halves");
+    let cleaned = cleanup(&basis, &options, &records, None, &Stop::default()).unwrap();
+    assert_eq!(cleaned.summary.output_pages, 8);
+    let written_basis = Basis {
+        input: cleaned.output.path.clone(),
+        generation: 0,
+    };
+    let supervisor = jobs::app().unwrap();
+    let raw_opts = Options::default();
+    for (index, output) in shown.outputs.iter().enumerate() {
+        let composed = output.composed();
+        let written_page = 7 + index as u32;
+        let rendered_written = job::preview_raw(
+            &supervisor,
+            1,
+            &job::PreviewRequest {
+                basis: &written_basis,
+                options: &raw_opts,
+                records: None,
+                page: written_page,
+                detail: None,
+            },
+            &Stop::default(),
+        )
+        .unwrap();
+        let preview_aspect = f64::from(composed.width()) / f64::from(composed.height());
+        let written_aspect =
+            f64::from(rendered_written.width()) / f64::from(rendered_written.height());
+        assert!(
+            (preview_aspect - written_aspect).abs() < 0.03,
+            "half {:?} aspect mismatch: preview={preview_aspect:.3} written={written_aspect:.3}",
+            output.half()
+        );
+        let p_box = normalized_ink_bbox(&composed);
+        let w_box = normalized_ink_bbox(&rendered_written);
+        for (edge, p, w) in [
+            ("left", p_box.0, w_box.0),
+            ("right", p_box.1, w_box.1),
+            ("top", p_box.2, w_box.2),
+            ("bottom", p_box.3, w_box.3),
+        ] {
+            assert!(
+                (p - w).abs() < 0.03,
+                "half {:?} {edge} disagrees: preview={p_box:?} written={w_box:?} meta={}",
+                output.half(),
+                output.metadata
+            );
+        }
+    }
+}
