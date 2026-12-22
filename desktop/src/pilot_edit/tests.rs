@@ -1394,10 +1394,10 @@ fn edits_never_join_the_pages_of_a_file_another_program_put_there() {
                     edits.adopt_ocr(&basis, &revision, &candidate, &Default::default(), &|| {
                         false
                     });
-                // With a copy the run read the pages that were opened.
+                // From a copy the run read the pages that were opened, else what the other program wrote.
                 assert_eq!(
                     adopted.is_ok(),
-                    same || copied(&edits),
+                    same || basis.expected.is_some(),
                     "{case}: {:?}",
                     adopted.err()
                 );
