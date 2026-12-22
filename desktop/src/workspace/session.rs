@@ -323,6 +323,13 @@ pub fn restored_tab(tab: &str, ok: bool, cx: &mut App) {
     finish_inspection(cx);
 }
 
+pub(super) fn needs_activation_inspection(cx: &App) -> bool {
+    cx.global::<Session>()
+        .store
+        .as_ref()
+        .is_some_and(Store::needs_activation_inspection)
+}
+
 fn finish_inspection(cx: &mut App) {
     let session = cx.global_mut::<Session>();
     if session
