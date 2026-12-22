@@ -864,6 +864,7 @@ impl Viewer {
                 });
                 let index = paragraph.id;
                 let page = page.clone();
+                let mut previous_text = text;
                 self.review
                     ._changes
                     .push(cx.observe(&field, move |viewer, field, cx| {
@@ -873,20 +874,19 @@ impl Viewer {
                         let active_changed = viewer.review.active != Some(index);
                         viewer.review.active = Some(index);
                         let text = field.read(cx).text().to_owned();
-                        let changed = viewer
-                            .review_draft(&page, cx)
-                            .paragraphs
-                            .get(index)
-                            .is_some_and(|p| p.text != text);
-                        if !changed {
+                        if previous_text == text {
                             if active_changed {
                                 cx.notify();
                             }
                             return;
                         }
+                        previous_text.clone_from(&text);
                         viewer.review_edit(&page, cx, |draft| {
-                            let direction = draft.paragraphs[index].direction;
-                            draft.edit(index, text, direction);
+                            if let Some(paragraph) = draft.paragraphs.get(index)
+                                && paragraph.text != text
+                            {
+                                draft.edit(index, text, paragraph.direction);
+                            }
                         });
                     }));
                 field
@@ -3069,6 +3069,34 @@ mod tests {
             State::Ready { fields, .. } => fields.clone(),
             _ => panic!("expected review state to be Ready"),
         }
+    }
+
+    #[gpui::test]
+    fn selecting_text_in_an_older_review_field_keeps_the_shared_edit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("review-stale-field", cx);
+        let page = seeded_paragraphs_page(&["Old text"]);
+        view.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx)
+        });
+        cx.run_until_parked();
+        let field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.review_edit(&page, cx, |draft| {
+                    draft.edit(0, "Shared edit".into(), Choice::Auto)
+                });
+            });
+            field.update(cx, |field, cx| field.select_everything(window, cx));
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "Shared edit"
+            );
+        });
     }
 
     #[gpui::test]
