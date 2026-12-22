@@ -53,6 +53,7 @@ use gpui::{
 };
 use serde_json::json;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
@@ -346,6 +347,15 @@ fn toast_labels(cx: &App) -> ui::ToastLabels {
     }
 }
 
+/// What decides where a pane's shown tab is in its strip.
+#[derive(PartialEq)]
+struct TabPlace {
+    shown: String,
+    /// The width of the strip, what its row reserves at each end, and the interface scale.
+    room: [Pixels; 4],
+    labels: Vec<String>,
+}
+
 pub struct WorkspaceWindow {
     /// The checkpoint owner id.
     pub id: String,
@@ -379,15 +389,15 @@ pub struct WorkspaceWindow {
     /// Per-tab focus handles for arrow/Home/End keyboard navigation along the strip.
     tab_focuses: HashMap<String, FocusHandle>,
     /// Tabs whose painted title is cut short: hovering one shows the whole name.
-    shortened_tabs: HashSet<String>,
+    shortened_tabs: Rc<RefCell<HashSet<String>>>,
     /// Per-pane horizontal scroll handles for overflowing tab strips.
     tab_scrolls: HashMap<String, ScrollHandle>,
     /// Tab and pointer position where a middle-button press began (closed on matching release).
     middle_press: Option<(String, Point<Pixels>)>,
     /// Pane whose non-title-row empty strip received a left press (opens a new tab on double-click).
     empty_strip_down: Option<String>,
-    /// Each pane's shown tab as last placed in its strip, to follow it when it moves.
-    tab_shown: HashMap<String, (String, [Pixels; 3])>,
+    /// What placed each pane's shown tab in its strip, to follow it when that changes.
+    tab_shown: RefCell<HashMap<String, TabPlace>>,
     /// Each pane's split-view trigger button as last painted.
     pane_split_bounds: HashMap<String, Bounds<Pixels>>,
     /// Anchored split-view menu (`PaneSplitMenu.vue`) built on C3 `ui::Menu`.
@@ -638,11 +648,11 @@ impl WorkspaceWindow {
             split_bounds: HashMap::new(),
             tab_bounds: HashMap::new(),
             tab_focuses: HashMap::new(),
-            shortened_tabs: HashSet::new(),
+            shortened_tabs: Rc::default(),
             tab_scrolls: HashMap::new(),
             middle_press: None,
             empty_strip_down: None,
-            tab_shown: HashMap::new(),
+            tab_shown: RefCell::default(),
             pane_split_bounds: HashMap::new(),
             split_menu,
             split_direction: Direction::Right,
@@ -915,7 +925,7 @@ impl WorkspaceWindow {
         self.model.activate(tab);
         // Choosing the shown tab again also brings it back into view.
         if let Some(pane) = self.model.pane_of(tab) {
-            self.tab_shown.remove(&pane.id);
+            self.tab_shown.get_mut().remove(&pane.id);
         }
         self.record_activation(tab);
         self.focus_active(window, cx);
@@ -928,43 +938,20 @@ impl WorkspaceWindow {
     }
 
     /// Scrolls the shown tab into view when it is chosen and when its layout changes: the strip
-    /// narrowed, or tabs before it did. Scrolling the strip by hand changes neither.
-    fn follow_shown_tab(
-        &mut self,
-        pane: &str,
-        tab: &str,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &App,
-    ) {
-        let Some(scroll) = self.tab_scrolls.get(pane) else {
+    /// has a new width, or its tabs do. Scrolling the strip by hand changes neither. The strip
+    /// scrolls in the frame being built.
+    fn follow_shown_tab(&self, pane: &Pane, place: TabPlace, cx: &App) {
+        let Some(scroll) = self.tab_scrolls.get(&pane.id) else {
             return;
         };
-        let Some(index) = self
-            .model
-            .pane_of(tab)
-            .and_then(|pane| pane.tabs.iter().position(|id| id == tab))
-        else {
-            return;
-        };
-        if cx.has_active_drag() {
+        let shown = pane.tabs.iter().position(|id| *id == place.shown);
+        let mut places = self.tab_shown.borrow_mut();
+        if cx.has_active_drag() || places.get(&pane.id) == Some(&place) {
             return;
         }
-        let list = scroll.bounds();
-        let start = bounds.left() - list.left() - scroll.offset().x;
-        let placed = (tab.to_owned(), [list.size.width, start, bounds.size.width]);
-        // A fraction of a pixel is layout snapping under a scroll, not a move.
-        let moved = self.tab_shown.get(pane).is_none_or(|(shown, was)| {
-            shown != tab
-                || was
-                    .iter()
-                    .zip(&placed.1)
-                    .any(|(a, b)| (*a - *b).abs() > px(1.))
-        });
-        if moved {
+        if let Some(index) = shown {
             scroll.scroll_to_item(index);
-            self.tab_shown.insert(pane.to_owned(), placed);
-            window.request_animation_frame();
+            places.insert(pane.id.clone(), place);
         }
     }
 
@@ -1049,7 +1036,7 @@ impl WorkspaceWindow {
 
     #[cfg(test)]
     pub(super) fn shortened_tab_for_test(&self, tab: &str) -> bool {
-        self.shortened_tabs.contains(tab)
+        self.shortened_tabs.borrow().contains(tab)
     }
 
     #[cfg(test)]
@@ -2996,7 +2983,7 @@ impl WorkspaceWindow {
         self.subscriptions.remove(tab);
         self.checked_kept_notices.remove(tab);
         self.tab_bounds.remove(tab);
-        self.shortened_tabs.remove(tab);
+        self.shortened_tabs.borrow_mut().remove(tab);
         self.tab_focuses.remove(tab);
         if self
             .middle_press
@@ -3617,7 +3604,7 @@ impl WorkspaceWindow {
     ) -> AnyElement {
         match node {
             Node::Leaf { pane_id } => match self.model.pane(pane_id) {
-                Some(pane) => self.pane_strip(&pane.clone(), window, cx),
+                Some(pane) => self.pane_strip(&pane.clone(), width, window, cx),
                 None => div().into_any_element(),
             },
             Node::Split {
@@ -3658,7 +3645,13 @@ impl WorkspaceWindow {
         }
     }
 
-    fn pane_strip(&self, pane: &Pane, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn pane_strip(
+        &self,
+        pane: &Pane,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let active_pane = pane.id == self.model.active_pane;
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
@@ -3711,6 +3704,7 @@ impl WorkspaceWindow {
             .pl(px(tokens::SPACE_3XL * scale))
             .pt(px(tokens::SPACE_3XS * scale));
         let mut previous_shown = true;
+        let mut labels = Vec::with_capacity(pane.tabs.len());
         for tab in &pane.tabs {
             let Some(viewer) = self.tabs.get(tab) else {
                 continue;
@@ -3738,6 +3732,7 @@ impl WorkspaceWindow {
                     strings.text("assistant.working")
                 ));
             }
+            labels.push(label.clone());
             let id = tab.clone();
             let menu_id = tab.clone();
             let keyboard_id = tab.clone();
@@ -3967,12 +3962,9 @@ impl WorkspaceWindow {
                             )
                         }),
                     )
-                    .when(self.shortened_tabs.contains(tab), |el| {
-                        el.app_tooltip_with(title.clone(), "", "", Duration::from_millis(800))
-                    })
                     .child({
                         let text = gpui::SharedString::from(format!("\u{2068}{title}\u{2069}"));
-                        let (workspace, tab) = (cx.entity(), tab.clone());
+                        let (names, tab) = (self.shortened_tabs.clone(), tab.clone());
                         let measured = text.clone();
                         div()
                             .relative()
@@ -3982,7 +3974,7 @@ impl WorkspaceWindow {
                             .child(text)
                             .child(
                                 canvas(
-                                    move |bounds, window, cx| {
+                                    move |bounds, window, _| {
                                         let style = window.text_style();
                                         let size = style.font_size.to_pixels(window.rem_size());
                                         let run = style.to_run(measured.len());
@@ -3991,22 +3983,22 @@ impl WorkspaceWindow {
                                             .shape_line(measured, size, &[run], None)
                                             .width;
                                         let shortened = width > bounds.size.width + px(0.5);
-                                        workspace.update(cx, |workspace, _| {
-                                            let changed = if shortened {
-                                                workspace.shortened_tabs.insert(tab)
-                                            } else {
-                                                workspace.shortened_tabs.remove(&tab)
-                                            };
-                                            if changed {
-                                                window.request_animation_frame();
-                                            }
-                                        });
+                                        if shortened {
+                                            names.borrow_mut().insert(tab);
+                                        } else {
+                                            names.borrow_mut().remove(&tab);
+                                        }
                                     },
                                     |_, _, _, _| {},
                                 )
                                 .absolute()
                                 .size_full(),
                             )
+                    })
+                    .app_tooltip_when(title.clone(), "", "", Duration::from_millis(800), {
+                        // Read after the title above is measured.
+                        let (names, tab) = (self.shortened_tabs.clone(), tab.clone());
+                        move || names.borrow().contains(&tab)
                     })
                     .when(working, |tab| {
                         tab.child(div().text_color(theme.primary).child("…"))
@@ -4048,14 +4040,10 @@ impl WorkspaceWindow {
                     .relative()
                     .child({
                         let (workspace, tab) = (cx.entity(), tab.clone());
-                        let pane = pane.id.clone();
                         canvas(
-                            move |bounds, window, cx| {
-                                workspace.update(cx, |workspace, cx| {
+                            move |bounds, _, cx| {
+                                workspace.update(cx, |workspace, _| {
                                     workspace.tab_bounds.insert(tab.clone(), bounds);
-                                    if shown {
-                                        workspace.follow_shown_tab(&pane, &tab, bounds, window, cx);
-                                    }
                                 });
                             },
                             |_, _, _, _| {},
@@ -4064,6 +4052,15 @@ impl WorkspaceWindow {
                         .inset_0()
                     }),
             );
+        }
+        if let Some(shown) = pane.active.clone() {
+            let room = [width, reserve_start, reserve_end, px(scale)];
+            let place = TabPlace {
+                shown,
+                room,
+                labels,
+            };
+            self.follow_shown_tab(pane, place, cx);
         }
         let pane_id = pane.id.clone();
         let new_tab = div()
@@ -4251,8 +4248,8 @@ impl WorkspaceWindow {
         let (top, _, _) = self.shown_layout(window).edges(&pane.id);
         // Top-edge panes render their tab strips above the shared toolbar (Row 0);
         // lower panes in vertical splits keep their own strip above their content.
-        let lower_strip =
-            (!top && !shell::fullscreen(window)).then(|| self.pane_strip(pane, window, cx));
+        let lower_strip = (!top && !shell::fullscreen(window))
+            .then(|| self.pane_strip(pane, size.width, window, cx));
         let pane_id = pane.id.clone();
         let capture_pane_id = pane.id.clone();
         if lower_strip.is_some() {
@@ -4667,6 +4664,7 @@ impl Render for WorkspaceWindow {
         self.tab_scrolls
             .retain(|pane_id, _| self.model.pane(pane_id).is_some());
         self.tab_shown
+            .get_mut()
             .retain(|pane_id, _| self.model.pane(pane_id).is_some());
         for pane in &self.model.panes {
             self.tab_scrolls.entry(pane.id.clone()).or_default();

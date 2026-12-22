@@ -3446,12 +3446,9 @@ fn the_shown_tab_stays_in_view_when_cycled_to_or_the_window_narrows(cx: &mut gpu
     let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
     view.run_until_parked();
 
-    // A resize or a selection reaches the strip on the frame after its layout.
     let settle = |view: &mut gpui::VisualTestContext| {
-        for _ in 0..3 {
-            view.update(|window, cx| window.draw(cx).clear(cx));
-            view.run_until_parked();
-        }
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.run_until_parked();
     };
     let assert_shown_in_view = |view: &mut gpui::VisualTestContext, step: &str| {
         let (tab, pane) = handle

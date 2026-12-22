@@ -12,7 +12,6 @@ use crate::{
     workspace::session::{self, Session},
 };
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
-use std::cell::RefCell;
 
 /// Every element's bounds, sorted.
 type Outlines = Vec<[f32; 4]>;
@@ -51,22 +50,16 @@ const PAGE: PageBox = PageBox {
 /// Causes that are not fixed yet: the changes they show in, and the elements they move. One that
 /// no longer shows fails the test, so it cannot outlive its fix.
 type Unfixed = (&'static str, fn(&str, &[f32; 4]) -> bool);
-const UNFIXED: &[Unfixed] = &[
-    (
-        "the tab strip scrolls to the shown tab a frame late",
-        |_, b| b[1] + b[3] <= 41.,
-    ),
-    ("page list rows come a frame late", |name, _| {
-        name.contains("sidebar")
-            || [
-                "resize with an uneven split",
-                "interface size",
-                "open scan cleanup",
-                "resize with scan cleanup",
-            ]
-            .contains(&name)
-    }),
-];
+const UNFIXED: &[Unfixed] = &[("page list rows come a frame late", |name, _| {
+    name.contains("sidebar")
+        || [
+            "resize with an uneven split",
+            "interface size",
+            "open scan cleanup",
+            "resize with scan cleanup",
+        ]
+        .contains(&name)
+})];
 
 const WIDTHS: [f32; 6] = [480., 700., 900., 1100., 1400., 1920.];
 
