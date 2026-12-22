@@ -1254,34 +1254,31 @@ impl Viewer {
             } else {
                 "-".to_owned()
             };
-            let narrow_meta = window.viewport_size().width < px(34.0 * tokens::FONT_SIZE_BASE);
-            let meta_row =
-                |id: &'static str, label_key: &'static str, value: String, is_file: bool| {
-                    div()
-                        .id(id)
-                        .flex()
-                        .items_start()
-                        .when(narrow_meta && !is_file, |el| el.justify_between())
-                        .gap(pad(tokens::SPACE_3XL))
-                        .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
-                        .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
-                        .child(
-                            div()
-                                .flex_none()
-                                .when(!narrow_meta, |el| el.min_w(pad(132.0)))
-                                .text_color(theme.muted)
-                                .child(s.text(label_key).to_owned()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .when(!narrow_meta, |el| el.flex_1())
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .whitespace_normal()
-                                .child(value),
-                        )
-                };
+            let meta_row = |id: &'static str, label_key: &'static str, value: String| {
+                div()
+                    .id(id)
+                    .flex()
+                    .items_start()
+                    .gap(pad(tokens::SPACE_3XL))
+                    .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                    .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(pad(132.0))
+                            .text_color(theme.muted)
+                            .child(s.text(label_key).to_owned()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .whitespace_normal()
+                            .child(value),
+                    )
+            };
             body = body.child(
                 div()
                     .id("djvu-convert-meta")
@@ -1294,19 +1291,16 @@ impl Viewer {
                         "djvu-meta-file",
                         "djvu.convertDialog.file",
                         d.file_name.clone(),
-                        true,
                     ))
                     .child(meta_row(
                         "djvu-meta-pages",
                         "djvu.convertDialog.pages",
                         pages_text,
-                        false,
                     ))
                     .child(meta_row(
                         "djvu-meta-dpi",
                         "djvu.convertDialog.sourceResolution",
                         dpi_text,
-                        false,
                     )),
             );
             if let Some(error_text) = &d.djvu_info_error {
@@ -1524,13 +1518,20 @@ impl Viewer {
                 })
                 .collect();
             let compact_entity = cx.entity();
+            let compact_heading = div()
+                .text_size(pad(tokens::TEXT_SIZE_BODY))
+                .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.strong)
+                .child(method_label.clone());
             let compact_group = RadioCardGroup::new(
                 "djvu-compact-presets",
                 method_label,
                 compact_cards,
                 d.conversion.is_compact().then_some(d.conversion),
             )
-            .variant(RadioCardVariant::Table)
+            .variant(RadioCardVariant::Card)
+            .hide_legend(true)
             .on_change(move |preset, _, cx| {
                 compact_entity.update(cx, |viewer, cx| {
                     viewer.set_conversion_preset(preset, cx);
@@ -1567,8 +1568,23 @@ impl Viewer {
                         ),
                         None => s.text(preset.label()).to_owned(),
                     };
+                    let base_desc = s.text(preset.description());
+                    let desc = if !allowed {
+                        base_desc.to_owned()
+                    } else if estimate_loading {
+                        format!("{base_desc}\n{}", s.text("djvu.convertDialog.estimating"))
+                    } else if let Some(est) = estimate {
+                        let bytes = est.bytes_for_pages(eff_pages, total_pages);
+                        if bytes > 0 {
+                            format!("{base_desc}\n~{}", s.format_bytes(bytes))
+                        } else {
+                            base_desc.to_owned()
+                        }
+                    } else {
+                        base_desc.to_owned()
+                    };
                     let mut card = RadioCard::new(preset, title_line)
-                        .description(s.text(preset.description()).to_owned())
+                        .description(desc)
                         .disabled(disabled);
                     if allowed && sub == recommended_direct {
                         card = card.badge(
@@ -1582,13 +1598,6 @@ impl Viewer {
                         card = card.disabled_reason(
                             s.text("djvu.convertDialog.directDisabledReason").to_owned(),
                         );
-                    } else if estimate_loading {
-                        card = card.size_text(s.text("djvu.convertDialog.estimating").to_owned());
-                    } else if let Some(est) = estimate {
-                        let bytes = est.bytes_for_pages(eff_pages, total_pages);
-                        if bytes > 0 {
-                            card = card.size_text(format!("~{}", s.format_bytes(bytes)));
-                        }
                     }
                     card
                 })
@@ -1600,7 +1609,7 @@ impl Viewer {
                 direct_cards,
                 (!d.conversion.is_compact()).then_some(d.conversion),
             )
-            .variant(RadioCardVariant::Table)
+            .variant(RadioCardVariant::Card)
             .hide_legend(true)
             .on_change(move |preset, _, cx| {
                 direct_entity.update(cx, |viewer, cx| {
@@ -1645,6 +1654,7 @@ impl Viewer {
                 .pt(pad(tokens::SPACE_12XL))
                 .border_t_1()
                 .border_color(theme.border)
+                .child(compact_heading)
                 .child(compact_group)
                 .child(div().pt(pad(tokens::SPACE_MD)).child(disclosure));
 

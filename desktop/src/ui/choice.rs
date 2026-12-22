@@ -523,7 +523,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 .track_focus(&handle)
                 .relative()
                 .flex()
-                .items_start()
+                .items_center()
                 .when(is_horizontal, |el| el.flex_1().min_w_0())
                 .when(!is_horizontal, |el| el.w_full().min_w_0())
                 .p(s(pad_block))
@@ -677,10 +677,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                         theme.muted
                     } else if is_selected {
                         theme.strong
-                    } else if is_table {
-                        theme.text
                     } else {
-                        theme.muted
+                        theme.text
                     })
                     .child(opt.title.clone()),
             );

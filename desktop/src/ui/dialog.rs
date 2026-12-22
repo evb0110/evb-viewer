@@ -18,6 +18,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement, Styled, Window, div, point,
     prelude::FluentBuilder, px, rgba, svg,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use std::rc::Rc;
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -421,18 +422,18 @@ impl RenderOnce for Dialog {
 
         let has_body = !self.body.is_empty();
         let body = div()
-            .id("dialog-body")
             .debug_selector(|| "dialog-body".into())
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .gap(pad(tokens::SPACE_3XL))
-            .overflow_y_scroll()
             .px(pad(inline))
             .py(pad(body_padding))
             .text_size(pad(tokens::FONT_SIZE_SM))
-            .children(self.body);
+            .children(self.body)
+            .overflow_y_scrollbar()
+            .id("dialog-body");
 
         let has_leading =
             self.footer_leading.is_some() || buttons.iter().any(|button| button.leading);
