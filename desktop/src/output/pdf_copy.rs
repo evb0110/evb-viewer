@@ -1,4 +1,4 @@
-//! Guarded publication of an optimized PDF copy through the shared output destination.
+//! A new PDF beside the document (Extract, Optimize), published through the shared output destination.
 use super::publication::{Destination, Failure};
 use crate::{engine::Error, shell::catalog::Strings};
 use std::{
@@ -7,15 +7,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// An approved destination for an optimized copy, captured when the chooser returns.
-pub struct Copy {
+/// An approved destination for a new PDF.
+pub struct PdfCopy {
     destination: Destination,
     path: PathBuf,
     store: PathBuf,
 }
 
-impl Copy {
-    /// Captures the destination's state before copying starts, matching Extract's `.pdf` rule.
+impl PdfCopy {
+    /// Captures the destination's state. A name without `.pdf` gets it, but never replaces a file.
     pub fn select(
         mut path: PathBuf,
         inputs: &[&Path],
@@ -44,9 +44,9 @@ impl Copy {
         })
     }
 
-    /// Streams `candidate` into the guarded staging file and promotes it only if the
+    /// Streams `output` into the guarded staging file and promotes it only if the
     /// captured target state still holds.
-    pub fn write(self, candidate: &Path, strings: &Strings) -> Result<PathBuf, Error> {
+    pub fn write(self, output: &Path, strings: &Strings) -> Result<PathBuf, Error> {
         let Self {
             destination,
             path,
@@ -54,7 +54,7 @@ impl Copy {
         } = self;
         destination
             .write(&store, &|| Ok(()), |file| {
-                io::copy(&mut File::open(candidate)?, file)?;
+                io::copy(&mut File::open(output)?, file)?;
                 Ok(())
             })
             .map_err(|failure| Error::new("destination", failure.notice(strings)))?;
@@ -103,7 +103,8 @@ mod tests {
             fs::write(&source, b"source-bytes").unwrap();
             fs::write(&candidate, b"optimized-bytes").unwrap();
 
-            let copy = Copy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
+            let copy =
+                PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
             if during_staging {
                 let target = target.clone();
                 testing::on("export-promote", move || {
@@ -129,7 +130,7 @@ mod tests {
 
             let retry = dir.path().join("retry.pdf");
             let retried =
-                Copy::select(retry.clone(), &[source.as_path()], &store, &strings).unwrap();
+                PdfCopy::select(retry.clone(), &[source.as_path()], &store, &strings).unwrap();
             assert_eq!(retried.write(&candidate, &strings).unwrap(), retry);
             assert_eq!(fs::read(&retry).unwrap(), b"optimized-bytes");
             assert_no_stage_files(dir.path());
@@ -150,7 +151,8 @@ mod tests {
             fs::write(&candidate, b"optimized-bytes").unwrap();
             fs::write(&target, b"approved-original").unwrap();
 
-            let copy = Copy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
+            let copy =
+                PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
             let replace_target = {
                 let dir_path = dir.path().to_path_buf();
                 let target = target.clone();
@@ -195,7 +197,7 @@ mod tests {
         fs::hard_link(&source, &hardlink).unwrap();
 
         for chosen in [&source, &hardlink] {
-            let error = Copy::select(chosen.clone(), &[source.as_path()], &store, &strings)
+            let error = PdfCopy::select(chosen.clone(), &[source.as_path()], &store, &strings)
                 .err()
                 .expect("source or alias must be refused");
             assert_eq!(error.code, "destination");
@@ -218,14 +220,14 @@ mod tests {
         fs::write(&source, b"source-bytes").unwrap();
         fs::write(&candidate, b"optimized-bytes").unwrap();
 
-        let fresh = Copy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
+        let fresh = PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
         fresh.write(&candidate, &strings).unwrap();
         let new_mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         let old_mode = if new_mode == 0o600 { 0o640 } else { 0o600 };
         fs::set_permissions(&target, fs::Permissions::from_mode(old_mode)).unwrap();
 
         let fresh_path = dir.path().join("fresh.pdf");
-        Copy::select(fresh_path.clone(), &[source.as_path()], &store, &strings)
+        PdfCopy::select(fresh_path.clone(), &[source.as_path()], &store, &strings)
             .unwrap()
             .write(&candidate, &strings)
             .unwrap();
@@ -234,7 +236,8 @@ mod tests {
             new_mode
         );
 
-        let approved = Copy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
+        let approved =
+            PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
         assert_eq!(approved.write(&candidate, &strings).unwrap(), target);
         assert_eq!(fs::read(&target).unwrap(), b"optimized-bytes");
         assert_eq!(
@@ -264,14 +267,14 @@ mod tests {
         let absent = ro_dir.join("absent.pdf");
         fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
 
-        let absent_err = Copy::select(absent.clone(), &[source.as_path()], &store, &strings)
+        let absent_err = PdfCopy::select(absent.clone(), &[source.as_path()], &store, &strings)
             .unwrap()
             .write(&candidate, &strings)
             .unwrap_err();
         assert_eq!(absent_err.code, "destination");
         assert!(!absent.exists());
 
-        let existing_err = Copy::select(existing.clone(), &[source.as_path()], &store, &strings)
+        let existing_err = PdfCopy::select(existing.clone(), &[source.as_path()], &store, &strings)
             .unwrap()
             .write(&candidate, &strings)
             .unwrap_err();
@@ -303,13 +306,13 @@ mod tests {
             Err(io::Error::from_raw_os_error(unsupported))
         });
 
-        let copy = Copy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
+        let copy = PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
         assert_eq!(copy.write(&candidate, &strings).unwrap(), target);
         assert_eq!(fs::read(&target).unwrap(), b"optimized-bytes");
         assert_no_stage_files(dir.path());
 
         let raced = dir.path().join("raced.pdf");
-        let copy = Copy::select(raced.clone(), &[source.as_path()], &store, &strings).unwrap();
+        let copy = PdfCopy::select(raced.clone(), &[source.as_path()], &store, &strings).unwrap();
         fs::write(&raced, b"other-writer").unwrap();
         assert!(copy.write(&candidate, &strings).is_err());
         assert_eq!(fs::read(&raced).unwrap(), b"other-writer");

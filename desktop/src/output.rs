@@ -3,7 +3,7 @@ pub mod capture;
 pub mod djvu_convert;
 pub mod docx;
 mod extract;
-pub mod optimize;
+pub mod pdf_copy;
 mod printing;
 mod publication;
 #[cfg(test)]

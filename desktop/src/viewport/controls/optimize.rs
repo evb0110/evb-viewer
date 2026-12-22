@@ -1610,7 +1610,7 @@ impl Viewer {
         }
         let copy = match store {
             Some(store) => {
-                crate::output::optimize::Copy::select(destination, &protected, &store, &strings)
+                crate::output::pdf_copy::PdfCopy::select(destination, &protected, &store, &strings)
             }
             None => Err(crate::engine::Error::new(
                 "destination",

@@ -328,7 +328,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
     // Save Copy never writes the document's own file, and writes a new one whole.
     let strings = crate::shell::catalog::Strings::default();
     assert!(
-        crate::output::optimize::Copy::select(
+        crate::output::pdf_copy::PdfCopy::select(
             source.clone(),
             &[source.as_path()],
             store.root(),
@@ -337,7 +337,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         .is_err()
     );
     let copy = docs.join(optimize::copy_name(&source));
-    crate::output::optimize::Copy::select(
+    crate::output::pdf_copy::PdfCopy::select(
         copy.clone(),
         &[source.as_path()],
         store.root(),
@@ -670,7 +670,7 @@ fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
     let strings = crate::shell::catalog::Strings::default();
     let missing = docs.join("missing-folder").join("copy.pdf");
     assert!(
-        crate::output::optimize::Copy::select(
+        crate::output::pdf_copy::PdfCopy::select(
             missing.clone(),
             &[source.as_path()],
             store.root(),
