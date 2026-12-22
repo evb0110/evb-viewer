@@ -271,7 +271,7 @@ impl Export {
                 "pdfStrategy": self.conversion.pdf_strategy(),
                 "subsample": self.conversion.subsample(),
                 "reportSourceText":true, "preserveBookmarks":self.bookmarks,
-                "maxOutputBytes":i32::MAX, "pageNumbers":self.pages, "resumable":false
+                "maxOutputBytes":9_999_999_999_u64, "pageNumbers":self.pages, "resumable":false
             }}),
             _ => json!({"kind":"image-export","options":{
                 "source": if djvu {"djvu"} else {"pdf"}, "desktop":true, "pageNumbers":self.pages,

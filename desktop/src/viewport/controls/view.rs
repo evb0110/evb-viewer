@@ -60,7 +60,7 @@ fn split_file_name(name: &str) -> (&str, &str) {
 /// File-type visual category matching Stable's `FileTypeIcon.vue` and
 /// `app/assets/icons/file-type-{pdf,djvu,image,document}.svg`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FileTypeKind {
+pub(super) enum FileTypeKind {
     Pdf,
     Djvu,
     Image,
@@ -68,7 +68,7 @@ enum FileTypeKind {
 }
 
 impl FileTypeKind {
-    fn from_name(name: &str) -> Self {
+    pub(super) fn from_name(name: &str) -> Self {
         let extension = std::path::Path::new(name)
             .extension()
             .and_then(|extension| extension.to_str())
@@ -86,7 +86,7 @@ impl FileTypeKind {
 /// Renders Stable's coloured document file-type icon (`32x36` aspect ratio,
 /// folded page corner, coloured PDF/DjVu/IMG pill or document lines) using the
 /// generated `tokens::LIGHT` / `tokens::DARK` `file_icon_*` palette.
-fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyElement {
+pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyElement {
     let palette = if dark { tokens::DARK } else { tokens::LIGHT };
     let (fill, stroke, fold, badge) = match kind {
         FileTypeKind::Pdf => (
