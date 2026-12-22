@@ -506,7 +506,7 @@ mod tests {
 
     #[gpui::test]
     fn single_line_fields_never_clip_descenders_or_umlauts_across_scales(cx: &mut TestAppContext) {
-        use crate::ui::{NumberConfig, NumberField, number_field};
+        use crate::ui::{NumberField, NumberFieldConfig, number_field};
 
         struct ClipHarness {
             search: Entity<SearchField>,
@@ -546,9 +546,24 @@ mod tests {
                         )
                         .compact(),
                     )
-                    .child(number_field(&self.num_normal, "clip-num-normal", "DPI", cx))
+                    .child(number_field(
+                        &self.num_normal,
+                        "clip-num-normal",
+                        "DPI",
+                        "Decrease",
+                        "Increase",
+                        cx,
+                    ))
                     .child(
-                        number_field(&self.num_compact, "clip-num-compact", "Margin", cx).compact(),
+                        number_field(
+                            &self.num_compact,
+                            "clip-num-compact",
+                            "Margin",
+                            "Decrease",
+                            "Increase",
+                            cx,
+                        )
+                        .compact(),
                     )
             }
         }
@@ -563,7 +578,7 @@ mod tests {
             let normal = cx.new(|cx| Field::range("Range".into(), cx).with_inline_style());
             let compact = cx.new(|cx| Field::range("Compact".into(), cx).with_inline_style());
             let num_normal = NumberField::new(
-                NumberConfig {
+                NumberFieldConfig {
                     min: Some(0.0),
                     max: Some(9999.0),
                     step: 1.0,
@@ -575,7 +590,7 @@ mod tests {
                 cx,
             );
             let num_compact = NumberField::new(
-                NumberConfig {
+                NumberFieldConfig {
                     min: Some(0.0),
                     max: Some(9999.0),
                     step: 1.0,
