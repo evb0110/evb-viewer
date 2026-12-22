@@ -169,7 +169,7 @@ pub(super) fn send_preset(
 
 /// Resends the latest user message in this conversation without touching the
 /// composer's unsent draft, matching Stable's `retry()`.
-pub(super) fn retry_last(target: &Target, window: &mut Window, cx: &mut App) {
+pub(super) fn retry_last(target: &Target, error_index: usize, window: &mut Window, cx: &mut App) {
     let Some((key, _)) = key_of(target, cx) else {
         return;
     };
@@ -178,13 +178,8 @@ pub(super) fn retry_last(target: &Target, window: &mut Window, cx: &mut App) {
         .chats
         .as_ref()
         .and_then(|chats| chats.get(&key))
-        .and_then(|chat| {
-            chat.messages
-                .iter()
-                .rev()
-                .find(|m| m.role == crate::assistant::chat::Role::User)
-                .map(|m| m.text.clone())
-        })
+        .and_then(|chat| super::timeline::retry_message(chat, error_index))
+        .map(str::to_owned)
     else {
         return;
     };

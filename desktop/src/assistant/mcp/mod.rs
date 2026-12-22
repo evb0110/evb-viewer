@@ -448,7 +448,7 @@ impl Context<'_> {
     /// Finds the text a markup covers on its page, then adds the markup over exactly those quads.
     fn text_markup(&self, params: &Value, mut input: Value) -> Result<Value, String> {
         let id = "annotation.create_text_markup";
-        let (_, tab) = self.target(params)?;
+        let (view, tab) = self.target(params)?;
         require_pdf(&tab)?;
         let object = input.as_object().cloned().unwrap_or_default();
         let total = tab.total_pages.unwrap_or(0);
@@ -485,7 +485,8 @@ impl Context<'_> {
         input["occurrence"] = occurrence.into();
         input["quads"] = json!(found.quads);
         input["matchedText"] = found.text.into();
-        self.tab_action(params, id, input, false)
+        let target = json!({"windowId": view.window, "tabId": tab.tab_id});
+        self.tab_action(&target, id, input, false)
     }
 
     /// `inspectAgentDocumentText`: the searchable text of every page, at the tab's revision.
