@@ -2847,7 +2847,7 @@ impl Viewer {
                     let active = footer_selected.is_none().then_some(chosen);
                     let mut group = crate::ui::RadioGroup::new(
                         "print-queue-group",
-                        text(cx, "print.title"),
+                        text(cx, "print.printerLabel"),
                         active,
                     );
                     for (index, queue) in queues.iter().enumerate() {
@@ -2869,7 +2869,7 @@ impl Viewer {
                         dismiss_footer,
                     ))
                     .button(
-                        crate::ui::DialogButton::primary(text(cx, "print.action"), submit_print)
+                        crate::ui::DialogButton::primary(text(cx, "print.title"), submit_print)
                             .icon("ph:printer"),
                     );
                 Some(modal.into_any_element())

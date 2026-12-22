@@ -1348,6 +1348,7 @@ export default {
         title: 'Print',
         dialogDescription: 'Choose which pages and layout to print before opening the system print dialog.',
         action: 'Print...',
+        printerLabel: 'Printer',
         scopeLabel: 'Pages',
         scopeAll: 'All pages ({count})',
         scopeCurrent: 'Current page ({page})',
