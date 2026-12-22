@@ -15,6 +15,7 @@ use super::{
     providers::{
         self, Instance,
         account::{self, Auth, Status},
+        store::{Refused, Values},
     },
     scope::Scopes,
     secrets, server,
@@ -726,7 +727,11 @@ pub fn working(tab: &str, reader: &crate::viewport::Viewer, cx: &App) -> bool {
 }
 
 fn store(profile: &std::path::Path) -> secrets::Store {
-    secrets::Store::open(profile, secrets::system())
+    #[cfg(test)]
+    let credentials = Box::new(secrets::Absent);
+    #[cfg(not(test))]
+    let credentials = secrets::system();
+    secrets::Store::open(profile, credentials)
 }
 
 /// The provider instance one tab talks to.
@@ -798,14 +803,14 @@ pub fn refresh_secrets(instance: &str, cx: &mut App) {
 
 /// Stores a value for a secret variable: explicit reauthorization. As with
 /// any change of what it was started with, the instance's processes stop.
-pub fn store_secret(instance: &str, name: &str, value: &str, cx: &mut App) -> Result<(), String> {
+pub fn store_secret(instance: &str, name: &str, value: &str, cx: &mut App) -> Result<(), Refused> {
     let values = vec![(providers::store::env_field(name), value.to_owned())];
     edit_instance(instance, values, |_| {}, cx)
 }
 
 /// Deletes the value of a secret variable: it stays revoked until a new one
 /// is stored.
-pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Result<(), String> {
+pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Result<(), Refused> {
     let Some(profile) = cx.global::<Assistant>().profile.clone() else {
         return Ok(());
     };
@@ -814,13 +819,13 @@ pub fn revoke_secret(instance: &str, name: &str, cx: &mut App) -> Result<(), Str
 }
 
 /// Changes one instance in Next's own `providers.json`; `values` are new
-/// values of its secret fields. The error is ready to show.
+/// values of its secret fields.
 pub fn edit_instance(
     id: &str,
-    values: providers::store::Values,
+    values: Values,
     change: impl FnOnce(&mut Instance),
     cx: &mut App,
-) -> Result<(), String> {
+) -> Result<(), Refused> {
     let Some(profile) = cx.global::<Assistant>().profile.clone() else {
         return Ok(());
     };
@@ -833,11 +838,7 @@ pub fn edit_instance(
 }
 
 /// Adds an instance.
-pub fn add_instance(
-    instance: Instance,
-    values: providers::store::Values,
-    cx: &mut App,
-) -> Result<(), String> {
+pub fn add_instance(instance: Instance, values: Values, cx: &mut App) -> Result<(), Refused> {
     let Some(profile) = cx.global::<Assistant>().profile.clone() else {
         return Ok(());
     };
@@ -847,7 +848,7 @@ pub fn add_instance(
 }
 
 /// Deletes an instance with its secrets, or resets a default slot.
-pub fn remove_instance(id: &str, cx: &mut App) -> Result<(), String> {
+pub fn remove_instance(id: &str, cx: &mut App) -> Result<(), Refused> {
     let Some(profile) = cx.global::<Assistant>().profile.clone() else {
         return Ok(());
     };
@@ -861,9 +862,9 @@ pub fn remove_instance(id: &str, cx: &mut App) -> Result<(), String> {
 fn saved(
     id: &str,
     restart: bool,
-    result: Result<(), providers::store::Refused>,
+    result: Result<(), Refused>,
     cx: &mut App,
-) -> Result<(), String> {
+) -> Result<(), Refused> {
     load_instances(cx);
     refresh_secrets(id, cx);
     let assistant = cx.global_mut::<Assistant>();
@@ -888,7 +889,7 @@ fn saved(
         trace(cx);
     }
     cx.refresh_windows();
-    result.map_err(|refused| refused.render(&cx.global::<Settings>().active.strings))
+    result
 }
 
 /// The provider instances, read from `providers.json` once per panel use.
