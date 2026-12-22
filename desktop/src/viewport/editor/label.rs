@@ -582,7 +582,12 @@ mod tests {
                             ),
                         }));
                         viewer.arm(Tool::Text, cx);
-                        assert!(viewer.note_pointer(point(px(200.), px(200.)), window, cx));
+                        assert!(viewer.note_pointer(
+                            point(px(200.), px(200.)),
+                            false,
+                            window,
+                            cx
+                        ));
                         assert!(viewer.finish_label(point(px(380.), px(200.)), window, cx));
                         let draft = viewer.editor.note_draft(cx).unwrap();
                         let width = draft.marker().unwrap().width * page.turned_size(0).0;

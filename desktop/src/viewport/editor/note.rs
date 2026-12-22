@@ -28,6 +28,55 @@ pub(super) struct Position {
     grab: Option<Point<Pixels>>,
 }
 
+/// Stable's `PdfNoteTooltip` state for one viewer: follows the note marker under
+/// the pointer (after `ui::TOOLTIP_DELAY`) or keyboard focus (immediately),
+/// suppresses after a press until the pointer leaves, and respects per-App
+/// tooltip dismissal from `#2920`.
+#[derive(Default)]
+pub(in crate::viewport) struct NoteTooltip {
+    hovered: Option<String>,
+    shown: Option<String>,
+    suppressed: Option<String>,
+    keyboard_focused: Option<String>,
+    delay: Option<gpui::Task<()>>,
+}
+
+impl NoteTooltip {
+    pub(in crate::viewport) fn clear_keyboard(&mut self) {
+        self.keyboard_focused = None;
+    }
+
+    pub(in crate::viewport) fn keyboard_focused_id(&self) -> Option<&str> {
+        self.keyboard_focused.as_deref()
+    }
+
+    /// Closes any visible or pending tooltip on scroll/zoom without losing
+    /// track of which marker the pointer rests on so it stays closed until
+    /// the pointer moves.
+    pub(in crate::viewport) fn dismiss_on_viewport_change(&mut self) {
+        self.delay = None;
+        self.shown = None;
+        self.keyboard_focused = None;
+        if let Some(id) = self.hovered.clone() {
+            self.suppressed = Some(id);
+        }
+    }
+}
+
+/// Formats note text identically to `PdfNoteTooltip.vue`: trimmed, truncated to
+/// 57 characters plus `"..."` when longer than 60 characters, or `empty_label`.
+pub(super) fn format_note_tooltip_text(contents: &str, empty_label: &str) -> String {
+    let trimmed = contents.trim();
+    if trimmed.is_empty() {
+        return empty_label.to_owned();
+    }
+    if trimmed.chars().count() <= 60 {
+        return trimmed.to_owned();
+    }
+    let prefix: String = trimmed.chars().take(57).collect();
+    format!("{prefix}...")
+}
+
 #[derive(Clone, Copy)]
 struct Frame {
     page: Bounds<Pixels>,
@@ -172,6 +221,161 @@ impl Viewer {
         )
     }
 
+    /// Updates note-marker hover tooltip state for `position`. Works in both
+    /// Hand and Select modes for saved and unsaved notes.
+    pub(in crate::viewport) fn note_tooltip_hover(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.capture.active()
+            || self.area_armed
+            || self.drag.is_some()
+            || self.editor.carry.is_some()
+            || self.editor.tool.is_some_and(super::Tool::markup)
+        {
+            self.note_tooltip_leave(cx);
+            return;
+        }
+        let hit = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.note_entity_at(position))
+            .map(|entity| entity.identity.id.clone());
+        let Some(id) = hit else {
+            self.note_tooltip_leave(cx);
+            return;
+        };
+        if self.editor.note_tooltip.hovered.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        self.editor.note_tooltip.hovered = Some(id.clone());
+        self.editor.note_tooltip.shown = None;
+        self.editor.note_tooltip.keyboard_focused = None;
+        self.editor.note_tooltip.delay = None;
+        if self.editor.note_tooltip.suppressed.as_deref() != Some(id.as_str()) {
+            self.editor.note_tooltip.suppressed = None;
+        }
+        ui::arm_tooltips(cx);
+        if self.editor.note_tooltip.suppressed.as_deref() == Some(id.as_str())
+            || self.note_is_open(&id)
+        {
+            cx.notify();
+            return;
+        }
+        let target = id.clone();
+        self.editor.note_tooltip.delay = Some(cx.spawn(async move |viewer, cx| {
+            cx.background_executor().timer(ui::TOOLTIP_DELAY).await;
+            let _ = viewer.update(cx, |viewer, cx| {
+                if viewer.editor.note_tooltip.hovered.as_deref() != Some(target.as_str())
+                    || viewer.editor.note_tooltip.suppressed.as_deref() == Some(target.as_str())
+                    || viewer.note_is_open(&target)
+                    || ui::is_dismissed(cx)
+                    || ui::menu::any_open(cx)
+                {
+                    return;
+                }
+                viewer.editor.note_tooltip.shown = Some(target);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(in crate::viewport) fn note_tooltip_leave(&mut self, cx: &mut Context<Self>) {
+        let had_state = self.editor.note_tooltip.hovered.is_some()
+            || self.editor.note_tooltip.shown.is_some()
+            || self.editor.note_tooltip.suppressed.is_some()
+            || self.editor.note_tooltip.delay.is_some();
+        if !had_state {
+            return;
+        }
+        self.editor.note_tooltip.hovered = None;
+        self.editor.note_tooltip.shown = None;
+        self.editor.note_tooltip.suppressed = None;
+        self.editor.note_tooltip.delay = None;
+        cx.notify();
+    }
+
+    pub(in crate::viewport) fn suppress_note_tooltip(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.editor.note_tooltip.suppressed = Some(id.to_owned());
+        self.editor.note_tooltip.shown = None;
+        self.editor.note_tooltip.keyboard_focused = None;
+        self.editor.note_tooltip.delay = None;
+        ui::dismiss_active_tooltips(cx);
+        cx.notify();
+    }
+
+    pub(in crate::viewport) fn dismiss_note_tooltip(&mut self, cx: &mut Context<Self>) {
+        self.editor.note_tooltip.dismiss_on_viewport_change();
+        ui::dismiss_active_tooltips(cx);
+    }
+
+    pub(in crate::viewport) fn focus_note_marker_keyboard(
+        &mut self,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.note_tooltip.delay = None;
+        self.editor.note_tooltip.shown = None;
+        self.editor.note_tooltip.suppressed = None;
+        ui::arm_tooltips(cx);
+        self.editor.note_tooltip.keyboard_focused = Some(id);
+        cx.notify();
+    }
+
+    fn note_is_open(&self, id: &str) -> bool {
+        self.editor
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.note.id() == id)
+    }
+
+    /// Renders `PdfNoteTooltip` for the hovered or keyboard-focused note marker.
+    pub(in crate::viewport) fn note_marker_tooltip(
+        &self,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> Option<AnyElement> {
+        let id = self
+            .editor
+            .note_tooltip
+            .keyboard_focused
+            .as_deref()
+            .filter(|_| self.focus.is_focused(window))
+            .or(self.editor.note_tooltip.shown.as_deref())?;
+        if self.note_is_open(id) || ui::is_dismissed(cx) || ui::menu::any_open(cx) {
+            return None;
+        }
+        let doc = self.document.as_ref()?;
+        let pane = self.page_hitbox.as_ref()?.bounds;
+        let entity = doc.edits.as_ref()?.get(id)?;
+        if entity.kind != Kind::Note {
+            return None;
+        }
+        let center = doc.note_pin_center(entity)?;
+        if !pane.contains(&center) {
+            return None;
+        }
+        let half = px(tokens::NOTE_ANCHOR_SIZE * 0.5);
+        let marker_bounds = Bounds::from_corners(
+            center - point(half, half),
+            center + point(half, half),
+        );
+        let contents = entity
+            .fields
+            .get("contents")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let empty_label = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("annotations.emptyNote");
+        let label = SharedString::from(format_note_tooltip_text(contents, empty_label));
+        ui::note_tooltip_overlay(label, marker_bounds, window.viewport_size().width, cx)
+    }
+
     fn delete_open_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.busy() {
             return;
@@ -228,6 +432,8 @@ impl Viewer {
             .as_ref()
             .is_some_and(|edits| edits.get(draft.note.id()).is_some());
         let is_new_sticky = draft.note.annotation().kind == Kind::Note && !existing_note;
+        let save_existing_label =
+            existing_note && (!draft.note.markup_comment() || !draft.note.text.trim().is_empty());
         let can_delete_header = existing_note || draft.note.markup_comment();
 
         let active = &cx.global::<Settings>().active;
@@ -445,7 +651,12 @@ impl Viewer {
                         .child(message),
                 )
             })
-            .child(Self::note_actions(draft, note_theme, cx));
+            .child(Self::note_actions(
+                draft,
+                save_existing_label,
+                note_theme,
+                cx,
+            ));
 
         let card_bounds = Bounds {
             origin,
@@ -563,6 +774,7 @@ impl Viewer {
 
     pub(super) fn note_actions(
         draft: &Draft,
+        existing_note: bool,
         note_theme: NoteTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -629,7 +841,11 @@ impl Viewer {
                 });
             })
             .child(button(
-                "annotations.createNotes",
+                if existing_note {
+                    "toolbar.save"
+                } else {
+                    "annotations.createNotes"
+                },
                 false,
                 Self::commit_note,
                 cx,
@@ -655,9 +871,9 @@ mod tests {
     use crate::{
         pilot_edit::NoteDraft,
         shell::{catalog, settings::Settings},
-        viewport::tab::tests::editable_tab,
+        viewport::{Zoom, tab::tests::editable_tab},
     };
-    use gpui::Modifiers;
+    use gpui::{Modifiers, VisualTestContext};
     use std::fs;
 
     #[gpui::test]
@@ -979,7 +1195,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        for scale in [0.5_f64, 2.0_f64] {
+        for scale in [0.5_f64, 2.0_f64, 2.77_f64] {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
                     viewer.zoom = Zoom::Manual(scale);
@@ -1016,7 +1232,680 @@ mod tests {
                     "note pin edge {offset:?} must hit at zoom {scale}"
                 );
             }
+            // Outside the fixed 24 px pin must NOT hit even at 277% zoom.
+            let outside = center + point(px(tokens::NOTE_ANCHOR_SIZE * 0.5 + 3.0), px(0.));
+            let miss = cx.read(|cx| {
+                view.read(cx)
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .entity_at(outside)
+                    .map(|entity| entity.identity.id.clone())
+            });
+            assert_eq!(
+                miss, None,
+                "points outside the constant 24 px pin must not hit at zoom {scale}"
+            );
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn format_note_tooltip_text_matches_stable_truncation_empty_and_rtl() {
+        assert_eq!(format_note_tooltip_text("", "Empty note"), "Empty note");
+        assert_eq!(
+            format_note_tooltip_text("   \n\t ", "Empty note"),
+            "Empty note"
+        );
+        let exact60 = "a".repeat(60);
+        assert_eq!(format_note_tooltip_text(&exact60, "Empty note"), exact60);
+        let over60 = format!("  {}  ", "b".repeat(61));
+        assert_eq!(
+            format_note_tooltip_text(&over60, "Empty note"),
+            format!("{}...", "b".repeat(57))
+        );
+        let rtl = "مرحبا بالعالم هذه ملاحظة طويلة باللغة العربية للتحقق من العرض الصحيح";
+        let rtl_formatted = format_note_tooltip_text(rtl, "Empty note");
+        assert!(rtl_formatted.ends_with("..."));
+        assert_eq!(rtl_formatted.chars().count(), 60);
+        let unbroken = "W".repeat(80);
+        assert_eq!(
+            format_note_tooltip_text(&unbroken, "Empty note"),
+            format!("{}...", "W".repeat(57))
+        );
+    }
+
+    #[gpui::test]
+    fn note_marker_click_shift_click_drag_keyboard_and_save_button_work_in_hand_and_select_modes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::MouseButton;
+        let (dir, view, cx) = editable_tab("note-marker-modes", cx);
+        cx.simulate_accessibility_activation();
+        let note_id = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let mut draft = NoteDraft::sticky(0, page, [200., 660.], "#f59e0b").unwrap();
+                draft.text = "Initial note".into();
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.accept_sticky(draft).unwrap();
+                let id = edits
+                    .live()
+                    .find(|e| e.kind == Kind::Note)
+                    .unwrap()
+                    .identity
+                    .id
+                    .clone();
+                viewer.commit_edits(edits, cx);
+                viewer.editor.tool = None;
+                let _ = window;
+                id
+            })
+        });
+        cx.run_until_parked();
+
+        let note_window_json = |tree_json: &str| -> String {
+            let root: serde_json::Value = serde_json::from_str(tree_json).unwrap();
+            let nodes = root["nodes"].as_object().expect("a11y nodes map");
+            let card = nodes
+                .values()
+                .find(|node| {
+                    node.get("element_id").and_then(|v| v.as_str()) == Some("Name(\"note-window\")")
+                })
+                .expect("note-window node in a11y tree");
+            let labels: Vec<&str> = card["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().and_then(|key| nodes.get(key)))
+                .filter_map(|child| child["aria"]["label"].as_str())
+                .collect();
+            serde_json::to_string(&labels).unwrap()
+        };
+
+        // New sticky note card uses "Add note" (`annotations.createNotes`).
+        let new_tree = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let placed = NoteDraft::sticky(0, page, [120., 660.], "#f59e0b");
+                viewer.open_sticky_draft(placed, window, cx);
+            });
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json().unwrap()
+        });
+        let new_card = note_window_json(&new_tree);
+        assert!(
+            new_card.contains("\"Add note\"") && !new_card.contains("\"Save\""),
+            "new note card must label primary button Add note: {new_card}"
+        );
+        cx.update(|window, cx| view.update(cx, |v, cx| v.cancel_note(window, cx)));
+        cx.run_until_parked();
+
+        for hand in [true, false] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.hand = hand;
+                    viewer.editor.tool = None;
+                    viewer.editor.select(None);
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            let pin = cx.read(|cx| {
+                let viewer = view.read(cx);
+                let doc = viewer.document.as_ref().unwrap();
+                let entity = doc.edits.as_ref().unwrap().get(&note_id).unwrap();
+                let pin = doc.note_pin_center(entity).expect("pin center");
+                assert!(
+                    viewer.page_hitbox.as_ref().unwrap().bounds.contains(&pin),
+                    "test pin {pin:?} must lie inside visible viewport"
+                );
+                pin
+            });
+
+            // Hover over pin shows PointingHand (never OpenHand/ClosedHand).
+            cx.simulate_mouse_move(pin, None, Modifiers::none());
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(
+                cx.read(|cx| view.read(cx).page_cursor_at(pin)),
+                CursorStyle::PointingHand,
+                "hand={hand} cursor over note marker must be PointingHand"
+            );
+
+            // 1. Shift-click selects only and does not open.
+            cx.simulate_mouse_down(pin, MouseButton::Left, Modifiers::shift());
+            cx.simulate_mouse_up(pin, MouseButton::Left, Modifiers::shift());
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let v = view.read(cx);
+                assert!(!v.editor.composing(), "Shift-click must not open note (hand={hand})");
+                assert_eq!(v.editor.selected, vec![note_id.clone()]);
+            });
+
+            // 2. Space on selected note marker opens it, and existing note button says "Save".
+            cx.simulate_keystrokes("space");
+            cx.run_until_parked();
+            let existing_tree = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.debug_a11y_tree_json().unwrap()
+            });
+            cx.read(|cx| {
+                let v = view.read(cx);
+                assert!(v.editor.composing(), "Space must open selected note (hand={hand})");
+            });
+            let existing_card = note_window_json(&existing_tree);
+            assert!(
+                existing_card.contains("\"Save\"") && !existing_card.contains("\"Add note\""),
+                "existing note card must label primary button Save: {existing_card}"
+            );
+            cx.update(|window, cx| view.update(cx, |v, cx| v.cancel_note(window, cx)));
+            cx.run_until_parked();
+
+            // 3. Single click opens note.
+            cx.simulate_mouse_down(pin, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(pin, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            cx.read(|cx| {
+                assert!(
+                    view.read(cx).editor.composing(),
+                    "single click on marker must open note (hand={hand})"
+                );
+            });
+            cx.update(|window, cx| view.update(cx, |v, cx| v.cancel_note(window, cx)));
+            cx.run_until_parked();
+
+            // 4. Dragging past 6 px threshold moves the note and does NOT open it or pan.
+            let before_pos = cx.read(|cx| {
+                view.read(cx)
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .get(&note_id)
+                    .unwrap()
+                    .fields["position"]
+                    .clone()
+            });
+            let before_scroll = cx.read(|cx| view.read(cx).scroll);
+            let dragged = pin + point(px(28.), px(18.));
+            cx.simulate_mouse_down(pin, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(dragged, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(dragged, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let v = view.read(cx);
+                assert!(
+                    !v.editor.composing(),
+                    "dragging note past threshold must not open note (hand={hand})"
+                );
+                assert_eq!(
+                    v.scroll, before_scroll,
+                    "dragging note in hand={hand} must not pan the page"
+                );
+                let after_pos = &v
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .get(&note_id)
+                    .unwrap()
+                    .fields["position"];
+                assert_ne!(after_pos, &before_pos, "drag must move note (hand={hand})");
+            });
+
+            // 5. Enter on selected note marker opens it.
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            cx.read(|cx| {
+                assert!(
+                    view.read(cx).editor.composing(),
+                    "Enter must open selected note (hand={hand})"
+                );
+            });
+            cx.update(|window, cx| view.update(cx, |v, cx| v.cancel_note(window, cx)));
+            cx.run_until_parked();
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn clicking_open_note_and_switching_to_second_note_saves_half_typed_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::MouseButton;
+        let (dir, view, cx) = editable_tab("note-switch-save", cx);
+        let (id_a, id_b) = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let mut a = NoteDraft::sticky(0, page, [100., 680.], "#f59e0b").unwrap();
+                a.text = "Alpha".into();
+                let mut b = NoteDraft::sticky(0, page, [480., 680.], "#3b82f6").unwrap();
+                b.text = "Beta".into();
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.accept_sticky(a).unwrap();
+                edits.accept_sticky(b).unwrap();
+                let notes: Vec<String> = edits
+                    .live()
+                    .filter(|e| e.kind == Kind::Note)
+                    .map(|e| e.identity.id.clone())
+                    .collect();
+                viewer.commit_edits(edits, cx);
+                viewer.hand = true;
+                viewer.editor.tool = None;
+                (notes[0].clone(), notes[1].clone())
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let (pin_a, pin_b) = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let pane = viewer.page_hitbox.as_ref().unwrap().bounds;
+            let doc = viewer.document.as_ref().unwrap();
+            let edits = doc.edits.as_ref().unwrap();
+            let pin_a = doc.note_pin_center(edits.get(&id_a).unwrap()).unwrap();
+            let pin_b = doc.note_pin_center(edits.get(&id_b).unwrap()).unwrap();
+            assert!(pane.contains(&pin_a) && pane.contains(&pin_b));
+            (pin_a, pin_b)
+        });
+
+        // Click A -> opens A; type half-typed edit.
+        cx.simulate_mouse_down(pin_a, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(pin_a, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_input(" edited");
+        cx.run_until_parked();
+
+        // Click A's marker while A is already open -> stays open with edited text.
+        cx.simulate_mouse_down(pin_a, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(pin_a, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let draft = view.read(cx).editor.sticky_draft().expect("A stays open");
+            assert_eq!(draft.id(), id_a);
+            let field_text = view
+                .read(cx)
+                .editor
+                .note_draft(cx)
+                .expect("A draft text")
+                .text;
+            assert_eq!(field_text, "Alpha edited");
+        });
+
+        // Click B's marker while A has half-typed text -> saves A and opens B.
+        cx.simulate_mouse_down(pin_b, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(pin_b, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let saved_a = v
+                .document
+                .as_ref()
+                .unwrap()
+                .edits
+                .as_ref()
+                .unwrap()
+                .get(&id_a)
+                .unwrap();
+            assert_eq!(
+                saved_a.fields["contents"], "Alpha edited",
+                "switching to second note must save half-typed edits on first note"
+            );
+            let draft_b = v.editor.sticky_draft().expect("B should now be open");
+            assert_eq!(draft_b.id(), id_b);
+            assert_eq!(v.editor.note_draft(cx).unwrap().text, "Beta");
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn hand_mode_keeps_labels_shapes_highlights_and_links_as_pan_like_stable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::history::annotations::{Entity, Identity};
+        use crate::selection::tests::linked_page;
+        use gpui::MouseButton;
+        use serde_json::json;
+
+        let (dir, view, cx) = editable_tab("hand-non-note", cx);
+        let (label_pt, shape_pt, highlight_pt, link_pt, empty_pt) = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.hand = true;
+                viewer.zoom = Zoom::Manual(2.0);
+                viewer.editor.tool = None;
+                let doc = viewer.document.as_mut().unwrap();
+                let place = doc.text.placement(1).unwrap();
+                doc.text = linked_page(json!([
+                    {"subtype": "Link", "id": "lnk1", "rect": [100, 680, 180, 720], "dest": [1]}
+                ]));
+                doc.text.place(std::iter::once(place));
+                let mut edits = doc.edits.clone().unwrap();
+                let make = |id: &str, kind: Kind, fields: serde_json::Value| Entity {
+                    kind,
+                    identity: Identity {
+                        id: id.into(),
+                        pdf_ref: Some(format!("{id}R")),
+                    },
+                    page_index: 0,
+                    revision: 0,
+                    persisted_revision: 0,
+                    deleted: false,
+                    author: None,
+                    materialized: true,
+                    fields: fields.as_object().unwrap().clone(),
+                };
+                edits
+                    .import(
+                        vec![
+                            make(
+                                "lbl1",
+                                Kind::TextBox,
+                                json!({"text": "Label", "rect": {"left": 0.1, "top": 0.2, "width": 0.25, "height": 0.08}, "fontSize": 14.0, "color": "#111827"}),
+                            ),
+                            make(
+                                "shp1",
+                                Kind::Shape,
+                                json!({"tool": "rectangle", "rect": {"left": 0.5, "top": 0.2, "width": 0.2, "height": 0.1}, "strokeColor": "#ef4444", "strokeWidth": 2.0, "opacity": 1.0}),
+                            ),
+                            make(
+                                "hl1",
+                                Kind::TextMarkup,
+                                json!({"subtype": "Highlight", "contents": "Highlight comment", "color": "#ffd400", "opacity": 0.5, "quadPoints": [{"left": 0.1, "top": 0.4, "width": 0.3, "height": 0.05}]}),
+                            ),
+                        ],
+                        "rev-hand",
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            view.read_with(cx, |viewer, _| {
+                let doc = viewer.document.as_ref().unwrap();
+                let place = doc.text.placement(1).unwrap();
+                let page = doc.pages[0];
+                let to_win = |u: f64, v: f64| {
+                    let [x, y] = crate::pilot_edit::geometry::pdf_point(page, [u, v]);
+                    let [a, b, c, d, e, f] = place.matrix;
+                    point(px((a * x + c * y + e) as f32), px((b * x + d * y + f) as f32))
+                };
+                let [a, _, _, d, e, f] = place.matrix;
+                let link_pt = point(px((a * 140. + e) as f32), px((d * 700. + f) as f32));
+                let pane = viewer.page_hitbox.as_ref().unwrap().bounds;
+                let pts = (
+                    to_win(0.2, 0.24),
+                    to_win(0.6, 0.25),
+                    to_win(0.2, 0.42),
+                    link_pt,
+                    to_win(0.85, 0.25),
+                );
+                for pt in [pts.0, pts.1, pts.2, pts.3, pts.4] {
+                    assert!(pane.contains(&pt), "test point {pt:?} outside pane {pane:?}");
+                }
+                pts
+            })
+        });
+
+        for (name, pt) in [
+            ("label", label_pt),
+            ("shape", shape_pt),
+            ("highlight", highlight_pt),
+            ("link", link_pt),
+            ("empty", empty_pt),
+        ] {
+            cx.simulate_mouse_move(pt, None, Modifiers::none());
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(
+                cx.read(|cx| view.read(cx).page_cursor_at(pt)),
+                CursorStyle::OpenHand,
+                "Hand mode cursor over {name} must stay OpenHand"
+            );
+            let before_scroll = cx.read(|cx| view.read(cx).scroll);
+            cx.simulate_mouse_down(pt, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(pt + point(px(0.), px(-40.)), MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(pt + point(px(0.), px(-40.)), MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let v = view.read(cx);
+                assert!(
+                    !v.editor.composing() && v.editor.selected.is_empty(),
+                    "Hand mode over {name} must not select or open non-note annotations"
+                );
+                assert_ne!(
+                    v.scroll, before_scroll,
+                    "Hand mode drag starting on {name} must pan the page"
+                );
+            });
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.scroll.top = 0.0;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn note_marker_tooltip_hover_focus_dismiss_and_wrapping_match_stable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::history::annotations::{Entity, Identity};
+        use gpui::MouseButton;
+        use serde_json::json;
+
+        let (dir, view, cx) = editable_tab("note-tooltip", cx);
+        cx.simulate_accessibility_activation();
+        let unbroken = "W".repeat(80);
+        let rtl = "مرحبا بالعالم هذه ملاحظة طويلة باللغة العربية للتحقق من العرض الصحيح";
+        let (saved_id, rtl_id, empty_id) = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.hand = true;
+                viewer.editor.tool = None;
+                let mut edits = viewer.document.as_ref().unwrap().edits.clone().unwrap();
+                let make = |id: &str, left: f64, top: f64, contents: &str| Entity {
+                    kind: Kind::Note,
+                    identity: Identity {
+                        id: id.into(),
+                        pdf_ref: Some(format!("{id}R")),
+                    },
+                    page_index: 0,
+                    revision: 0,
+                    persisted_revision: 0,
+                    deleted: false,
+                    author: None,
+                    materialized: true,
+                    fields: json!({
+                        "contents": contents,
+                        "position": {"left": left, "top": top, "width": 0.04, "height": 0.03},
+                        "color": "#f59e0b",
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                };
+                edits
+                    .import(
+                        vec![
+                            make("n_long", 0.2, 0.2, &unbroken),
+                            make("n_rtl", 0.5, 0.2, rtl),
+                            make("n_empty", 0.8, 0.2, "   "),
+                        ],
+                        "rev-tip",
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            ("n_long".to_owned(), "n_rtl".to_owned(), "n_empty".to_owned())
+        });
+
+        let pin_of = |id: &str, cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                let doc = view.read(cx).document.as_ref().unwrap();
+                doc.note_pin_center(doc.edits.as_ref().unwrap().get(id).unwrap())
+                    .unwrap()
+            })
+        };
+        let pin_long = pin_of(&saved_id, cx);
+        let pin_rtl = pin_of(&rtl_id, cx);
+
+        // Hover over saved note marker in Hand mode: not shown immediately, appears after TOOLTIP_DELAY.
+        cx.simulate_mouse_move(pin_long, None, Modifiers::none());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("note-marker-tooltip").is_none(),
+            "hover tooltip must wait for TOOLTIP_DELAY"
+        );
+        cx.background_executor
+            .advance_clock(ui::TOOLTIP_DELAY + std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let tip_bounds = cx
+            .debug_bounds("note-marker-tooltip")
+            .expect("hover tooltip must appear after delay");
+        let win_size = cx.update(|window, _| window.viewport_size());
+        let expected_top = pin_long.y + px(tokens::NOTE_ANCHOR_SIZE * 0.5 + 8.0);
+        assert!(
+            (f32::from(tip_bounds.origin.y) - f32::from(expected_top)).abs() <= 1.5,
+            "tooltip must appear 8 px below marker (got {:?}, expected {:?})",
+            tip_bounds.origin.y,
+            expected_top
+        );
+        assert!(
+            f32::from(tip_bounds.size.width) <= 354.0
+                && tip_bounds.right() <= win_size.width - px(7.5),
+            "long unbroken word must wrap inside max width and window bounds: {tip_bounds:?}"
+        );
+
+        // Press suppresses tooltip until pointer leaves.
+        cx.simulate_mouse_down(pin_long, MouseButton::Left, Modifiers::shift());
+        cx.simulate_mouse_up(pin_long, MouseButton::Left, Modifiers::shift());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("note-marker-tooltip").is_none(),
+            "press must close tooltip"
+        );
+        cx.background_executor
+            .advance_clock(ui::TOOLTIP_DELAY + std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("note-marker-tooltip").is_none(),
+            "tooltip must stay closed after press until pointer leaves marker"
+        );
+
+        // Move off and onto RTL marker -> shows RTL text cleanly inside window.
+        cx.simulate_mouse_move(point(px(10.), px(10.)), None, Modifiers::none());
+        cx.simulate_mouse_move(pin_rtl, None, Modifiers::none());
+        cx.background_executor
+            .advance_clock(ui::TOOLTIP_DELAY + std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let rtl_bounds = cx
+            .debug_bounds("note-marker-tooltip")
+            .expect("RTL tooltip must appear");
+        assert!(rtl_bounds.right() <= win_size.width - px(7.5));
+
+        // Scroll closes tooltip immediately.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.scroll_by(0.0, 20.0);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("note-marker-tooltip").is_none(),
+            "scroll must close tooltip"
+        );
+
+        // Hover empty note in Select mode -> shows "Empty note"; zoom closes it.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.hand = false;
+                v.scroll.top = 0.0;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        let pin_empty = pin_of(&empty_id, cx);
+        cx.simulate_mouse_move(point(px(10.), px(10.)), None, Modifiers::none());
+        cx.simulate_mouse_move(pin_empty, None, Modifiers::none());
+        cx.background_executor
+            .advance_clock(ui::TOOLTIP_DELAY + std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        let empty_tree = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json().unwrap()
+        });
+        assert!(
+            cx.debug_bounds("note-marker-tooltip").is_some(),
+            "empty note tooltip must appear"
+        );
+        assert!(empty_tree.contains("\"Empty note\""));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.zoom_to(Zoom::Manual(1.5), (0., 0.));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("note-marker-tooltip").is_none(),
+            "zoom must close tooltip"
+        );
+
+        // Keyboard Tab focus onto marker shows tooltip AT ONCE (no hover delay),
+        // and opening the note hides its tooltip.
+        cx.simulate_mouse_move(point(px(10.), px(10.)), None, Modifiers::none());
+        cx.update(|window, cx| {
+            let focus = view.read(cx).focus.clone();
+            window.focus(&focus, cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("note-marker-tooltip").is_some(),
+            "keyboard focus on note marker must show tooltip immediately"
+        );
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(view.read_with(cx, |v, _| v.editor.composing()));
+        assert!(
+            cx.debug_bounds("note-marker-tooltip").is_none(),
+            "tooltip must never appear while that note is open"
+        );
+
         let _ = fs::remove_dir_all(dir);
     }
 }

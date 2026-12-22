@@ -2398,7 +2398,7 @@ pub(super) mod tests {
                     page.origin.x + page.size.width * 0.3,
                     page.origin.y + page.size.height * 0.3,
                 );
-                assert!(viewer.note_pointer(at, window, cx));
+                assert!(viewer.note_pointer(at, false, window, cx));
                 assert!(viewer.editor.composing());
             })
         });
@@ -3498,7 +3498,7 @@ pub(super) mod tests {
                 viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
                 viewer.stroke_end(cx);
                 viewer.arm(Tool::Note, cx);
-                assert!(viewer.note_pointer(at, window, cx));
+                assert!(viewer.note_pointer(at, false, window, cx));
             })
         });
         cx.simulate_input("Made during import");
@@ -3577,7 +3577,7 @@ pub(super) mod tests {
             assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 0);
             b.update(cx, |viewer, cx| {
                 viewer.arm(Tool::Note, cx);
-                viewer.note_pointer(point(px(60.), px(80.)), window, cx);
+                viewer.note_pointer(point(px(60.), px(80.)), false, window, cx);
                 assert!(!viewer.editor.composing());
                 assert_eq!(
                     viewer.editor.notice_json(),

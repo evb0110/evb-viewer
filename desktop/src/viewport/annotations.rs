@@ -46,6 +46,10 @@ pub(super) struct Carry {
     /// A field can have grown while typing. Drag its displayed box, not
     /// the older rectangle held by the document.
     inline: Option<Rect>,
+    /// True when releasing before the drag threshold should open this note (`Kind::Note`).
+    open_on_click: bool,
+    /// False for read-only notes that open on click but cannot be dragged.
+    movable: bool,
 }
 
 impl Carry {
@@ -203,6 +207,22 @@ impl Document {
         Some(point(px(cx_sum * 0.25), px(cy_sum * 0.25)))
     }
 
+    /// Topmost live sticky-note marker (`Kind::Note`) under a window pixel position,
+    /// using the fixed screen-size circular pin so hit testing stays constant across zooms.
+    pub(super) fn note_entity_at(&self, position: Point<Pixels>) -> Option<&Entity> {
+        let edits = self.edits.as_ref()?;
+        let (page_index, _) = self.marker_at(position)?;
+        let pin_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
+        edits
+            .live()
+            .filter(|entity| entity.page_index == page_index && entity.kind == Kind::Note)
+            .filter(|entity| {
+                self.note_pin_center(entity)
+                    .is_some_and(|center| distance(position, center) <= pin_radius)
+            })
+            .last()
+    }
+
     /// Topmost live annotation under a window pixel position, covering the fixed screen-size
     /// sticky-note pin across every zoom level.
     pub(super) fn entity_at(&self, position: Point<Pixels>) -> Option<&Entity> {
@@ -215,11 +235,9 @@ impl Document {
             .live()
             .filter(|entity| entity.page_index == page_index)
             .filter(|entity| match entity.kind {
-                Kind::Note => {
-                    self.note_pin_center(entity)
-                        .is_some_and(|center| distance(position, center) <= pin_radius)
-                        || Frame::of(entity, page).is_some_and(|frame| frame.contains(at, slop))
-                }
+                Kind::Note => self
+                    .note_pin_center(entity)
+                    .is_some_and(|center| distance(position, center) <= pin_radius),
                 Kind::TextMarkup => {
                     serde_json::from_value::<Vec<Rect>>(entity.fields["quadPoints"].clone())
                         .is_ok_and(|lines| lines.iter().any(|line| line.contains(at)))
@@ -307,6 +325,8 @@ impl Viewer {
             grip,
             shift: false,
             inline: None,
+            open_on_click: false,
+            movable: true,
         });
         true
     }
@@ -330,10 +350,14 @@ impl Viewer {
             grip,
             shift: false,
             inline: Some(rect),
+            open_on_click: false,
+            movable: true,
         });
     }
 
     /// Modified presses on empty paper still extend text or zoom to an area.
+    /// In Hand mode only sticky-note markers accept Shift-click selection; labels,
+    /// shapes and highlights stay non-interactive as in Stable's `.drag-mode`.
     pub(super) fn toggle_annotation(
         &mut self,
         position: Point<Pixels>,
@@ -342,9 +366,23 @@ impl Viewer {
         if !self.can_annotate() || self.editor.blocked() || self.editor.tool.is_some() {
             return false;
         }
-        let Some(id) = self.point_hit(position).and_then(|hit| hit.annotation) else {
+        let hit = {
+            let Some(doc) = &self.document else {
+                return false;
+            };
+            if self.hand {
+                doc.note_entity_at(position)
+            } else {
+                doc.entity_at(position)
+            }
+            .map(|entity| (entity.identity.id.clone(), entity.kind))
+        };
+        let Some((id, kind)) = hit else {
             return false;
         };
+        if kind == Kind::Note {
+            self.suppress_note_tooltip(&id, cx);
+        }
         self.editor.toggle(id);
         self.document.as_mut().unwrap().text.clear();
         cx.notify();
@@ -377,7 +415,8 @@ impl Viewer {
         true
     }
 
-    /// The annotation under a press, which it selects. A movable one starts a carry and takes the
+    /// The annotation under a press, which it selects. Sticky notes open on a single non-drag
+    /// click in both Hand and Select modes; other movable annotations start a carry and take the
     /// pointer; text markup leaves the press to text selection. Returns whether the press was taken.
     pub(super) fn annotation_pointer(
         &mut self,
@@ -396,26 +435,36 @@ impl Viewer {
             self.editor.select(None);
             return false;
         };
-        let Some(entity) = doc.entity_at(position) else {
-            self.editor.select(None);
+        let hit = if self.hand {
+            doc.note_entity_at(position)
+        } else {
+            doc.entity_at(position)
+        };
+        let Some(entity) = hit else {
+            if !self.hand {
+                self.editor.select(None);
+            }
             return false;
         };
         let id = entity.identity.id.clone();
+        let kind = entity.kind;
+        let is_note = kind == Kind::Note;
         let member = self.editor.selected.contains(&id);
-        let movable = kinds::movable(entity) || (member && entity.kind == Kind::TextMarkup);
-        self.record(
-            json!({"event":"annotation-selected","kind":entity.kind,"page":page_index + 1}),
-        );
+        let movable = kinds::movable(entity) || (member && kind == Kind::TextMarkup);
+        self.record(json!({"event":"annotation-selected","kind":kind,"page":page_index + 1}));
+        if is_note {
+            self.suppress_note_tooltip(&id, cx);
+        }
         if !member || clicks == 2 {
             self.editor.select(Some(id.clone()));
         }
-        // A double click opens a note's or label's text. The reader's focusable ancestor receives this
-        // mouse-down next: let the field keep keyboard focus.
-        if clicks == 2 && self.edit_selected(window, cx) {
+        // A double click opens a label or markup comment. Sticky notes open on single click
+        // release (below the 6 px drag threshold) so dragging a marker moves it without opening.
+        if !is_note && clicks == 2 && self.edit_selected(window, cx) {
             window.prevent_default();
             return true;
         }
-        if movable {
+        if movable || is_note {
             self.document.as_mut().unwrap().text.clear();
             self.editor.carry = Some(Carry {
                 id,
@@ -426,9 +475,12 @@ impl Viewer {
                 grip: Grip::Move,
                 shift: false,
                 inline: None,
+                open_on_click: is_note,
+                movable,
             });
+            return true;
         }
-        movable
+        false
     }
 
     /// Follows a carry with the pointer, within its page.
@@ -445,9 +497,12 @@ impl Viewer {
                 return true;
             }
             carry.press = None;
-            if carry.inline.is_none() && self.editor.image.is_none() {
+            if carry.movable && carry.inline.is_none() && self.editor.image.is_none() {
                 doc.refresh_slices(Some(&self.editor.selected));
             }
+        }
+        if !carry.movable {
+            return true;
         }
         let Some(page) = doc.pages.get(carry.page_index as usize).copied() else {
             return false;
@@ -493,11 +548,21 @@ impl Viewer {
         Some(carry)
     }
 
-    /// Ends a carry: the move joins the history as one command.
-    pub(super) fn drop_carry(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+    /// Ends a carry: a non-drag click on a note marker opens it; a move joins the history.
+    pub(super) fn drop_carry(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(carry) = self.take_carry() else {
             return false;
         };
+        if carry.press.is_some() {
+            if carry.open_on_click {
+                self.editor.select(Some(carry.id));
+                self.edit_selected(window, cx);
+            }
+            return true;
+        }
+        if !carry.movable {
+            return true;
+        }
         let (dx, dy) = carry.offset();
         if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
             return true;
@@ -619,6 +684,77 @@ impl Viewer {
         cx.notify();
     }
 
+    fn selected_is_note(&self) -> bool {
+        self.editor.selected.len() == 1
+            && self
+                .editor
+                .selected()
+                .and_then(|id| self.document.as_ref()?.edits.as_ref()?.get(id))
+                .is_some_and(|entity| entity.kind == Kind::Note)
+    }
+
+    /// Steps keyboard focus across visible sticky-note markers in reading order.
+    pub(super) fn step_note_marker(
+        &mut self,
+        reverse: bool,
+        bounds: gpui::Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let visible: Vec<String> = {
+            let Some(doc) = &self.document else {
+                return false;
+            };
+            let Some(edits) = &doc.edits else {
+                return false;
+            };
+            let mut markers: Vec<(u32, i32, i32, String)> = edits
+                .live()
+                .filter(|entity| entity.kind == Kind::Note)
+                .filter_map(|entity| {
+                    let center = doc.note_pin_center(entity)?;
+                    bounds.contains(&center).then(|| {
+                        (
+                            entity.page_index,
+                            f32::from(center.y).round() as i32,
+                            f32::from(center.x).round() as i32,
+                            entity.identity.id.clone(),
+                        )
+                    })
+                })
+                .collect();
+            markers.sort();
+            markers.into_iter().map(|(_, _, _, id)| id).collect()
+        };
+        if visible.is_empty() {
+            self.editor.note_tooltip.clear_keyboard();
+            return false;
+        }
+        let current = self
+            .editor
+            .note_tooltip
+            .keyboard_focused_id()
+            .and_then(|id| visible.iter().position(|candidate| candidate == id));
+        let next = match (current, reverse) {
+            (None, false) => Some(0),
+            (None, true) => Some(visible.len() - 1),
+            (Some(index), false) if index + 1 < visible.len() => Some(index + 1),
+            (Some(index), true) if index > 0 => Some(index - 1),
+            _ => None,
+        };
+        if let Some(index) = next {
+            let id = visible[index].clone();
+            self.editor.select(Some(id.clone()));
+            self.focus_note_marker_keyboard(id, cx);
+            true
+        } else {
+            self.editor.note_tooltip.clear_keyboard();
+            if self.selected_is_note() {
+                self.editor.select(None);
+            }
+            false
+        }
+    }
+
     /// Keys on a selected annotation: Delete or Backspace removes it, Escape releases it, arrows move it.
     pub(super) fn annotation_key(
         &mut self,
@@ -639,8 +775,14 @@ impl Viewer {
         }
         match key {
             "delete" | "backspace" => self.delete_annotation(cx),
-            "escape" => self.editor.select(None),
+            "escape" => {
+                self.editor.select(None);
+                self.dismiss_note_tooltip(cx);
+            }
             "enter" => {
+                self.edit_selected(window, cx);
+            }
+            "space" if !shift && self.selected_is_note() => {
                 self.edit_selected(window, cx);
             }
             "left" | "right" | "up" | "down" => {
@@ -669,7 +811,7 @@ impl Viewer {
             .editor
             .carry
             .as_ref()
-            .filter(|carry| carry.press.is_none());
+            .filter(|carry| carry.press.is_none() && carry.movable);
         let erasing = self
             .editor
             .eraser
@@ -1185,6 +1327,22 @@ fn grip_at(doc: &Document, entity: &Entity, position: Point<Pixels>, placing: bo
 
 /// Use the same painted handle points for hit-testing and resizing.
 fn outline(window: &mut Window, doc: &Document, entity: &Entity, handles: bool) {
+    if entity.kind == Kind::Note {
+        if let Some(center) = doc.note_pin_center(entity) {
+            let ring_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5 + 2.0;
+            let ring: Vec<Point<Pixels>> = (0..24)
+                .map(|i| {
+                    let angle = std::f32::consts::TAU * i as f32 / 24.0;
+                    point(
+                        center.x + px(angle.cos() * ring_radius),
+                        center.y + px(angle.sin() * ring_radius),
+                    )
+                })
+                .collect();
+            stroke_path(window, &ring, 2.0, true, selection_color());
+        }
+        return;
+    }
     let Some(placed) = Placed::of(doc, entity) else {
         return;
     };
