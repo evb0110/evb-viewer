@@ -1696,8 +1696,15 @@ impl WorkspaceWindow {
     }
 
     /// An activation of a protected or damaged PDF (M18): the view opens it through its working copy.
-    pub fn open_prepared(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(viewer) = self.active_viewer().cloned()
+    pub fn open_prepared(
+        &mut self,
+        path: PathBuf,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !new_tab
+            && let Some(viewer) = self.active_viewer().cloned()
             && viewer.read(cx).vacant()
         {
             viewer.update(cx, |viewer, cx| viewer.open_path(path, cx));
@@ -1728,15 +1735,18 @@ impl WorkspaceWindow {
         self.activate(&id, window, cx);
     }
 
-    /// An activation: the tab in front takes it when it is empty, otherwise a new tab does.
+    /// An activation: the tab in front takes it when it is empty and no new tab was asked for,
+    /// otherwise a new tab does.
     pub fn open_document(
         &mut self,
         opened: Opened,
         from_disk: bool,
+        new_tab: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(viewer) = self.active_viewer().cloned()
+        if !new_tab
+            && let Some(viewer) = self.active_viewer().cloned()
             && viewer.read(cx).vacant()
         {
             viewer.update(cx, |viewer, cx| viewer.accept(opened, cx));
@@ -1856,18 +1866,10 @@ impl WorkspaceWindow {
                 self.activate(&id, window, cx);
             }
             TabEvent::OpenInNewTab(path) => {
-                // An open file only comes to the front, so it needs no new tab.
-                let open = self
-                    .tabs
-                    .values()
-                    .any(|viewer| viewer.read(cx).file(cx).as_ref() == Some(path));
-                if !open {
-                    if let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone()) {
-                        self.select_pane(&pane, cx);
-                    }
-                    self.run(Action::NewTab, window, cx);
+                if let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone()) {
+                    self.select_pane(&pane, cx);
                 }
-                session::open_recent(path.clone(), cx);
+                session::open_recent_in_new_tab(path.clone(), cx);
             }
         }
     }
@@ -1889,7 +1891,7 @@ impl WorkspaceWindow {
                         if has_doc {
                             self.split(Direction::Right, false, window, cx);
                         }
-                        self.open_prepared(path.clone(), window, cx);
+                        self.open_prepared(path.clone(), false, window, cx);
                         session::log(
                             json!({"event": "whiteboard-created", "path": path.to_string_lossy()}),
                             cx,

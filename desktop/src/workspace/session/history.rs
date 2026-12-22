@@ -8,7 +8,8 @@ use std::sync::Arc;
 enum Request {
     Opened(PathBuf),
     Position(PathBuf, ReadingView),
-    Select(PathBuf),
+    /// A recent file chosen, in a new tab or in the one in front.
+    Select(PathBuf, bool),
     Remove(PathBuf),
     Reload,
     Clear,
@@ -20,7 +21,7 @@ enum Update {
         entries: Arc<[Entry]>,
         load_failed: bool,
     },
-    Open(PathBuf),
+    Open(PathBuf, bool),
     Error(&'static str, Option<PathBuf>),
 }
 
@@ -58,7 +59,7 @@ impl History {
                             Ok(true) => {}
                             Err(error) => eprintln!("Cannot save recent reading position: {error}"),
                         },
-                        Request::Select(path) => {
+                        Request::Select(path, new_tab) => {
                             // A native menu can outlive a reorder or a clear.
                             if !recent
                                 .entries()
@@ -68,7 +69,7 @@ impl History {
                                 continue;
                             }
                             let action = match recent.remove_missing(&path) {
-                                Ok(false) => Update::Open(path),
+                                Ok(false) => Update::Open(path, new_tab),
                                 Ok(true) => {
                                     publish(&recent);
                                     Update::Error("errors.recent.notFoundDescription", Some(path))
@@ -138,7 +139,8 @@ impl History {
                             cx.refresh_windows();
                         }
                     }
-                    Update::Open(path) => crate::application::submit(vec![path], cx),
+                    Update::Open(path, false) => crate::application::submit(vec![path], cx),
+                    Update::Open(path, true) => crate::application::submit_in_new_tab(path, cx),
                     Update::Error(key, path) => super::show_error(key, path, cx),
                 })
             }
@@ -187,7 +189,11 @@ pub fn opened_file(path: &Path, cx: &App) {
 }
 
 pub fn open_recent(path: PathBuf, cx: &App) {
-    enqueue(Request::Select(path), cx);
+    enqueue(Request::Select(path, false), cx);
+}
+
+pub fn open_recent_in_new_tab(path: PathBuf, cx: &App) {
+    enqueue(Request::Select(path, true), cx);
 }
 
 pub fn clear_recent(cx: &App) {
