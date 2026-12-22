@@ -2959,29 +2959,17 @@ fn files_dropped_on_a_tab_strip_open_in_its_pane(cx: &mut gpui::TestAppContext) 
 #[gpui::test]
 fn only_a_shortened_tab_title_offers_its_full_name(cx: &mut gpui::TestAppContext) {
     let long = format!("{}.pdf", "A very long synthetic document name ".repeat(4));
-    let (root, handle, mut view) = window_of("tab-title", &["a.pdf", "b.pdf"], cx);
-    let shortened = |view: &mut gpui::VisualTestContext| {
-        handle
-            .update(view, |w, _, _| {
-                let tabs: Vec<_> = w.agent_tabs().1.iter().map(|tab| tab.0.clone()).collect();
-                tabs.iter()
-                    .map(|tab| w.shortened_tab_for_test(tab))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap()
-    };
-    assert_eq!(shortened(&mut view), [false, false]);
-    handle
-        .update(&mut view, |w, window, cx| {
-            let path = root.join(&long);
-            w.open_prepared(path, false, None, window, cx)
+    let (root, handle, mut view) = window_of("tab-title", &["a.pdf", "b.pdf", &long], cx);
+    let shortened = handle
+        .update(&mut view, |w, _, _| {
+            w.agent_tabs()
+                .1
+                .iter()
+                .map(|tab| w.shortened_tab_for_test(tab.0))
+                .collect::<Vec<_>>()
         })
         .unwrap();
-    for _ in 0..3 {
-        view.update(|window, cx| window.draw(cx).clear(cx));
-        view.run_until_parked();
-    }
-    assert_eq!(shortened(&mut view).last(), Some(&true));
+    assert_eq!(shortened, [false, false, true]);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -3187,15 +3175,20 @@ fn opening_in_a_new_tab_keeps_the_view_it_came_from(cx: &mut gpui::TestAppContex
         let path = root.join("locked.pdf");
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
         crate::workspace::session::open_prepared(path, true, cx);
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 5, "a prepared open starts in a separate tab");
+        assert!(tabs.iter().any(|tab| tab.0 == &start));
     });
     view.run_until_parked();
-    let panes: Vec<String> = handle
-        .update(&mut view, |w, _, _| {
-            w.agent_tabs().1.iter().map(|tab| tab.1.clone()).collect()
+    handle
+        .update(&mut view, |w, _, cx| {
+            let tabs = w.agent_tabs().1;
+            assert_eq!(tabs.len(), 4, "a failed prepared open leaves no tab");
+            assert!(tabs.iter().any(|tab| tab.0 == &start));
+            assert!(tabs.iter().all(|tab| tab.1 == tabs[0].1));
+            assert_eq!(w.toasts().read(cx).dismissible_count(), 1);
         })
         .unwrap();
-    assert_eq!(panes.len(), 5);
-    assert!(panes.iter().all(|pane| *pane == panes[0]));
     std::fs::remove_dir_all(root).unwrap();
 }
 
