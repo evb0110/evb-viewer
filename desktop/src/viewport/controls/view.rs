@@ -1964,17 +1964,16 @@ impl Viewer {
                 )
                 .primary(),
             ),
-            update::UpdateToastKind::UpToDate { version } => ToastItem::new(
-                id,
-                ToastTone::Success,
-                strings.text("updates.upToDateTitle").to_owned(),
-            )
-            .description(
-                strings
-                    .text("updates.upToDateDescription")
-                    .replace("{version}", &version),
-            )
-            .lifetime(ToastLifetime::Default),
+            update::UpdateToastKind::UpToDate(status) => {
+                let tone = match status {
+                    update::UpToDateStatus::Current { .. } => ToastTone::Success,
+                    update::UpToDateStatus::OlderPublished { .. }
+                    | update::UpToDateStatus::NoPublished => ToastTone::Info,
+                };
+                ToastItem::new(id, tone, update::format_up_to_date_title(&status, strings))
+                    .description(update::format_up_to_date_description(&status, strings))
+                    .lifetime(ToastLifetime::Default)
+            }
             update::UpdateToastKind::Applied { version } => ToastItem::new(
                 id,
                 ToastTone::Success,
@@ -3483,18 +3482,18 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::application::update::{
-            Command as UpdateCommand, Origin as UpdateOrigin, StateSummary, UpdateToastKind,
-            test_support,
+            Command as UpdateCommand, Origin as UpdateOrigin, StateSummary, UpToDateStatus,
+            UpdateToastKind, test_support,
         };
 
         crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
             test_support::install_mock(StateSummary::Idle, cx);
 
-            // 1. UpToDate: Success tone, Default lifetime, ZERO actions (never "show-updates").
+            // 1. UpToDate (Current): Success tone, Default lifetime, ZERO actions (never "show-updates").
             test_support::emit_toast(
-                UpdateToastKind::UpToDate {
+                UpdateToastKind::UpToDate(UpToDateStatus::Current {
                     version: evb_updater::APP_VERSION.to_owned(),
-                },
+                }),
                 cx,
             );
             let up_to_date = Viewer::update_toast(false, cx).expect("up-to-date toast");
@@ -3507,6 +3506,25 @@ mod tests {
             assert!(
                 Viewer::update_toast(true, cx).is_none(),
                 "toast must never sit above an open Updates modal"
+            );
+
+            // 1b. UpToDate (OlderPublished after withdrawal): Info tone, names latest published, not running.
+            test_support::emit_toast(
+                UpdateToastKind::UpToDate(UpToDateStatus::OlderPublished {
+                    latest: "0.1.631-nightly.20261220.1".to_owned(),
+                }),
+                cx,
+            );
+            let fallback_toast =
+                Viewer::update_toast(false, cx).expect("fallback up-to-date toast");
+            assert_eq!(fallback_toast.tone, ToastTone::Info);
+            assert!(
+                fallback_toast
+                    .description
+                    .as_deref()
+                    .is_some_and(|d| d.contains("0.1.631-nightly.20261220.1")
+                        && !d.contains(evb_updater::APP_VERSION)),
+                "fallback toast must name the lower published release, not the withdrawn running build"
             );
 
             // 2. OfferAvailable: Persistent Info toast with primary Download action only.
