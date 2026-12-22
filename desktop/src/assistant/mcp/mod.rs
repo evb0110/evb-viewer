@@ -865,10 +865,19 @@ fn read_resource(params: &Value, cx: &Context) -> Result<Value, String> {
             match (kind.as_str(), rest) {
                 ("page", [page]) => {
                     let page = page
-                        .parse::<f64>()
+                        .parse::<u64>()
                         .ok()
-                        .and_then(|p| pages::normalize(&json!(p), None))
+                        .filter(|&p| p >= 1)
                         .ok_or_else(|| format!("Invalid EVB document page resource URI: {uri}"))?;
+                    let (_, tab) = cx.target(&target)?;
+                    require_pdf(&tab)?;
+                    if let Some(total) = tab.total_pages
+                        && page > total
+                    {
+                        return Err(format!(
+                            "Page {page} is outside the document's 1-{total} page range."
+                        ));
+                    }
                     target["pages"] = json!([page]);
                     let result = cx.read_pages(&target)?;
                     let body = result["pages"][0]["text"]
