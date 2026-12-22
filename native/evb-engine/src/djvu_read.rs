@@ -22,7 +22,11 @@ const PAGE_HEAD_BYTES: usize = 30;
 const DIRM_BUNDLED_FLAG: u8 = 0x80;
 const DEFAULT_SOURCE_DPI: u32 = 300;
 const IW44_DEFAULT_DPI: u32 = 100;
-const MAX_COMPONENT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_COMPONENT_BYTES: u64 = if cfg!(target_arch = "wasm32") {
+    64 * 1024 * 1024
+} else {
+    256 * 1024 * 1024
+};
 const MAX_INDEX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_LEGACY_BUNDLED_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_OUTLINE_BYTES: usize = 1024 * 1024;
