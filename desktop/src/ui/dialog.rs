@@ -116,6 +116,7 @@ pub struct Dialog {
     close_ring: bool,
     width: f32,
     close_label: Option<SharedString>,
+    close_icon: &'static str,
     on_dismiss: Option<Handler>,
     on_select: Option<SelectHandler>,
     on_bounds: Option<BoundsHandler>,
@@ -137,6 +138,7 @@ impl Dialog {
             close_ring: true,
             width: tokens::MODAL_MAX_WIDTH,
             close_label: None,
+            close_icon: "ph:x",
             on_dismiss: None,
             on_select: None,
             on_bounds: None,
@@ -181,6 +183,12 @@ impl Dialog {
     /// The surface's width before UI scale, at most the window's.
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
+        self
+    }
+
+    /// Overrides the header dismiss button icon (default `"ph:x"`, e.g. `"ph:arrow-left"` for Back).
+    pub fn close_icon(mut self, icon: &'static str) -> Self {
+        self.close_icon = icon;
         self
     }
 
@@ -369,7 +377,7 @@ impl RenderOnce for Dialog {
                     .on_click(move |_: &ClickEvent, window, cx| dismiss(window, cx))
                     .child(
                         svg()
-                            .path("ph:x")
+                            .path(self.close_icon)
                             .size(pad(if self.panel_layout {
                                 tokens::CONTROL_ICON_SM
                             } else {
