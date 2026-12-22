@@ -21,6 +21,15 @@ use label::Label;
 use serde_json::json;
 use std::path::Path;
 
+type AfterNote = Box<dyn FnOnce(&mut Viewer, &mut Window, &mut Context<Viewer>)>;
+
+enum FinishNote {
+    Commit,
+    DeleteComment,
+    Leave,
+    Then(AfterNote),
+}
+
 struct Draft {
     field: Entity<Field>,
     _changes: gpui::Subscription,
@@ -847,20 +856,21 @@ impl Viewer {
         if self.editor.editing_label().is_some() {
             self.cancel_note(window, cx);
         } else {
-            self.finish_changed_note(window, cx);
+            self.finish_note(FinishNote::Leave, window, cx);
         }
     }
 
-    fn finish_changed_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draft_is_empty_or_unchanged(cx) {
-            self.cancel_note(window, cx)
-        } else {
-            self.commit_note(window, cx)
-        }
+    /// A command belongs to this submission, never to the next draft or
+    /// another tab. Only a successful commit can release it to the caller.
+    pub(super) fn after_note(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.finish_note(FinishNote::Then(Box::new(run)), window, cx);
     }
 
-    /// Commits any open changed note draft (cancelling an empty/unchanged draft)
-    /// and saves the document before completing `scope`.
     pub(super) fn save_and_close(
         &mut self,
         scope: crate::workspace::close::Scope,
@@ -868,32 +878,17 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.composing() {
-            if self.draft_is_empty_or_unchanged(cx) {
-                self.cancel_note(window, cx);
+        self.controls.closing = Some((scope, changes));
+        self.after_note(window, cx, |viewer, window, cx| {
+            if viewer
+                .shared()
+                .is_some_and(|shared| shared.read(cx).dirty())
+            {
+                viewer.save_for_close(window, cx);
             } else {
-                self.controls.closing = Some((scope, changes));
-                self.commit_note(window, cx);
-                // Async FreeText appearance generation finishes in `finish_note`
-                // and calls `save_for_close` or `settle_close(false)` there.
-                if self.editor.busy {
-                    return;
-                }
-                if self.editor.composing() {
-                    self.settle_close(false, cx);
-                    return;
-                }
-                self.save_for_close(window, cx);
-                return;
+                viewer.settle_close(true, cx);
             }
-        }
-        let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
-        if dirty {
-            self.controls.closing = Some((scope, changes));
-            self.save_for_close(window, cx);
-        } else {
-            cx.emit(super::TabEvent::Discarded { scope, changes });
-        }
+        });
     }
 
     pub(super) fn cancel_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -916,19 +911,37 @@ impl Viewer {
     }
 
     pub(super) fn commit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_note(false, window, cx);
+        self.finish_note(FinishNote::Commit, window, cx);
     }
 
-    fn finish_note(&mut self, discard_comment: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_note(&mut self, intent: FinishNote, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.busy {
+            return;
+        }
+        // Only an explicit submit validates an empty field. Commands and
+        // click-away leave an empty or unchanged note without an Undo entry.
+        if matches!(intent, FinishNote::Leave | FinishNote::Then(_))
+            && self.draft_is_empty_or_unchanged(cx)
+        {
+            self.cancel_note(window, cx);
+            if let FinishNote::Then(run) = intent {
+                run(self, window, cx);
+            }
             return;
         }
         let Some(draft) = &self.editor.draft else {
             return;
         };
-        let Some(doc) = self.document.as_ref().filter(|doc| doc.edits.is_some()) else {
+        let Some((doc, edits)) = self
+            .document
+            .as_ref()
+            .and_then(|doc| Some((doc, doc.edits.as_ref()?)))
+        else {
+            self.settle_close(false, cx);
             return;
         };
+        let command_target = matches!(intent, FinishNote::Then(_))
+            .then(|| (self.shown_generation(), edits.generation()));
         let mut note = draft.note.clone();
         let (id, number) = (doc.id, note.page());
         let page = doc.pages[number - 1];
@@ -936,7 +949,7 @@ impl Viewer {
             note.set_box_rect(rect);
         }
         let field = draft.field.clone();
-        let submitted = if discard_comment && note.markup_comment() {
+        let submitted = if matches!(intent, FinishNote::DeleteComment) && note.markup_comment() {
             Some(String::new())
         } else {
             field.update(cx, Field::begin_commit)
@@ -945,88 +958,94 @@ impl Viewer {
             self.editor.feedback_key("noteWindow.writeNote");
             self.record(json!({"event":"note-incomplete"}));
             window.focus(&field.focus_handle(cx), cx);
+            self.settle_close(false, cx);
             cx.notify();
             return;
         };
-        // A sticky note or markup comment needs no new FreeText appearance.
-        if note.sticky_note() {
-            let committed = text.clone();
-            note.text = text;
-            let mut edits = doc.edits.clone().expect("an editable document");
-            let result = edits.accept_sticky(note).map(|()| edits);
+        note.text = text;
+        let field_id = field.entity_id();
+        let sticky = note.sticky_note().then(|| digest(&note.text));
+        let finish = move |viewer: &mut Self,
+                           result: Result<PilotEdit, Error>,
+                           window: &mut Window,
+                           cx: &mut Context<Self>| {
             field.update(cx, |field, cx| field.finish_commit(result.is_ok(), cx));
             match result {
                 Ok(edits) => {
-                    self.commit_edits(edits, cx);
-                    self.editor.draft = None;
-                    self.sync_note(cx);
-                    self.editor.feedback_key("");
-                    window.focus(&self.focus, cx);
-                    self.record(json!({"event":"note-added","page":number,"kind":"note",
-                        "draft":digest(&committed)}));
+                    viewer.commit_edits(edits, cx);
+                    viewer.editor.draft = None;
+                    viewer.editor.feedback_key("");
+                    if sticky.is_some() || field.focus_handle(cx).is_focused(window) {
+                        window.focus(&viewer.focus, cx);
+                    }
+                    if let Some(digest) = sticky {
+                        viewer.record(json!({"event":"note-added","page":number,"kind":"note","draft":digest}));
+                    } else {
+                        viewer.record(json!({"event":"note-added","page":number}));
+                    }
+                    if let FinishNote::Then(run) = intent {
+                        run(viewer, window, cx);
+                    }
                 }
                 Err(error) => {
-                    self.editor.feedback(error.message);
+                    viewer.editor.feedback(error.message);
                     window.focus(&field.focus_handle(cx), cx);
                     let kept = field.read(cx).text().to_owned();
-                    self.record(
+                    viewer.record(
                         json!({"event":"note-refused","code":error.code,"draft":digest(&kept)}),
                     );
+                    viewer.settle_close(false, cx);
                 }
             }
             cx.notify();
+        };
+        // A sticky note or markup comment needs no new FreeText appearance.
+        if note.sticky_note() {
+            let mut edits = edits.clone();
+            let result = edits.accept_sticky(note).map(|()| edits);
+            finish(self, result, window, cx);
             return;
         }
         self.editor.busy = true;
         self.editor.feedback_key("noteWindow.saving");
-        let worker = cx.background_executor().spawn(async move {
-            note.text = text;
-            PilotEdit::prepare_note(note, page)
-        });
+        let worker = cx
+            .background_executor()
+            .spawn(async move { PilotEdit::prepare_note(note, page) });
         cx.spawn_in(window, async move |this, cx| {
             let result = worker.await;
             let _ = this.update_in(cx, |viewer, window, cx| {
-                let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id) else {
-                    viewer.settle_close(false, cx);
-                    return;
-                };
-                // A linked view can take the composition while the engine shapes
-                // its appearance. Only the field that still owns it may commit.
-                if viewer.editor.draft.as_ref().map(|draft| &draft.field) != Some(&field) {
+                // Another view can take this draft while the engine shapes it.
+                if viewer.editor.draft.as_ref().map(|d| d.field.entity_id()) != Some(field_id) {
                     viewer.settle_close(false, cx);
                     return;
                 }
                 viewer.editor.busy = false;
-                // The note joins the history the document holds now, which a linked view may have changed.
                 let result = result.and_then(|note| {
-                    let mut edits = doc.edits.clone().expect("an editable document");
+                    // A plain commit joins the latest history. A command also
+                    // names the bytes and edits shown when it was requested.
+                    let (_, mut edits) = viewer
+                        .edit_snapshot()
+                        .filter(|(doc, edits)| {
+                            doc.id == id
+                                && command_target.is_none_or(|(generation, history)| {
+                                    edits.generation() == history
+                                        && viewer.shared().is_none_or(|doc| {
+                                            doc.read(cx).current(generation).is_ok()
+                                        })
+                                })
+                        })
+                        .ok_or_else(|| {
+                            Error::new(
+                                "stale",
+                                cx.global::<Settings>()
+                                    .active
+                                    .strings
+                                    .text("errors.pageOps.changed"),
+                            )
+                        })?;
                     edits.accept_note(note).map(|()| edits)
                 });
-                field.update(cx, |field, cx| field.finish_commit(result.is_ok(), cx));
-                match result {
-                    Ok(edits) => {
-                        viewer.commit_edits(edits, cx);
-                        viewer.editor.draft = None;
-                        viewer.editor.feedback_key("");
-                        if field.focus_handle(cx).is_focused(window) {
-                            window.focus(&viewer.focus, cx);
-                        }
-                        viewer.record(json!({"event":"note-added","page":number}));
-                        if viewer.controls.closing.is_some() {
-                            viewer.save_for_close(window, cx);
-                        }
-                    }
-                    Err(error) => {
-                        viewer.editor.feedback(error.message);
-                        window.focus(&field.focus_handle(cx), cx);
-                        let kept = field.read(cx).text().to_owned();
-                        viewer.record(
-                            json!({"event":"note-refused","code":error.code,"draft":digest(&kept)}),
-                        );
-                        viewer.settle_close(false, cx);
-                    }
-                }
-                cx.notify();
+                finish(viewer, result, window, cx);
             });
         })
         .detach();

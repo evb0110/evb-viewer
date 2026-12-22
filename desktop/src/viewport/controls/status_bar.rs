@@ -53,16 +53,6 @@ pub(crate) fn resolve_save_dot_state(
     SaveDotState::Clean
 }
 
-/// Whether clicking the status bar's save indicator should trigger Save / retry.
-pub(crate) fn save_dot_actionable(
-    state: SaveDotState,
-    editable: bool,
-    saving: bool,
-    busy: bool,
-) -> bool {
-    matches!(state, SaveDotState::Failed | SaveDotState::Dirty) && editable && !saving && !busy
-}
-
 /// Formats a byte count using Stable's `formatBytes` rules (`app/utils/formatters.ts`).
 pub(crate) fn format_bytes(bytes: u64, strings: &Strings) -> String {
     strings.format_bytes(bytes)
@@ -267,12 +257,7 @@ impl Viewer {
             if has_metric {
                 metrics = metrics.child(divider(theme, scale));
             }
-            let actionable = save_dot_actionable(
-                save_state,
-                focus.editable && !focus.composing,
-                focus.saving,
-                focus.busy,
-            );
+            let actionable = Action::Reader(Command::Save).state(focus).enabled;
             let tint = save_dot_tint(save_state, theme);
             let (icon_name, label_key, tooltip_key) = match save_state {
                 SaveDotState::Saving => (
@@ -497,37 +482,43 @@ mod tests {
 
     #[test]
     fn failed_save_dot_stays_clickable_for_retry() {
-        assert!(save_dot_actionable(
-            SaveDotState::Failed,
-            true,
-            false,
-            false
-        ));
-        assert!(save_dot_actionable(SaveDotState::Dirty, true, false, false));
-        assert!(!save_dot_actionable(
-            SaveDotState::Clean,
-            true,
-            false,
-            false
-        ));
-        assert!(!save_dot_actionable(
-            SaveDotState::Saving,
-            true,
-            true,
-            false
-        ));
-        assert!(!save_dot_actionable(
-            SaveDotState::Failed,
-            true,
-            false,
-            true
-        ));
-        assert!(!save_dot_actionable(
-            SaveDotState::Failed,
-            false,
-            false,
-            false
-        ));
+        use crate::shell::commands::Focus;
+        let save = Action::Reader(Command::Save);
+        let clean = Focus {
+            document: Some(1),
+            pdf: true,
+            editable: true,
+            ..Default::default()
+        };
+        let failed = Focus {
+            save_failed: true,
+            ..clean
+        };
+        assert!(save.state(failed).enabled);
+        assert!(
+            save.state(Focus {
+                dirty: true,
+                ..clean
+            })
+            .enabled
+        );
+        assert!(!save.state(clean).enabled);
+        for disabled in [
+            Focus {
+                saving: true,
+                ..failed
+            },
+            Focus {
+                busy: true,
+                ..failed
+            },
+            Focus {
+                editable: false,
+                ..failed
+            },
+        ] {
+            assert!(!save.state(disabled).enabled);
+        }
     }
 
     #[test]

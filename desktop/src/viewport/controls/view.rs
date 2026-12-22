@@ -459,8 +459,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let count = self.pages().len();
-        let enabled = focus.document.is_some()
-            && !focus.composing
+        let enabled = Action::Reader(Command::PageNavigation).state(focus).enabled
             && count > 0
             && if last {
                 self.page < count
@@ -488,8 +487,8 @@ impl Viewer {
             .height(px(control_h))
             .icon_size(px(15.0 * scale))
             .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-            .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                viewer.jump_edge(last, cx);
+            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                viewer.after_note(window, cx, move |viewer, _, cx| viewer.jump_edge(last, cx));
             }))
             .into_any_element()
     }
@@ -1403,7 +1402,7 @@ impl Viewer {
                                     focus.tool.is_some_and(|tool| {
                                         tool != Reader(QuickNote) || !layout.interaction
                                     }),
-                                    focus.editable && !focus.composing,
+                                    focus.editable && Draw.state(focus).enabled,
                                     cx,
                                 ))
                             })
@@ -1416,7 +1415,7 @@ impl Viewer {
                                         actions: SCAN_OCR_MENU,
                                     },
                                     focus.scan || focus.review,
-                                    !focus.composing,
+                                    focus.composition.is_none(),
                                     cx,
                                 ))
                             }),

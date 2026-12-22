@@ -134,7 +134,7 @@ impl Viewer {
             return;
         };
         if draft.note.markup_comment() {
-            self.finish_note(true, window, cx);
+            self.finish_note(super::FinishNote::DeleteComment, window, cx);
             return;
         }
         let id = draft.note.id().to_owned();
@@ -562,7 +562,9 @@ impl Viewer {
                 bar.child(button(
                     "noteWindow.deleteNote",
                     true,
-                    |viewer, window, cx| viewer.finish_note(true, window, cx),
+                    |viewer, window, cx| {
+                        viewer.finish_note(super::FinishNote::DeleteComment, window, cx)
+                    },
                     cx,
                 ))
             })

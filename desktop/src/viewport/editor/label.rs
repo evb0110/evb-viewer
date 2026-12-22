@@ -166,7 +166,7 @@ impl Viewer {
             && self.editor.style_entry.is_none()
             && !self.controls.menu_open(cx)
         {
-            self.finish_changed_note(window, cx);
+            self.finish_note(super::FinishNote::Leave, window, cx);
         }
     }
 
