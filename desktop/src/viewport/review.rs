@@ -3153,9 +3153,9 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        view.update_in(cx, |viewer, window, cx| {
+        view.update_in(cx, |viewer, _window, cx| {
             assert_eq!(viewer.review.active, Some(1));
-            viewer.review_activate(Tool::Direction, window, cx);
+            viewer.apply_review_direction(Choice::Ltr, cx);
         });
         cx.run_until_parked();
         view.read_with(cx, |viewer, cx| {
