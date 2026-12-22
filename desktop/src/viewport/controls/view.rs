@@ -2194,7 +2194,11 @@ impl Viewer {
             .recent_search
             .get_or_insert_with(|| {
                 let entity = crate::ui::SearchField::new("", search_label.clone(), cx);
-                let sub = cx.subscribe(&entity, |_, _, _: &crate::ui::SearchChanged, cx| {
+                let sub = cx.subscribe(&entity, |viewer, _, _: &crate::ui::SearchChanged, cx| {
+                    viewer
+                        .controls
+                        .recent_scroll
+                        .set_offset(gpui::point(px(0.), px(0.)));
                     cx.notify();
                 });
                 (entity, sub)
@@ -2219,7 +2223,8 @@ impl Viewer {
             search_placeholder,
             clear_label,
             cx,
-        );
+        )
+        .neutral_small();
         if !narrow_controls {
             search_box = search_box.width(px(tokens::START_SEARCH_WIDTH * scale));
         }
@@ -2279,7 +2284,7 @@ impl Viewer {
                                 .child(
                                     svg()
                                         .path("ph:trash")
-                                        .size(px(14. * scale))
+                                        .size(px(tokens::CONTROL_ICON_MD * scale))
                                         .flex_none()
                                         .text_color(theme.muted),
                                 )
@@ -2335,10 +2340,10 @@ impl Viewer {
                 )
                 .into_any_element()
         } else if filtered.is_empty() {
-            let empty_key = if entries.is_empty() {
-                "emptyState.noRecentFiles"
+            let (icon, empty_key) = if entries.is_empty() {
+                ("ph:folder-open", "emptyState.noRecentFiles")
             } else {
-                "emptyState.noSearchResults"
+                ("ph:magnifying-glass", "emptyState.noSearchResults")
             };
             div()
                 .id("recent-empty")
@@ -2348,12 +2353,18 @@ impl Viewer {
                 .items_center()
                 .justify_center()
                 .flex_1()
-                .gap_2()
+                .gap(px(10.4 * scale))
                 .p_4()
                 .border_t_1()
-                .border_color(theme.border)
-                .text_sm()
+                .border_color(theme.border.opacity(0.6))
+                .text_size(px(14.0 * scale))
                 .text_color(theme.muted)
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(px(36.0 * scale))
+                        .text_color(theme.dimmed.opacity(0.7)),
+                )
                 .child(text(cx, empty_key))
                 .into_any_element()
         } else {
@@ -2363,15 +2374,16 @@ impl Viewer {
             let row_pl = tokens::SPACE_13XL * scale;
             let col_gap = tokens::SPACE_12XL * scale;
 
+            let divider = theme.border.opacity(0.6);
+            let scroll = &self.controls.recent_scroll;
             let mut list = div()
                 .id("recent-files")
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .border_t_1()
-                .border_color(theme.border)
-                .overflow_y_scroll();
+                .overflow_y_scroll()
+                .track_scroll(scroll);
 
             if !compact_table {
                 let col_head = div()
@@ -2382,9 +2394,9 @@ impl Viewer {
                     .gap(px(col_gap))
                     .pl(px(row_pl))
                     .py(px(tokens::SPACE_2XL * scale))
-                    .bg(theme.overlay)
+                    .bg(theme.elevated)
                     .border_b_1()
-                    .border_color(theme.border)
+                    .border_color(divider)
                     .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.dimmed)
@@ -2424,7 +2436,7 @@ impl Viewer {
             let reveal_label = text(cx, "status.showInFolder");
             let unavailable_label = text(cx, "emptyState.fileUnavailable");
 
-            for entry in &filtered {
+            for (index, entry) in filtered.iter().enumerate() {
                 let location = entry.location(entries);
                 let name = recent_name(entry, cx);
                 let opened = crate::workspace::recent::format_relative_time(
@@ -2552,7 +2564,11 @@ impl Viewer {
                     .pl(px(row_pl))
                     .py(px(tokens::SPACE_8XL * scale))
                     .border_b_1()
-                    .border_color(theme.border)
+                    .border_color(if index + 1 == filtered.len() {
+                        gpui::transparent_black()
+                    } else {
+                        divider
+                    })
                     .cursor_pointer()
                     .hover(move |s| s.bg(theme.hover))
                     .child(name_cell);
@@ -2582,7 +2598,7 @@ impl Viewer {
                             .text_color(theme.muted)
                             .child(
                                 svg()
-                                    .path("ph:folder-open")
+                                    .path("ph:folder")
                                     .size(px(tokens::ICON_SIZE_MD * scale))
                                     .flex_none()
                                     .text_color(theme.muted),
@@ -2652,7 +2668,20 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(list)
+                .child(crate::ui::vertical_scrollbar(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .border_t_1()
+                        .border_color(divider)
+                        .px(px(15.0 * scale))
+                        .child(list),
+                    scroll,
+                ))
                 .when(!compact_table, |d| {
                     d.child(
                         div()
@@ -2718,7 +2747,6 @@ impl Viewer {
             let open_label = text(cx, "emptyState.openFileEllipsis");
             let open_aria = text(cx, action.descriptor().1);
             let subtitle = text(cx, "emptyState.openSubtitle");
-            let whiteboard_label = text(cx, "menu.newWhiteboard");
             let pane_width = self.effective_pane_width(window);
             let start_layout = super::settings_page::start_layout(pane_width, scale);
             let recent = self.start_recent(theme, scale, start_layout.main_width, cx);
@@ -2761,34 +2789,6 @@ impl Viewer {
                         .child(open_label)
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                             viewer.dispatch(action, Origin::Toolbar, None, window, cx)
-                        })),
-                )
-                .child(
-                    div()
-                        .id("start-whiteboard")
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(whiteboard_label.clone())
-                        .flex_none()
-                        .rounded(px(tokens::CONTROL_RADIUS))
-                        .px(px(tokens::SPACE_9XL * scale))
-                        .py(px(tokens::SPACE_3XL * scale))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.overlay)
-                        .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                        .text_color(theme.text)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(theme.hover))
-                        .child(whiteboard_label)
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                            viewer.dispatch(
-                                Action::NewWhiteboard,
-                                Origin::Toolbar,
-                                None,
-                                window,
-                                cx,
-                            )
                         })),
                 )
                 .child(

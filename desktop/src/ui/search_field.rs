@@ -143,6 +143,7 @@ pub fn search_field(
         invalid: false,
         height: CONTROL_HEIGHT_SM,
         touch: false,
+        neutral: false,
     }
 }
 
@@ -168,6 +169,7 @@ pub fn text_field(
         invalid: false,
         height: CONTROL_HEIGHT_SM,
         touch: false,
+        neutral: false,
     }
 }
 
@@ -188,6 +190,7 @@ pub struct FieldFrame {
     invalid: bool,
     height: f32,
     touch: bool,
+    neutral: bool,
 }
 
 impl FieldFrame {
@@ -203,6 +206,13 @@ impl FieldFrame {
     /// Stable's `size="xs"` input, for dense sidebar forms.
     pub fn compact(mut self) -> Self {
         self.height = CONTROL_HEIGHT_XS;
+        self
+    }
+
+    /// Stable's neutral, 28 px Recent search input.
+    pub fn neutral_small(mut self) -> Self {
+        self.height = 28.0;
+        self.neutral = true;
         self
     }
 
@@ -274,6 +284,18 @@ impl RenderOnce for FieldFrame {
         }
         let focus_handle = self.field.focus_handle(cx);
         let focused = focus_handle.is_focused(window);
+        let focus_ink = if self.invalid {
+            theme.error
+        } else if self.neutral {
+            let palette = if dark {
+                super::tokens::DARK
+            } else {
+                super::tokens::LIGHT
+            };
+            gpui::rgba(palette.border_inverted).into()
+        } else {
+            theme.primary
+        };
         let disabled = self.disabled;
         let show_clear = !is_empty && !disabled && self.clear_label.is_some();
 
@@ -293,18 +315,13 @@ impl RenderOnce for FieldFrame {
             .border_color(if self.invalid {
                 theme.error
             } else if focused && !disabled {
-                theme.primary
+                focus_ink
             } else {
                 theme.strong_border
             })
             .when(focused && !disabled, |el| {
                 el.shadow(vec![BoxShadow {
-                    color: if self.invalid {
-                        theme.error
-                    } else {
-                        theme.primary
-                    }
-                    .opacity(0.25),
+                    color: focus_ink.opacity(0.25),
                     offset: point(px(0.), px(0.)),
                     blur_radius: px(0.),
                     spread_radius: px(FOCUS_RING_WIDTH),
