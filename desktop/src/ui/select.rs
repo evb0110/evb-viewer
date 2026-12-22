@@ -267,6 +267,7 @@ impl<T: Clone + PartialEq + 'static> SelectElement<T> {
     /// Borderless, right-aligned inline trigger (`OcrSettingRow.vue`'s `.ocr-choice`):
     /// transparent surface, no box border, muted caret at the trailing edge, and
     /// hover/focus cues that never shift layout.
+    #[allow(dead_code)]
     pub fn borderless(mut self) -> Self {
         self.borderless = true;
         self
