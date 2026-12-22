@@ -1,12 +1,20 @@
 //! A clicked label sizes itself to the field. Dragging chooses the wrap
 //! width instead. Size both in the displayed page, then undo the view turn.
 use super::{
-    Action, Context, Draft, Editor, Field, NoteDraft, PageBox, Pixels, Point, Settings, Theme,
-    Viewer, Window,
+    Action, Context, Draft, Editor, Field, NoteDraft, PageBox, Pixels, Point, Settings, Viewer,
+    Window,
 };
 use crate::pilot_edit::geometry::{Rect, label_page, marker_point};
-use crate::pilot_edit::label_height;
-use gpui::{AnyElement, Focusable, MouseButton, div, prelude::*, px, size};
+use crate::{
+    pilot_edit::{kinds::handles::HANDLES, label_height},
+    ui::{TooltipExt, tokens},
+    viewport::annotations::{Carry, Grip, SELECTION_HANDLE_RADIUS, selection_handle_bounds},
+};
+use gpui::{
+    AnyElement, Bounds, CursorStyle, Focusable, MouseButton, MouseDownEvent, Role, div, point,
+    prelude::*, px, size, svg,
+};
+use serde_json::json;
 
 #[derive(Clone, Copy)]
 pub(super) struct Label {
@@ -104,6 +112,22 @@ impl Label {
 }
 
 impl Draft {
+    fn dragged_label(
+        &self,
+        carry: &Carry,
+        doc: &super::Document,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> Option<(Rect, f64)> {
+        carry.label_box(
+            doc,
+            self.note.annotation(),
+            self.field.read(cx).text(),
+            self.note.label_field("fontSize")?.as_f64()?,
+            window,
+        )
+    }
+
     pub(super) fn new_label_rect(
         &self,
         window: &mut Window,
@@ -128,6 +152,26 @@ impl Editor {
 }
 
 impl Viewer {
+    pub(in crate::viewport) fn drop_label(
+        &mut self,
+        carry: &Carry,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(draft), Some(doc)) = (&mut self.editor.draft, &self.document) else {
+            return;
+        };
+        if let Some((rect, size)) = draft.dragged_label(carry, doc, window, cx) {
+            // The user has chosen a box. Further typing wraps inside it.
+            draft.label = None;
+            draft.note.restyle_label("rect", json!(rect));
+            if draft.note.label_field("fontSize").and_then(|v| v.as_f64()) != Some(size) {
+                draft.note.restyle_label("fontSize", json!(size));
+            }
+            self.sync_note(cx);
+        }
+    }
+
     pub(in crate::viewport) fn restyle_label(
         &mut self,
         key: &str,
@@ -183,10 +227,19 @@ impl Viewer {
         let doc = self.document.as_ref()?;
         let pane = self.page_hitbox.as_ref()?.bounds;
         let fields = &draft.note.annotation().fields;
-        let font_size = draft.note.label_field("fontSize")?.as_f64()?;
         let scale = doc.label_scale(&draft.note)?;
+        let dragging = self
+            .editor
+            .carry
+            .as_ref()
+            .and_then(|carry| draft.dragged_label(carry, doc, window, cx));
+        let font_size = dragging
+            .map(|(_, size)| size)
+            .or_else(|| draft.note.label_field("fontSize")?.as_f64())?;
         let em = font_size as f32 * scale;
-        let rect = if let Some(rect) = draft.new_label_rect(window, scale, cx) {
+        let rect = if let Some((rect, _)) = dragging {
+            rect
+        } else if let Some(rect) = draft.new_label_rect(window, scale, cx) {
             rect
         } else {
             // The reopened box retains its width. Preview growth in its
@@ -203,7 +256,7 @@ impl Viewer {
             rect.fit_label_height(lines, font_size / h)
                 .label_in(upright, page)
         };
-        let bounds = doc.label_bounds(&draft.note, rect)?;
+        let (bounds, handles) = doc.label_handles(&draft.note, rect)?;
         let offset = bounds.origin - pane.origin;
         let ink = crate::viewport::annotations::color(draft.note.label_field("color"), 1.)
             .unwrap_or_else(|| gpui::rgb(0x111827).into());
@@ -213,40 +266,105 @@ impl Viewer {
         );
         field.update(cx, |f, _| f.set_label_layout(content, em, ink));
         let view = cx.entity();
-        let theme = Theme::new(cx.global::<Settings>().active.dark);
-        Some(
-            div()
-                .on_children_prepainted(move |bounds, _, cx| {
-                    view.update(cx, |viewer, _| {
-                        viewer.edit_buttons.push(("note-field", bounds[0]))
-                    });
-                })
-                .id("label-editor")
-                .debug_selector(|| "label-editor".into())
-                .absolute()
-                .left(offset.x)
-                .top(offset.y)
-                .w(bounds.size.width)
-                .h(bounds.size.height)
-                .px(px(0.3 * em))
-                .py(px(0.15 * em))
-                .flex()
-                .occlude()
-                .cursor_text()
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .child(field.clone())
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_1()
-                        .border_color(theme.primary),
-                )
-                .into_any_element(),
-        )
+        let settings = &cx.global::<Settings>().active;
+        let palette = if settings.dark {
+            &tokens::DARK
+        } else {
+            &tokens::LIGHT
+        };
+        let border = gpui::rgba(palette.toolbar_focus_ring);
+        let editor = div()
+            .on_children_prepainted(move |bounds, _, cx| {
+                view.update(cx, |viewer, _| {
+                    viewer.edit_buttons.push(("note-field", bounds[0]))
+                });
+            })
+            .id("label-editor")
+            .debug_selector(|| "label-editor".into())
+            .absolute()
+            .left(offset.x)
+            .top(offset.y)
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .px(px(0.3 * em))
+            .py(px(0.15 * em))
+            .flex()
+            // A handle can travel back over the field. Let the page's
+            // existing drag handler keep receiving those pointer moves.
+            .when(dragging.is_none(), |div| div.occlude().cursor_text())
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .child(field.clone())
+            .child(div().absolute().inset_0().border_1().border_color(border));
+        let mut layer = div().absolute().inset_0().child(editor);
+        if !self.editor.busy && bounds.intersects(&pane) {
+            let title = settings.strings.text("annotations.moveTextBox").to_owned();
+            let control = |bounds: Bounds<Pixels>, grip: Grip, cursor| {
+                let offset = bounds.origin - pane.origin;
+                div()
+                    .absolute()
+                    .left(offset.x)
+                    .top(offset.y)
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
+                    .bg(gpui::rgba(palette.bg))
+                    .border_1()
+                    .border_color(border)
+                    .cursor(cursor)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            viewer.start_label_drag(event.position, grip, rect);
+                            cx.notify();
+                        }),
+                    )
+            };
+            for (handle, center) in HANDLES.into_iter().zip(handles) {
+                let delta = center - bounds.center();
+                let cursor = if delta.x.abs() < px(0.1) {
+                    CursorStyle::ResizeUpDown
+                } else if delta.y.abs() < px(0.1) {
+                    CursorStyle::ResizeLeftRight
+                } else if (delta.x > px(0.)) == (delta.y > px(0.)) {
+                    CursorStyle::ResizeUpLeftDownRight
+                } else {
+                    CursorStyle::ResizeUpRightDownLeft
+                };
+                layer = layer.child(
+                    control(
+                        selection_handle_bounds(center),
+                        Grip::Resize(handle),
+                        cursor,
+                    )
+                    .rounded(px(SELECTION_HANDLE_RADIUS)),
+                );
+            }
+            let grip = move_grip(handles[1], handles[5], pane);
+            self.edit_buttons.push(("label-move", grip));
+            layer = layer.child(
+                control(grip, Grip::Move, CursorStyle::OpenHand)
+                    .id("label-move")
+                    .debug_selector(|| "label-move".into())
+                    .role(Role::Button)
+                    .aria_label(title.clone())
+                    .app_tooltip(title, "")
+                    .rounded(px(tokens::RADIUS_XS))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        svg()
+                            .path("ph:arrows-out-cardinal")
+                            .size(px(tokens::SPACE_12XL))
+                            .text_color(gpui::rgba(palette.text)),
+                    ),
+            );
+        }
+        Some(layer.into_any_element())
     }
 
     pub(in crate::viewport) fn cancel_label(&mut self) -> bool {
@@ -294,6 +412,25 @@ impl Viewer {
         let label = self.editor.placing?;
         label.preview(label.initial())
     }
+}
+
+/// Try the far edge if the toolbar covers the move grip.
+fn move_grip(top: Point<Pixels>, bottom: Point<Pixels>, pane: Bounds<Pixels>) -> Bounds<Pixels> {
+    let extent = px(tokens::SPACE_16XL);
+    let safe = pane.dilate(-extent * 0.5);
+    let axis = top - bottom;
+    let gap = axis
+        * ((tokens::SPACE_16XL * 0.5 + tokens::SPACE_SM)
+            / f32::from(axis.x).hypot(f32::from(axis.y)));
+    let mut center = top + gap;
+    if !safe.contains(&center) && safe.contains(&(bottom - gap)) {
+        center = bottom - gap;
+    }
+    center = point(
+        center.x.max(safe.left()).min(safe.right()),
+        center.y.max(safe.top()).min(safe.bottom()),
+    );
+    Bounds::centered_at(center, size(extent, extent))
 }
 
 #[cfg(test)]

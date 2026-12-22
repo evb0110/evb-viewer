@@ -216,8 +216,8 @@ pub struct PilotEdit {
 pub struct PreparedNote {
     entity: Entity,
     style: serde_json::Map<String, Value>,
-    /// The layout box before fitting additional lines, if the shaper grew it.
-    grew_from: Option<geometry::Rect>,
+    /// The box the field opened on, if a grip or the shaper changed it.
+    rect_before: Option<geometry::Rect>,
     appearance: Arc<Appearance>,
     #[cfg_attr(
         not(test),
@@ -411,6 +411,9 @@ impl NoteDraft {
     }
 
     pub(crate) fn marker(&self) -> Option<geometry::Rect> {
+        if let Some(rect) = self.style.get("rect") {
+            return serde_json::from_value(rect.clone()).ok();
+        }
         kinds::bounds(&self.base)
     }
 
@@ -844,6 +847,7 @@ impl PilotEdit {
     }
 
     /// Resize an annotation with its points as one command.
+    #[cfg(test)]
     pub fn resize(&mut self, id: &str, rect: geometry::Rect) -> Result<bool, Error> {
         let entity = self.editable_entity(id)?;
         match kinds::resized(entity, rect) {
@@ -997,9 +1001,13 @@ impl PilotEdit {
             note.fields.remove("recoveryData");
         }
         note.fields.insert("text".into(), draft.text.into());
+        let before = kinds::bounds(&note);
         note.fields.extend(draft.style.clone());
         let mut prepared = preview(note, page, changed)?;
         prepared.style = draft.style;
+        if prepared.style.remove("rect").is_some() {
+            prepared.rect_before = before;
+        }
         Ok(prepared)
     }
 
@@ -1009,7 +1017,7 @@ impl PilotEdit {
         if let Some(current) = self.get(&id) {
             let mut patch = note.style;
             patch.insert("text".into(), note.entity.fields["text"].clone());
-            if let Some(before) = note.grew_from {
+            if let Some(before) = note.rect_before {
                 if kinds::bounds(current) != Some(before) {
                     return Err(Error::new(
                         "changed",
@@ -1594,7 +1602,7 @@ fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNo
     Ok(PreparedNote {
         entity: note,
         style: Default::default(),
-        grew_from,
+        rect_before: grew_from,
         appearance: Arc::new(Appearance { digest, document }),
         bytes,
     })

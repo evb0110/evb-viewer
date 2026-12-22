@@ -848,6 +848,42 @@ fn label_write_commits_style_and_text_together_and_undo_restores_both() {
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_fits_a_dragged_draft_and_undo_restores_its_original_box() {
+    let mut doc = check("dragged-label", 1);
+    let page = boxes(&doc)[0];
+    doc.edits
+        .free_text(0, page, [10., 50., 180., 80.], 14., "Before")
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &[page]).unwrap();
+    let mut doc = check_pdf("dragged-label-reopened", |path| {
+        fs::copy(&doc.source, path).unwrap();
+    });
+    let original = doc.edits.live().next().unwrap().clone();
+    let mut draft = super::NoteDraft::editing(&original).unwrap();
+    draft.text = "After\nMoving".into();
+    draft.restyle_label("fontSize", serde_json::json!(18.));
+    draft.restyle_label(
+        "rect",
+        serde_json::json!({"left":0.2,"top":0.25,"width":0.4,"height":0.16}),
+    );
+    let prepared = PilotEdit::prepare_note(draft, page).unwrap();
+    doc.edits.accept_note(prepared).unwrap();
+    doc.edits.save(None, &doc.revision, &[page]).unwrap();
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
+    assert_eq!(saved.fields["text"], "After\nMoving");
+    assert_eq!(saved.fields["fontSize"].as_f64(), Some(18.));
+    let rect = super::kinds::bounds(&saved).unwrap();
+    assert!((rect.left - 0.2).abs() < 0.001 && (rect.top - 0.25).abs() < 0.001);
+    assert!((rect.width - 0.4).abs() < 0.001 && rect.height > 0.25);
+    assert!(doc.edits.undo() && !doc.edits.can_undo());
+    let restored = doc.edits.get(&original.identity.id).unwrap();
+    for key in ["text", "fontSize", "rect"] {
+        assert_eq!(restored.fields[key], original.fields[key]);
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn label_write_grows_a_reopened_box_at_the_chosen_type_size() {
     let mut doc = check_pdf("long-label", |path| {
         write_pdf(

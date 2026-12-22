@@ -47,7 +47,7 @@ impl Viewer {
         self.finish_label(position, window, cx)
             || (self.sketch_to(position) && self.sketch_end(cx))
             || (self.stroke_to(position) && self.stroke_end(cx))
-            || (self.carry_to(position, shift) && self.drop_carry(cx))
+            || (self.carry_to(position, shift) && self.drop_carry(window, cx))
     }
 
     pub(super) fn point_hit(&self, position: Point<Pixels>) -> Option<PointHit> {

@@ -88,7 +88,7 @@ const SELECTED_WIDTH: Stepper = Stepper {
 };
 
 /// `ANNOTATION_PROPERTY_RANGES.textSize`.
-const TEXT_SIZE: Stepper = Stepper {
+pub(super) const TEXT_SIZE: Stepper = Stepper {
     field: "fontSize",
     label: "annotations.textSize",
     min: 8.,
