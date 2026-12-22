@@ -3729,6 +3729,12 @@ impl WorkspaceWindow {
             }
             let moving = self.moving(tab);
             let unsaved = reader.unsaved(cx);
+            // Stable's busy mark: another tab's document is being written or read as a whole.
+            let busy = !shown
+                && reader.shared().is_some_and(|shared| {
+                    let doc = shared.read(cx);
+                    doc.saving || doc.paging || doc.correcting || doc.ocr.active()
+                });
             let working = crate::assistant::runtime::working(tab, reader, cx);
             let mut label = if moving {
                 format!("{title} · {}", strings.text("tabs.moving"))
@@ -3764,7 +3770,7 @@ impl WorkspaceWindow {
             // The close button's place: an unsaved tab shows a dot centered in
             // the exact same slot as the close icon so turning the dot into `×`
             // on save or hover never shifts either glyph.
-            let mark = if unsaved {
+            let mark = if unsaved || busy {
                 Some(
                     div()
                         .absolute()
@@ -3772,13 +3778,17 @@ impl WorkspaceWindow {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(
+                        .group_hover(group.clone(), |style| style.invisible())
+                        .child(if busy {
+                            ui::motion::icon("ph:circle-notch", px(14. * scale), theme.muted)
+                                .into_any_element()
+                        } else {
                             div()
                                 .size(px(7. * scale))
                                 .rounded_full()
                                 .bg(theme.muted)
-                                .group_hover(group.clone(), |style| style.invisible()),
-                        )
+                                .into_any_element()
+                        })
                         .into_any_element(),
                 )
             } else {
@@ -3795,7 +3805,7 @@ impl WorkspaceWindow {
                         .path("ph:x")
                         .size(px(14. * scale))
                         .text_color(theme.dimmed)
-                        .when(unsaved, |icon| {
+                        .when(unsaved || busy, |icon| {
                             icon.invisible()
                                 .group_hover(group.clone(), |style| style.visible())
                         }),
@@ -4021,7 +4031,7 @@ impl WorkspaceWindow {
                                 - tokens::SPACE_3XS * scale
                                 - tokens::TAB_CLOSE_SIZE * scale)
                                 / 2.))
-                            .when(!shown && !unsaved, |close| {
+                            .when(!shown && !unsaved && !busy, |close| {
                                 close
                                     .invisible()
                                     .group_hover(group.clone(), |s| s.visible())

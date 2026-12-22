@@ -19,7 +19,7 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
-    MouseButton, Pixels, Role, SharedString, Window, div, prelude::*, px, svg,
+    MouseButton, Pixels, Role, SharedString, Window, div, prelude::*, px,
 };
 use std::rc::Rc;
 
@@ -404,12 +404,7 @@ impl RenderOnce for IconButton {
         }
 
         let visual = match self.content {
-            Content::Icon(icon) => svg()
-                .path(icon)
-                .size(icon_size)
-                .flex_none()
-                .text_color(ink)
-                .into_any_element(),
+            Content::Icon(icon) => super::motion::icon(icon, icon_size, ink).into_any_element(),
             Content::Custom(element) => element,
         };
         button = button.child(visual);

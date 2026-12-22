@@ -1288,13 +1288,11 @@ impl Viewer {
                         .flex()
                         .items_start()
                         .gap(s(tokens::SPACE_3XL))
-                        .child(
-                            svg()
-                                .path(icon)
-                                .size(s(tokens::CONTROL_ICON_SM))
-                                .flex_none()
-                                .text_color(icon_color),
-                        )
+                        .child(crate::ui::motion::icon(
+                            icon,
+                            s(tokens::CONTROL_ICON_SM),
+                            icon_color,
+                        ))
                         .child(
                             div()
                                 .flex()

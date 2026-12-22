@@ -954,13 +954,11 @@ impl Viewer {
                                         .aria_label(SharedString::from(active_label))
                                         .flex()
                                         .items_center()
-                                        .child(
-                                            svg()
-                                                .path("ph:circle-notch")
-                                                .size(s(tokens::ICON_SIZE_XS))
-                                                .text_color(theme.primary)
-                                                .flex_none(),
-                                        ),
+                                        .child(crate::ui::motion::icon(
+                                            "ph:circle-notch",
+                                            s(tokens::ICON_SIZE_XS),
+                                            theme.primary,
+                                        )),
                                 );
                             }
                         }

@@ -5025,7 +5025,8 @@ impl Render for Viewer {
             .children(self.image_controls(cx))
             .children(self.note_window(cx))
             .children(self.note_marker_tooltip(window, cx))
-            .children(self.capture_controls(theme, cx));
+            .children(self.capture_controls(theme, cx))
+            .children(self.capture_flash(theme));
         div()
             .id("viewer")
             .when(!reading && conversion.is_none(), |view| {
