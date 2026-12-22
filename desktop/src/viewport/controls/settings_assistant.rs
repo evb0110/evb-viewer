@@ -1117,7 +1117,6 @@ fn render_assistant_band(
                     .debug_selector(move || row_debug.clone())
                     .role(Role::Button)
                     .aria_label(SharedString::from(select_aria))
-                    .aria_selected(is_selected)
                     .aria_toggled(if is_selected {
                         Toggled::True
                     } else {
@@ -2581,6 +2580,7 @@ mod tests {
             enabled,
             binary_path: Some(PathBuf::from(format!("/usr/local/bin/{}", driver.id()))),
             home_path: Some(PathBuf::from("/tmp/forbidden-account-folder")),
+            shadow_home_path: None,
             launch_args: Some("--model gpt-5".into()),
             launch_args_secret: false,
             launch_args_blob: false,
