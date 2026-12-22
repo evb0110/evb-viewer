@@ -802,6 +802,9 @@ struct PageTurnHold {
     /// A zoom or view mode change shows the same place, so marks and pointer
     /// input stay on the shown picture. A turn's belong to the new page.
     zoom: bool,
+    /// A press on the shown picture keeps it until the button goes up, so that
+    /// neither a click nor a drag changes its place under the pointer.
+    pressed: bool,
     /// Started by the first paint of the hold; dropping the hold cancels it.
     deadline: Option<Task<()>>,
 }
@@ -2105,9 +2108,10 @@ impl Viewer {
     /// Keeps the complete picture on screen until the new view is complete.
     /// A hold already running keeps its picture and its limit.
     fn hold_picture(&mut self, zoom: bool) {
-        if self.page_turn_hold.is_none()
-            && let Some(document) = self.document.as_ref()
-        {
+        if let Some(hold) = self.page_turn_hold.as_mut() {
+            // A change during a press is not made to wait for its release.
+            hold.pressed = false;
+        } else if let Some(document) = self.document.as_ref() {
             self.page_turn_hold = self
                 .last_complete_frame
                 .clone()
@@ -2115,8 +2119,18 @@ impl Viewer {
                 .map(|frame| PageTurnHold {
                     frame,
                     zoom,
+                    pressed: false,
                     deadline: None,
                 });
+        }
+    }
+
+    /// The button went up, or its release was lost.
+    fn release_held_picture(&mut self, cx: &mut Context<Self>) {
+        if let Some(hold) = self.page_turn_hold.as_mut()
+            && std::mem::take(&mut hold.pressed)
+        {
+            cx.notify();
         }
     }
 
@@ -2153,6 +2167,13 @@ impl Viewer {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(limit).await;
                 let _ = this.update(cx, |viewer, cx| {
+                    if let Some(hold) = viewer.page_turn_hold.as_mut()
+                        && hold.pressed
+                    {
+                        // The next paint starts it again.
+                        hold.deadline = None;
+                        return;
+                    }
                     // Also forgets the old frame, so that the next turn does
                     // not bring back a page older than the sheet on screen.
                     viewer.clear_page_turn_hold();
@@ -2271,6 +2292,35 @@ impl Viewer {
         }
     }
 
+    /// An area drawn on the picture a zoom still shows, in the view behind it.
+    fn behind_held_picture(
+        &self,
+        geometry: &Geometry,
+        start: gpui::Point<Pixels>,
+        end: gpui::Point<Pixels>,
+    ) -> Option<((f64, f64), (f64, f64))> {
+        let hold = self.page_turn_hold.as_ref().filter(|hold| hold.zoom)?;
+        let centre = start + (end - start) / 2.;
+        let shown = hold
+            .frame
+            .places
+            .iter()
+            .find(|place| place.bounds.contains(&centre))?;
+        let rect = geometry
+            .page_rects
+            .get(self.geometry_page(shown.number).checked_sub(1)?)?;
+        let map = |p: gpui::Point<Pixels>| {
+            let from = p - shown.bounds.origin;
+            (
+                rect.left - self.scroll.left
+                    + f64::from(from.x / shown.bounds.size.width) * rect.width,
+                rect.top - self.scroll.top
+                    + f64::from(from.y / shown.bounds.size.height) * rect.height,
+            )
+        };
+        Some((map(start), map(end)))
+    }
+
     /// #2510: the dragged area, in window pixels, fills the viewport with
     /// its centre at the viewport centre, scaled from the current zoom.
     fn zoom_to_area(&mut self, start: gpui::Point<Pixels>, end: gpui::Point<Pixels>) -> bool {
@@ -2289,6 +2339,10 @@ impl Viewer {
             return false;
         }
         let (viewport_width, viewport_height) = self.viewport;
+        let (a, b) = self
+            .behind_held_picture(&geometry, start, end)
+            .unwrap_or((a, b));
+        let (width, height) = ((a.0 - b.0).abs(), (a.1 - b.1).abs());
         let centre = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
         let anchor = geometry.anchor_from_scroll(
             self.scroll,
@@ -2461,6 +2515,7 @@ impl Viewer {
     }
 
     fn end_selection(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_held_picture(cx);
         if let Some(Drag::HeldPage(button)) = self.drag {
             if event.button == button {
                 self.drag = None;
@@ -4031,7 +4086,11 @@ impl Viewer {
                 }
             }
         }
-        if all_complete {
+        let pressed = self
+            .page_turn_hold
+            .as_ref()
+            .is_some_and(|hold| hold.pressed);
+        if all_complete && !pressed {
             self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
                 document_id: doc_id,
                 zoom: frame.zoom,
@@ -7594,6 +7653,146 @@ mod tests {
                 );
                 assert!(viewer.page_turn_hold.is_none(), "{name}");
             });
+        }
+    }
+
+    #[gpui::test]
+    fn a_press_on_the_picture_a_zoom_keeps_works_there_and_does_not_jump(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Modifiers;
+        const ID: &str = "evb-shape:square";
+        for case in ["link", "selection", "annotation", "area", "pan", "lost"] {
+            let (dir, view, cx) = tab::tests::editable_tab("held-press", cx);
+            let mut generation = 1000;
+            let draw = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            };
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.zoom = Zoom::Manual(1.0);
+                    let document = viewer.document.as_mut().unwrap();
+                    let link = json!([{"subtype":"Link","id":"a",
+                        "rect":[100,680,150,720],"dest":[1]}]);
+                    let links = if case == "link" { link } else { json!([]) };
+                    document.text = crate::selection::tests::linked_page(links);
+                    if case == "annotation" {
+                        let entity = serde_json::from_value(json!({
+                            "kind":"shape", "identity":{"id":ID,"pdfRef":"15 0 R"}, "pageIndex":0,
+                            "revision":1,"persistedRevision":1,"deleted":false,"tool":"rectangle",
+                            "rect":{"left":0.1,"top":0.1,"width":0.2,"height":0.2},
+                            "strokeColor":"#ff0000","strokeWidth":2,"fill":null,"opacity":1
+                        }))
+                        .unwrap();
+                        let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                        edits.import(vec![entity], "rev-1").unwrap();
+                        viewer.commit_edits(edits, cx);
+                    }
+                    viewer.area_armed = case == "area";
+                    viewer.hand = case == "pan";
+                    cx.notify();
+                });
+            });
+            draw(cx);
+            cx.update(|_, cx| view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation)));
+            draw(cx);
+            let place = |cx: &gpui::VisualTestContext| {
+                cx.read(|cx| {
+                    let text = &view.read(cx).document.as_ref().unwrap().text;
+                    text.placement(1).unwrap()
+                })
+            };
+            let old = place(cx);
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    let at = viewer.page_hitbox.as_ref().unwrap().bounds.center();
+                    viewer.zoom_by(1.5, at, Duration::ZERO, cx);
+                })
+            });
+            draw(cx);
+            assert_eq!(place(cx).matrix, old.matrix, "{case}: the zoom is held");
+
+            let [a, _, _, d, x, y] = old.matrix;
+            let on_page = |u: f64, v: f64| point(px((a * u + x) as f32), px((d * v + y) as f32));
+            let (start, end) = match case {
+                "annotation" => {
+                    let size = old.bounds.size;
+                    let start = old.bounds.origin + point(size.width * 0.1, size.height * 0.2);
+                    (start, start + point(size.width * 0.2, size.height * 0.1))
+                }
+                "link" => (on_page(110., 700.), on_page(110., 700.)),
+                "area" => (on_page(110., 700.), on_page(210., 600.)),
+                "pan" => (on_page(110., 700.), on_page(110., 730.)),
+                _ => (on_page(110., 700.), on_page(130., 700.)),
+            };
+            let left = MouseButton::Left;
+            cx.simulate_mouse_down(start, left, Modifiers::none());
+            // The sharp picture and the limit both arrive while the button is down.
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    deliver_tiles(viewer, &mut generation);
+                    cx.notify();
+                })
+            });
+            draw(cx);
+            cx.executor().advance_clock(ZOOM_HOLD_LIMIT * 2);
+            cx.run_until_parked();
+            draw(cx);
+            assert_eq!(place(cx).matrix, old.matrix, "{case}: nothing moves");
+            let scroll = cx.read(|cx| view.read(cx).scroll);
+            if case == "lost" {
+                cx.simulate_mouse_move(end, None, Modifiers::none());
+            } else {
+                cx.simulate_mouse_move(end, left, Modifiers::none());
+                if case == "pan" {
+                    cx.read(|cx| {
+                        let viewer = view.read(cx);
+                        assert!(viewer.page_turn_hold.is_none(), "a pan moves the new view");
+                        let moved = viewer.scroll.top - scroll.top;
+                        let dragged = f64::from(f32::from(start.y - end.y));
+                        assert!((moved - dragged).abs() < 0.01, "{moved} {dragged}");
+                    });
+                } else {
+                    assert_eq!(place(cx).matrix, old.matrix, "{case}: nor on a move");
+                }
+                cx.simulate_mouse_up(end, left, Modifiers::none());
+            }
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let text = &viewer.document.as_ref().unwrap().text;
+                match case {
+                    "link" => assert_eq!(viewer.page, 2),
+                    "selection" => assert!(text.has_selection()),
+                    "annotation" => {
+                        let (_, edits) = viewer.edit_snapshot().unwrap();
+                        let entity = edits.live().find(|e| e.identity.id == ID).unwrap();
+                        let rect = crate::pilot_edit::kinds::bounds(entity).unwrap();
+                        assert!((rect.left - 0.3).abs() < 0.005, "{rect:?}");
+                        assert!((rect.top - 0.2).abs() < 0.005, "{rect:?}");
+                    }
+                    _ => {}
+                }
+            });
+            cx.update(|_, cx| view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation)));
+            draw(cx);
+            cx.update(|_, cx| view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation)));
+            draw(cx);
+            cx.read(|cx| {
+                assert!(view.read(cx).page_turn_hold.is_none(), "{case}: swapped");
+            });
+            if case == "area" {
+                // The middle of the drawn area is the middle of the view.
+                let new = place(cx);
+                let [a, _, _, d, x, y] = new.matrix;
+                let centre =
+                    cx.read(|cx| view.read(cx).page_hitbox.as_ref().unwrap().bounds.center());
+                let at = point(px((a * 160. + x) as f32), px((d * 650. + y) as f32));
+                assert!(f32::from(at.x - centre.x).abs() < 3., "{at:?} {centre:?}");
+                assert!(f32::from(at.y - centre.y).abs() < 3., "{at:?} {centre:?}");
+            } else if case != "link" {
+                assert_ne!(place(cx).matrix, old.matrix, "{case}");
+            }
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 

@@ -543,6 +543,7 @@ mod tests {
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame: frame.clone(),
                 zoom: false,
+                pressed: false,
                 deadline: None,
             });
 
@@ -562,6 +563,7 @@ mod tests {
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame,
                 zoom: false,
+                pressed: false,
                 deadline: None,
             });
             viewer.close_session_cold(cx);
