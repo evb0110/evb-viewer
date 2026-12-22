@@ -692,6 +692,11 @@ pub struct Viewer {
     search_loading: DelayedLoading,
     review_loading: DelayedLoading,
     scan_loading: DelayedLoading,
+    /// When `true` (single-pane workspace), the assistant panel docks inside
+    /// this viewer's body row below the full-width toolbar, matching Stable.
+    assistant_docked_in_pane: bool,
+    /// Last rendered width of the pane-docked assistant panel (0 when closed or split).
+    assistant_pane_width: Pixels,
 }
 
 /// D44 hysteresis thresholds for entering and leaving fast-motion preview mode
@@ -892,6 +897,8 @@ impl Viewer {
             search_loading: DelayedLoading::default(),
             review_loading: DelayedLoading::default(),
             scan_loading: DelayedLoading::default(),
+            assistant_docked_in_pane: false,
+            assistant_pane_width: px(0.0),
         };
         viewer.tab.id = tab_id;
         cx.on_blur(&viewer.focus, window, |viewer, _, cx| {
@@ -4082,6 +4089,18 @@ impl Render for Viewer {
         let zen = crate::shell::fullscreen(window);
         let toolbar = (!zen).then(|| self.header(window, cx));
         let status_bar = (!zen).then(|| self.status_bar(window, cx));
+        let assistant_docked = (self.assistant_docked_in_pane && !zen)
+            .then(|| {
+                crate::assistant::panel::mount(
+                    Some(self.tab.id.clone()),
+                    Some(cx.entity()),
+                    window,
+                    cx,
+                )
+            })
+            .flatten();
+        self.assistant_pane_width = assistant_docked.as_ref().map_or(px(0.0), |(_, w)| *w);
+        let assistant_docked = assistant_docked.map(|(panel, _)| panel);
         let opening = self.opening_indicator(cx);
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();
@@ -4424,37 +4443,52 @@ impl Render for Viewer {
                     }
                 }),
             )
-            .child(match scan {
-                Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
-                None => {
-                    let body_entity = cx.entity();
-                    div()
-                        .relative()
-                        .flex()
-                        .flex_row()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            canvas(
-                                move |bounds: Bounds<Pixels>, _, cx| {
-                                    body_entity.update(cx, |viewer, cx| {
-                                        viewer.record_sidebar_pane_width(
-                                            f32::from(bounds.size.width),
-                                            cx,
-                                        );
-                                    });
-                                },
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .size_full(),
-                        )
-                        .children(sidebar_docked)
-                        .child(area)
-                        .children(review)
-                        .children(sidebar_overlay)
-                }
-            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .child(match scan {
+                        Some(scan) => div()
+                            .flex()
+                            .flex_row()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(scan),
+                        None => {
+                            let body_entity = cx.entity();
+                            div()
+                                .relative()
+                                .flex()
+                                .flex_row()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .child(
+                                    canvas(
+                                        move |bounds: Bounds<Pixels>, _, cx| {
+                                            body_entity.update(cx, |viewer, cx| {
+                                                viewer.record_sidebar_pane_width(
+                                                    f32::from(bounds.size.width),
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                )
+                                .children(sidebar_docked)
+                                .child(area)
+                                .children(review)
+                                .children(sidebar_overlay)
+                        }
+                    })
+                    .children(assistant_docked),
+            )
             .children(status_bar)
             .children(hint)
             .children(modal)
@@ -4469,6 +4503,16 @@ impl Render for Viewer {
 }
 
 impl Viewer {
+    /// Controls whether this viewer mounts the assistant panel inside its own
+    /// body row below the full-width toolbar (single-pane mode, matching Stable)
+    /// instead of beside the panes at window level (multi-pane split mode).
+    pub(crate) fn set_assistant_docked_in_pane(&mut self, docked: bool) {
+        self.assistant_docked_in_pane = docked;
+        if !docked {
+            self.assistant_pane_width = px(0.0);
+        }
+    }
+
     /// Collect all notices this viewer wants in the window's toast stack (W15).
     pub(crate) fn collect_toasts(
         &self,
