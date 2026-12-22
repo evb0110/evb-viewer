@@ -43,6 +43,7 @@ pub use tab::{
 };
 pub(crate) mod pilot;
 mod thumbnails;
+mod unit;
 mod wheel;
 use crate::{
     application::{self, grant::Grant},

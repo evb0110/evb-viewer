@@ -3,7 +3,7 @@
 //! `PdfCropDialog.vue` and `PdfPageScopeRadioGroup.vue`.
 mod selection;
 
-use self::selection::{Geometry, NormalizedRect, Stage, Unit};
+use self::selection::{Geometry, NormalizedRect, Stage};
 use super::{Dialog, Panel, Targets, Viewer};
 use crate::{
     field::{self, Field},
@@ -14,6 +14,7 @@ use crate::{
     ui::{
         self, DialogButton, NumberChanged, NumberCommitted, NumberField, NumberFieldConfig, tokens,
     },
+    viewport::unit::Unit,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, Focusable, FontWeight, Hsla, KeyDownEvent,
@@ -87,7 +88,7 @@ fn margin_field_config(unit: Unit) -> NumberFieldConfig {
         min: Some(0.0),
         max: None,
         step: unit.step(),
-        precision: Some(unit.max_fraction_digits() as u8),
+        precision: Some(unit.max_fraction_digits()),
         allow_empty: false,
     }
 }

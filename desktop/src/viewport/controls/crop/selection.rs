@@ -7,7 +7,10 @@ use crate::{
     layout::PageBox,
     shell::{catalog::Strings, settings::Settings, theme::Theme},
     ui::tokens,
-    viewport::capture::{self, Capture},
+    viewport::{
+        capture::{self, Capture},
+        unit::Unit,
+    },
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, CursorStyle, KeyDownEvent, MouseButton,
@@ -19,9 +22,6 @@ use serde_json::json;
 use std::path::Path;
 
 type Rect = Bounds<Pixels>;
-
-const PDF_POINTS_PER_INCH: f64 = 72.0;
-const PDF_POINTS_PER_MM: f64 = 72.0 / 25.4;
 
 pub(super) enum Stage {
     Select(Capture),
@@ -38,45 +38,13 @@ impl Stage {
     }
 }
 
-/// Display unit for crop margins and live dimensions, matching Stable's `TCropUnit`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Unit {
-    #[default]
-    Pt,
-    Mm,
-    In,
-}
-
 impl Unit {
     pub(super) const ALL: [Self; 3] = [Self::Pt, Self::Mm, Self::In];
-
-    pub(super) fn points_to_unit(self, pts: f64) -> f64 {
-        match self {
-            Self::Pt => pts,
-            Self::Mm => pts / PDF_POINTS_PER_MM,
-            Self::In => pts / PDF_POINTS_PER_INCH,
-        }
-    }
-
-    pub(super) fn unit_to_points(self, value: f64) -> f64 {
-        match self {
-            Self::Pt => value,
-            Self::Mm => value * PDF_POINTS_PER_MM,
-            Self::In => value * PDF_POINTS_PER_INCH,
-        }
-    }
 
     pub(super) fn step(self) -> f64 {
         match self {
             Self::Pt | Self::Mm => 1.0,
             Self::In => 0.01,
-        }
-    }
-
-    pub(super) fn max_fraction_digits(self) -> usize {
-        match self {
-            Self::Pt | Self::Mm => 1,
-            Self::In => 2,
         }
     }
 
@@ -89,7 +57,7 @@ impl Unit {
     }
 
     pub(super) fn format_points(self, pts: f64, strings: &Strings) -> String {
-        strings.format_decimal(self.points_to_unit(pts), self.max_fraction_digits())
+        strings.format_decimal(self.points_to_unit(pts), self.max_fraction_digits().into())
     }
 }
 

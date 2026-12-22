@@ -25,6 +25,7 @@ use crate::{
         SegmentedControl, Select, SelectChanged, SelectOption, ToastItem, ToastLifetime, ToastTone,
         tokens,
     },
+    viewport::unit::Unit,
 };
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, Subscription, UniformListScrollHandle, Window,
@@ -54,11 +55,6 @@ const A4_PORTRAIT: (f64, f64) = (595.28, 841.89);
 /// Standard US Letter portrait dimensions in points.
 const LETTER_PORTRAIT: (f64, f64) = (612.0, 792.0);
 
-/// Points per inch.
-const PT_PER_INCH: f64 = 72.0;
-/// Points per millimetre.
-const PT_PER_MM: f64 = 72.0 / 25.4;
-
 static NOTICE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug)]
@@ -67,44 +63,19 @@ pub(super) struct EqualizeNotice {
     outcome: EqualizeOutcome,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SizeUnit {
-    Mm,
-    In,
-    Pt,
+fn default_unit(locale: &str) -> Unit {
+    if locale.eq_ignore_ascii_case("en") || locale.eq_ignore_ascii_case("en-us") {
+        Unit::In
+    } else {
+        Unit::Mm
+    }
 }
 
-impl SizeUnit {
-    pub(crate) fn default_for_locale(locale: &str) -> Self {
-        if locale.eq_ignore_ascii_case("en") || locale.eq_ignore_ascii_case("en-us") {
-            Self::In
-        } else {
-            Self::Mm
-        }
-    }
-
-    pub(crate) fn points_to_unit(self, pt: f64) -> f64 {
-        match self {
-            Self::Mm => pt / PT_PER_MM,
-            Self::In => pt / PT_PER_INCH,
-            Self::Pt => pt,
-        }
-    }
-
-    pub(crate) fn to_points(self, value: f64) -> f64 {
-        match self {
-            Self::Mm => value * PT_PER_MM,
-            Self::In => value * PT_PER_INCH,
-            Self::Pt => value,
-        }
-    }
-
-    fn label_key(self) -> &'static str {
-        match self {
-            Self::Mm => "equalizeSizes.unitMm",
-            Self::In => "equalizeSizes.unitIn",
-            Self::Pt => "equalizeSizes.unitPt",
-        }
+fn unit_label_key(unit: Unit) -> &'static str {
+    match unit {
+        Unit::Mm => "equalizeSizes.unitMm",
+        Unit::In => "equalizeSizes.unitIn",
+        Unit::Pt => "equalizeSizes.unitPt",
     }
 }
 
@@ -123,10 +94,10 @@ fn active_decimal_comma(cx: &App) -> bool {
     uses_decimal_comma(locale)
 }
 
-fn format_unit_number(value_pt: f64, unit: SizeUnit, decimal_comma: bool) -> String {
+fn format_unit_number(value_pt: f64, unit: Unit, decimal_comma: bool) -> String {
     let v = unit.points_to_unit(value_pt);
     let raw = match unit {
-        SizeUnit::Mm | SizeUnit::Pt => {
+        Unit::Mm | Unit::Pt => {
             let rounded = (v * 10.0).round() / 10.0;
             if (rounded - rounded.round()).abs() < 0.05 {
                 format!("{:.0}", rounded.round())
@@ -134,7 +105,7 @@ fn format_unit_number(value_pt: f64, unit: SizeUnit, decimal_comma: bool) -> Str
                 format!("{rounded:.1}")
             }
         }
-        SizeUnit::In => {
+        Unit::In => {
             let rounded = (v * 100.0).round() / 100.0;
             let s = format!("{rounded:.2}");
             s.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -148,7 +119,7 @@ fn format_unit_number(value_pt: f64, unit: SizeUnit, decimal_comma: bool) -> Str
 }
 
 /// The number a field shows for a length in points, rounded to the unit.
-fn shown_number(pt: Option<f64>, unit: SizeUnit) -> Option<f64> {
+fn shown_number(pt: Option<f64>, unit: Unit) -> Option<f64> {
     parse_decimal(&format_unit_number(pt?, unit, false))
 }
 
@@ -160,7 +131,7 @@ fn admitted(pt: Option<f64>) -> Option<f64> {
 pub(crate) fn format_size_in_unit(
     width_pt: f64,
     height_pt: f64,
-    unit: SizeUnit,
+    unit: Unit,
     unit_label: &str,
     decimal_comma: bool,
 ) -> String {
@@ -176,7 +147,7 @@ pub(crate) fn format_size_range(
     max_w: f64,
     min_h: f64,
     max_h: f64,
-    unit: SizeUnit,
+    unit: Unit,
     unit_label: &str,
     decimal_comma: bool,
 ) -> String {
@@ -328,7 +299,7 @@ pub(in crate::viewport) struct EqualizeDialog {
     target: TargetChoice,
     target_select: Entity<Select<TargetChoice>>,
     target_locale_marker: String,
-    unit: SizeUnit,
+    unit: Unit,
     dimensions: [Entity<NumberField>; 2],
     /// Custom width and height in points, `None` while the field holds no number.
     custom_pt: [Option<f64>; 2],
@@ -656,11 +627,11 @@ pub(crate) fn equalize_error_key(error: &crate::engine::Error) -> &'static str {
 
 fn target_options(
     most_common: (f64, f64),
-    unit: SizeUnit,
+    unit: Unit,
     decimal_comma: bool,
     cx: &App,
 ) -> Vec<SelectOption<TargetChoice>> {
-    let unit_label = text(cx, unit.label_key());
+    let unit_label = text(cx, unit_label_key(unit));
     let mc_size = format_size_in_unit(
         most_common.0,
         most_common.1,
@@ -712,7 +683,7 @@ impl EqualizeDialog {
         let categories = build_categories(&buckets, most_common.0, most_common.1);
 
         let locale = LANGUAGES[cx.global::<Settings>().active.strings.language].0;
-        let unit = SizeUnit::default_for_locale(locale);
+        let unit = default_unit(locale);
         let decimal_comma = uses_decimal_comma(locale);
         let custom_pt = [Some(most_common.0), Some(most_common.1)];
         let shown = custom_pt.map(|pt| shown_number(pt, unit));
@@ -747,7 +718,7 @@ impl EqualizeDialog {
                         && dialog.shown[side] != value
                     {
                         dialog.shown[side] = value;
-                        dialog.custom_pt[side] = value.map(|v| dialog.unit.to_points(v));
+                        dialog.custom_pt[side] = value.map(|v| dialog.unit.unit_to_points(v));
                         dialog.error_key = None;
                         dialog.reclassify();
                         cx.notify();
@@ -840,7 +811,7 @@ impl EqualizeDialog {
         self.categories = categories;
     }
 
-    fn set_unit(&mut self, next: SizeUnit, window: &mut Window, cx: &mut App) {
+    fn set_unit(&mut self, next: Unit, window: &mut Window, cx: &mut App) {
         if self.unit == next {
             return;
         }
@@ -1319,7 +1290,7 @@ impl Viewer {
         }
 
         let unit = eq.unit;
-        let unit_label = text(cx, unit.label_key());
+        let unit_label = text(cx, unit_label_key(unit));
         let decimal_comma = active_decimal_comma(cx);
         let palette = if active.dark {
             tokens::DARK
@@ -1358,9 +1329,9 @@ impl Viewer {
             "equalize-units",
             text(cx, "equalizeSizes.unitLabel"),
             vec![
-                SegmentOption::new(SizeUnit::Mm, text(cx, "equalizeSizes.unitMm")),
-                SegmentOption::new(SizeUnit::In, text(cx, "equalizeSizes.unitIn")),
-                SegmentOption::new(SizeUnit::Pt, text(cx, "equalizeSizes.unitPt")),
+                SegmentOption::new(Unit::Mm, text(cx, "equalizeSizes.unitMm")),
+                SegmentOption::new(Unit::In, text(cx, "equalizeSizes.unitIn")),
+                SegmentOption::new(Unit::Pt, text(cx, "equalizeSizes.unitPt")),
             ],
             unit,
         )
@@ -1810,7 +1781,7 @@ mod tests {
                     generation: 0,
                 };
                 let mut dialog = EqualizeDialog::new(targets, &pages, &[], cx);
-                dialog.set_unit(SizeUnit::Mm, window, cx);
+                dialog.set_unit(Unit::Mm, window, cx);
                 for cat in &mut dialog.categories {
                     match cat.kind {
                         GroupKind::SameShape => {
@@ -1821,7 +1792,7 @@ mod tests {
                         _ => {}
                     }
                 }
-                for unit in [SizeUnit::In, SizeUnit::Mm] {
+                for unit in [Unit::In, Unit::Mm] {
                     dialog.set_unit(unit, window, cx);
                     let same_shape = dialog
                         .categories
@@ -1849,7 +1820,7 @@ mod tests {
                 viewer.dispatch(action, Origin::Toolbar, target, window, cx);
                 let dialog = viewer.equalize_dialog().unwrap();
                 dialog.target = TargetChoice::Custom;
-                dialog.set_unit(SizeUnit::Pt, window, cx);
+                dialog.set_unit(Unit::Pt, window, cx);
                 dialog.most_common.1
             })
         });
@@ -1864,7 +1835,7 @@ mod tests {
                     });
                 });
             });
-            for unit in [SizeUnit::In, SizeUnit::Mm, SizeUnit::Pt] {
+            for unit in [Unit::In, Unit::Mm, Unit::Pt] {
                 cx.update(|window, cx| {
                     view.update(cx, |viewer, cx| {
                         let dialog = viewer.equalize_dialog().unwrap();
@@ -1896,16 +1867,16 @@ mod tests {
         assert_eq!(parse_decimal("-10"), None);
         assert_eq!(parse_decimal("abc"), None);
 
-        assert_eq!(SizeUnit::default_for_locale("en"), SizeUnit::In);
-        assert_eq!(SizeUnit::default_for_locale("en-US"), SizeUnit::In);
-        assert_eq!(SizeUnit::default_for_locale("de"), SizeUnit::Mm);
-        assert_eq!(SizeUnit::default_for_locale("ru"), SizeUnit::Mm);
+        assert_eq!(default_unit("en"), Unit::In);
+        assert_eq!(default_unit("en-US"), Unit::In);
+        assert_eq!(default_unit("de"), Unit::Mm);
+        assert_eq!(default_unit("ru"), Unit::Mm);
 
         // 210 mm x 297 mm -> ~595.28 x 841.89 pt
         let (w, h) = target_size_for(
             TargetChoice::Custom,
             A4_PORTRAIT,
-            ["210,0", "297,0"].map(|typed| Some(SizeUnit::Mm.to_points(parse_decimal(typed)?))),
+            ["210,0", "297,0"].map(|typed| Some(Unit::Mm.unit_to_points(parse_decimal(typed)?))),
         )
         .unwrap();
         assert!((w - 595.28).abs() < 0.1);
@@ -1915,7 +1886,7 @@ mod tests {
         let (lw, lh) = target_size_for(
             TargetChoice::Custom,
             A4_PORTRAIT,
-            ["8,5", "11"].map(|typed| Some(SizeUnit::In.to_points(parse_decimal(typed)?))),
+            ["8,5", "11"].map(|typed| Some(Unit::In.unit_to_points(parse_decimal(typed)?))),
         )
         .unwrap();
         assert!((lw - 612.0).abs() < 0.01);
@@ -1932,15 +1903,15 @@ mod tests {
         assert!(uses_decimal_comma("de"));
         assert!(uses_decimal_comma("fr"));
         assert_eq!(
-            format_size_range(595.28, 595.28, 841.89, 841.89, SizeUnit::Mm, "mm", false),
+            format_size_range(595.28, 595.28, 841.89, 841.89, Unit::Mm, "mm", false),
             "210 × 297 mm"
         );
         assert_eq!(
-            format_size_range(595.28, 612.0, 792.0, 841.89, SizeUnit::In, "in", false),
+            format_size_range(595.28, 612.0, 792.0, 841.89, Unit::In, "in", false),
             "8.27 × 11 – 8.5 × 11.69 in"
         );
         assert_eq!(
-            format_size_range(594.0, 612.0, 792.0, 841.0, SizeUnit::Mm, "мм", true),
+            format_size_range(594.0, 612.0, 792.0, 841.0, Unit::Mm, "мм", true),
             "209,6 × 279,4 – 215,9 × 296,7 мм"
         );
     }
