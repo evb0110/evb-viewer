@@ -2106,3 +2106,260 @@ fn browser_and_incremental_paths_preserve_exact_f64_page_boxes_and_spelling_life
         12345678.01_f64 + 0.05_f64
     );
 }
+
+#[test]
+fn split_pages_full_preserves_unread_annotation_appearances_without_content_transform() {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let page_id = doc.new_object_id();
+
+    let add_form = |doc: &mut Document, bbox: [f64; 4], ops: &[u8]| {
+        doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![bbox[0].into(), bbox[1].into(), bbox[2].into(), bbox[3].into()],
+            },
+            ops.to_vec(),
+        ))
+    };
+
+    let square_ap = add_form(&mut doc, [0.0, 0.0, 38.0, 36.0], b"1 0 0 rg 0 0 38 36 re f");
+    let square = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Square",
+        "Rect" => vec![32.into(), 64.into(), 70.into(), 100.into()],
+        "Contents" => Object::string_literal("visible square"),
+        "AP" => dictionary! { "N" => square_ap },
+        "P" => page_id,
+    });
+
+    let highlight_ap = add_form(&mut doc, [0.0, 0.0, 40.0, 12.0], b"1 1 0 rg 0 0 40 12 re f");
+    let highlight = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Highlight",
+        "Rect" => vec![80.into(), 64.into(), 120.into(), 76.into()],
+        "QuadPoints" => vec![
+            80.into(), 76.into(), 120.into(), 76.into(),
+            80.into(), 64.into(), 120.into(), 64.into(),
+        ],
+        "AP" => dictionary! { "N" => highlight_ap },
+        "P" => page_id,
+    });
+
+    let widget_yes_ap = add_form(
+        &mut doc,
+        [0.0, 0.0, 14.0, 14.0],
+        b"0 0 0 RG 2 7 m 6 3 l 12 11 l S",
+    );
+    let widget_off_ap = add_form(&mut doc, [0.0, 0.0, 14.0, 14.0], b"");
+    let widget = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Btn",
+        "T" => Object::string_literal("agree"),
+        "AS" => "Yes",
+        "V" => "Yes",
+        "Rect" => vec![140.into(), 64.into(), 154.into(), 78.into()],
+        "AP" => dictionary! {
+            "N" => dictionary! {
+                "Yes" => widget_yes_ap,
+                "Off" => widget_off_ap,
+            }
+        },
+        "P" => page_id,
+    });
+
+    let freetext_popup = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Popup",
+        "Rect" => vec![10.into(), 10.into(), 40.into(), 40.into()],
+        "P" => page_id,
+    });
+    let freetext_ap = add_form(&mut doc, [0.0, 0.0, 10.0, 10.0], b"0 0 1 rg 0 0 10 10 re f");
+    let freetext = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "FreeText",
+        "Rect" => vec![10.into(), 10.into(), 20.into(), 20.into()],
+        "Contents" => Object::string_literal("small visible label"),
+        "Popup" => freetext_popup,
+        "AP" => dictionary! { "N" => freetext_ap },
+        "P" => page_id,
+    });
+
+    let blank_square_ap = add_form(&mut doc, [0.0, 0.0, 20.0, 20.0], b"");
+    let blank_square = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Square",
+        "Rect" => vec![160.into(), 10.into(), 180.into(), 30.into()],
+        "Contents" => Object::string_literal("blank square"),
+        "AP" => dictionary! { "N" => blank_square_ap },
+        "P" => page_id,
+    });
+
+    doc.objects.insert(
+        page_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Annots" => vec![
+                square.into(),
+                highlight.into(),
+                widget.into(),
+                freetext.into(),
+                freetext_popup.into(),
+                blank_square.into(),
+            ],
+        }),
+    );
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+        "AcroForm" => dictionary! { "Fields" => vec![widget.into()] },
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let input = save_document_to_bytes(&mut doc).unwrap();
+    let instructions = br#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":200}}]}]}"#;
+    let out = split_pages_bytes(&input, instructions).unwrap();
+    let out_doc = Document::load_mem(&out.data).unwrap();
+    let out_page = out_doc.get_pages()[&1];
+    let annots =
+        page_annotation_array(&out_doc, out_doc.get_dictionary(out_page).unwrap()).unwrap();
+
+    let inspect_wrapper = |stream_obj: &Object| -> (Vec<u8>, Vec<u8>) {
+        let wrapper = out_doc.resolved(stream_obj).unwrap().as_stream().unwrap();
+        let source_ref = wrapper
+            .dict
+            .get(b"Resources")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"XObject")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"EVBSourceAppearance")
+            .unwrap();
+        let source_stream = out_doc.resolved(source_ref).unwrap().as_stream().unwrap();
+        (wrapper.content.clone(), source_stream.content.clone())
+    };
+
+    let mut checked = 0usize;
+    for entry in annots {
+        let annot = out_doc.resolved(&entry).unwrap().as_dict().unwrap();
+        let subtype = out_doc
+            .resolved(annot.get(b"Subtype").unwrap())
+            .unwrap()
+            .as_name()
+            .unwrap();
+        let contents = annot
+            .get(b"Contents")
+            .ok()
+            .and_then(|value| out_doc.resolved(value).ok())
+            .and_then(pdf_string_to_text);
+        match (subtype, contents.as_deref()) {
+            (b"Square", Some("visible square")) => {
+                let ap_n = annot
+                    .get(b"AP")
+                    .unwrap()
+                    .as_dict()
+                    .unwrap()
+                    .get(b"N")
+                    .unwrap();
+                let (wrapper, orig) = inspect_wrapper(ap_n);
+                assert!(
+                    String::from_utf8_lossy(&wrapper).contains("/EVBSourceAppearance Do"),
+                    "visible square wrapper must invoke source form, got {:?}",
+                    String::from_utf8_lossy(&wrapper)
+                );
+                assert_eq!(orig, b"1 0 0 rg 0 0 38 36 re f");
+                checked += 1;
+            }
+            (b"Highlight", _) => {
+                let ap_n = annot
+                    .get(b"AP")
+                    .unwrap()
+                    .as_dict()
+                    .unwrap()
+                    .get(b"N")
+                    .unwrap();
+                let (wrapper, orig) = inspect_wrapper(ap_n);
+                assert!(
+                    String::from_utf8_lossy(&wrapper).contains("/EVBSourceAppearance Do"),
+                    "highlight wrapper must invoke source form"
+                );
+                assert_eq!(orig, b"1 1 0 rg 0 0 40 12 re f");
+                checked += 1;
+            }
+            (b"Widget", _) => {
+                let states = annot
+                    .get(b"AP")
+                    .unwrap()
+                    .as_dict()
+                    .unwrap()
+                    .get(b"N")
+                    .unwrap()
+                    .as_dict()
+                    .unwrap();
+                let (yes_wrapper, yes_orig) = inspect_wrapper(states.get(b"Yes").unwrap());
+                assert!(
+                    String::from_utf8_lossy(&yes_wrapper).contains("/EVBSourceAppearance Do"),
+                    "widget /Yes wrapper must invoke source form"
+                );
+                assert_eq!(yes_orig, b"0 0 0 RG 2 7 m 6 3 l 12 11 l S");
+                let (off_wrapper, _) = inspect_wrapper(states.get(b"Off").unwrap());
+                assert!(
+                    off_wrapper.is_empty(),
+                    "empty /Off appearance must stay blank"
+                );
+                checked += 1;
+            }
+            (b"FreeText", Some("small visible label")) => {
+                let ap_n = annot
+                    .get(b"AP")
+                    .unwrap()
+                    .as_dict()
+                    .unwrap()
+                    .get(b"N")
+                    .unwrap();
+                let (wrapper, orig) = inspect_wrapper(ap_n);
+                assert!(
+                    String::from_utf8_lossy(&wrapper).contains("/EVBSourceAppearance Do"),
+                    "small visible FreeText must keep /FreeText subtype and invoke source form"
+                );
+                assert_eq!(orig, b"0 0 1 rg 0 0 10 10 re f");
+                checked += 1;
+            }
+            (b"Square", Some("blank square")) => {
+                let ap_n = annot
+                    .get(b"AP")
+                    .unwrap()
+                    .as_dict()
+                    .unwrap()
+                    .get(b"N")
+                    .unwrap();
+                let (wrapper, _) = inspect_wrapper(ap_n);
+                assert!(
+                    wrapper.is_empty(),
+                    "genuinely empty square AP must stay blank"
+                );
+                checked += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        checked, 5,
+        "all five test annotations must survive with expected subtypes"
+    );
+}
