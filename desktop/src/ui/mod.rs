@@ -1,13 +1,18 @@
 //! The component layer (D32): Stable's design tokens, the theme built on
 //! them and the only code that calls `gpui-component`. Feature code reads
 //! colours through `shell::theme::Theme` and never names the library.
+pub mod checkbox;
 pub mod choice;
 pub mod chrome;
 pub mod color_picker;
 pub mod dialog;
+pub mod disclosure;
 pub mod icon_button;
 pub mod markdown;
 pub mod menu;
+pub mod number_field;
+pub mod popover;
+pub mod progress_bar;
 pub mod search_field;
 pub mod segmented;
 pub mod select;
@@ -17,21 +22,38 @@ pub mod toast;
 pub mod tokens;
 pub mod tooltip;
 
-pub use choice::{ChoiceRow, RadioGroup};
+#[allow(unused_imports)]
+pub use checkbox::{Checkbox, CheckboxColor, CheckboxSize, CheckboxState, CheckboxVariant};
+#[allow(unused_imports)]
+pub use choice::{
+    Badge, BadgeSize, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup,
+    RadioCardVariant, RadioGroup, RadioIndicator, RadioOrientation,
+};
 pub use color_picker::{
     ColorCancelled, ColorChanged, ColorCommitted, ColorPicker, ColorPickerLabels, color_picker,
 };
 pub use dialog::{Dialog, DialogButton};
 #[allow(unused_imports)]
+pub use disclosure::{CaretSide, Disclosure};
+#[allow(unused_imports)]
 pub use icon_button::IconButton;
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
 pub use menu::{Menu, MenuAnchor, MenuChosen, MenuEntry, MenuIconButton, MenuItem, menu_layer};
+#[allow(unused_imports)]
+pub use number_field::{
+    NumberChanged, NumberCommitted, NumberDensity, NumberField, NumberFieldConfig,
+    NumberFieldElement, format_localized_number, number_field, parse_localized_number,
+};
+#[allow(unused_imports)]
+pub use popover::{Popover, PopoverAlign, PopoverClosed, PopoverElement, PopoverSide, popover};
+#[allow(unused_imports)]
+pub use progress_bar::{ProgressBar, ProgressBarVariant};
 #[allow(unused_imports)]
 pub use search_field::{
     FieldFrame, SearchChanged, SearchCleared, SearchField, search_field, text_field,
 };
 #[allow(unused_imports)]
-pub use segmented::{SegmentOption, SegmentedControl};
+pub use segmented::{SegmentOption, SegmentedControl, SegmentedVariant};
 #[allow(unused_imports)]
 pub use select::{Select, SelectChanged, SelectElement, SelectIcon, SelectOption, select};
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};

@@ -16,7 +16,7 @@ pub(in crate::selection) mod structure;
 pub(crate) use link::LinkTarget;
 use link::Target;
 
-use super::{Inventory, Selection, Stop, geometry::Run};
+use super::{Inventory, Selection, Stop, copy::CopyRequest, geometry::Run};
 use crate::pilot_edit::{Note, NoteEdits};
 use gpui::{
     A11ySubtreeBuilder, Bounds, ContentMask, PathBuilder, Pixels, Point, Role, Window, point, px,
@@ -29,12 +29,32 @@ use std::{
     sync::Arc,
 };
 
-/// Retained inventory storage, separate from the 48 MiB raster pool and
-/// the transient JSON reply bounded by the engine reader.
-const TEXT_BYTES: usize = 8 << 20;
-/// Links resolved per page, and structure elements exposed per page.
-const MAX_LINKS: usize = 256;
-const MAX_ELEMENTS: usize = 4096;
+/// Retained visible and off-screen page text budget, separate from the 48 MiB
+/// raster pool and the transient JSON reply bounded by the engine reader.
+pub(in crate::selection) const TEXT_BYTES: usize = 32 << 20;
+/// A single dense visible page is admitted up to 64 MiB after evicting
+/// off-screen retained pages so dense pages remain selectable.
+pub(in crate::selection) const MAX_SINGLE_PAGE_TEXT_BYTES: usize = 64 << 20;
+/// Off-screen retained selection text budget; larger multi-page selections
+/// read off-screen pages in bounded portions on Copy instead of holding every
+/// page's full inventory in memory.
+pub(in crate::selection) const RETAINED_TEXT_BYTES: usize = 16 << 20;
+/// Independent budgets for FreeText notes and hyperlinks (matching Stable's
+/// 32 MiB annotation budget; no 256-link count cap).
+pub(in crate::selection) const NOTE_BYTES: usize = 32 << 20;
+pub(in crate::selection) const LINK_BYTES: usize = 32 << 20;
+/// Structure and accessibility elements exposed per page (matching Stable's
+/// `MAX_STRUCT_TREE_NODES = 100_000`).
+pub(in crate::selection) const MAX_ELEMENTS: usize = 100_000;
+
+/// How a selection Copy should execute.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CopyPlan {
+    Empty,
+    Immediate(String),
+    Partial { text: String, failed_pages: usize },
+    Portioned(CopyRequest),
+}
 
 /// The view session uses the same response envelope for page text,
 /// structure and annotations. Decode them on the reader thread.
@@ -144,7 +164,7 @@ pub(crate) enum Element {
 }
 
 #[derive(Clone, Debug)]
-struct Link {
+pub(in crate::selection) struct Link {
     id: String,
     rect: [f64; 4],
     target: Target,
@@ -266,8 +286,13 @@ pub(crate) struct Layer {
     /// Selected pages that left the viewport. Only their text survives, so
     /// the old page's hit boxes and links can never take pointer input.
     retained: BTreeMap<usize, Arc<Inventory>>,
+    /// Selected off-screen pages omitted from `retained` by the text budget so
+    /// Copy reads them in bounded portions instead of silently dropping text.
+    deferred: BTreeSet<usize>,
     /// Selected pages outside the viewport whose text could not be read.
     unread: BTreeSet<usize>,
+    /// True when `select_all_document` spans off-screen pages to be streamed on Copy.
+    streamed_all: bool,
     pending: Option<(u64, usize, Read)>,
     pub read_notes: bool,
     range: Option<(End, End)>,
@@ -301,34 +326,46 @@ impl Layer {
         let mut old = std::mem::take(&mut self.pages);
         for placement in placements {
             let number = placement.number;
-            let mut page = old.remove(&number).unwrap_or_else(|| Page {
-                placement,
-                state: self
-                    .retained
-                    .remove(&number)
-                    .map_or(State::Waiting, |mut text| {
-                        // Text read off the page had no view box to index by.
-                        if let Some(text) = Arc::get_mut(&mut text) {
-                            text.index_search(placement.view);
-                        }
-                        State::Ready(text)
-                    }),
-                notes: Arc::default(),
-                next_index: Some(0),
-                link_index: Some(0),
-                structure: None,
-                tagged_plan: None,
-                links: Arc::default(),
+            let mut page = old.remove(&number).unwrap_or_else(|| {
+                self.deferred.remove(&number);
+                Page {
+                    placement,
+                    state: self
+                        .retained
+                        .remove(&number)
+                        .map_or(State::Waiting, |mut text| {
+                            // Text read off the page had no view box to index by.
+                            if let Some(text) = Arc::get_mut(&mut text) {
+                                text.index_search(placement.view);
+                            }
+                            State::Ready(text)
+                        }),
+                    notes: Arc::default(),
+                    next_index: Some(0),
+                    link_index: Some(0),
+                    structure: None,
+                    tagged_plan: None,
+                    links: Arc::default(),
+                }
             });
             page.placement = placement;
             self.pages.insert(number, page);
         }
         if let Some((a, b)) = self.range {
+            let span = a.page.min(b.page)..=a.page.max(b.page);
             for (number, page) in old {
-                if (a.page.min(b.page)..=a.page.max(b.page)).contains(&number)
+                if span.contains(&number)
                     && let State::Ready(text) = page.state
                 {
-                    self.retained.insert(number, text);
+                    let cost = text.retained_bytes();
+                    if !self.streamed_all
+                        && self.retained_text_bytes() + cost <= RETAINED_TEXT_BYTES
+                        && self.text_bytes() + cost <= TEXT_BYTES
+                    {
+                        self.retained.insert(number, text);
+                    } else {
+                        self.deferred.insert(number);
+                    }
                 }
             }
         }
@@ -369,15 +406,19 @@ impl Layer {
     }
 
     /// Selected pages that were never here to be retained, e.g. scrolled
-    /// past before a Shift-click put them in the range.
+    /// past before a Shift-click put them in the range. Stops requesting once
+    /// the off-screen retained budget is reached or when `select_all_document`
+    /// is active; remaining off-screen pages stream in portions on Copy.
     fn missing(&self) -> impl Iterator<Item = usize> + '_ {
+        let allow_eager = !self.streamed_all && self.retained_text_bytes() < RETAINED_TEXT_BYTES;
         self.range
-            .filter(|(a, b)| a != b)
+            .filter(|(a, b)| allow_eager && a != b)
             .into_iter()
             .flat_map(|(a, b)| a.page.min(b.page)..=a.page.max(b.page))
             .filter(|number| {
                 !self.pages.contains_key(number)
                     && !self.retained.contains_key(number)
+                    && !self.deferred.contains(number)
                     && !self.unread.contains(number)
             })
     }
@@ -444,11 +485,17 @@ impl Layer {
         if sent != generation || sent != current {
             return None;
         }
-        let mut bytes_left = TEXT_BYTES - self.bytes();
         if matches!(read, Read::Text) && self.missing().any(|missing| missing == number) {
             match data {
-                Some(PageData::Text(text)) if text.retained_bytes() <= bytes_left => {
-                    self.retained.insert(number, Arc::new(text));
+                Some(PageData::Text(text)) => {
+                    let cost = text.retained_bytes();
+                    if self.retained_text_bytes() + cost <= RETAINED_TEXT_BYTES
+                        && self.text_bytes() + cost <= TEXT_BYTES
+                    {
+                        self.retained.insert(number, Arc::new(text));
+                    } else {
+                        self.deferred.insert(number);
+                    }
                 }
                 _ => {
                     self.unread.insert(number);
@@ -456,7 +503,9 @@ impl Layer {
             }
             return None;
         }
-        let page = self.pages.get_mut(&number)?;
+        if !self.pages.contains_key(&number) {
+            return None;
+        }
         match (read, data) {
             (
                 Read::Annotations {
@@ -465,6 +514,11 @@ impl Layer {
                 },
                 Some(PageData::Annotations(batch)),
             ) => {
+                // Separate budgets so large notes never drop links or remaining
+                // pagination batches, and links are bounded by bytes rather than 256.
+                let mut note_left = NOTE_BYTES.saturating_sub(self.note_bytes());
+                let mut link_left = LINK_BYTES.saturating_sub(self.link_bytes());
+                let page = self.pages.get_mut(&number)?;
                 // A notes read also takes the links at the links cursor.
                 let for_links = page.link_index == Some(start);
                 // A repeated or backwards cursor must not spin the reader.
@@ -490,8 +544,11 @@ impl Layer {
                                 rect,
                                 text: contents.str,
                             };
-                            bytes_left = bytes_left.checked_sub(note_bytes(&note))?;
-                            notes.push(note);
+                            let cost = note_bytes(&note);
+                            if let Some(remaining) = note_left.checked_sub(cost) {
+                                note_left = remaining;
+                                notes.push(note);
+                            }
                         }
                         Annotation::Link {
                             id,
@@ -499,9 +556,14 @@ impl Layer {
                             dest,
                             url,
                             action,
-                        } if for_links && links.len() < MAX_LINKS => {
+                        } if for_links => {
                             let target = Target::annotation(dest, url, action);
-                            links.push(Link { id, rect, target });
+                            let link = Link { id, rect, target };
+                            let cost = link_bytes(&link);
+                            if let Some(remaining) = link_left.checked_sub(cost) {
+                                link_left = remaining;
+                                links.push(link);
+                            }
                         }
                         _ => {}
                     }
@@ -518,11 +580,13 @@ impl Layer {
                 None
             }
             (Read::Structure, Some(PageData::Structure(tree))) => {
+                let page = self.pages.get_mut(&number)?;
                 page.structure = Some(tree.map(Arc::new));
                 page.refresh_tagged_plan(number);
                 None
             }
             (Read::Resolve(link), data) => {
+                let page = self.pages.get_mut(&number)?;
                 Arc::make_mut(&mut page.links)[link].target.resolve(data);
                 if page.structure.as_ref().and_then(Option::as_ref).is_some() {
                     page.refresh_tagged_plan(number);
@@ -530,10 +594,31 @@ impl Layer {
                 None
             }
             (Read::Text, data) => {
-                page.state = match data {
+                let next_state = match data {
                     Some(PageData::Text(mut text)) => {
-                        text.index_search(page.placement.view);
-                        if text.retained_bytes() <= bytes_left {
+                        let view = self.pages[&number].placement.view;
+                        text.index_search(view);
+                        let cost = text.retained_bytes();
+                        // Evict off-screen retained pages furthest from this visible
+                        // page before ever refusing a visible page's text.
+                        while self.text_bytes() + cost > TEXT_BYTES && !self.retained.is_empty() {
+                            let Some(&victim) =
+                                self.retained.keys().max_by_key(|&&p| p.abs_diff(number))
+                            else {
+                                break;
+                            };
+                            self.retained.remove(&victim);
+                            if self.range.is_some_and(|(a, b)| {
+                                (a.page.min(b.page)..=a.page.max(b.page)).contains(&victim)
+                            }) {
+                                self.deferred.insert(victim);
+                            }
+                        }
+                        let used = self.text_bytes();
+                        let fits_shared = used + cost <= TEXT_BYTES;
+                        let fits_dense_visible =
+                            self.retained.is_empty() && used + cost <= MAX_SINGLE_PAGE_TEXT_BYTES;
+                        if fits_shared || fits_dense_visible {
                             State::Ready(Arc::new(text))
                         } else {
                             State::Unavailable
@@ -541,34 +626,55 @@ impl Layer {
                     }
                     _ => State::Unavailable,
                 };
+                let page = self.pages.get_mut(&number)?;
+                page.state = next_state;
                 if page.structure.as_ref().and_then(Option::as_ref).is_some() {
                     page.refresh_tagged_plan(number);
                 }
                 Some(number)
             }
             (read, _) => {
+                let page = self.pages.get_mut(&number)?;
                 Self::give_up(page, read);
                 None
             }
         }
     }
 
-    pub fn bytes(&self) -> usize {
+    pub fn text_bytes(&self) -> usize {
         self.pages
             .values()
-            .map(|page| {
-                page.notes.iter().map(note_bytes).sum::<usize>()
-                    + match &page.state {
-                        State::Ready(text) => text.retained_bytes(),
-                        _ => 0,
-                    }
+            .map(|page| match &page.state {
+                State::Ready(text) => text.retained_bytes(),
+                _ => 0,
             })
             .sum::<usize>()
-            + self
-                .retained
-                .values()
-                .map(|text| text.retained_bytes())
-                .sum::<usize>()
+            + self.retained_text_bytes()
+    }
+
+    fn retained_text_bytes(&self) -> usize {
+        self.retained
+            .values()
+            .map(|text| text.retained_bytes())
+            .sum::<usize>()
+    }
+
+    pub fn note_bytes(&self) -> usize {
+        self.pages
+            .values()
+            .map(|page| page.notes.iter().map(note_bytes).sum::<usize>())
+            .sum()
+    }
+
+    pub fn link_bytes(&self) -> usize {
+        self.pages
+            .values()
+            .map(|page| page.links.iter().map(link_bytes).sum::<usize>())
+            .sum()
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.text_bytes() + self.note_bytes() + self.link_bytes()
     }
 
     pub fn status(&self, number: usize) -> TextStatus {
@@ -659,7 +765,7 @@ impl Layer {
             return false;
         };
         let byte = if end { byte.saturating_sub(1) } else { byte };
-        self.selected()
+        self.visible_selected()
             .iter()
             .any(|(number, range)| *number == page && range.bytes.contains(&byte))
     }
@@ -746,7 +852,9 @@ impl Layer {
     /// the line under the pointer.
     pub fn begin(&mut self, position: Point<Pixels>, clicks: usize) {
         self.retained.clear();
+        self.deferred.clear();
         self.unread.clear();
+        self.streamed_all = false;
         let anchor = self.hit(position);
         self.range = anchor.map(|anchor| {
             let State::Ready(text) = &self.pages[&anchor.page].state else {
@@ -832,8 +940,11 @@ impl Layer {
 
     fn set_focus(&mut self, anchor: End, focus: End) {
         self.range = Some((anchor, focus));
+        self.streamed_all = false;
         let pages = anchor.page.min(focus.page)..=anchor.page.max(focus.page);
         self.retained.retain(|number, _| pages.contains(number));
+        self.deferred.retain(|number| pages.contains(number));
+        self.unread.retain(|number| pages.contains(number));
     }
 
     pub fn release(&mut self, position: Point<Pixels>) -> Option<LinkKey> {
@@ -855,12 +966,27 @@ impl Layer {
         self.end();
         self.range = None;
         self.retained.clear();
+        self.deferred.clear();
         self.unread.clear();
+        self.streamed_all = false;
     }
 
-    /// Not until the text of every page in the range is here.
+    /// True once a non-empty selection is ready to copy, either completely in
+    /// memory or backed by deferred/whole-document pages streamed on Copy.
     pub fn has_selection(&self) -> bool {
-        !self.selected().is_empty()
+        if !self.selected().is_empty() {
+            return true;
+        }
+        let Some((a, b)) = self.range.filter(|(a, b)| a != b) else {
+            return false;
+        };
+        if self.streamed_all {
+            return true;
+        }
+        let span = a.page.min(b.page)..=a.page.max(b.page);
+        let has_deferred = self.deferred.iter().any(|p| span.contains(p))
+            || self.retained_text_bytes() >= RETAINED_TEXT_BYTES;
+        has_deferred && self.missing().next().is_none()
     }
 
     /// Selects the text of every page whose text is here, in order.
@@ -878,6 +1004,9 @@ impl Layer {
         };
         self.end();
         self.retained.clear();
+        self.deferred.clear();
+        self.unread.clear();
+        self.streamed_all = false;
         self.range = Some((
             End {
                 page: first,
@@ -891,8 +1020,75 @@ impl Layer {
         true
     }
 
-    /// The same ranges drive live paint, clipboard and future markup. Never
-    /// return a partial copy across pages still waiting for their inventory.
+    /// Selects every page `1..=page_count` of a multi-page PDF without eagerly
+    /// caching all pages in `retained`; off-screen pages stream in portions on Copy.
+    pub fn select_all_document(&mut self, page_count: usize) -> bool {
+        if page_count == 0 {
+            return false;
+        }
+        if page_count == 1
+            || (1..=page_count)
+                .all(|n| matches!(self.pages.get(&n).map(|p| &p.state), Some(State::Ready(_))))
+        {
+            return self.select_all();
+        }
+        self.end();
+        self.retained.clear();
+        self.deferred.clear();
+        self.unread.clear();
+        self.streamed_all = true;
+        self.range = Some((
+            End { page: 1, offset: 0 },
+            End {
+                page: page_count,
+                offset: usize::MAX,
+            },
+        ));
+        true
+    }
+
+    fn slice_page<'a>(
+        &'a self,
+        text: &'a Inventory,
+        number: usize,
+        first: End,
+        last: End,
+    ) -> Option<Selection<'a>> {
+        let start = if number == first.page {
+            first.offset.min(text.end_offset())
+        } else {
+            0
+        };
+        let end = if number == last.page {
+            last.offset.min(text.end_offset())
+        } else {
+            text.end_offset()
+        };
+        text.select(start, end).ok()
+    }
+
+    /// Currently visible pages intersecting the selection, for live highlight paint.
+    pub fn visible_selected(&self) -> Vec<(usize, Selection<'_>)> {
+        let Some((a, b)) = self.range.filter(|(a, b)| a != b) else {
+            return Vec::new();
+        };
+        let (first, last) = (a.min(b), a.max(b));
+        let mut result = Vec::new();
+        for (&number, page) in self.pages.range(first.page..=last.page) {
+            let State::Ready(text) = &page.state else {
+                continue;
+            };
+            if let Some(selected) = self.slice_page(text, number, first, last)
+                && !selected.text.is_empty()
+            {
+                result.push((number, selected));
+            }
+        }
+        result
+    }
+
+    /// The same ranges drive live paint, clipboard and future markup when every
+    /// page in the range is resident in memory.
     pub fn selected(&self) -> Vec<(usize, Selection<'_>)> {
         let Some((a, b)) = self.range.filter(|(a, b)| a != b) else {
             return Vec::new();
@@ -907,17 +1103,7 @@ impl Layer {
                     None => return Vec::new(),
                 },
             };
-            let start = if number == first.page {
-                first.offset
-            } else {
-                0
-            };
-            let end = if number == last.page {
-                last.offset
-            } else {
-                text.end_offset()
-            };
-            let Ok(selected) = text.select(start, end) else {
+            let Some(selected) = self.slice_page(text, number, first, last) else {
                 return Vec::new();
             };
             if !selected.text.is_empty() {
@@ -927,12 +1113,103 @@ impl Layer {
         result
     }
 
+    /// Plans how Copy should read the current selection without double-buffering
+    /// or silently dropping pages.
+    pub fn copy_plan(&self) -> CopyPlan {
+        let Some((a, b)) = self.range.filter(|(a, b)| a != b) else {
+            return CopyPlan::Empty;
+        };
+        let (first, last) = (a.min(b), a.max(b));
+        let lookup = |number: usize| -> Option<&Inventory> {
+            match self.pages.get(&number).map(|p| &p.state) {
+                Some(State::Ready(text)) => Some(text.as_ref()),
+                _ => self.retained.get(&number).map(Arc::as_ref),
+            }
+        };
+
+        let needs_stream = self.streamed_all
+            || (first.page..=last.page).any(|number| {
+                lookup(number).is_none()
+                    && !self.unread.contains(&number)
+                    && !matches!(
+                        self.pages.get(&number).map(|p| &p.state),
+                        Some(State::Unavailable)
+                    )
+            });
+
+        if needs_stream {
+            let first_text = lookup(first.page)
+                .and_then(|inv| self.slice_page(inv, first.page, first, last))
+                .map(|sel| sel.text.to_owned());
+            let last_text = (last.page != first.page)
+                .then(|| {
+                    lookup(last.page)
+                        .and_then(|inv| self.slice_page(inv, last.page, first, last))
+                        .map(|sel| sel.text.to_owned())
+                })
+                .flatten();
+            return CopyPlan::Portioned(CopyRequest {
+                first_page: first.page,
+                first_offset: first.offset,
+                last_page: last.page,
+                last_offset: (last.offset != usize::MAX).then_some(last.offset),
+                first_text,
+                last_text,
+            });
+        }
+
+        let mut total_bytes = 0usize;
+        let mut non_empty_count = 0usize;
+        let mut failed_pages = 0usize;
+        for number in first.page..=last.page {
+            if let Some(inv) = lookup(number) {
+                if let Some(sel) = self.slice_page(inv, number, first, last)
+                    && !sel.text.is_empty()
+                {
+                    total_bytes += sel.text.len();
+                    non_empty_count += 1;
+                }
+            } else {
+                failed_pages += 1;
+            }
+        }
+        let mut out = String::with_capacity(total_bytes + non_empty_count.saturating_sub(1));
+        for number in first.page..=last.page {
+            if let Some(inv) = lookup(number)
+                && let Some(sel) = self.slice_page(inv, number, first, last)
+                && !sel.text.is_empty()
+            {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(sel.text);
+            }
+        }
+        if failed_pages > 0 {
+            CopyPlan::Partial {
+                text: out,
+                failed_pages,
+            }
+        } else if out.is_empty() {
+            CopyPlan::Empty
+        } else {
+            CopyPlan::Immediate(out)
+        }
+    }
+
+    #[cfg(test)]
     pub fn copy_text(&self) -> String {
-        self.selected()
-            .into_iter()
-            .map(|(_, s)| s.text)
-            .collect::<Vec<_>>()
-            .join("\n")
+        let selected = self.selected();
+        let cap: usize = selected.iter().map(|(_, s)| s.text.len()).sum::<usize>()
+            + selected.len().saturating_sub(1);
+        let mut out = String::with_capacity(cap);
+        for (_, sel) in selected {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(sel.text);
+        }
+        out
     }
 
     /// A search match's quads in the displayed PDF page.
@@ -964,7 +1241,7 @@ impl Layer {
                 self.paint_quads(window, mark.page, &quads, color);
             }
         }
-        for (number, selection) in self.selected() {
+        for (number, selection) in self.visible_selected() {
             self.paint_quads(window, number, &selection.quads, 0x357cf56b);
         }
         if let Some(bounds) = self.focused_link.and_then(|key| self.link_bounds(key)) {
@@ -1219,4 +1496,8 @@ pub(crate) fn quads_fraction(placement: Placement, quads: &[[f64; 8]]) -> Option
 
 fn note_bytes(note: &Note) -> usize {
     size_of::<Note>() + note.name.capacity() + note.text.capacity()
+}
+
+fn link_bytes(link: &Link) -> usize {
+    size_of::<Link>() + link.id.capacity() + link.target.bytes()
 }

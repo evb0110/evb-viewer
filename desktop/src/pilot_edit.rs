@@ -52,7 +52,7 @@ pub use pages::{
     EqualizeOutcome, EqualizePage, Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name,
 };
 mod protected;
-pub use protected::{Secret, Unlock, opens_prepared};
+pub use protected::{MAX_PASSWORD_BYTES, Secret, Unlock, opens_prepared};
 #[cfg(test)]
 mod combine_process_tests;
 #[cfg(test)]
@@ -96,7 +96,7 @@ fn entity(kind: Kind, page_index: u32, author: Option<String>, fields: Value) ->
         Kind::Shape => format!("{}{}", kinds::SHAPE_PREFIX, unique_name()),
         _ => unique_name(),
     };
-    Entity {
+    let mut entity = Entity {
         kind,
         identity: EntityIdentity { id, pdf_ref: None },
         page_index,
@@ -105,8 +105,11 @@ fn entity(kind: Kind, page_index: u32, author: Option<String>, fields: Value) ->
         deleted: false,
         author,
         materialized: false,
+        image_data: None,
         fields,
-    }
+    };
+    entity.detach_image_data();
+    entity
 }
 
 #[derive(PartialEq)]

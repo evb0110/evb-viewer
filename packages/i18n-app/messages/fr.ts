@@ -2411,6 +2411,7 @@ export default {
             passwordPromptLabel: 'Mot de passe',
             passwordPromptOpen: 'Ouvrir',
             passwordPromptIncorrect: 'Ce mot de passe est incorrect. Réessayez.',
+            passwordPromptTooLong: 'Le mot de passe dépasse la limite de {limit} octets.',
             unsupportedEncryption: 'Ce PDF utilise un chiffrement qu’EVB Viewer ne peut pas ouvrir.',
             djvuRasterLimit: 'Cette page DjVu est trop grande pour être affichée en pleine résolution.',
             djvuComponentsRequired:
@@ -2716,5 +2717,15 @@ export default {
         searchPlaceholder: 'Rechercher dans le document',
         goToPage: 'Aller à la page {page}',
         goToPageRenderFailed: 'Aller à la page {page}. Aperçu de la page indisponible.',
+    },
+    stableImport: {
+        title: 'Copié depuis EVB Viewer',
+        description: 'Importé : {items}.',
+        openSettings: 'Ouvrir les paramètres',
+        partSettings: 'paramètres',
+        partRecentFiles: 'fichiers récents',
+        partScanCleanup: 'nettoyage des scans',
+        partAssistantProviders: 'comptes de l’assistant',
+        partOcrModels: 'modèles OCR',
     },
 };

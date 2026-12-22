@@ -2449,6 +2449,7 @@ export default {
             passwordPromptLabel: 'Пароль',
             passwordPromptOpen: 'Открыть',
             passwordPromptIncorrect: 'Неверный пароль. Попробуйте ещё раз.',
+            passwordPromptTooLong: 'Пароль превышает ограничение в {limit} байт.',
             unsupportedEncryption: 'Этот PDF использует шифрование, которое EVB Viewer не может открыть.',
             djvuRasterLimit: 'Страница DjVu слишком велика для показа в полном разрешении.',
             djvuComponentsRequired:
@@ -2753,5 +2754,15 @@ export default {
         searchPlaceholder: 'Поиск по документу',
         goToPage: 'Перейти на страницу {page}',
         goToPageRenderFailed: 'Перейти на страницу {page}. Предпросмотр страницы недоступен.',
+    },
+    stableImport: {
+        title: 'Скопировано из EVB Viewer',
+        description: 'Перенесено: {items}.',
+        openSettings: 'Открыть настройки',
+        partSettings: 'настройки',
+        partRecentFiles: 'недавние файлы',
+        partScanCleanup: 'очистка сканов',
+        partAssistantProviders: 'учётные записи ассистента',
+        partOcrModels: 'модели OCR',
     },
 };

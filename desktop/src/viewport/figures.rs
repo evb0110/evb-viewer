@@ -105,15 +105,16 @@ impl Rasters {
         &mut self,
         id: &str,
         image: &Value,
+        data_base64: Option<&str>,
         rotation: f64,
         extent: [u32; 2],
     ) -> Option<Arc<RenderImage>> {
         let rotation = rotation.rem_euclid(360.);
         if rotation % 90. == 0. {
             self.previews.remove(id);
-            return self.quarter_turn(image, rotation as u16);
+            return self.quarter_turn(image, data_base64, rotation as u16);
         }
-        let source = self.quarter_turn(image, 0)?;
+        let source = self.quarter_turn(image, data_base64, 0)?;
         if let Some(preview) = self.previews.get(id)
             && preview.source == source.id
             && preview.rotation == rotation
@@ -157,7 +158,12 @@ impl Rasters {
         Some(pixels)
     }
 
-    fn quarter_turn(&mut self, image: &Value, rotation: u16) -> Option<Arc<RenderImage>> {
+    fn quarter_turn(
+        &mut self,
+        image: &Value,
+        data_base64: Option<&str>,
+        rotation: u16,
+    ) -> Option<Arc<RenderImage>> {
         let digest = image.get("sha256")?.as_str()?;
         let index = usize::from(rotation / 90);
         if let Some(found) = self
@@ -168,8 +174,9 @@ impl Rasters {
             return Some(found.clone());
         }
         use base64::Engine as _;
+        let encoded = data_base64.or_else(|| image.get("dataBase64").and_then(Value::as_str))?;
         let bytes = base64::engine::general_purpose::STANDARD
-            .decode(image.get("dataBase64")?.as_str()?)
+            .decode(encoded)
             .ok()?;
         let mut pixels = image::load_from_memory(&bytes).ok()?.to_rgba8();
         // GPUI images are BGRA.
@@ -442,8 +449,8 @@ mod tests {
             .unwrap();
         let image = crate::pilot_edit::raster(&png).unwrap();
         let mut rasters = Rasters::default();
-        let turned = rasters.get("one", &image, 120., [80, 40]).unwrap();
-        let quarter = rasters.get("one", &image, 90., [80, 40]).unwrap();
+        let turned = rasters.get("one", &image, None, 120., [80, 40]).unwrap();
+        let quarter = rasters.get("one", &image, None, 90., [80, 40]).unwrap();
         assert_eq!(quarter.size(0).width.0, 40);
         assert_eq!(quarter.size(0).height.0, 80);
         assert_eq!(turned.as_bytes(0).unwrap()[3], 0);

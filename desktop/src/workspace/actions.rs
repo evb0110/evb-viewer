@@ -97,7 +97,7 @@ pub fn context(cx: &App, label: impl Fn(&'static str) -> String) -> MenuContext 
         is_mac: cfg!(target_os = "macos"),
         has_window: front_handle.is_some(),
         focus: snapshot.focus,
-        text_field_focused: snapshot.text_field_focused,
+        text_edit: snapshot.text_edit,
         scan_undo: snapshot.scan_undo,
         scan_redo: snapshot.scan_redo,
         updates_supported: update::supported(cx),

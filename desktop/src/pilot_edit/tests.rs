@@ -740,7 +740,7 @@ fn a_placed_image_keeps_its_bytes_and_fits_the_page() {
     assert_eq!(payload["placedImages"][0]["stableKey"], id.as_str());
     assert_eq!(
         payload["placedImages"][0]["bytesBase64"],
-        image["dataBase64"]
+        edits.get(&id).unwrap().image_data_base64().unwrap()
     );
     assert!(PilotEdit::image_draft(0, page(), b"GIF89a not an image").is_err());
 }
@@ -968,7 +968,7 @@ fn placed_image_exif_orientations_preserve_plain_turns_bake_mirrored_and_fit_rot
             let rotation = draft.fields["rotation"].as_u64().unwrap() as u16;
             let image_obj = &draft.fields["image"];
             let bytes = base64::engine::general_purpose::STANDARD
-                .decode(image_obj["dataBase64"].as_str().unwrap())
+                .decode(draft.image_data_base64().unwrap())
                 .unwrap();
 
             let expected_turn = match orientation {
@@ -1574,4 +1574,90 @@ fn a_save_after_recovery_keeps_a_file_replaced_meanwhile() {
     assert_eq!(error.code, "conflict");
     assert_eq!(std::fs::read(&source).unwrap(), other_program_pdf());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn large_placed_image_preserves_30_earlier_steps_in_undo_and_roundtrips_recovery() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+
+    // Perform 30 earlier annotation steps.
+    for i in 0..30 {
+        let mut note =
+            NoteDraft::sticky(0, page(), [40. + i as f64 * 2., 700.], "#ffd400").unwrap();
+        note.text = format!("Earlier note {i}");
+        edits.accept_sticky(note).unwrap();
+    }
+
+    // Build a valid ~19 MiB PNG (base64 ~25.3 MiB, UTF-16 estimate ~50.7 MiB > 32 MiB ledger cap).
+    let mut big_png = Vec::new();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([0x25, 0x63, 0xeb, 0xff]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut big_png),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    big_png.resize(19 * 1024 * 1024, 0);
+
+    let draft = PilotEdit::image_draft(0, page(), &big_png).unwrap();
+    assert!(draft.fields["image"].get("dataBase64").is_none());
+    let expected_arc = Arc::clone(draft.image_data.as_ref().expect("detached image bytes"));
+    let image_id = edits.accept_image(draft).unwrap();
+    assert!(edits.move_by(&image_id, 0.05, 0.05).unwrap());
+
+    // Save payload still receives the full base64 bytes from the shared handle.
+    let placed = edits.get(&image_id).unwrap();
+    assert!(Arc::ptr_eq(
+        &expected_arc,
+        placed.image_data.as_ref().unwrap()
+    ));
+    let payload = kinds::payload(std::slice::from_ref(placed), &[], &[page()]).unwrap();
+    assert_eq!(
+        payload["placedImages"][0]["bytesBase64"].as_str(),
+        Some(expected_arc.as_ref())
+    );
+
+    // Undo move, undo photo placement, and undo all 30 earlier notes.
+    assert!(edits.undo());
+    assert!(edits.undo());
+    assert!(edits.get(&image_id).is_none());
+    for step in (0..30).rev() {
+        assert!(
+            edits.undo(),
+            "earlier step {step} must stay undoable after placing a 19 MiB photo"
+        );
+    }
+    assert!(!edits.can_undo());
+    assert_eq!(edits.live().count(), 0);
+
+    // Redo everything and confirm a smaller placed image round-trips through recovery encoding/decoding.
+    for _ in 0..32 {
+        assert!(edits.redo());
+    }
+    assert_eq!(edits.live().count(), 31);
+    assert!(Arc::ptr_eq(
+        &expected_arc,
+        edits.get(&image_id).unwrap().image_data.as_ref().unwrap()
+    ));
+
+    let mut small_edits = PilotEdit::new("source.pdf".into(), None);
+    let mut small_png = Vec::new();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([0x10, 0x80, 0x40, 0xff]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut small_png),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let small_draft = PilotEdit::image_draft(0, page(), &small_png).unwrap();
+    let small_b64 = small_draft.image_data_base64().unwrap().to_owned();
+    let small_id = small_edits.accept_image(small_draft).unwrap();
+    let encoded = recovery::encode(&small_edits, &Default::default(), "doc-img", 1).unwrap();
+    let manifest = crate::store::manifest::Manifest::new("pdf".to_owned(), None);
+    let dir = std::path::PathBuf::from("/tmp/doc-img");
+    let decoded = recovery::decode(&encoded, &dir, &manifest, "tab", |_| Some(page())).unwrap();
+    assert_eq!(decoded.entities.len(), 1);
+    assert_eq!(decoded.entities[0].identity.id, small_id);
+    assert_eq!(
+        decoded.entities[0].image_data_base64(),
+        Some(small_b64.as_str())
+    );
 }

@@ -95,7 +95,16 @@ function localNumberFormat(code) {
     const group = new Intl.NumberFormat(code).formatToParts(10000).find(({ type }) => type === 'group')?.value ?? '';
     const groupsFourDigits = new Intl.NumberFormat(code).formatToParts(1000).some(({ type }) => type === 'group');
     const minGroupDigits = group ? (groupsFourDigits ? 4 : 5) : 0;
-    return `NumberFormat { decimal: ${JSON.stringify(decimal)}, group: ${JSON.stringify(group)}, min_group_digits: ${minGroupDigits} }`;
+    const percentParts = new Intl.NumberFormat(code, { style: 'percent' }).formatToParts(0.5);
+    const integerIndex = percentParts.findIndex(({ type }) => type === 'integer');
+    const percentSuffix =
+        integerIndex >= 0
+            ? percentParts
+                  .slice(integerIndex + 1)
+                  .map(({ value }) => value)
+                  .join('')
+            : '%';
+    return `NumberFormat { decimal: ${JSON.stringify(decimal)}, group: ${JSON.stringify(group)}, min_group_digits: ${minGroupDigits}, percent_suffix: ${JSON.stringify(percentSuffix)} }`;
 }
 
 const chunks = [];
@@ -224,6 +233,7 @@ const mutationLimits = [
     ['NOTE_GEOMETRY_UPDATES', 'usize', PDF_NATIVE_MUTATION_LIMITS.noteGeometryUpdates],
     ['NOTE_CHANGES', 'usize', PDF_NATIVE_MUTATION_LIMITS.noteChanges],
     ['TEXT_BOXES', 'usize', PDF_NATIVE_MUTATION_LIMITS.textBoxes],
+    ['PAGE_GEOMETRY_MUTATIONS', 'usize', PDF_NATIVE_MUTATION_LIMITS.pageGeometryMutations],
     ['PAGE_LABEL_RANGES', 'usize', PDF_NATIVE_MUTATION_LIMITS.pageLabelRanges],
     ['BOOKMARK_ITEMS', 'usize', PDF_NATIVE_MUTATION_LIMITS.bookmarkItems],
     ['SHAPES', 'usize', PDF_NATIVE_MUTATION_LIMITS.shapes],

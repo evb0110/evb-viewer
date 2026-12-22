@@ -90,6 +90,16 @@ pub(super) enum Target {
 }
 
 impl Target {
+    pub(super) fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Self::Named(name) => name.capacity(),
+                Self::Reference(value, _) => value.to_string().len(),
+                Self::Ready(LinkTarget::External(url)) => url.as_str().len(),
+                Self::Ready(_) | Self::None => 0,
+            }
+    }
+
     pub(super) fn annotation(
         dest: Option<Value>,
         url: Option<String>,

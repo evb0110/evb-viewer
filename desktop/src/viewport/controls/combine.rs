@@ -364,7 +364,11 @@ impl Viewer {
         let strings = cx.global::<Settings>().active.strings.clone();
         match key {
             "escape" if !m.modified() => {
-                if page.is_running() {
+                if page.drag_from.is_some() {
+                    page.drag_from = None;
+                    page.drag_over = None;
+                    cx.notify();
+                } else if page.is_running() {
                     page.stop();
                     cx.notify();
                 } else if !page.is_busy() {
@@ -650,9 +654,9 @@ impl Viewer {
         };
         let primary_fg: Hsla = gpui::rgb(palette.primary_fg).into();
         let primary_hover: Hsla = gpui::rgb(palette.primary_hover).into();
-        let viewport_width = f32::from(window.viewport_size().width);
-        let layout = super::settings_page::start_layout(viewport_width, scale);
-        let wide_split = viewport_width >= 1040.0 * scale;
+        let pane_width = self.effective_pane_width(window);
+        let layout = super::settings_page::start_layout(pane_width, scale);
+        let wide_split = pane_width >= 1040.0 * scale;
         let has_files = !page.files.is_empty();
         let locked = page.is_busy();
         let running = page.is_running();
@@ -663,6 +667,7 @@ impl Viewer {
             let back_label = t("common.back");
             let mut back_btn = div()
                 .id("combine-back")
+                .debug_selector(|| "combine-back".into())
                 .role(Role::Button)
                 .aria_label(back_label.clone())
                 .flex()
@@ -785,6 +790,7 @@ impl Viewer {
 
         let drop_zone = div()
             .id("combine-dropzone")
+            .debug_selector(|| "combine-dropzone".into())
             .flex()
             .flex_col()
             .items_center()
@@ -1119,6 +1125,7 @@ impl Viewer {
 
                 let grip = div()
                     .id(("combine-drag", file.id))
+                    .debug_selector(move || format!("combine-drag-{index}"))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -1143,6 +1150,7 @@ impl Viewer {
 
                 let row = div()
                     .id(("combine-row", file.id))
+                    .debug_selector(move || format!("combine-row-{index}"))
                     .role(Role::ListItem)
                     .aria_label(SharedString::from(format!(
                         "{}. {} ({size_text})",
@@ -1176,13 +1184,18 @@ impl Viewer {
                             }
                         }),
                     )
-                    .on_mouse_move(cx.listener(move |viewer, _: &MouseMoveEvent, _, cx| {
+                    .on_mouse_move(cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
                         if let Some(page) = viewer.controls.combine_page.as_mut()
                             && page.drag_from.is_some()
-                            && page.drag_over != Some(index)
                         {
-                            page.drag_over = Some(index);
-                            cx.notify();
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                page.drag_from = None;
+                                page.drag_over = None;
+                                cx.notify();
+                            } else if page.drag_over != Some(index) {
+                                page.drag_over = Some(index);
+                                cx.notify();
+                            }
                         }
                     }))
                     .on_mouse_up(
@@ -1416,6 +1429,7 @@ impl Viewer {
 
             let workbench = div()
                 .id("combine-workbench")
+                .debug_selector(|| "combine-workbench".into())
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -1427,6 +1441,18 @@ impl Viewer {
                 .border_1()
                 .border_color(theme.border)
                 .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
+                        if let Some(page) = viewer.controls.combine_page.as_mut()
+                            && page.drag_from.is_some()
+                        {
+                            page.drag_from = None;
+                            page.drag_over = None;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_mouse_up_out(
                     MouseButton::Left,
                     cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
                         if let Some(page) = viewer.controls.combine_page.as_mut()
@@ -1566,6 +1592,191 @@ mod tests {
             assert!(viewer.combine_key(&esc, window, cx));
             assert!(!viewer.is_combine_page());
         });
+    }
+
+    #[gpui::test]
+    fn combine_uses_effective_pane_width_in_narrow_split_pane(cx: &mut gpui::TestAppContext) {
+        struct PaneHost {
+            width: gpui::Pixels,
+            viewer: gpui::Entity<Viewer>,
+        }
+        impl gpui::Render for PaneHost {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                div()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .child(div().w(self.width).h_full().child(self.viewer.clone()))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let f1 = dir.path().join("one.pdf");
+        let f2 = dir.path().join("two.png");
+        std::fs::write(&f1, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&f2, b"png").unwrap();
+
+        crate::viewport::tab::tests::install(cx, None, None);
+        cx.update(crate::field::install);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let viewer = cx.new(|cx| {
+                Viewer::tab(
+                    crate::viewport::tab::tests::test_options(),
+                    crate::viewport::TabSeed::default(),
+                    window,
+                    cx,
+                )
+            });
+            viewer.update(cx, |v, cx| {
+                v.open_combine_page(window, cx);
+                v.combine_add_paths(vec![f1, f2], cx);
+            });
+            PaneHost {
+                width: px(620.),
+                viewer,
+            }
+        });
+
+        cx.simulate_resize(gpui::size(px(1400.), px(820.)));
+        // Two refresh passes: first measures the 620 px pane container and records
+        // `controls.pane_width`, second lays out Combine using `effective_pane_width`.
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        assert!(
+            cx.debug_bounds("combine-back").is_some(),
+            "narrow split pane must show compact Back header matching start_shell"
+        );
+        let dropzone = cx
+            .debug_bounds("combine-dropzone")
+            .expect("combine-dropzone bounds");
+        let workbench = cx
+            .debug_bounds("combine-workbench")
+            .expect("combine-workbench bounds");
+        assert!(
+            workbench.top() >= dropzone.bottom() - px(1.),
+            "narrow split pane must stack workbench below dropzone; dropzone={dropzone:?} workbench={workbench:?}"
+        );
+        assert!(
+            dropzone.size.width > px(400.),
+            "narrow split pane dropzone must span pane width, not 280 px wide-split column; dropzone={dropzone:?}"
+        );
+
+        // Widen the pane to 1400 px: rail returns and dropzone + workbench sit side-by-side.
+        cx.update(|_, cx| {
+            host.update(cx, |h, cx| {
+                h.width = px(1400.);
+                cx.notify();
+            });
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        assert!(
+            cx.debug_bounds("combine-back").is_none(),
+            "wide pane uses the left start rail instead of compact header"
+        );
+        let dropzone_wide = cx
+            .debug_bounds("combine-dropzone")
+            .expect("wide combine-dropzone bounds");
+        let workbench_wide = cx
+            .debug_bounds("combine-workbench")
+            .expect("wide combine-workbench bounds");
+        assert!(
+            workbench_wide.left() >= dropzone_wide.right() - px(1.),
+            "wide pane must place workbench beside dropzone; dropzone={dropzone_wide:?} workbench={workbench_wide:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn combine_drag_released_outside_list_cancels_without_reordering_next_click(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-drag-out", cx);
+        let f1 = dir.join("a.pdf");
+        let f2 = dir.join("b.pdf");
+        let f3 = dir.join("c.pdf");
+        std::fs::write(&f1, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&f2, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&f3, b"%PDF-1.4\n").unwrap();
+
+        cx.simulate_resize(gpui::size(px(1200.), px(820.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(vec![f1, f2, f3], cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let drag0 = cx
+            .debug_bounds("combine-drag-0")
+            .expect("combine-drag-0 bounds")
+            .center();
+        let row2 = cx
+            .debug_bounds("combine-row-2")
+            .expect("combine-row-2 bounds")
+            .center();
+        let outside = cx
+            .debug_bounds("combine-dropzone")
+            .expect("combine-dropzone bounds")
+            .center();
+
+        // Start dragging row 0, drag over row 2, then release outside the workbench.
+        cx.simulate_mouse_down(drag0, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(row2, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(outside, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(outside, MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let page = view.read(cx).controls.combine_page.as_ref().unwrap();
+            assert_eq!(
+                page.drag_from, None,
+                "mouse-up outside workbench must end drag"
+            );
+            assert_eq!(
+                page.drag_over, None,
+                "mouse-up outside workbench must clear target"
+            );
+            assert_eq!(page.file_names(), vec!["a.pdf", "b.pdf", "c.pdf"]);
+        });
+
+        // A plain click on row 2 afterwards must select row 2, not move row 0.
+        cx.simulate_mouse_move(row2, None, gpui::Modifiers::none());
+        cx.simulate_mouse_down(row2, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(row2, MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let page = view.read(cx).controls.combine_page.as_ref().unwrap();
+            assert_eq!(page.file_names(), vec!["a.pdf", "b.pdf", "c.pdf"]);
+            assert_eq!(page.selected, Some(2));
+        });
+
+        // Normal drag-and-drop inside the list still reorders row 0 -> 2.
+        cx.simulate_mouse_down(drag0, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(row2, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(row2, MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let page = view.read(cx).controls.combine_page.as_ref().unwrap();
+            assert_eq!(page.drag_from, None);
+            assert_eq!(page.file_names(), vec!["b.pdf", "c.pdf", "a.pdf"]);
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

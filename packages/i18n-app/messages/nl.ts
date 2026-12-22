@@ -2395,6 +2395,7 @@ export default {
             passwordPromptLabel: 'Wachtwoord',
             passwordPromptOpen: 'Openen',
             passwordPromptIncorrect: 'Dat wachtwoord is onjuist. Probeer het opnieuw.',
+            passwordPromptTooLong: 'Het wachtwoord overschrijdt de limiet van {limit} bytes.',
             unsupportedEncryption: 'Deze PDF gebruikt versleuteling die EVB Viewer niet kan openen.',
             djvuRasterLimit: 'Deze DjVu-pagina is te groot om op volledige resolutie weer te geven.',
             djvuComponentsRequired:
@@ -2698,5 +2699,15 @@ export default {
         searchPlaceholder: 'Document doorzoeken',
         goToPage: 'Ga naar pagina {page}',
         goToPageRenderFailed: 'Ga naar pagina {page}. Paginavoorbeeld niet beschikbaar.',
+    },
+    stableImport: {
+        title: 'Gekopieerd uit EVB Viewer',
+        description: 'Geïmporteerd: {items}.',
+        openSettings: 'Instellingen openen',
+        partSettings: 'instellingen',
+        partRecentFiles: 'recente bestanden',
+        partScanCleanup: 'scanopschoning',
+        partAssistantProviders: 'assistentaccounts',
+        partOcrModels: 'OCR-modellen',
     },
 };

@@ -238,6 +238,8 @@ pub struct Session {
     restarting: Option<Restarting>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
+    /// One-time Stable-to-Next profile import state from startup.
+    stable_import: Option<crate::stable_import::SyncOutcome>,
     pub options: Options,
     pub size: (f32, f32),
 }
@@ -285,10 +287,16 @@ pub fn install(
         quitting: None,
         restarting: None,
         front: None,
+        stable_import: None,
         options,
         size,
     });
     super::actions::install(cx);
+}
+
+/// Records the synchronous Stable-to-Next profile import outcome for startup notice delivery.
+pub fn set_stable_import(outcome: crate::stable_import::SyncOutcome, cx: &mut App) {
+    cx.global_mut::<Session>().stable_import = Some(outcome);
 }
 
 /// Calls `callback` once the start-up claim has inspected the session; at once when it already has.
@@ -1434,6 +1442,56 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
             }
         });
     }
+    finish_stable_import(cx);
+}
+
+fn deliver_stable_import_summary(summary: crate::stable_import::ImportSummary, cx: &mut App) {
+    if summary.is_empty() {
+        return;
+    }
+    log(
+        json!({"event": "stable-import-notice-shown", "parts": summary.copied}),
+        cx,
+    );
+    let target = front(cx).or_else(|| workspaces(cx).into_iter().next());
+    if let Some(handle) = target {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.show_stable_import_notice(&summary, cx);
+        });
+    }
+}
+
+fn finish_stable_import(cx: &mut AsyncApp) {
+    let (outcome, next_dir) = cx.update(|cx| {
+        let outcome = cx.global_mut::<Session>().stable_import.take();
+        let next_dir = profile(cx);
+        (outcome, next_dir)
+    });
+    let Some(outcome) = outcome else {
+        return;
+    };
+    if outcome.ocr_pending
+        && let (Some(stable_dir), Some(next_dir)) = (outcome.stable_dir, next_dir)
+    {
+        let copied_sync = outcome.copied;
+        let task = cx.background_executor().spawn(async move {
+            crate::stable_import::run_ocr_background(&stable_dir, &next_dir, copied_sync)
+        });
+        cx.spawn(async move |cx| {
+            let summary = task.await;
+            cx.update(|cx| deliver_stable_import_summary(summary, cx));
+        })
+        .detach();
+        return;
+    }
+    cx.update(|cx| {
+        deliver_stable_import_summary(
+            crate::stable_import::ImportSummary {
+                copied: outcome.copied,
+            },
+            cx,
+        )
+    });
 }
 
 fn restore_windows(
