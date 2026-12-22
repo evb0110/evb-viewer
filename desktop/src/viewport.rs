@@ -43,6 +43,7 @@ pub use tab::{
 };
 pub(crate) mod pilot;
 mod thumbnails;
+mod unit;
 mod wheel;
 use crate::{
     application::{self, grant::Grant},
@@ -4659,7 +4660,12 @@ impl Viewer {
         {
             return "–".into();
         }
-        format!("{:.0}%", self.scale(self.viewport) * 100.0)
+        format!("{}%", self.zoom_percent())
+    }
+
+    /// The zoom in whole percent, a half rounded up, as every surface shows it.
+    fn zoom_percent(&self) -> i64 {
+        (self.scale(self.viewport) * 100.0).round() as i64
     }
 }
 

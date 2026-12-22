@@ -1564,10 +1564,6 @@ impl Viewer {
         }
     }
 
-    pub(super) fn zoom_percent_text(&self) -> String {
-        format!("{:.0}", self.scale(self.viewport) * 100.0)
-    }
-
     /// Toggles the anchored zoom popover (`PdfZoomDropdown.vue`).
     pub(super) fn toggle_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.controls.zoom_popover.is_some() {
@@ -1593,7 +1589,7 @@ impl Viewer {
         self.close_page_editor(FocusReturn::None, window, cx);
         let scale = cx.global::<Settings>().active.scale();
         let label = text(cx, "zoom.custom");
-        let percent = self.zoom_percent_text();
+        let percent = self.zoom_percent().to_string();
         let field = cx.new(|cx| Field::inline_zoom(percent.clone(), label, scale, cx));
         let focus = field.focus_handle(cx);
         let select_field = field.clone();
@@ -1664,16 +1660,15 @@ impl Viewer {
             .field
             .read(cx)
             .entry()
-            .map(|raw| raw.trim().trim_end_matches('%').trim())
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0);
+            .and_then(|raw| ui::parse_localized_number(raw, Some("%")))
+            .filter(|v| *v > 0.0);
         if let Some(percent) = parsed {
             let clamped = crate::layout::clamp_manual_zoom(percent / 100.0);
             let centre = self.centre();
             self.zoom_to(Zoom::Manual(clamped), centre);
             self.close_zoom_popover(FocusReturn::Page, window, cx);
         } else {
-            let current = self.zoom_percent_text();
+            let current = self.zoom_percent().to_string();
             if let Some(popover) = &mut self.controls.zoom_popover {
                 popover.synced_percent = current.clone();
                 popover.field.update(cx, |field, cx| {
@@ -1705,7 +1700,7 @@ impl Viewer {
             {
                 self.close_zoom_popover(FocusReturn::None, window, cx);
             } else {
-                let percent = self.zoom_percent_text();
+                let percent = self.zoom_percent().to_string();
                 if let Some(popover) = &mut self.controls.zoom_popover
                     && popover.synced_percent != percent
                 {

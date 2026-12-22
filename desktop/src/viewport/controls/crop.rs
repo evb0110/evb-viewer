@@ -3,16 +3,18 @@
 //! `PdfCropDialog.vue` and `PdfPageScopeRadioGroup.vue`.
 mod selection;
 
-use self::selection::{Geometry, NormalizedRect, Stage, Unit};
-use super::{Dialog, Panel, Targets, Viewer, numbering::parse_range};
+use self::selection::{Geometry, NormalizedRect, Stage};
+use super::{Dialog, Panel, Targets, Viewer};
 use crate::{
     field::{self, Field},
     layout::PageBox,
+    page_range,
     pilot_edit::Margins,
     shell::{catalog::Strings, settings::Settings, theme::Theme},
     ui::{
         self, DialogButton, NumberChanged, NumberCommitted, NumberField, NumberFieldConfig, tokens,
     },
+    viewport::unit::Unit,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, Focusable, FontWeight, Hsla, KeyDownEvent,
@@ -86,7 +88,7 @@ fn margin_field_config(unit: Unit) -> NumberFieldConfig {
         min: Some(0.0),
         max: None,
         step: unit.step(),
-        precision: Some(unit.max_fraction_digits() as u8),
+        precision: Some(unit.max_fraction_digits()),
         allow_empty: false,
     }
 }
@@ -173,7 +175,7 @@ impl CropDialog {
             Scope::All => (0..total).collect(),
             Scope::Even => (1..total).step_by(2).collect(),
             Scope::Odd => (0..total).step_by(2).collect(),
-            Scope::Range => parse_range(&self.range, total)
+            Scope::Range => page_range::span(&self.range, total)
                 .map(|(first, last)| (first - 1..last).collect())
                 .unwrap_or_default(),
         }
@@ -1399,10 +1401,14 @@ mod tests {
                 assert_eq!(pages(viewer), expected);
             }
             let (_, crop) = viewer.crop_dialog().unwrap();
-            crop.range = "2-4".into();
-            assert_eq!(crop.pages(), [1, 2, 3]);
-            crop.range = "4-5".into();
-            assert!(crop.pages().is_empty());
+            for typed in ["2-4", " 2 – 4 ", "2—4", "2..4", "4-2"] {
+                crop.range = typed.into();
+                assert_eq!(crop.pages(), [1, 2, 3], "{typed}");
+            }
+            for typed in ["4-5", "0-2", "2,4", "2--4", "+2"] {
+                crop.range = typed.into();
+                assert!(crop.pages().is_empty(), "{typed}");
+            }
             viewer.crop_remove(window, cx);
             assert!(viewer.crop_dialog().unwrap().1.error);
         });

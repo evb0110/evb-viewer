@@ -65,8 +65,6 @@ A save can change the bytes both panes read while the user continues editing.
 - For a new command, add the `Action`, its focus rules and menu binding, then invoke the same operation from shortcuts, toolbar and accessibility activation. A new assistant entry must also pass its scope and live guard.
 - For new dimensions, keep physical values in points and derive display units. Use the placed page's combined rotation for screen measurements. Keep the document's intrinsic rotation for file operations.
 
-**Gap.** Equalize rereads rounded fields on unit changes. Its `viewport::controls::equalize::EqualizeDialog` should own the exact custom target.
-
 ## Operations and presentation
 
 | Need | Where to add it |

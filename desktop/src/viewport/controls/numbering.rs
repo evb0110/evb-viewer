@@ -10,6 +10,7 @@ use crate::{
     field::{self, Field},
     history::metadata::{self, LabelRange},
     page_labels::PageLabels,
+    page_range,
     shell::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
@@ -219,23 +220,12 @@ struct Numbering {
     labels: Vec<LabelRange>,
 }
 
-/// `parsePageRangeInput`: one page (`7`) or an inclusive range (`7-14`) within the document.
-pub(super) fn parse_range(text: &str, total: u32) -> Option<(u32, u32)> {
-    let text = text.trim();
-    let (first, last) = match text.split_once('-') {
-        Some((first, last)) => (first.trim(), last.trim()),
-        None => (text, text),
-    };
-    let (first, last) = (first.parse::<u32>().ok()?, last.parse::<u32>().ok()?);
-    (first >= 1 && last >= first && last <= total).then_some((first, last))
-}
-
 impl Numbering {
     /// The pages Apply numbers, one-based and inclusive.
     fn target(&self) -> Option<(u32, u32)> {
         match self.scope {
             Scope::Selection => self.selection,
-            Scope::Range => parse_range(&self.range, self.total),
+            Scope::Range => page_range::span(&self.range, self.total),
             Scope::All => (self.total > 0).then_some((1, self.total)),
         }
     }
@@ -486,7 +476,7 @@ impl Viewer {
                 scope => scope,
             };
             (scope, None)
-        } else if let Some(range) = parse_range(&text, total) {
+        } else if let Some(range) = page_range::span(&text, total) {
             (Scope::Range, Some(range))
         } else {
             let selection = selected.clone();
@@ -796,14 +786,6 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_range_is_one_page_or_an_inclusive_run_within_the_document() {
-        assert_eq!(parse_range("7", 10), Some((7, 7)));
-        assert_eq!(parse_range(" 7 - 9 ", 10), Some((7, 9)));
-        assert_eq!(parse_range("9-7", 10), None);
-        assert_eq!(parse_range("11", 10), None);
-    }
 
     /// The scope, the range field, the named target and what Apply writes, through the open form.
     #[gpui::test]
