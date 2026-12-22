@@ -672,6 +672,7 @@ struct ScanRail {
     tops: Vec<(u32, f64, f64)>,
     content_height: f64,
     thumb_drag: Option<f64>,
+    reveal: super::thumbnails::ThumbnailReveal,
 }
 
 impl ScanRail {
@@ -1538,9 +1539,9 @@ impl Viewer {
             .rail
             .range_for_band(scroll - render_overscan, scroll + visible + render_overscan);
 
-        let centre_y = scroll + visible / 2.0;
         let mut items = Vec::with_capacity(virtual_range.len());
-        let mut visible_demand: Vec<(u64, usize, TileKey)> = Vec::new();
+        // Current page first, then visible rows in reading order; overscan stays strictly after visible.
+        let mut visible_demand: Vec<(bool, usize, TileKey)> = Vec::new();
         let mut overscan_demand: Vec<(u64, usize, TileKey)> = Vec::new();
 
         for position in virtual_range {
@@ -1555,11 +1556,15 @@ impl Viewer {
                 None
             };
             if let Some(tile_key) = &key {
-                let mid = top + total_h / 2.0;
-                let dist = ((mid - centre_y).abs() * 100.0).round() as u64;
                 if is_visible {
-                    visible_demand.push((dist, position, tile_key.clone()));
+                    visible_demand.push((page != self.scan.page, position, tile_key.clone()));
                 } else {
+                    let dist_px = if top + total_h < scroll {
+                        scroll - (top + total_h)
+                    } else {
+                        (top - (scroll + visible)).max(0.0)
+                    };
+                    let dist = (dist_px * 100.0).round() as u64;
                     overscan_demand.push((dist, position, tile_key.clone()));
                 }
             }
@@ -1578,7 +1583,7 @@ impl Viewer {
             });
         }
 
-        visible_demand.sort_by_key(|(dist, pos, _)| (*dist, *pos));
+        visible_demand.sort_by_key(|(not_current, pos, _)| (*not_current, *pos));
         overscan_demand.sort_by_key(|(dist, pos, _)| (*dist, *pos));
         let wanted_visible: Vec<TileKey> = visible_demand.into_iter().map(|(_, _, k)| k).collect();
         let wanted_overscan: Vec<TileKey> =
@@ -3901,6 +3906,9 @@ impl Viewer {
         let selected_count = self.scan.selected.len();
         let busy = running;
         let theme_copy = *theme;
+        let scan_placeholder_bg = super::thumbnails::thumbnail_placeholder_color(
+            cx.global::<crate::shell::settings::Settings>().active.dark,
+        );
 
         let mut header = div()
             .flex()
@@ -4422,6 +4430,45 @@ impl Viewer {
                         }
                     },
                     move |bounds, (), window, cx| {
+                        let now = std::time::Instant::now();
+                        let (show_set, reveal_wait) = entity.update(cx, |viewer, _| {
+                            let Some(document) = &viewer.document else {
+                                return (std::collections::HashSet::new(), None);
+                            };
+                            let visible_ready: Vec<(usize, bool)> = viewer
+                                .scan
+                                .rail
+                                .items
+                                .iter()
+                                .filter(|item| item.visible)
+                                .map(|item| {
+                                    let ready = item.key.as_ref().is_some_and(|key| {
+                                        document.tiles.thumbnail_image(key).is_some()
+                                    });
+                                    (item.page as usize, ready)
+                                })
+                                .collect();
+                            viewer.scan.rail.reveal.resolve(&visible_ready, now)
+                        });
+                        if let Some(delay) = reveal_wait {
+                            entity.update(cx, |viewer, cx| {
+                                if viewer.scan.rail.reveal.deadline_task.is_none() {
+                                    viewer.scan.rail.reveal.deadline_task =
+                                        Some(cx.spawn(async move |this, cx| {
+                                            cx.background_executor().timer(delay).await;
+                                            let _ = this.update(cx, |viewer, cx| {
+                                                viewer.scan.rail.reveal.deadline_task = None;
+                                                cx.notify();
+                                            });
+                                        }));
+                                }
+                            });
+                        } else {
+                            entity.update(cx, |viewer, _| {
+                                viewer.scan.rail.reveal.deadline_task = None;
+                            });
+                        }
+
                         let mut painted = Vec::new();
                         {
                             let viewer = entity.read(cx);
@@ -4454,11 +4501,13 @@ impl Viewer {
                                         );
                                         window.paint_quad(fill_quad(ring, theme_copy.warning));
                                     }
-                                    window.paint_quad(fill_quad(item.bounds, rgb(0xffffff)));
-                                    if let Some(key) = &item.key
+                                    if show_set.contains(&(item.page as usize))
+                                        && let Some(key) = &item.key
                                         && let Some((painted_key, image)) =
                                             document.tiles.thumbnail_image(key)
-                                        && window
+                                    {
+                                        window.paint_quad(fill_quad(item.bounds, rgb(0xffffff)));
+                                        if window
                                             .paint_image(
                                                 item.bounds,
                                                 item.bounds,
@@ -4468,8 +4517,14 @@ impl Viewer {
                                                 false,
                                             )
                                             .is_ok()
-                                    {
-                                        painted.push(painted_key.clone());
+                                        {
+                                            painted.push(painted_key.clone());
+                                        }
+                                    } else {
+                                        window.paint_quad(fill_quad(
+                                            item.bounds,
+                                            scan_placeholder_bg,
+                                        ));
                                     }
                                 }
                                 if let Some(bar) = viewer.scan.rail.bar() {
@@ -6451,6 +6506,51 @@ mod tests {
                         .placement_overrides
                         .get(Half::Full),
                     Some(&Alignment::BottomRight)
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scan_rail_orders_current_page_first_then_visible_reading_order_before_overscan(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("scan-rail-order", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = crate::layout::PageBox {
+                    view_box: [0.0, 0.0, 612.0, 792.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page; 30];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.scan.page = 1;
+                let bounds = Bounds::new(point(px(0.), px(100.)), size(px(190.), px(900.)));
+                viewer.prepare_scan_rail(bounds, 2.0, cx);
+                let visible: Vec<u32> = viewer
+                    .scan
+                    .rail
+                    .wanted_visible
+                    .iter()
+                    .map(|k| k.page)
+                    .collect();
+                assert!(visible.len() >= 3, "expected >=3 visible scan rows");
+                assert_eq!(
+                    visible,
+                    (1..=visible.len() as u32).collect::<Vec<_>>(),
+                    "scan rail must request current page first then visible rows in reading order"
+                );
+                assert!(
+                    viewer
+                        .scan
+                        .rail
+                        .wanted_overscan
+                        .iter()
+                        .all(|k| !visible.contains(&k.page)),
+                    "scan rail overscan must stay behind visible demand"
                 );
             });
         });
