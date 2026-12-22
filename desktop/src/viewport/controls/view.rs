@@ -416,7 +416,10 @@ impl Viewer {
             }
             viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
         }));
-        if action == Action::Reader(Command::NavigateBack) {
+        if matches!(
+            action,
+            Action::Reader(Command::NavigateBack | Command::NavigateForward)
+        ) {
             button = button.navigates();
         }
         if action == Action::Reader(Command::ContinuousScroll) {
