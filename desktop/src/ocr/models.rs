@@ -669,7 +669,7 @@ impl Shared {
                     return Err(ModelError::new(code, "DOWNLOAD_FAILED", true));
                 }
                 // A model is a cache, not a document: no durability barrier.
-                replace::atomic_replace(&temp, &target, None, &mut || Ok(()))
+                replace::atomic_replace(&temp, &target, replace::Target::Any, &mut || Ok(()))
                     .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
                 self.lock().verified.remove(&target);
                 if self.verify(code, &Cancel::default())? {

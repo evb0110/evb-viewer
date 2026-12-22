@@ -19,6 +19,7 @@ use crate::{
             Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, Name, SaveOptions,
             SaveResult, Source,
         },
+        publication::Expected,
     },
 };
 use base64::Engine as _;
@@ -526,6 +527,7 @@ pub struct SaveTicket {
     revision: String,
     document: Arc<Slot>,
     save_as: Option<PathBuf>,
+    save_as_expected: Expected,
     pending: PendingSave,
     deletes: Vec<Removal>,
     written: Vec<Entity>,
@@ -1953,13 +1955,14 @@ impl PilotEdit {
         pages: Arc<[PageBox]>,
         repair: bool,
     ) -> Result<SaveTicket, Error> {
-        self.begin_save_with_options(save_as, revision, pages, repair, false)
+        self.begin_save_with_options(save_as, Expected::Any, revision, pages, repair, false)
     }
 
     /// As `begin_save`, carrying the W25 `optimizePdfOnSaveAs` preference for Save As.
     pub fn begin_save_with_options(
         &mut self,
         save_as: Option<&Path>,
+        save_as_expected: Expected,
         revision: &str,
         pages: Arc<[PageBox]>,
         repair: bool,
@@ -2010,6 +2013,7 @@ impl PilotEdit {
             revision: revision.to_owned(),
             document: self.document.clone(),
             save_as: save_as.map(Path::to_owned),
+            save_as_expected,
             pending,
             deletes,
             written,
@@ -2147,6 +2151,7 @@ impl SaveTicket {
             revision,
             document,
             save_as,
+            save_as_expected,
             pending,
             deletes,
             written,
@@ -2202,6 +2207,7 @@ impl SaveTicket {
                     directory,
                     &document,
                     save_as.as_deref(),
+                    save_as_expected,
                     &deletes,
                     &written,
                     &metadata,
@@ -2341,6 +2347,7 @@ fn publish(
     document: &mut DocumentDirectory,
     slot: &Slot,
     save_as: Option<&Path>,
+    save_as_expected: Expected,
     deletes: &[Removal],
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
@@ -2443,6 +2450,7 @@ fn publish(
             })
         }),
         save_as,
+        save_as_expected,
     });
     drop((opened, scratch, repaired, rebuilt, optimized));
     let mut kept_originals = document.take_kept_originals();

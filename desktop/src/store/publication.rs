@@ -8,7 +8,7 @@
 
 use super::lease;
 use super::manifest::PendingPublish;
-use super::replace::{self, PathState};
+use super::replace::{self, PathState, Target};
 use super::{StoreError, drill, fsio, witness};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -26,6 +26,32 @@ pub enum Outcome {
     Conflict {
         kept_original: Option<PathBuf>,
     },
+}
+
+/// The destination state the caller approved.
+#[derive(Default)]
+pub enum Expected {
+    #[default]
+    Any,
+    Missing,
+    Version(String),
+}
+
+impl Expected {
+    pub fn version(&self) -> Option<&str> {
+        match self {
+            Self::Any | Self::Missing => None,
+            Self::Version(version) => Some(version),
+        }
+    }
+
+    fn matches(&self, found: Option<&str>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Missing => found.is_none(),
+            Self::Version(expected) => witness::same(found, Some(expected)),
+        }
+    }
 }
 
 /// Bytes to publish: exactly `[0, length)` of the revision file at `path`.
@@ -212,6 +238,7 @@ pub fn settle(
     baseline: Option<&str>,
     expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)>,
 ) -> io::Result<Settled> {
+    let baseline = record.baseline.as_deref().or(baseline);
     let destination = Path::new(&record.destination);
     let _lock = lease::lock_destination(destination);
     replace::recover(destination)?;
@@ -320,20 +347,18 @@ fn check_staged(source: &Source<'_>, temp: &Path, fact: &str) -> io::Result<()> 
     Ok(())
 }
 
-/// Publishes `source` to `destination`: a Save checked against `expected`, or a Save As with `None`.
+/// Publishes `source` after checking the destination state approved by the caller.
 pub fn publish(
     destination: &Path,
     source: Source<'_>,
-    expected: Option<&str>,
+    expected: &Expected,
     journal: Journal<'_>,
 ) -> Result<Outcome, StoreError> {
     let _lock = lease::lock_destination(destination);
-    settle_displaced(destination, expected, true, None)?;
+    settle_displaced(destination, expected.version(), true, None)?;
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
-    if let Some(expected) = expected
-        && !witness::same(existing.as_deref(), Some(expected))
-    {
+    if !expected.matches(existing.as_deref()) {
         return Ok(Outcome::Conflict {
             kept_original: None,
         });
@@ -353,26 +378,38 @@ pub fn publish(
         (journal.stage)(&fact)?;
         drill::point("s3-staged")?;
         let mut checked: Option<Checked> = None;
-        let backup = expected.map(|_| displaced_path(destination));
-        let replaced = replace::atomic_replace(&temp, destination, backup.as_deref(), &mut || {
+        let backup;
+        let target = match expected {
+            Expected::Any => Target::Any,
+            Expected::Missing => Target::Missing,
+            Expected::Version(_) => {
+                backup = displaced_path(destination);
+                Target::BackUp(&backup)
+            }
+        };
+        let replaced = replace::atomic_replace(&temp, destination, target, &mut || {
             check_staged(&source, &temp, &fact)?;
-            let Some(expected) = expected else {
-                return assert_writable(destination);
-            };
             // Opened before the check reads the metadata, so the accepted file's bytes stay readable
             // after a rename that renumbers it.
-            let held = File::open(destination).ok();
-            let fact = witness::path_fact(destination)?;
-            let Some(fact) = fact.filter(|fact| witness::same(Some(fact), Some(expected))) else {
+            if matches!(expected, Expected::Any) {
+                return assert_writable(destination);
+            }
+            let held = expected
+                .version()
+                .and_then(|_| File::open(destination).ok());
+            let found = witness::path_fact(destination)?;
+            if !expected.matches(found.as_deref()) {
                 return Err(replace::changed());
-            };
-            let opened = held
-                .as_ref()
-                .and_then(|held| witness::metadata_fact(held).ok());
-            let held = held.filter(|_| opened.as_deref() == Some(fact.as_str()));
-            assert_writable(destination)?;
-            drill::point("s4-accepted")?;
-            checked = Some(Checked { fact, held });
+            }
+            if let Some(fact) = found {
+                assert_writable(destination)?;
+                let opened = held
+                    .as_ref()
+                    .and_then(|held| witness::metadata_fact(held).ok());
+                let held = held.filter(|_| opened.as_deref() == Some(fact.as_str()));
+                drill::point("s4-accepted")?;
+                checked = Some(Checked { fact, held });
+            }
             Ok(())
         });
         match replaced {
@@ -394,7 +431,8 @@ pub fn publish(
                     && found == published
                     && witness::path_fact(destination).ok().flatten() == after
             });
-        let kept_original = settle_displaced(destination, expected, installed, checked.as_mut())?;
+        let kept_original =
+            settle_displaced(destination, expected.version(), installed, checked.as_mut())?;
         Ok(match after {
             Some(witness) if installed => Outcome::Published {
                 witness,

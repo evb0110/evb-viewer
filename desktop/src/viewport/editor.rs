@@ -1424,6 +1424,14 @@ impl Viewer {
                         }
                         viewer.settle_close(true, cx);
                     }
+                    Err(error)
+                        if error.code == "conflict"
+                            && let FailedSave::SaveAs { path, fact } = &intent
+                            && path_fact(path).is_ok_and(|current| current != *fact) =>
+                    {
+                        viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
+                        viewer.save_as(cx);
+                    }
                     Err(error) if error.code == "save-as" && !save_as && !repair => {
                         shared.update(cx, |shared, cx| {
                             shared.failed_save = None;

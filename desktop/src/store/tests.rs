@@ -463,6 +463,131 @@ fn save_as_checks_the_last_partial_block_before_displacing_a_file() {
     assert_eq!(fs::read(&copy).unwrap(), concat(&[ORIGINAL, &edit]));
 }
 
+#[test]
+fn save_as_respects_the_target_approved_at_the_picker() {
+    use super::publication::Expected;
+
+    for (existed, race) in [
+        (false, Some("before-write")),
+        (false, Some("s3-staged")),
+        (false, Some("s4-checked")),
+        (true, Some("s3-staged")),
+        (true, None),
+    ] {
+        let fixture = Fixture::new("approved-save-as");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let target = fixture.files.join("Copy.pdf");
+        let mut doc = fixture.open_from(&book);
+        let expected = if existed {
+            fs::write(&target, ORIGINAL).unwrap();
+            Expected::Version(witness::path_fact(&target).unwrap().unwrap())
+        } else {
+            Expected::Missing
+        };
+        match race {
+            Some("before-write") => fs::write(&target, EXTERNAL).unwrap(),
+            Some(point) => {
+                let target = target.clone();
+                hooks::on(point, move || fs::write(&target, EXTERNAL));
+            }
+            None => {}
+        }
+
+        let result = doc.save(SaveOptions {
+            commit: Some(Mutation::new(Change::Append(EDIT_A))),
+            save_as: Some(&target),
+            save_as_expected: expected,
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        let result = result.unwrap();
+        let edited = concat(&[ORIGINAL, EDIT_A]);
+        assert!(doc.snapshot().pending_publish.is_none());
+        assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+        if race.is_some() {
+            assert!(matches!(result, SaveResult::Conflict { .. }), "{result:?}");
+            assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
+            drop(doc);
+            let mut doc = fixture.reopen();
+            assert!(doc.state().dirty);
+            assert_eq!(current_bytes(&doc), edited);
+            let retry = fixture.files.join("Retry.pdf");
+            let result = doc
+                .save(SaveOptions {
+                    expected: doc.state().current.map(|current| current.id),
+                    save_as: Some(&retry),
+                    save_as_expected: Expected::Missing,
+                    ..SaveOptions::default()
+                })
+                .unwrap();
+            assert_saved(&result);
+            assert_eq!(fs::read(retry).unwrap(), edited);
+        } else {
+            assert_saved(&result);
+            assert_eq!(fs::read(&target).unwrap(), edited);
+        }
+    }
+}
+
+#[test]
+fn moving_to_a_missing_name_without_hard_links_never_replaces() {
+    use super::fsio::move_to_missing;
+
+    let fixture = Fixture::new("exclusive-rename");
+    let source = fixture.file("Source.pdf", ORIGINAL);
+    let target = fixture.file("Target.pdf", EXTERNAL);
+    hooks::on("move-hard-link", || {
+        let cross_device = if cfg!(windows) { 17 } else { 18 };
+        Err(io::Error::from_raw_os_error(cross_device))
+    });
+    let refused = move_to_missing(&source, &target, false);
+    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
+    fs::remove_file(&target).unwrap();
+    let moved = move_to_missing(&source, &target, false);
+    hooks::clear();
+
+    moved.unwrap();
+    assert!(!source.exists());
+    assert_eq!(fs::read(&target).unwrap(), ORIGINAL);
+}
+
+#[test]
+fn save_as_preserves_a_new_version_displaced_after_the_last_check() {
+    let fixture = Fixture::new("late-save-as-version");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.file("Copy.pdf", ORIGINAL);
+    let expected = witness::path_fact(&target).unwrap().unwrap();
+    let mut doc = fixture.open_from(&book);
+    let racing = target.clone();
+    hooks::on("s4-checked", move || fs::write(&racing, EXTERNAL));
+
+    let result = doc.save(SaveOptions {
+        commit: Some(Mutation::new(Change::Append(EDIT_A))),
+        save_as: Some(&target),
+        save_as_expected: super::publication::Expected::Version(expected),
+        ..SaveOptions::default()
+    });
+    hooks::clear();
+
+    let SaveResult::Saved {
+        kept_original: Some(kept),
+        ..
+    } = result.unwrap()
+    else {
+        panic!("Save As did not keep the displaced version");
+    };
+    assert_eq!(kept.file_name().unwrap(), "Copy (original).pdf");
+    assert_eq!(fs::read(kept).unwrap(), EXTERNAL);
+    assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert!(doc.snapshot().pending_publish.is_none());
+    assert_eq!(
+        fixture.beside(),
+        ["Book.pdf", "Copy (original).pdf", "Copy.pdf"]
+    );
+}
+
 /// A20, race: another program rewrites the file after the check accepted it and before the replacement.
 /// Its bytes are kept beside the file as "(original)" and the result names that file.
 #[test]

@@ -313,10 +313,15 @@ impl Entry {
             Ok(())
         };
         if self.before.is_some() {
-            replace::atomic_replace(&self.temp, &self.target, Some(&self.backup), &mut || {
-                current()?;
-                publication::assert_writable(&self.target)
-            })?;
+            replace::atomic_replace(
+                &self.temp,
+                &self.target,
+                replace::Target::BackUp(&self.backup),
+                &mut || {
+                    current()?;
+                    publication::assert_writable(&self.target)
+                },
+            )?;
         } else {
             current()?;
             fsio::move_to_missing(&self.temp, &self.target, false)?;
