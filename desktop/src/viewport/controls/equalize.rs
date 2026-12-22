@@ -1265,11 +1265,7 @@ impl Viewer {
         .detach();
     }
 
-    pub(super) fn equalize_overlay(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn equalize_overlay(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(dialog) = self.equalize_dialog() {
             dialog.sync_locale(cx);
         }
