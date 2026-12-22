@@ -46,14 +46,17 @@ enum Running {
     Docx(Stop),
     Engine(Stop, output::Format),
     PreparingPrint(Stop),
-    SystemPrint,
+    SystemPrint(Option<Stop>),
 }
 
 impl Running {
     fn stop(&self) {
         match self {
-            Self::Docx(stop) | Self::Engine(stop, _) | Self::PreparingPrint(stop) => stop.stop(),
-            Self::SystemPrint => {}
+            Self::Docx(stop)
+            | Self::Engine(stop, _)
+            | Self::PreparingPrint(stop)
+            | Self::SystemPrint(Some(stop)) => stop.stop(),
+            Self::SystemPrint(None) => {}
         }
     }
 }
@@ -89,7 +92,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub(crate) fn set_exporting_for_test(&mut self, running: bool) {
-        self.export.running = running.then_some((Running::SystemPrint, 0, 1));
+        self.export.running = running.then_some((Running::SystemPrint(None), 0, 1));
     }
 
     pub(super) fn exporting_docx(&self) -> bool {
@@ -298,8 +301,10 @@ impl Viewer {
             let event = match cancel {
                 Running::Docx(_) => "docx-cancel-requested",
                 Running::Engine(..) => "output-cancel-requested",
-                Running::PreparingPrint(_) => "print-cancel-requested",
-                Running::SystemPrint => return,
+                Running::PreparingPrint(_) | Running::SystemPrint(Some(_)) => {
+                    "print-cancel-requested"
+                }
+                Running::SystemPrint(None) => return,
             };
             self.record(serde_json::json!({"event": event}));
             cx.notify();
@@ -325,9 +330,9 @@ impl Viewer {
                 Running::Docx(_) => "toolbar.exportDocx",
                 Running::Engine(_, format) => format.status(),
                 Running::PreparingPrint(_) => "print.preparing",
-                Running::SystemPrint => "print.waitingForSystem",
+                Running::SystemPrint(_) => "print.waitingForSystem",
             });
-            let line = if matches!(active, Running::SystemPrint) {
+            let line = if matches!(active, Running::SystemPrint(_)) {
                 label.to_owned()
             } else {
                 format!("{label} · {done}/{total}")
@@ -335,7 +340,7 @@ impl Viewer {
             let mut item = ToastItem::new(format!("export-{tab_id}"), ToastTone::Info, line)
                 .lifetime(ToastLifetime::Persistent)
                 .dismissible(false);
-            if !matches!(active, Running::SystemPrint) {
+            if !matches!(active, Running::SystemPrint(None)) {
                 let cancel_label = strings
                     .text(if matches!(active, Running::Docx(_)) {
                         "toolbar.cancelDocxExport"
@@ -912,8 +917,8 @@ impl Viewer {
         Some(prepared)
     }
 
-    // Once the native dialog owns the job only it can cancel. Keep the PDF in
-    // the worker, even if its tab disappears before the system returns.
+    // Windows draws each sheet itself and can still cancel between sheets.
+    // Other platforms hand cancellation to the native print system.
     pub(super) fn deliver_print(
         &mut self,
         prepared: output::Prepared,
@@ -923,10 +928,16 @@ impl Viewer {
     ) {
         #[cfg(target_os = "linux")]
         let parent = crate::print::dialog_parent(_window);
-        self.export.running = Some((Running::SystemPrint, 0, prepared.sheets));
+        #[cfg(windows)]
+        let stop = Stop::default();
+        #[cfg(windows)]
+        let running = Running::SystemPrint(Some(stop.clone()));
+        #[cfg(not(windows))]
+        let running = Running::SystemPrint(None);
+        self.export.running = Some((running, 0, prepared.sheets));
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
             let result = cx.background_executor().spawn(async move {
-                prepared.deliver(printer, #[cfg(target_os="linux")] parent)
+                prepared.deliver(printer, #[cfg(windows)] stop, #[cfg(target_os="linux")] parent)
             }).await;
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.export.running = None;
@@ -999,6 +1010,26 @@ mod tests {
     use crate::ui::ToastTone;
     use crate::viewport::tab::tests::editable_tab;
     use std::{fs, time::Duration};
+
+    #[gpui::test]
+    fn only_a_print_job_still_drawing_sheets_offers_cancel(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("cancel-print-sheets", cx);
+        let stop = Stop::default();
+        cx.update(|window, cx| {
+            let toast = view.update(cx, |viewer, cx| {
+                viewer.export.running = Some((Running::SystemPrint(None), 0, 21));
+                let native = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+                assert!(native.actions.is_empty());
+                viewer.export.running = Some((Running::SystemPrint(Some(stop.clone())), 0, 21));
+                viewer.export_toast("t", &cx.entity(), cx).unwrap()
+            });
+            assert_eq!(toast.actions.len(), 1);
+            assert!(!stop.stopped());
+            (toast.actions[0].on_click)(window, cx);
+            assert!(stop.stopped());
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[gpui::test]
     fn finished_export_offers_open_and_folder_for_eight_seconds(cx: &mut gpui::TestAppContext) {
