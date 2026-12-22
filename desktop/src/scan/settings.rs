@@ -89,6 +89,8 @@ pub enum Half {
 }
 
 impl Half {
+    pub const ALL: [Self; 3] = [Self::Full, Self::Left, Self::Right];
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Full => "full",

@@ -798,14 +798,18 @@ fn setting_label(
                     .text("scanCleanup.settings.resetToDocument")
                     .to_owned();
                 right = right.child(
-                    IconButton::new(
-                        SharedString::from(format!("{id_prefix}-reset")),
-                        "ph:arrow-counter-clockwise",
-                        reset_label,
-                    )
-                    .size(s(20.0))
-                    .icon_size(s(12.0))
-                    .on_click(move |event, window, cx| handler(event, window, cx)),
+                    div()
+                        .debug_selector(move || format!("{id_prefix}-reset"))
+                        .child(
+                            IconButton::new(
+                                SharedString::from(format!("{id_prefix}-reset")),
+                                "ph:arrow-counter-clockwise",
+                                reset_label,
+                            )
+                            .size(s(20.0))
+                            .icon_size(s(12.0))
+                            .on_click(move |event, window, cx| handler(event, window, cx)),
+                        ),
                 );
             } else {
                 right = right.child(div().size(s(20.0)).flex_none());
@@ -1160,7 +1164,11 @@ fn placement_picker(
                     .hover_bg(theme.primary)
                     .hover_fg(primary_fg);
             }
-            row_el = row_el.child(btn);
+            row_el = row_el.child(
+                div()
+                    .debug_selector(move || format!("{id_prefix}-anchor-{row_idx}-{col_idx}"))
+                    .child(btn),
+            );
         }
         grid = grid.child(row_el);
     }
@@ -3917,13 +3925,8 @@ impl Viewer {
             .child(page_margins_block);
 
         if options.match_page_size {
-            let placement_halves: Vec<Half> = self
-                .scan_current_preview()
-                .filter(|shown| !shown.outputs.is_empty())
-                .map(|shown| shown.outputs.iter().map(|o| o.half).collect())
-                .unwrap_or_else(|| vec![Half::Full]);
             let effective_scope = resolve_mixed(scope_overrides.iter().flat_map(|p| {
-                placement_halves.iter().map(|&half| {
+                Half::ALL.into_iter().map(|half| {
                     p.placement_overrides
                         .get(half)
                         .copied()
@@ -3935,23 +3938,18 @@ impl Viewer {
                 ScopeValue::Uniform(a) => Some(a),
                 ScopeValue::Mixed | ScopeValue::Empty => None,
             };
-            let p_overridden = scope_overrides.iter().any(|p| {
-                placement_halves
-                    .iter()
-                    .any(|&half| p.placement_overrides.get(half).is_some())
-            });
+            let p_overridden = scope_overrides
+                .iter()
+                .any(|p| !p.placement_overrides.is_empty());
             let label = t("scanCleanup.settings.contentPlacement");
             let id_prefix = "scan-page-place-full";
-            let halves_reset = placement_halves.clone();
-            let halves_choose = placement_halves;
             let viewer_p_reset = cx.entity();
             let viewer_p_choose = cx.entity();
             let choose_cb: AlignmentCallback = Arc::new(move |alignment, _, cx| {
-                let halves = halves_choose.clone();
                 viewer_p_choose.update(cx, |viewer, cx| {
                     viewer.scan_edit_scope(
                         |p| {
-                            for &half in &halves {
+                            for half in Half::ALL {
                                 p.placement_overrides.set(half, Some(alignment));
                             }
                         },
@@ -3976,14 +3974,9 @@ impl Viewer {
                         p_mixed,
                         true,
                         Some(Box::new(move |_, _, cx| {
-                            let halves = halves_reset.clone();
                             viewer_p_reset.update(cx, |viewer, cx| {
                                 viewer.scan_edit_scope(
-                                    |p| {
-                                        for &half in &halves {
-                                            p.placement_overrides.set(half, None);
-                                        }
-                                    },
+                                    |p| p.placement_overrides = Default::default(),
                                     cx,
                                 );
                             });
@@ -4733,6 +4726,93 @@ mod tests {
                 opts.page_override_defaults.margins_mm,
                 Some(Margins::all(15.0))
             );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_placement_applies_to_all_halves_across_selected_sheets(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-placement-all-halves", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan_edit(
+                    |o| {
+                        o.match_page_size = true;
+                        o.page_alignment = Alignment::Center;
+                        o.edit_page(1, |p| p.layout_override = PageLayout::Single);
+                        o.edit_page(2, |p| p.layout_override = PageLayout::Spread);
+                    },
+                    cx,
+                );
+                // Select page 1 (leader, single) and page 2 (spread).
+                viewer.scan_select_page(1, Modifiers::default(), cx);
+                viewer.scan_select_page(
+                    2,
+                    Modifiers {
+                        control: true,
+                        ..Modifiers::default()
+                    },
+                    cx,
+                );
+                viewer.scan.page = 1;
+                viewer.scan.settings_tab = SettingsTab::Page;
+                let handles = viewer.ensure_scan_controls_ui(cx);
+                handles
+                    .page_placement_popover
+                    .update(cx, |p, cx| p.open(window, cx));
+            });
+        });
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let top_left = cx
+            .debug_bounds("scan-page-place-full-anchor-0-0")
+            .expect("TopLeft anchor cell in Page placement popover");
+        cx.simulate_click(top_left.center(), Modifiers::none());
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let opts = view.read(cx).scan_options(cx);
+            for page in [1, 2] {
+                let p = opts.page(page);
+                assert_eq!(
+                    p.placement_overrides.full,
+                    Some(Alignment::TopLeft),
+                    "page {page} full"
+                );
+                assert_eq!(
+                    p.placement_overrides.left,
+                    Some(Alignment::TopLeft),
+                    "page {page} left"
+                );
+                assert_eq!(
+                    p.placement_overrides.right,
+                    Some(Alignment::TopLeft),
+                    "page {page} right"
+                );
+            }
+        });
+
+        // Reset clears all halves across all selected sheets.
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let reset = cx
+            .debug_bounds("scan-page-place-full-reset")
+            .expect("Reset placement button");
+        cx.simulate_click(reset.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let opts = view.read(cx).scan_options(cx);
+            for page in [1, 2] {
+                assert!(
+                    opts.page(page).placement_overrides.is_empty(),
+                    "page {page} placement overrides should be cleared"
+                );
+            }
         });
 
         let _ = std::fs::remove_dir_all(dir);
