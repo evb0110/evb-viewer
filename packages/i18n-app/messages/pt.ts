@@ -1555,6 +1555,7 @@ export default {
         agentAssistant: {
             disabledMessage: 'Ative o EVB Assistant nas Definições para usar a conversa do assistente.',
             contextUnavailable: 'Não foi possível restaurar o contexto desta conversa do Claude. Inicie uma nova conversa para continuar.',
+            nodeMissing: 'O {provider} precisa do Node.js. Instale o Node.js ou adicione-o ao PATH e reinicie o EVB Viewer.',
             codexMissing: 'Codex não encontrado. Instale o Codex neste computador ou escolha o executável nas definições.',
             invalidExecutable: '{provider} não foi reconhecido como um executável suportado. Verifique o ficheiro nas definições.',
             claudeMissing:

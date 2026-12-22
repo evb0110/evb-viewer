@@ -85,6 +85,12 @@ mod tests {
             icon(Action::Reader(Command::QuickNote)),
             "ph:chat-circle-dots"
         );
+        assert_eq!(icon(Action::ToggleAssistant), "ph:sparkle");
+        assert!(icons::svg("ph:sparkle").is_some());
+        assert_ne!(
+            icon(Action::ToggleAssistant),
+            icon(Action::Reader(Command::QuickNote))
+        );
     }
 
     #[test]

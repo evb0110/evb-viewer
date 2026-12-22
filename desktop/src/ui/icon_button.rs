@@ -45,6 +45,7 @@ pub struct IconButton {
     role: Role,
     disabled: bool,
     selected: Option<bool>,
+    pressed: Option<bool>,
     width: Option<Pixels>,
     height: Option<Pixels>,
     padding_x: Option<Pixels>,
@@ -99,6 +100,7 @@ impl IconButton {
             role: Role::Button,
             disabled: false,
             selected: None,
+            pressed: None,
             width: None,
             height: None,
             padding_x: None,
@@ -157,6 +159,14 @@ impl IconButton {
     #[allow(dead_code)]
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = Some(selected);
+        self
+    }
+
+    /// Toggle-button pressed state (`aria_toggled` + active styling).
+    #[allow(dead_code)]
+    pub fn pressed(mut self, pressed: bool) -> Self {
+        self.pressed = Some(pressed);
+        self.selected = Some(pressed);
         self
     }
 
@@ -315,6 +325,13 @@ impl RenderOnce for IconButton {
                 el.aria_keyshortcuts(shortcut.clone())
             })
             .when_some(self.selected, |el, sel| el.aria_selected(sel))
+            .when_some(self.pressed, |el, pressed| {
+                el.aria_toggled(if pressed {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+            })
             .when_some(self.focus.as_ref(), |el, handle| el.track_focus(handle))
             .flex_none()
             .flex()
