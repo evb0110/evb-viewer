@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, Write};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -250,14 +251,17 @@ impl Updater {
     /// Downloads the candidate into `dir`, then rechecks eligibility and the
     /// GitHub record, re-hashes the bytes on disk and verifies the publisher.
     /// A verified copy of the same release already in `dir` is reused.
-    /// Progress reports transferred bytes only. Even 100% is not an install grant.
+    /// Progress reports transferred bytes only (`Some(percent)` on whole
+    /// percentage ticks, `None` on intermediate chunks). Returning
+    /// `ControlFlow::Break(())` aborts the download and removes `.partial`.
+    /// Even 100% is not an install grant.
     pub fn stage(
         &self,
         request: &CheckRequest<'_>,
         candidate: &Candidate,
         dir: &Path,
         verifier: &dyn PublisherVerifier,
-        progress: impl FnMut(u8),
+        mut progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
     ) -> Result<VerifiedStage, Refusal> {
         let lock = StageLock::acquire(dir)?;
         let sealed = discard_on_refusal(dir, || {
@@ -272,10 +276,16 @@ impl Updater {
                     "candidate does not match the target and tag".into(),
                 ));
             }
+            if progress(None).is_break() {
+                return Err(Refusal::Cancelled);
+            }
             if !self.holds(dir, candidate)? {
                 clear_stage(dir)?;
-                self.download(candidate, dir, progress)?;
+                self.download(candidate, dir, &mut progress)?;
                 write_receipt(dir, candidate)?;
+            }
+            if progress(None).is_break() {
+                return Err(Refusal::Cancelled);
             }
             let request = CheckRequest {
                 cohort: candidate.cohort.as_deref().or(request.cohort),
@@ -536,7 +546,7 @@ impl Updater {
         &self,
         candidate: &Candidate,
         dir: &Path,
-        progress: impl FnMut(u8),
+        progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
     ) -> Result<(), Refusal> {
         let asset = &candidate.artifact;
         let partial = dir.join(format!("{}.partial", asset.name));
@@ -561,6 +571,7 @@ impl Updater {
                 Refusal::Integrity("Next installer differs from the authenticated digests".into())
             }
             Err(TransportError::Length(message)) => Refusal::Integrity(message),
+            Err(TransportError::Cancelled) => Refusal::Cancelled,
             Err(error) => unavailable(error),
         };
         drop(file);

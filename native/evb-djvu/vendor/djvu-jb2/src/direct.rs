@@ -52,9 +52,22 @@ pub(crate) const MAX_TOTAL_SYMBOL_PIXELS: usize = 256 * 1024 * 1024;
 // direct records cost about the same time. The direct allowance lets a page up
 // to the 64 MP page limit be coded as direct tiles: a 62 MP scan otherwise failed
 // with `ImageTooLarge`. Any stream that passed the old 16 MP pixel cap still passes.
-pub(crate) const MAX_PAGE_SYMBOL_WORK: usize = 64 * 1024 * 1024;
+//
+// Native builds take pages up to 160 MP (600 DPI A3 is 70 MP). The direct
+// allowance grows with the page limit; a refinement pixel costs more units, so
+// refinement stays at 16 MP. wasm32 keeps the 64 MP limits.
+pub(crate) const MAX_PAGE_PIXELS: usize = if cfg!(target_arch = "wasm32") {
+    64 * 1024 * 1024
+} else {
+    160_000_000
+};
+pub(crate) const MAX_PAGE_SYMBOL_WORK: usize = if cfg!(target_arch = "wasm32") {
+    64 * 1024 * 1024
+} else {
+    160 * 1024 * 1024
+};
 /// Work units per decoded refinement pixel; see [`MAX_PAGE_SYMBOL_WORK`].
-pub(crate) const REFINE_PIXEL_WORK: usize = 4;
+pub(crate) const REFINE_PIXEL_WORK: usize = if cfg!(target_arch = "wasm32") { 4 } else { 10 };
 pub(super) const MAX_TOTAL_BLIT_PIXELS: usize = 256 * 1024 * 1024; // 256 MP total blit work — prevents type-7 DoS
 pub(super) const MAX_RECORDS: usize = 65_536; // 64 K records per stream — prevents DoS via record-loop spin on exhausted ZP input
 
@@ -66,9 +79,10 @@ pub(super) const MAX_RECORDS: usize = 65_536; // 64 K records per stream — pre
 /// halftone pages exceed 64 K, and every component needs at least a 2 × 2 cell.
 /// Allow one record per such cell beyond the fixed allowance. A 64 MP page of
 /// single-pixel copies, the slowest records no other budget limits, fills it
-/// in about 2 s natively.
+/// in about 2 s natively. The size comes from the stream header, so larger
+/// pages get no more records than that.
 pub(super) fn page_record_budget(page_pixels: usize) -> usize {
-    MAX_RECORDS + page_pixels / 4
+    MAX_RECORDS + page_pixels.min(64 * 1024 * 1024) / 4
 }
 
 /// Check that decoding a `w × h` symbol won't exceed per-symbol or stream-total budgets.

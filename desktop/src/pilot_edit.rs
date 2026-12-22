@@ -52,7 +52,8 @@ pub use pages::{
     EqualizeOutcome, EqualizePage, Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name,
 };
 mod protected;
-pub use protected::{MAX_PASSWORD_BYTES, Secret, Unlock, opens_prepared};
+pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
+pub use protected::{Secret, Unlock, opens_prepared};
 #[cfg(test)]
 mod combine_process_tests;
 #[cfg(test)]
@@ -1152,6 +1153,15 @@ impl PilotEdit {
             return Err(Error::new("markup", "Unknown text markup"));
         }
         let (_, lines) = geometry::markers(page, quads)?;
+        if lines.len() > kinds::limits::MARKUP_GEOMETRY_ITEMS {
+            return Err(Error::new(
+                "markup",
+                format!(
+                    "This highlight covers too many text fragments (maximum {}); split it into smaller highlights.",
+                    kinds::limits::MARKUP_GEOMETRY_ITEMS
+                ),
+            ));
+        }
         if subtype == "Highlight" {
             return self.merged_highlight(page_index, lines, color, opacity);
         }
@@ -1215,13 +1225,14 @@ impl PilotEdit {
                 .zip(&joined)
                 .filter(|(_, joined)| **joined)
                 .flat_map(|((_, rects), _)| rects.iter().copied())
-                .chain(lines),
+                .chain(lines.iter().copied()),
         );
-        if connected.is_empty() {
+        if connected.is_empty() || union.len() > kinds::limits::MARKUP_GEOMETRY_ITEMS {
+            let quad_points = if connected.is_empty() { union } else { lines };
             return self.create(
                 Kind::TextMarkup,
                 page_index,
-                json!({ "subtype": "Highlight", "quadPoints": union, "contents": "",
+                json!({ "subtype": "Highlight", "quadPoints": quad_points, "contents": "",
                     "color": color, "opacity": opacity }),
             );
         }
@@ -1578,8 +1589,14 @@ impl PilotEdit {
         opacity: f64,
     ) -> Result<String, Error> {
         let count: usize = paths.iter().map(Vec::len).sum();
-        if paths.is_empty() || paths.iter().any(|path| path.len() < 2) || count > 100_000 {
+        if paths.is_empty() || paths.iter().any(|path| path.len() < 2) {
             return Err(Error::new("ink", "Draw a longer stroke"));
+        }
+        if paths.len() > kinds::limits::SHAPE_STROKES || count > kinds::limits::SHAPE_POINTS {
+            return Err(Error::new(
+                "ink",
+                "This ink drawing is too complex; split it into separate strokes.",
+            ));
         }
         let (mut left, mut top, mut right, mut bottom) = (1f64, 1f64, 0f64, 0f64);
         for &[x, y] in paths.iter().flatten() {
@@ -2869,5 +2886,23 @@ mod save_as_optimize_tests {
         assert!(!conformance_allows_lossless_save_as(
             &json!({"pdfaLevel": "PDF/A-2b"})
         ));
+    }
+
+    #[test]
+    fn ink_enforces_save_point_ceiling_with_clear_message() {
+        let mut edit = PilotEdit::new(PathBuf::from("/tmp/ink-limit.pdf"), None);
+        let ok_stroke = vec![[0.1, 0.2]; 50_000];
+        edit.ink(0, &[ok_stroke], "#111111", 2.0, 1.0)
+            .expect("50,000-point stroke fits within save admission ceiling");
+
+        let too_many_points = vec![[0.1, 0.2]; kinds::limits::SHAPE_POINTS + 1];
+        let err = edit
+            .ink(0, &[too_many_points], "#111111", 2.0, 1.0)
+            .expect_err("oversized ink stroke must fail before save");
+        assert!(
+            err.message.contains("too complex"),
+            "expected complexity error, got: {}",
+            err.message
+        );
     }
 }

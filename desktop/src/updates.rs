@@ -3,6 +3,7 @@
 //! and mutation admission through the same owner. A worker can prepare a
 //! cancellable handoff. Only the owner can charge it and release it.
 
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
@@ -380,13 +381,23 @@ impl Updates {
                     engine.installer.dir(),
                     engine.installer.verifier(),
                     |percent| {
-                        report(Progress {
-                            attempt: attempt.clone(),
-                            percent,
-                        })
+                        if attempt.strong_count() == 0 {
+                            return ControlFlow::Break(());
+                        }
+                        if let Some(percent) = percent {
+                            report(Progress {
+                                attempt: attempt.clone(),
+                                percent,
+                            });
+                            if attempt.strong_count() == 0 {
+                                return ControlFlow::Break(());
+                            }
+                        }
+                        ControlFlow::Continue(())
                     },
                 ) {
                     Ok(_) => Ok(Done::Staged),
+                    Err(Refusal::Cancelled) if attempt.strong_count() == 0 => Ok(Done::Cancelled),
                     Err(error) if error.disposition() == Disposition::Retry => {
                         Ok(Done::Retry(candidate, error))
                     }

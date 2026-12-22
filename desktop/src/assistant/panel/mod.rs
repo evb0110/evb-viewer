@@ -338,25 +338,6 @@ pub fn mount(
     mount_with_state(owner, state, viewer, window, cx)
 }
 
-/// Mounts the assistant panel (or External MCP guide) from inside `Viewer::render`
-/// using the already-borrowed `&Viewer`, avoiding any re-entrant `viewer.read(cx)`.
-pub(crate) fn mount_for_viewer(
-    tab: String,
-    viewer_ref: &Viewer,
-    viewer: Entity<Viewer>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<(AnyElement, gpui::Pixels)> {
-    let window_id = window.window_handle().window_id().as_u64();
-    if cx.global::<Assistant>().guides.contains(&window_id) {
-        let theme = Theme::new(cx.global::<Settings>().active.dark);
-        return Some((guide::guide(window_id, theme, Some(viewer), cx), px(WIDTH)));
-    }
-    let owner = DocumentTab::of(tab, viewer_ref, cx);
-    let state = viewer_ref.agent_tab(cx);
-    mount_with_state(owner, state, viewer, window, cx)
-}
-
 fn mount_with_state(
     owner: DocumentTab,
     state: crate::viewport::agent::AgentTab,

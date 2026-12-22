@@ -192,6 +192,9 @@ enum BusyKind {
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) sliders: Vec<super::styles::ToolSlider>,
+    pub(super) style_numbers: Vec<super::styles::StyleNumberField>,
+    pub(super) color_popover: Option<gpui::Entity<crate::ui::Popover>>,
+    pub(super) fill_popover: Option<gpui::Entity<crate::ui::Popover>>,
     pub(super) style_entry: Option<super::styles::StyleEntry>,
     /// A worker shapes FreeText previews the history lacks.
     shaping: bool,
@@ -1161,16 +1164,6 @@ impl Viewer {
                 super::TabEvent::Cancelled(scope)
             });
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn settle_close_for_test(&mut self, published: bool, cx: &mut Context<Self>) {
-        self.editor.busy = None;
-        if let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |shared, _| shared.saving = false);
-        }
-        self.sync_loading_delays(cx);
-        self.settle_close(published, cx);
     }
 
     #[cfg(test)]

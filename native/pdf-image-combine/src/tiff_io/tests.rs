@@ -1614,3 +1614,64 @@ fn tiff_alpha_compositing_matches_scalar_formula_exhaustively() {
         assert_eq!(actual_planar, expected_planar, "planar rgba assoc={assoc}");
     }
 }
+
+#[test]
+fn reads_multipage_tiff_beyond_previous_250_frame_cap() {
+    let mut bytes = Cursor::new(Vec::new());
+    {
+        let mut encoder = TiffEncoder::new(&mut bytes).unwrap();
+        for frame in 0..260u32 {
+            let image = encoder.new_image::<colortype::Gray8>(1, 1).unwrap();
+            image.write_data(&[(frame & 0xff) as u8]).unwrap();
+        }
+    }
+    let tiff_bytes = bytes.into_inner();
+    let options = crate::PdfBuildOptions::default();
+    assert!(options.max_tiff_frames >= 260);
+    let mut count = 0usize;
+    let visited = visit_tiff_pdf_pages_from_bytes(
+        &tiff_bytes,
+        1_000_000,
+        None,
+        options.max_tiff_frames,
+        |_| {
+            count += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(visited, 260);
+    assert_eq!(count, 260);
+}
+
+#[test]
+fn rejects_hostile_cyclic_tiff_ifd_chain_immediately() {
+    // Classic little-endian TIFF with two minimal 0-entry IFDs:
+    // header (bytes 0..8) -> IFD 0 at offset 8 -> IFD 1 at offset 14 -> IFD 0 at offset 8.
+    let mut cyclic = Vec::new();
+    cyclic.extend_from_slice(b"II");
+    cyclic.extend_from_slice(&42u16.to_le_bytes());
+    cyclic.extend_from_slice(&8u32.to_le_bytes());
+    // IFD 0 at offset 8: 0 entries, next IFD = 14
+    cyclic.extend_from_slice(&0u16.to_le_bytes());
+    cyclic.extend_from_slice(&14u32.to_le_bytes());
+    // IFD 1 at offset 14: 0 entries, next IFD = 8 (cycle)
+    cyclic.extend_from_slice(&0u16.to_le_bytes());
+    cyclic.extend_from_slice(&8u32.to_le_bytes());
+
+    let err =
+        visit_tiff_pdf_pages_from_bytes(&cyclic, 1_000_000, None, DEFAULT_MAX_TIFF_FRAMES, |_| {
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("cyclic IFD"),
+        "expected cyclic IFD error, got: {err}"
+    );
+    #[cfg(not(target_family = "wasm"))]
+    assert_eq!(
+        probe_tiff_pdf_peak_bytes_from_bytes(&cyclic, 1_000_000, DEFAULT_MAX_TIFF_FRAMES),
+        0
+    );
+}

@@ -572,6 +572,7 @@ pub mod double {
                 results,
                 truncated: false,
                 page_count: total_pages,
+                coverage: None,
             })
         }
     }
