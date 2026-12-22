@@ -126,8 +126,11 @@ pub struct Dialog {
     panel_layout: bool,
     header_border: bool,
     scrollbar_gutter: bool,
+    body_vertical_padding: Option<(f32, f32)>,
+    description_size: Option<f32>,
     close_ring: bool,
     width: f32,
+    fullscreen: bool,
     close_label: Option<SharedString>,
     close_icon: &'static str,
     on_dismiss: Option<Handler>,
@@ -151,8 +154,11 @@ impl Dialog {
             panel_layout: false,
             header_border: true,
             scrollbar_gutter: true,
+            body_vertical_padding: None,
+            description_size: None,
             close_ring: true,
             width: tokens::MODAL_MAX_WIDTH,
+            fullscreen: false,
             close_label: None,
             close_icon: "ph:x",
             on_dismiss: None,
@@ -198,9 +204,32 @@ impl Dialog {
     }
 
     /// Reserve a balanced scrollbar gutter on the dialog's inline edges (default on).
-    /// Set to `false` for dialogs matching Stable's 24 px modal padding.
+    /// Set to `false` for dialogs matching Stable's `scrollbar-gutter: auto` (`OcrPopup.vue`).
+    #[allow(dead_code)]
     pub fn scrollbar_gutter(mut self, show: bool) -> Self {
         self.scrollbar_gutter = show;
+        self
+    }
+
+    /// Override the body's top and bottom padding before UI scale (e.g. `(0.0, SPACE_3XL)`
+    /// for dialogs whose first child draws its own top hairline).
+    #[allow(dead_code)]
+    pub fn body_vertical_padding(mut self, top: f32, bottom: f32) -> Self {
+        self.body_vertical_padding = Some((top, bottom));
+        self
+    }
+
+    /// Override the header description font size before UI scale (default `FONT_SIZE_SM`).
+    #[allow(dead_code)]
+    pub fn description_size(mut self, size: f32) -> Self {
+        self.description_size = Some(size);
+        self
+    }
+
+    /// Fill the covered view edge-to-edge, as Stable's modals do in its compact shell.
+    #[allow(dead_code)]
+    pub fn fullscreen(mut self, fullscreen: bool) -> Self {
+        self.fullscreen = fullscreen;
         self
     }
 
@@ -340,6 +369,10 @@ impl RenderOnce for Dialog {
         } else {
             padding
         };
+        let (body_top, body_bottom) = self
+            .body_vertical_padding
+            .unwrap_or((body_padding, body_padding));
+        let description_size = self.description_size.unwrap_or(tokens::FONT_SIZE_SM);
         let buttons = Rc::new(self.buttons);
         let selected = self.selected;
 
@@ -376,7 +409,7 @@ impl RenderOnce for Dialog {
                     .when_some(self.description.clone(), |column, description| {
                         column.child(
                             div()
-                                .text_size(pad(tokens::FONT_SIZE_SM))
+                                .text_size(pad(description_size))
                                 .text_color(theme.muted)
                                 .whitespace_normal()
                                 .child(description),
@@ -439,7 +472,8 @@ impl RenderOnce for Dialog {
             .min_h_0()
             .gap(pad(tokens::SPACE_3XL))
             .px(pad(inline))
-            .py(pad(body_padding))
+            .pt(pad(body_top))
+            .pb(pad(body_bottom))
             .text_size(pad(tokens::FONT_SIZE_SM))
             .children(self.body)
             .overflow_y_scrollbar()
@@ -473,7 +507,9 @@ impl RenderOnce for Dialog {
                 .debug_selector(|| format!("dialog-button-{index}"))
                 .role(Role::Button)
                 .aria_label(button.label.clone())
-                .aria_selected(Some(index) == selected)
+                // A selected state would make UIA offer SelectionItem
+                // instead of Invoke, so the ring reports focus instead.
+                .when(ring, |s| s.aria_active_descendant())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -483,14 +519,11 @@ impl RenderOnce for Dialog {
                 .when(button.kind != ButtonKind::Ghost, |s| {
                     s.border_1().border_color(border)
                 })
-                .when_else(
-                    button.kind == ButtonKind::Ghost || button.icon.is_some(),
-                    |s| {
-                        s.px(pad(tokens::SPACE_6XL))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                    },
-                    |s| s.px(pad(tokens::SPACE_12XL)),
-                )
+                .px(pad(tokens::SPACE_6XL))
+                .font_weight(match button.kind {
+                    ButtonKind::Primary | ButtonKind::Danger => gpui::FontWeight::SEMIBOLD,
+                    ButtonKind::Secondary | ButtonKind::Ghost => gpui::FontWeight::MEDIUM,
+                })
                 .text_color(fg)
                 .text_size(pad(tokens::FONT_SIZE_SM))
                 .when(ring, move |s| {
@@ -608,6 +641,9 @@ impl RenderOnce for Dialog {
             .border_1()
             .border_color(theme.border)
             .shadow(shadows(palette.shadow_lg))
+            .when(self.fullscreen, |surface| {
+                surface.size_full().max_h_full().rounded_none().border_0()
+            })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
             .when(has_body, |surface| surface.child(body))
@@ -653,8 +689,9 @@ impl RenderOnce for Dialog {
             .absolute()
             .inset_0()
             .overflow_hidden()
-            .px(px(gutter * 0.5))
-            .py(px(v_gutter))
+            .when(!self.fullscreen, |el| {
+                el.px(px(gutter * 0.5)).py(px(v_gutter))
+            })
             .occlude()
             .flex()
             .items_center()
@@ -786,6 +823,42 @@ mod tests {
             });
             press(cx, "tab");
         }
+    }
+
+    /// UIA offers Invoke only to a button without a selected state, so the
+    /// keyboard ring must reach assistive technology as focus.
+    #[gpui::test]
+    fn footer_buttons_stay_invocable_and_the_ring_reports_focus(cx: &mut TestAppContext) {
+        let (host, cx) = setup(cx);
+        cx.simulate_accessibility_activation();
+        host.update(cx, |host, cx| {
+            host.selected = Some(2);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let button = |name: &str| {
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .find(|(_, node)| {
+                        node["aria"]["role"] == "Button" && node["aria"]["label"] == name
+                    })
+                    .unwrap_or_else(|| panic!("no {name} button in {tree}"))
+            };
+            for name in ["Cancel", "Discard", "Save"] {
+                let (_, node) = button(name);
+                assert!(node["aria"].get("selected").is_none(), "{name}: {node}");
+            }
+            let (save, node) = button("Save");
+            let actions = node["aria"]["on_action"].as_array().unwrap();
+            assert!(actions.contains(&"Click".into()), "{node}");
+            assert_eq!(tree["active_descendant_focus"], save.as_str());
+        });
     }
 
     #[gpui::test]
@@ -1094,5 +1167,72 @@ mod tests {
             });
             cx.run_until_parked();
         }
+    }
+
+    #[gpui::test]
+    fn fullscreen_dialog_fills_viewport_and_custom_padding_scales_at_125(cx: &mut TestAppContext) {
+        struct FlexHost {
+            focus: FocusHandle,
+            fullscreen: bool,
+            surface_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+        impl gpui::Focusable for FlexHost {
+            fn focus_handle(&self, _: &App) -> FocusHandle {
+                self.focus.clone()
+            }
+        }
+        impl Render for FlexHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let surface_bounds = self.surface_bounds.clone();
+                div().relative().size_full().child(
+                    Dialog::new(&self.focus, "Recognize Text")
+                        .description("sample.pdf")
+                        .description_size(tokens::TEXT_SIZE_KICKER)
+                        .scrollbar_gutter(false)
+                        .body_vertical_padding(0.0, tokens::SPACE_3XL)
+                        .fullscreen(self.fullscreen)
+                        .on_bounds(move |bounds, _| *surface_bounds.borrow_mut() = Some(bounds))
+                        .button(DialogButton::ghost("Cancel", |_, _| {}))
+                        .button(DialogButton::primary("Run OCR", |_, _| {}))
+                        .child(div().h(px(24.)).child("Body")),
+                )
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let surface_bounds: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::default();
+        let (host, cx) = cx.add_window_view(|_, cx| FlexHost {
+            focus: cx.focus_handle(),
+            fullscreen: true,
+            surface_bounds: surface_bounds.clone(),
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let full = surface_bounds.borrow().expect("fullscreen surface bounds");
+        assert_eq!(full.origin, point(px(0.), px(0.)));
+        assert_eq!(full.size, gpui::size(px(800.), px(600.)));
+
+        // Non-fullscreen at 100% vs 125% scales the footer button cleanly.
+        host.update(cx, |h, cx| {
+            h.fullscreen = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let btn_100 = cx.debug_bounds("dialog-button-1").unwrap();
+
+        cx.update(|window, cx| {
+            cx.global_mut::<crate::shell::settings::Settings>()
+                .active
+                .interface_size = crate::shell::settings::InterfaceSize::Large;
+            window.draw(cx).clear(cx);
+        });
+        let btn_125 = cx.debug_bounds("dialog-button-1").unwrap();
+        assert!(
+            btn_125.size.height > btn_100.size.height + px(4.),
+            "dialog button height must scale at 125% ({btn_100:?} -> {btn_125:?})"
+        );
     }
 }
