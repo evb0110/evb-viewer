@@ -164,11 +164,25 @@ struct ZoomPopover {
     _focus: Subscription,
 }
 
+/// Where keyboard focus goes when an inline toolbar editor or popover closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FocusReturn {
+    None,
+    Page,
+    Button,
+}
+
 pub(super) struct Controls {
     dialog: Option<Dialog>,
+    /// Container focus handle for `#reader-toolbar` (not a tab stop) so plain
+    /// PageDown/PageUp/Home/End turn pages whenever any toolbar button has focus.
+    pub(super) toolbar_focus: FocusHandle,
+    /// Last focused button inside `#reader-toolbar`, used to rescue focus to
+    /// `Viewer::focus` if that button becomes disabled or folds away while focused.
+    pub(super) toolbar_focused: Option<FocusHandle>,
     /// Inline toolbar page-number editor (`PdfPageDropdown.vue`).
     page_editor: Option<PageEditor>,
-    /// Focus handle of the toolbar page button so Enter/Escape return focus there.
+    /// Focus handle of the toolbar page button so Escape returns focus there.
     page_button_focus: FocusHandle,
     /// Anchored zoom popover with presets and inline custom zoom input (`PdfZoomDropdown.vue`).
     zoom_popover: Option<ZoomPopover>,
@@ -207,6 +221,8 @@ impl Controls {
     pub(super) fn new(cx: &mut Context<Viewer>) -> Self {
         Self {
             dialog: None,
+            toolbar_focus: cx.focus_handle(),
+            toolbar_focused: None,
             page_editor: None,
             page_button_focus: cx.focus_handle().tab_stop(true),
             zoom_popover: None,
@@ -945,8 +961,8 @@ impl Viewer {
         if entries.is_empty() {
             return;
         }
-        self.close_page_editor(false, window, cx);
-        self.close_zoom_popover(false, window, cx);
+        self.close_page_editor(FocusReturn::None, window, cx);
+        self.close_zoom_popover(FocusReturn::None, window, cx);
         self.controls.menu_stale = false;
         if !self.controls.menu_open(cx) {
             self.controls.menu_focus = window.focused(cx);
@@ -984,7 +1000,17 @@ impl Viewer {
                 action,
                 target,
                 pages,
-            } => self.dispatch_on(action, Origin::Menu, target, pages, window, cx),
+            } => {
+                // Return focus to the reading surface before running the command so
+                // tool/view choices immediately restore reading keys, while commands
+                // that open a dialog, field, or workspace view override focus cleanly.
+                if self.document.is_some() {
+                    window.focus(&self.focus, cx);
+                } else if let Some(previous) = previous {
+                    window.focus(&previous, cx);
+                }
+                self.dispatch_on(action, Origin::Menu, target, pages, window, cx);
+            }
             Choice::Dispatch(action) => {
                 if let Some(previous) = previous {
                     window.focus(&previous, cx);
@@ -992,7 +1018,12 @@ impl Viewer {
                 window.dispatch_action(action.0, cx);
             }
             Choice::Row(index) => cx.emit(super::TabEvent::Chosen(index)),
-            Choice::Canvas(choice) => self.run_canvas_choice(choice, window, cx),
+            Choice::Canvas(choice) => {
+                if self.document.is_some() {
+                    window.focus(&self.focus, cx);
+                }
+                self.run_canvas_choice(choice, window, cx);
+            }
             Choice::Bookmark(target, choice) => {
                 self.apply_bookmark_choice(target, choice, window, cx)
             }
@@ -1014,8 +1045,8 @@ impl Viewer {
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         // A dialog takes over from an open menu or inline toolbar editor.
         self.close_menu(window, cx);
-        self.close_page_editor(false, window, cx);
-        self.close_zoom_popover(false, window, cx);
+        self.close_page_editor(FocusReturn::None, window, cx);
+        self.close_zoom_popover(FocusReturn::None, window, cx);
         if matches!(panel, Panel::Updates) {
             update::clear_offer_toast(cx);
         }
@@ -1110,7 +1141,7 @@ impl Viewer {
             return;
         }
         self.close_menu(window, cx);
-        self.close_zoom_popover(false, window, cx);
+        self.close_zoom_popover(FocusReturn::None, window, cx);
         self.wheel.fence();
         self.entry.clear();
         if let Some(editor) = &self.controls.page_editor {
@@ -1150,7 +1181,7 @@ impl Viewer {
     /// broken by commit or blur.
     pub(super) fn commit_page_editor(
         &mut self,
-        return_focus: bool,
+        return_focus: FocusReturn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1166,8 +1197,10 @@ impl Viewer {
         if let Some(page) = self.entry_target(editor.field.read(cx)) {
             self.jump(page);
         }
-        if return_focus {
-            window.focus(&self.controls.page_button_focus, cx);
+        match return_focus {
+            FocusReturn::Page => window.focus(&self.focus, cx),
+            FocusReturn::Button => window.focus(&self.controls.page_button_focus, cx),
+            FocusReturn::None => {}
         }
         cx.notify();
     }
@@ -1175,13 +1208,15 @@ impl Viewer {
     /// Cancels the inline page editor without changing the page.
     pub(super) fn cancel_page_editor(
         &mut self,
-        return_focus: bool,
+        return_focus: FocusReturn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.controls.page_editor.take().is_some() {
-            if return_focus {
-                window.focus(&self.controls.page_button_focus, cx);
+            match return_focus {
+                FocusReturn::Page => window.focus(&self.focus, cx),
+                FocusReturn::Button => window.focus(&self.controls.page_button_focus, cx),
+                FocusReturn::None => {}
             }
             cx.notify();
         }
@@ -1190,7 +1225,7 @@ impl Viewer {
     /// Closes the inline page editor without committing (for document/page-set transitions).
     pub(super) fn close_page_editor(
         &mut self,
-        return_focus: bool,
+        return_focus: FocusReturn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1199,7 +1234,7 @@ impl Viewer {
 
     /// Commits on blur or outside click without stealing focus back to the page button.
     pub(super) fn blur_page_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_page_editor(false, window, cx);
+        self.commit_page_editor(FocusReturn::None, window, cx);
     }
 
     /// Resyncs the inline page editor text when the current page changes while editing.
@@ -1227,7 +1262,7 @@ impl Viewer {
     /// Toggles the anchored zoom popover (`PdfZoomDropdown.vue`).
     pub(super) fn toggle_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.controls.zoom_popover.is_some() {
-            self.close_zoom_popover(false, window, cx);
+            self.close_zoom_popover(FocusReturn::Page, window, cx);
         } else {
             self.open_zoom_popover(window, cx);
         }
@@ -1245,7 +1280,7 @@ impl Viewer {
             return;
         }
         self.close_menu(window, cx);
-        self.close_page_editor(false, window, cx);
+        self.close_page_editor(FocusReturn::None, window, cx);
         let scale = cx.global::<Settings>().active.scale();
         let label = text(cx, "zoom.custom");
         let percent = self.zoom_percent_text();
@@ -1266,13 +1301,15 @@ impl Viewer {
 
     pub(super) fn close_zoom_popover(
         &mut self,
-        return_focus: bool,
+        return_focus: FocusReturn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.controls.zoom_popover.take().is_some() {
-            if return_focus {
-                window.focus(&self.controls.zoom_button_focus, cx);
+            match return_focus {
+                FocusReturn::Page => window.focus(&self.focus, cx),
+                FocusReturn::Button => window.focus(&self.controls.zoom_button_focus, cx),
+                FocusReturn::None => {}
             }
             cx.notify();
         }
@@ -1289,7 +1326,7 @@ impl Viewer {
             Zoom::Manual(crate::layout::clamp_manual_zoom(scale)),
             centre,
         );
-        self.close_zoom_popover(false, window, cx);
+        self.close_zoom_popover(FocusReturn::Page, window, cx);
     }
 
     /// Applies the custom zoom percentage on Enter (`PdfZoomDropdown.vue::applyCustomZoom`).
@@ -1311,7 +1348,7 @@ impl Viewer {
             let clamped = crate::layout::clamp_manual_zoom(percent / 100.0);
             let centre = self.centre();
             self.zoom_to(Zoom::Manual(clamped), centre);
-            self.close_zoom_popover(true, window, cx);
+            self.close_zoom_popover(FocusReturn::Page, window, cx);
         } else {
             let current = self.zoom_percent_text();
             if let Some(popover) = &mut self.controls.zoom_popover {
@@ -1329,7 +1366,7 @@ impl Viewer {
         if self.controls.page_editor.is_some() {
             if self.pages().is_empty() || self.controls.settings_page.is_some() || self.scan_open()
             {
-                self.close_page_editor(false, window, cx);
+                self.close_page_editor(FocusReturn::None, window, cx);
             } else {
                 self.sync_page_editor_text(Some(window), cx);
             }
@@ -1337,7 +1374,7 @@ impl Viewer {
         if self.controls.zoom_popover.is_some() {
             if self.document.is_none() || self.controls.settings_page.is_some() || self.scan_open()
             {
-                self.close_zoom_popover(false, window, cx);
+                self.close_zoom_popover(FocusReturn::None, window, cx);
             } else {
                 let percent = self.zoom_percent_text();
                 if let Some(popover) = &mut self.controls.zoom_popover
@@ -1701,7 +1738,7 @@ impl Viewer {
             Reader(Fullscreen) => {
                 // The pressed button is about to leave the screen with the toolbar.
                 window.focus(&self.focus, cx);
-                self.close_zoom_popover(false, window, cx);
+                self.close_zoom_popover(FocusReturn::None, window, cx);
                 shell::toggle_fullscreen(window);
             }
             PreviousPage | NextPage => {
@@ -2116,7 +2153,7 @@ impl Viewer {
         }
         if key == "escape" && !m.modified() {
             if self.controls.zoom_popover.is_some() {
-                self.close_zoom_popover(true, window, cx);
+                self.close_zoom_popover(FocusReturn::Button, window, cx);
                 return true;
             }
             if self.controls.error.is_some() || matches!(self.status, Status::Failed(_)) {
