@@ -14,7 +14,9 @@ use super::{
     models::{self, Choice, Model},
     providers::{self, Instance},
     scope::Scopes,
-    secrets, server, usage,
+    secrets, server,
+    shell_environment::ShellEnvironment,
+    usage,
 };
 use crate::{field::Field, shell::settings::Settings};
 use futures::{StreamExt, channel::mpsc};
@@ -93,24 +95,12 @@ pub struct Assistant {
     /// Windows that show the External MCP setup guide.
     pub guides: std::collections::HashSet<u64>,
     pub guide: Guide,
-    /// The app's environment at start: CLI lookup, Codex's environment and
-    /// the `EVB_MCP_*` overrides read from it.
-    env: Arc<Vec<(std::ffi::OsString, std::ffi::OsString)>>,
+    shell: Arc<ShellEnvironment>,
 }
 
 impl Assistant {
     fn var(&self, name: &str) -> Option<String> {
-        self.env
-            .iter()
-            .find(|(k, _)| k == name)
-            .and_then(|(_, v)| v.to_str().map(str::to_owned))
-    }
-
-    fn codex_cli(&self) -> Option<PathBuf> {
-        let env = self.env.clone();
-        providers::codex_cli(&move |name| {
-            env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
-        })
+        self.shell.inherited(name)?.to_str().map(str::to_owned)
     }
 
     fn port(&self) -> u16 {
@@ -121,13 +111,6 @@ impl Assistant {
         match self.var("EVB_MCP_TOKEN").filter(|t| !t.trim().is_empty()) {
             Some(token) => Ok(token.trim().to_owned()),
             None => super::token::ensure(profile),
-        }
-    }
-
-    fn codex(&self, program: PathBuf) -> codex::Codex {
-        codex::Codex {
-            program,
-            env: self.env.to_vec(),
         }
     }
 }
@@ -248,7 +231,7 @@ pub fn install_with(
             allow: Some(allow),
             ..Guide::default()
         },
-        env: Arc::new(env),
+        shell: Arc::new(ShellEnvironment::new(env)),
     });
     apply(cx);
     cx.observe_global::<Settings>(apply).detach();
@@ -286,50 +269,21 @@ fn apply(cx: &mut App) {
         assistant.applied.0 = wanted.0;
     }
     if wanted.1 != assistant.applied.1 {
-        let codex = assistant.codex_cli().is_some();
-        // A change made in Settings is confirmed in the setup guide first, as
-        // Electron confirms it before touching the Codex settings. Startup
-        // follows the stored setting, and without Codex disabling just stops.
-        let ask = match (assistant.started, wanted.1, codex) {
-            (false, ..) | (true, false, false) => None,
-            (true, true, false) => Some(Pending::InstallCodex),
-            (true, true, true) => Some(Pending::Enable),
-            (true, false, true) => Some(Pending::Disable),
-        };
-        match ask {
-            Some(pending) => {
-                assistant.pending = Some(pending);
-                let allow = assistant.guide.allow.clone();
-                if cx.has_global::<crate::workspace::session::Session>()
-                    && let Some(front) = crate::workspace::session::front(cx)
-                {
-                    cx.global_mut::<Assistant>()
-                        .guides
-                        .insert(front.window_id().as_u64());
-                    if let Some(allow) = allow {
-                        let _ = front.update(cx, |_, window, cx| window.focus(&allow, cx));
-                    }
+        if assistant.started {
+            // A change in Settings needs a confirmation if Codex is installed.
+            discover_codex(Some(wanted.1), cx);
+        } else {
+            // Startup follows the stored setting without running a shell or a CLI.
+            let port = assistant.port();
+            let token = assistant.var("EVB_MCP_TOKEN");
+            match server::start_external(&profile, port, token, assistant.bridge.clone()) {
+                Ok(running) => {
+                    assistant.external = Some(running);
+                    assistant.guide.error = None;
                 }
-                refresh_guide(cx);
+                Err(error) => assistant.guide.error = Some(error.to_string()),
             }
-            None if wanted.1 => {
-                let port = assistant.port();
-                let token = assistant.var("EVB_MCP_TOKEN");
-                match server::start_external(&profile, port, token, assistant.bridge.clone()) {
-                    Ok(running) => {
-                        assistant.external = Some(running);
-                        assistant.guide.error = None;
-                    }
-                    Err(error) => assistant.guide.error = Some(error.to_string()),
-                }
-                assistant.applied.1 = true;
-            }
-            None => {
-                // Dropping the server cancels its requests and releases the port.
-                assistant.external = None;
-                assistant.guide.error = None;
-                assistant.applied.1 = false;
-            }
+            assistant.applied.1 = true;
         }
     }
     cx.global_mut::<Assistant>().started = true;
@@ -351,6 +305,71 @@ fn apply_assistant(enabled: bool, assistant: &mut Assistant) {
 
 /// The server, URL, snippets and Codex state the guide shows.
 pub fn refresh_guide(cx: &mut App) {
+    discover_codex(None, cx);
+}
+
+/// Login profiles and CLI discovery can take seconds. On return, check that
+/// the user still wants the change before presenting its confirmation.
+fn discover_codex(change: Option<bool>, cx: &mut App) {
+    let assistant = cx.global_mut::<Assistant>();
+    if assistant.profile.is_none() {
+        return;
+    }
+    let shell = assistant.shell.clone();
+    if change.is_none() {
+        assistant.guide.busy = true;
+    }
+    let task = cx
+        .background_executor()
+        .spawn(async move { providers::codex_cli(&shell) });
+    cx.spawn(async move |cx| {
+        let codex = task.await;
+        cx.update(|cx| {
+            if let Some(enable) = change {
+                if cx.global::<Settings>().active.agent_mcp != enable {
+                    return;
+                }
+                let assistant = cx.global_mut::<Assistant>();
+                if assistant.applied.1 == enable || assistant.pending.is_some() {
+                    return;
+                }
+                assistant.pending = Some(match (enable, codex.is_some()) {
+                    (true, false) => Pending::InstallCodex,
+                    (true, true) => Pending::Enable,
+                    (false, true) => Pending::Disable,
+                    (false, false) => {
+                        // Without Codex, disabling just closes the server.
+                        assistant.external = None;
+                        assistant.guide.error = None;
+                        assistant.applied.1 = false;
+                        trace_guide(cx);
+                        cx.refresh_windows();
+                        return;
+                    }
+                });
+                let allow = assistant.guide.allow.clone();
+                if cx.has_global::<crate::workspace::session::Session>()
+                    && let Some(front) = crate::workspace::session::front(cx)
+                {
+                    cx.global_mut::<Assistant>()
+                        .guides
+                        .insert(front.window_id().as_u64());
+                    if let Some(allow) = allow {
+                        let _ = front.update(cx, |_, window, cx| window.focus(&allow, cx));
+                    }
+                }
+            } else {
+                cx.global_mut::<Assistant>().guide.busy = false;
+            }
+            populate_guide(codex, cx);
+            trace_guide(cx);
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
     let Some(profile) = assistant.profile.clone() else {
         return;
@@ -360,8 +379,6 @@ pub fn refresh_guide(cx: &mut App) {
     let url = format!("http://127.0.0.1:{port}");
     let launch = std::env::current_exe().map(|exe| codex::launch(&exe, &url));
     let token = assistant.external_token(&profile);
-    let codex_cli = assistant.codex_cli();
-    let codex = codex_cli.clone().map(|program| assistant.codex(program));
     let guide = &mut assistant.guide;
     guide.server = identity.name.clone();
     guide.url = url;
@@ -369,7 +386,7 @@ pub fn refresh_guide(cx: &mut App) {
         (Ok(launch), Ok(token)) => codex::snippets(&identity.name, launch, token).into(),
         _ => Vec::new(),
     };
-    guide.codex = codex_cli;
+    guide.codex = codex.as_ref().map(|cli| cli.program.clone());
     guide.registration = None;
     let (Some(codex), Ok(launch), Ok(token)) = (codex, launch, token) else {
         return;
@@ -447,9 +464,7 @@ fn change_external(enable: bool, cx: &mut App) {
     assistant.guide.busy = true;
     assistant.guide.error = None;
     let name = server::identity(port, false, Some(&profile)).name;
-    let codex = assistant
-        .codex_cli()
-        .map(|program| assistant.codex(program));
+    let shell = assistant.shell.clone();
     let launch = std::env::current_exe()
         .map(|exe| codex::launch(&exe, &url))
         .map_err(|e| e.to_string());
@@ -457,7 +472,7 @@ fn change_external(enable: bool, cx: &mut App) {
         .external_token(&profile)
         .map_err(|e| e.to_string());
     let task = cx.background_executor().spawn(async move {
-        let (Some(codex), launch, token) = (codex, launch?, token?) else {
+        let (Some(codex), launch, token) = (providers::codex_cli(&shell), launch?, token?) else {
             return Ok(None);
         };
         if enable {
@@ -869,15 +884,18 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     assistant
         .catalogs
         .insert(instance.id.clone(), Catalog::Checking);
-    let env = assistant.env.clone();
+    let shell = assistant.shell.clone();
     let jobs = assistant.jobs.clone();
     let instance = instance.clone();
+    let strings = cx.global::<Settings>().active.strings.clone();
     std::thread::spawn(move || {
-        let lookup = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
         let cwd = profile.join("assistant").join("cwd");
         let _ = std::fs::create_dir_all(&cwd);
-        let result = match providers::prepare(&instance, &store(&profile), &env, &lookup) {
+        let result = match providers::prepare(&instance, &store(&profile), &shell) {
             Ok(launch) => providers::probe(instance.driver, launch, &cwd),
+            Err(providers::Blocked::MissingNode) => {
+                Err(super::chat::Notice::missing_node(instance.driver).render(&strings))
+            }
             Err(blocked) => Err(format!("{blocked:?}")),
         };
         let id = instance.id;
@@ -905,8 +923,7 @@ fn environment(assistant: &Assistant, profile: PathBuf) -> Arc<Environment> {
         secrets: secrets::Store::open(&profile, secrets::system()),
         profile: Some(profile),
         cwd,
-        base_env: std::env::vars_os().collect(),
-        lookup: Box::new(|name: &str| std::env::var_os(name)),
+        shell: assistant.shell.clone(),
         server_url: Box::new(move || {
             let mut slot = embedded.lock().unwrap();
             if slot.is_none() {
