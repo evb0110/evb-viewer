@@ -7,7 +7,9 @@
 //! writes them onto the searchable copy. Saved ones are in those bytes, which the engine carries over,
 //! and a Save finds them again by their `/NM` name. The drafts a crash keeps are rebound to the new
 //! revision in the same commit.
-use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error};
+use super::{
+    Error, NoteDrafts, PilotEdit, ensure_directory, holds, recovery, replaced, store_error,
+};
 use crate::{
     engine,
     history::{
@@ -41,7 +43,8 @@ pub struct OcrBasis {
 }
 
 impl PilotEdit {
-    /// The bytes an OCR run reads now: what the views show.
+    /// The bytes an OCR run reads now: what the views show. A file another program replaced holds a
+    /// different document, whose text must not join these edits.
     pub fn ocr_basis(&self) -> Result<OcrBasis, Error> {
         let slot = self.document.directory.lock().unwrap();
         let document = slot.as_ref();
@@ -59,8 +62,17 @@ impl PilotEdit {
         let input = document
             .and_then(|document| document.state().destination)
             .map_or_else(|| self.source.clone(), PathBuf::from);
+        let read = engine::file_revision(&input)?;
+        let same = match (document, &self.document.opened) {
+            (Some(document), _) => holds(&input, &document.state().baseline.unwrap_or_default()),
+            (None, Some(opened)) => engine::handle_revision(&opened.lock().unwrap())? == read,
+            (None, None) => true,
+        };
+        if !same {
+            return Err(replaced());
+        }
         Ok(OcrBasis {
-            file_revision: Some(engine::file_revision(&input)?),
+            file_revision: Some(read),
             input,
             expected: None,
             lease: None,
@@ -79,7 +91,7 @@ impl PilotEdit {
     ) -> Result<Adopted, Error> {
         let changed = || Error::new("revision", "The document changed while OCR ran.");
         let mut slot = self.document.directory.lock().unwrap();
-        let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
+        let document = ensure_directory(&mut slot, &self.document, &self.source, revision, false)?;
         let state = document.state();
         if state.current.as_ref().map(|current| current.id) != basis.expected {
             return Err(changed());
