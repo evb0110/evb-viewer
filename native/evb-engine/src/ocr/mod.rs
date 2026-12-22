@@ -1089,7 +1089,12 @@ fn run_existing_text_selection(
         let Some(text) = texts.get(&page.page_number) else {
             continue;
         };
-        if !selection::classify(text, vis, &page.languages).should_ocr(supersession_policy) {
+        if !selection::classify(text, vis, &page.languages).should_ocr(
+            supersession_policy,
+            vis,
+            text,
+            &page.languages,
+        ) {
             continue;
         }
         if vis.evb_ocr_layer {

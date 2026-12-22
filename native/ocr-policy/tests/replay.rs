@@ -43,7 +43,12 @@ fn replay(data: &str) {
                 &optional(&a["visibility"]),
                 &optional::<Vec<_>>(&a["languages"]),
             )),
-            "shouldOcrClassifiedPage" => value(read::<Classification>(a).should_ocr(read(b))),
+            "shouldOcrClassifiedPage" => value(read::<Classification>(a).should_ocr(
+                read(b),
+                &optional(c),
+                d.as_str().unwrap_or(""),
+                &[],
+            )),
             "selectOcrPagesByExistingText" => value(select(read(a))),
             "planMultilingualScriptPasses" => value(plan(&read::<Vec<_>>(a)).unwrap()),
             "canReadEarlyPrint" => value(can_read_early_print(&read::<Vec<_>>(a))),
