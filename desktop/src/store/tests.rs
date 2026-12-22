@@ -535,22 +535,61 @@ fn moving_to_a_missing_name_without_hard_links_never_replaces() {
     use super::fsio::move_to_missing;
 
     let fixture = Fixture::new("exclusive-rename");
-    let source = fixture.file("Source.pdf", ORIGINAL);
-    let target = fixture.file("Target.pdf", EXTERNAL);
+    let folder = fixture.files.join("a".repeat(120)).join("b".repeat(120));
+    fs::create_dir_all(&folder).unwrap();
+    let source = folder.join("Source.pdf");
+    let target = folder.join("Target.pdf");
+    for exclusive_unsupported in [false, true] {
+        fs::write(&source, ORIGINAL).unwrap();
+        fs::write(&target, EXTERNAL).unwrap();
+        hooks::on("move-hard-link", || {
+            let cross_device = if cfg!(windows) { 17 } else { 18 };
+            Err(io::Error::from_raw_os_error(cross_device))
+        });
+        if exclusive_unsupported {
+            hooks::on("move-exclusive-rename", || {
+                let unsupported = if cfg!(windows) { 50 } else { 22 };
+                Err(io::Error::from_raw_os_error(unsupported))
+            });
+        }
+        let refused = move_to_missing(&source, &target, false);
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
+        fs::remove_file(&target).unwrap();
+        let moved = move_to_missing(&source, &target, false);
+        hooks::clear();
+
+        moved.unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read(&target).unwrap(), ORIGINAL);
+    }
+}
+
+#[test]
+fn save_as_works_when_the_volume_lacks_hard_links_and_exclusive_rename() {
+    let fixture = Fixture::new("save-as-rename-fallback");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.files.join("Copy.pdf");
+    let mut doc = fixture.open_from(&book);
     hooks::on("move-hard-link", || {
         let cross_device = if cfg!(windows) { 17 } else { 18 };
         Err(io::Error::from_raw_os_error(cross_device))
     });
-    let refused = move_to_missing(&source, &target, false);
-    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-    assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
-    fs::remove_file(&target).unwrap();
-    let moved = move_to_missing(&source, &target, false);
+    hooks::on("move-exclusive-rename", || {
+        let unsupported = if cfg!(windows) { 50 } else { 22 };
+        Err(io::Error::from_raw_os_error(unsupported))
+    });
+    let result = doc.save(SaveOptions {
+        commit: Some(Mutation::new(Change::Append(EDIT_A))),
+        save_as: Some(&target),
+        save_as_expected: super::publication::Expected::Missing,
+        ..SaveOptions::default()
+    });
     hooks::clear();
 
-    moved.unwrap();
-    assert!(!source.exists());
-    assert_eq!(fs::read(&target).unwrap(), ORIGINAL);
+    assert_saved(&result.unwrap());
+    assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
 }
 
 #[test]

@@ -234,7 +234,8 @@ fn is_no_hard_link(error: &io::Error) -> bool {
 }
 
 /// `moveFileToMissingPath`: a hard link that refuses an existing entry, then the source's unlink, whose
-/// failure `keep_source_on_error` tolerates. On a volume without hard links, use an exclusive rename.
+/// failure `keep_source_on_error` tolerates. If hard links and exclusive rename are unavailable,
+/// check the target immediately before renaming.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
@@ -243,48 +244,87 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
         Err(error) if is_no_hard_link(&error) => {
             return retry_windows(|| {
-                #[cfg(unix)]
-                let moved = {
-                    use std::ffi::CString;
-                    use std::os::unix::ffi::OsStrExt;
-                    let from = CString::new(source.as_os_str().as_bytes())?;
-                    let to = CString::new(target.as_os_str().as_bytes())?;
-                    // SAFETY: both paths are NUL-terminated and outlive the call.
-                    unsafe {
-                        #[cfg(target_os = "linux")]
-                        {
-                            let cwd = libc::AT_FDCWD;
-                            libc::renameat2(
-                                cwd,
-                                from.as_ptr(),
-                                cwd,
-                                to.as_ptr(),
-                                libc::RENAME_NOREPLACE,
-                            ) == 0
+                let exclusive = super::drill::point("move-exclusive-rename").and_then(|()| {
+                    #[cfg(unix)]
+                    let moved = {
+                        use std::ffi::CString;
+                        use std::os::unix::ffi::OsStrExt;
+                        let from = CString::new(source.as_os_str().as_bytes())?;
+                        let to = CString::new(target.as_os_str().as_bytes())?;
+                        // SAFETY: both paths are NUL-terminated and outlive the call.
+                        unsafe {
+                            #[cfg(target_os = "linux")]
+                            {
+                                let cwd = libc::AT_FDCWD;
+                                libc::renameat2(
+                                    cwd,
+                                    from.as_ptr(),
+                                    cwd,
+                                    to.as_ptr(),
+                                    libc::RENAME_NOREPLACE,
+                                ) == 0
+                            }
+                            #[cfg(target_vendor = "apple")]
+                            {
+                                libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) == 0
+                            }
                         }
-                        #[cfg(target_vendor = "apple")]
-                        {
-                            libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) == 0
-                        }
-                    }
-                };
-                #[cfg(windows)]
-                let moved = {
-                    use std::os::windows::ffi::OsStrExt;
-                    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-                    let wide = |path: &Path| {
-                        path.as_os_str()
-                            .encode_wide()
-                            .chain([0])
-                            .collect::<Vec<_>>()
                     };
-                    // SAFETY: both paths are NUL-terminated and outlive the call.
-                    unsafe { MoveFileExW(wide(source).as_ptr(), wide(target).as_ptr(), 0) != 0 }
+                    #[cfg(windows)]
+                    let moved = {
+                        use std::os::windows::ffi::OsStrExt;
+                        use std::path::{Component, Prefix};
+                        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+                        let wide = |path: &Path| -> io::Result<Vec<u16>> {
+                            let path = std::path::absolute(path)?;
+                            let (prefix, skip) = match path.components().next() {
+                                Some(Component::Prefix(part)) => match part.kind() {
+                                    Prefix::Disk(_) => (r"\\?\", 0),
+                                    Prefix::UNC(_, _) => (r"\\?\UNC\", 2),
+                                    _ => ("", 0),
+                                },
+                                _ => ("", 0),
+                            };
+                            Ok(prefix
+                                .encode_utf16()
+                                .chain(path.as_os_str().encode_wide().skip(skip))
+                                .chain([0])
+                                .collect())
+                        };
+                        let from = wide(source)?;
+                        let to = wide(target)?;
+                        // SAFETY: both paths are NUL-terminated and outlive the call.
+                        unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) != 0 }
+                    };
+                    if moved {
+                        Ok(())
+                    } else {
+                        Err(io::Error::last_os_error())
+                    }
+                });
+                let Err(error) = exclusive else {
+                    return Ok(());
                 };
-                if moved {
-                    Ok(())
-                } else {
-                    Err(io::Error::last_os_error())
+                #[cfg(unix)]
+                let unsupported = [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS];
+                #[cfg(windows)]
+                let unsupported = [87, 50, 120];
+                if !error
+                    .raw_os_error()
+                    .is_some_and(|code| unsupported.contains(&code))
+                {
+                    return Err(error);
+                }
+                match fs::symlink_metadata(target) {
+                    Ok(_) => Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!("file exists: {}", target.display()),
+                    )),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        fs::rename(source, target)
+                    }
+                    Err(error) => Err(error),
                 }
             });
         }
