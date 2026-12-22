@@ -4652,7 +4652,7 @@ impl WorkspaceWindow {
 impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
-        first_frame::record(window, cx);
+        first_frame::record(&cx.entity(), window, cx);
         self.sync_title(window, cx);
         self.reconcile_maximized_pane();
         self.tab_focuses.retain(|id, _| self.tabs.contains_key(id));
@@ -4745,7 +4745,11 @@ impl Render for WorkspaceWindow {
                 )))
                 .children(assistant_stub)
         });
-        let cache_chrome = !window.is_a11y_active();
+        let shown_pane = |cx: &App| self.active_viewer().map(|viewer| viewer.read(cx).pane());
+        let old_pane = shown_pane(cx);
+        let panes = self.node_element(&layout, body, window, cx);
+        // The bars show the zoom, which follows the size of the active pane.
+        let cache_chrome = !window.is_a11y_active() && shown_pane(cx) == old_pane;
         let shared_toolbar = (!zen).then(|| {
             let cacheable = self
                 .active_viewer()
@@ -5024,13 +5028,7 @@ impl Render for WorkspaceWindow {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .size_full()
-                        .child(self.node_element(&layout, body, window, cx)),
-                )
+                .child(div().flex_1().min_w_0().size_full().child(panes))
                 .children(assistant),
         )
         .children(shared_status_bar)

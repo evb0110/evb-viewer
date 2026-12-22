@@ -15,7 +15,14 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use std::cell::RefCell;
 
 /// Every element's bounds, sorted.
-type Frame = Vec<[f32; 4]>;
+type Outlines = Vec<[f32; 4]>;
+
+/// What one frame shows: its elements, and the zoom and page in the toolbar.
+#[derive(Clone, Default)]
+struct Frame {
+    outlines: Outlines,
+    place: String,
+}
 
 const PAGE: PageBox = PageBox {
     view_box: [0., 0., 612., 792.],
@@ -30,9 +37,6 @@ const UNFIXED: &[Unfixed] = &[
         "the tab strip scrolls to the shown tab a frame late",
         |_, b| b[1] + b[3] <= 41.,
     ),
-    ("the zoom label comes a frame late", |name, _| {
-        ["PDF to DjVu", "resize with a split"].contains(&name)
-    }),
     ("scan cleanup measures its own width", |name, _| {
         ["open scan cleanup", "resize with scan cleanup"].contains(&name)
     }),
@@ -49,18 +53,29 @@ thread_local! {
 }
 
 /// Called as a frame starts: what a frame defers runs before the next frame.
-pub(super) fn record(window: &mut Window, cx: &mut App) {
+pub(super) fn record(workspace: &Entity<WorkspaceWindow>, window: &mut Window, cx: &mut App) {
     if FRAMES.with_borrow(Option::is_some) {
-        window.defer(cx, |window, _| {
-            let frame = outlines(window);
+        let workspace = workspace.clone();
+        window.defer(cx, move |window, cx| {
+            let frame = Frame {
+                outlines: outlines(window),
+                place: place(workspace.read(cx), cx),
+            };
             FRAMES.with_borrow_mut(|frames| frames.iter_mut().for_each(|f| f.push(frame.clone())));
         });
     }
 }
 
-fn outlines(window: &Window) -> Frame {
+fn place(workspace: &WorkspaceWindow, cx: &App) -> String {
+    workspace
+        .active_viewer()
+        .map(|viewer| viewer.read(cx).drawn_place(cx).0)
+        .unwrap_or_default()
+}
+
+fn outlines(window: &Window) -> Outlines {
     let scale = window.scale_factor();
-    let mut frame: Frame = window
+    let mut frame: Outlines = window
         .painted_quads()
         .iter()
         .filter(|quad| quad.border_color == gpui::red())
@@ -79,13 +94,18 @@ fn outlines(window: &Window) -> Frame {
 }
 
 /// The bounds in `a` that `b` has none for.
-fn missing(a: &Frame, b: &Frame) -> Vec<[f32; 4]> {
-    let mut rest = b.clone();
-    a.iter()
+fn missing(a: &Frame, b: &Frame) -> Outlines {
+    let near = |x: &[f32; 4], y: &[f32; 4]| x.iter().zip(y).all(|(x, y)| (x - y).abs() <= 0.5);
+    if a.outlines.len() == b.outlines.len()
+        && a.outlines.iter().zip(&b.outlines).all(|(x, y)| near(x, y))
+    {
+        return Outlines::new();
+    }
+    let mut rest = b.outlines.clone();
+    a.outlines
+        .iter()
         .filter(|bounds| {
-            let found = rest
-                .iter()
-                .position(|other| bounds.iter().zip(other).all(|(x, y)| (x - y).abs() <= 0.5));
+            let found = rest.iter().position(|other| near(bounds, other));
             found.map(|at| rest.remove(at)).is_none()
         })
         .copied()
@@ -162,20 +182,52 @@ impl Rig {
 
     fn settle(&mut self) -> Frame {
         self.view.run_until_parked();
-        let mut last = Frame::new();
+        self.with(|w, _, cx| {
+            for viewer in w.tabs.values() {
+                viewer.update(cx, |viewer, _| viewer.delay_opening_notice_for_test());
+            }
+        });
+        let mut last = Frame::default();
         for _ in 0..6 {
+            let handle = self.handle;
             let frame = self.view.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear(cx);
-                outlines(window)
+                Frame {
+                    outlines: outlines(window),
+                    place: String::new(),
+                }
+            });
+            let frame = self.view.read(|cx| Frame {
+                place: place(handle.read(cx).unwrap(), cx),
+                ..frame
             });
             self.view.run_until_parked();
-            if missing(&frame, &last).is_empty() && missing(&last, &frame).is_empty() {
+            if frame.place == last.place
+                && missing(&frame, &last).is_empty()
+                && missing(&last, &frame).is_empty()
+            {
                 return frame;
             }
             last = frame;
         }
         panic!("the window never settles");
+    }
+
+    /// The page area the toolbar's zoom is for is the one the pages have.
+    fn check_page_area(&self, name: &str) {
+        self.view.read(|cx| {
+            let workspace = self.handle.read(cx).unwrap();
+            let viewer = workspace.active_viewer().unwrap().read(cx);
+            let (label, shown, measured) = viewer.drawn_place(cx);
+            assert!(
+                label.is_empty()
+                    || label.starts_with("–")
+                    || (shown.0 - measured.0).abs() <= 1. && (shown.1 - measured.1).abs() <= 1.,
+                "{name} at {}: {shown:?} is not the measured {measured:?}",
+                self.width
+            );
+        });
     }
 
     /// Makes one change and compares every frame it draws with the state before and after.
@@ -187,11 +239,14 @@ impl Rig {
         self.view.run_until_parked();
         let frames = FRAMES.take().unwrap();
         let after = self.settle();
+        self.check_page_area(name);
         for (index, frame) in frames.iter().enumerate() {
             let mut early = missing(frame, &after);
             let mut late = missing(&after, frame);
-            if early.is_empty() && late.is_empty()
-                || missing(frame, &before).is_empty() && missing(&before, frame).is_empty()
+            if early.is_empty() && late.is_empty() && frame.place == after.place
+                || missing(frame, &before).is_empty()
+                    && missing(&before, frame).is_empty()
+                    && frame.place == before.place
             {
                 continue;
             }
@@ -201,17 +256,19 @@ impl Rig {
                 late.retain(|bounds| !cause.1(name, bounds));
                 *count += usize::from(early.len() + late.len() < all);
             }
-            if early.is_empty() && late.is_empty() {
+            if early.is_empty() && late.is_empty() && frame.place == after.place {
                 continue;
             }
             self.wrong.push(format!(
-                "{name} at {from} to {}, frame {}: {} of {} elements out of place, {:?} not {:?}",
+                "{name} at {from} to {}, frame {}: {} of {} elements out of place, {:?} not {:?}, toolbar {} not {}",
                 self.width,
                 index + 1,
                 early.len().max(late.len()),
-                after.len(),
+                after.outlines.len(),
                 &early[..early.len().min(3)],
                 &late[..late.len().min(3)],
+                frame.place,
+                after.place,
             ));
         }
     }
@@ -299,6 +356,11 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
             ("new pane right", Action::NewPaneRight),
         ] {
             rig.check(name, |rig| rig.run(action));
+            for change in ["maximize", "restore"] {
+                rig.check(&format!("{change} {name}"), |rig| {
+                    rig.run(Action::MaximizePane)
+                });
+            }
             rig.check(&format!("close {name}"), Rig::close_front);
         }
         rig.check("new whiteboard", |rig| {
@@ -315,6 +377,10 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
             rig.check(&format!("open {name}"), |rig| rig.viewer_action(action));
             rig.check(&format!("close {name}"), |rig| rig.viewer_action(action));
         }
+        rig.check("open the search sidebar", |rig| {
+            rig.viewer_action(Action::Find)
+        });
+        rig.check("close the search sidebar", |rig| rig.viewer_action(sidebar));
         rig.check("open assistant", |rig| rig.run(Action::ToggleAssistant));
         rig.check("close assistant", |rig| rig.run(Action::ToggleAssistant));
 

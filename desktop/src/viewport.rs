@@ -770,9 +770,9 @@ pub struct Viewer {
     health: health::Health,
     /// The pane this view fills, set by its host before each render.
     pane: gpui::Size<Pixels>,
-    /// First layout in prepaint populated a previously-zero `viewport`, so one
-    /// follow-up render is needed for the toolbar zoom label to leave `"–"`.
-    needs_chrome_sync: bool,
+    /// The zoom and page the toolbar shows.
+    #[cfg(test)]
+    drawn_place: String,
     /// Shared 300 ms reveal-delay trackers so fast loads and saves never flash indicators.
     opening_delay: DelayedLoading,
     busy_loading: DelayedLoading,
@@ -1000,7 +1000,8 @@ impl Viewer {
             scan: Default::default(),
             export: Default::default(),
             pane: Default::default(),
-            needs_chrome_sync: false,
+            #[cfg(test)]
+            drawn_place: String::new(),
             opening_delay: DelayedLoading::default(),
             busy_loading: DelayedLoading::default(),
             notes_loading: DelayedLoading::default(),
@@ -2682,29 +2683,10 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Lays out the page area, plans and requests tiles, and returns what
-    /// to paint. Runs in the canvas prepaint with the area's real bounds.
-    fn prepare(
-        &mut self,
-        bounds: Bounds<Pixels>,
-        scale_factor: f32,
-        read_notes: bool,
-        cx: &mut Context<Self>,
-    ) -> Frame {
-        let prepare_started = Instant::now();
-        let viewport = (
-            f64::from(f32::from(bounds.size.width)),
-            f64::from(f32::from(bounds.size.height)),
-        );
-        self.origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-        if self.document.is_none() || viewport.0 <= 0.0 || viewport.1 <= 0.0 {
-            return Frame::default();
-        }
+    /// Fits the pages to `viewport`, keeping the reading point.
+    fn fit(&mut self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
         let first_layout = self.geometry.is_none();
         if first_layout {
-            if self.viewport.0 <= 0.0 || self.viewport.1 <= 0.0 {
-                self.needs_chrome_sync = true;
-            }
             self.viewport = viewport;
             self.scale_factor = scale_factor;
             self.position_page(self.page);
@@ -2810,6 +2792,57 @@ impl Viewer {
                 self.last_scroll = self.scroll;
             }
         }
+        if self.continuous {
+            self.page = geometry.page_indicator(self.scroll, self.page);
+        }
+        geometry
+    }
+
+    /// The toolbar draws before the pages. When the page area changes, fit the pages first, so the
+    /// toolbar shows the zoom and page of this frame.
+    fn fit_before_toolbar(&mut self, window: &Window, cx: &gpui::App) {
+        if self.document.is_none() || self.pane.width <= px(0.0) {
+            return;
+        }
+        let area = self.shown_area(cx);
+        let near = |a: f64, b: f64| (a - b).abs() <= 1.0;
+        if area.0 > 0.0
+            && area.1 > 0.0
+            && !(near(area.0, self.viewport.0) && near(area.1, self.viewport.1))
+        {
+            self.geometry = Some(self.fit(area, window.scale_factor()));
+        }
+    }
+
+    /// The page area of the frame being drawn, from the pane's size.
+    fn shown_area(&self, cx: &gpui::App) -> (f64, f64) {
+        let mut height = f32::from(self.pane.height);
+        if self.review_stacked(cx) {
+            // The text review below takes half, after its top line.
+            height = (height - 1.0) / 2.0;
+        }
+        (f64::from(self.page_width(cx)), f64::from(height))
+    }
+
+    /// Lays out the page area, plans and requests tiles, and returns what
+    /// to paint. Runs in the canvas prepaint with the area's real bounds.
+    fn prepare(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        scale_factor: f32,
+        read_notes: bool,
+        cx: &mut Context<Self>,
+    ) -> Frame {
+        let prepare_started = Instant::now();
+        let viewport = (
+            f64::from(f32::from(bounds.size.width)),
+            f64::from(f32::from(bounds.size.height)),
+        );
+        self.origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+        if self.document.is_none() || viewport.0 <= 0.0 || viewport.1 <= 0.0 {
+            return Frame::default();
+        }
+        let geometry = self.fit(viewport, scale_factor);
         let motion = self.motion();
         let thumb_drag = matches!(self.drag, Some(Drag::Thumb(..) | Drag::Pan(..)));
         let thumb_tail = self
@@ -2823,9 +2856,6 @@ impl Viewer {
             motion.moving,
             thumb_tail,
         );
-        if self.continuous {
-            self.page = geometry.page_indicator(self.scroll, self.page);
-        }
         let placed = self.place(&geometry, scale_factor);
         self.geometry = Some(geometry);
         self.navigation_tick(cx);
@@ -4442,7 +4472,6 @@ impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         self.render_count.set(self.render_count.get() + 1);
-        self.needs_chrome_sync = false;
         // Dismiss Presenting BEFORE building toolbar, status bar, and opening
         // overlay on the exact frame the visible tiles are ready to paint, so
         // the opening indicator is never drawn on top of the painted page.
@@ -4900,10 +4929,17 @@ impl Viewer {
             self.close_zoom_popover(controls::FocusReturn::None, window, cx);
         }
         self.sync_inline_editors(window, cx);
+        #[cfg(test)]
+        self.drawn_place.clear();
         if self.scan_open() && self.shared().is_some() {
             let bar = self.scan_toolbar_element(cx);
             let menu = self.controls.menu_layer(cx);
             return (bar, None, menu);
+        }
+        self.fit_before_toolbar(window, cx);
+        #[cfg(test)]
+        {
+            self.drawn_place = format!("{} page {}", self.zoom_label(), self.page);
         }
         let bar = self.header(toolbar_width, window, cx);
         let zoom_popover = self.zoom_popover_layer(window, cx);
@@ -4931,6 +4967,12 @@ impl Viewer {
         self.close_menu(window, cx);
     }
 
+    /// The zoom and page the toolbar shows, the page area they are for, and the measured one.
+    #[cfg(test)]
+    pub(crate) fn drawn_place(&self, cx: &gpui::App) -> (String, (f64, f64), (f64, f64)) {
+        (self.drawn_place.clone(), self.shown_area(cx), self.viewport)
+    }
+
     #[cfg(test)]
     pub(crate) fn render_count(&self) -> usize {
         self.render_count.get()
@@ -4953,10 +4995,20 @@ impl Viewer {
         })
         .unwrap();
         let document = self.document.as_mut().unwrap();
+        // A reader that never answers, and never fails either.
+        document.reader = reader::Reader::inert(document.grant.clone(), pages.clone());
+        document.session = document.reader.subscribe().0;
         document.source = Source::Djvu(source);
         document.pages = pages;
         document.pages_generation += 1;
         cx.notify();
+    }
+
+    /// A test reader sends no tiles. Starts the wait for the notice that the document is opening
+    /// again, so it does not come up in the middle of a test.
+    #[cfg(test)]
+    pub(crate) fn delay_opening_notice_for_test(&mut self) {
+        self.opening_delay.clear();
     }
 
     #[cfg(test)]
@@ -5121,11 +5173,9 @@ impl Viewer {
         items
     }
 
-    /// Another frame is needed to drain retired tiles, sync chrome after first
-    /// layout, or log a rest.
+    /// Another frame is needed to drain retired tiles or log a rest.
     fn busy(&self) -> bool {
-        self.needs_chrome_sync
-            || !self.closing.is_empty()
+        !self.closing.is_empty()
             || self.document.as_ref().is_some_and(|document| {
                 document.tiles.draining() > 0 || (self.released && document.tiles.missing() > 0)
             })
@@ -5751,7 +5801,6 @@ mod tests {
                 "fit zoom label must never show fake 100% before first layout"
             );
             let frame1 = viewer.prepare(bounds, 1.0, false, cx);
-            assert!(viewer.needs_chrome_sync);
             let scale1 = viewer.scale(viewer.viewport);
             let label1 = viewer.zoom_label();
             let rect1 = frame1.pages[0];

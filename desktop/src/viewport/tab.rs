@@ -1694,6 +1694,10 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(crate) fn pane(&self) -> gpui::Size<Pixels> {
+        self.pane
+    }
+
     /// The host hands over the pane's size before it renders the view, so the first frame after
     /// a split, a resize or a closed panel is laid out for the size it is drawn at.
     pub(crate) fn set_pane(&mut self, pane: gpui::Size<Pixels>) {
