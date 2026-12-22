@@ -9,6 +9,8 @@ struct NumberFormat {
     decimal: &'static str,
     group: &'static str,
     min_group_digits: usize,
+    #[allow(dead_code)]
+    percent_suffix: &'static str,
 }
 
 include!(concat!(env!("OUT_DIR"), "/catalog.rs"));
@@ -79,12 +81,77 @@ impl Strings {
             .replace("{count}", &count.to_string())
     }
 
-    /// The locale's decimal separator (`"."` for English, `","` for the other eight languages).
-    #[allow(dead_code)]
-    pub fn decimal_separator(&self) -> &'static str {
+    fn number_format(&self) -> NumberFormat {
         NUMBER_FORMATS
             .get(self.language)
-            .map_or(".", |fmt| fmt.decimal)
+            .copied()
+            .unwrap_or(NumberFormat {
+                decimal: ".",
+                group: ",",
+                min_group_digits: 4,
+                percent_suffix: "%",
+            })
+    }
+
+    /// The locale's decimal separator (`.` in English, `,` in German/Russian/etc.).
+    #[allow(dead_code)]
+    pub fn decimal_separator(&self) -> &'static str {
+        self.number_format().decimal
+    }
+
+    /// Formats an unsigned integer with locale-appropriate thousands grouping,
+    /// matching `Intl.NumberFormat(locale).format(value)`.
+    pub fn format_uint(&self, value: u64) -> String {
+        format_grouped_digits(&value.to_string(), self.number_format())
+    }
+
+    /// Formats a signed integer with locale-appropriate thousands grouping,
+    /// matching `Intl.NumberFormat(locale).format(value)`.
+    #[allow(dead_code)]
+    pub fn format_int(&self, value: i64) -> String {
+        let digits = format_grouped_digits(&value.unsigned_abs().to_string(), self.number_format());
+        if value < 0 {
+            format!("-{digits}")
+        } else {
+            digits
+        }
+    }
+
+    /// Formats a finite floating-point number with up to `max_fraction_digits`
+    /// fractional digits, trimming trailing fractional zeros and normalizing `-0` to `0`,
+    /// matching `Intl.NumberFormat(locale, { maximumFractionDigits })`.
+    #[allow(dead_code)]
+    pub fn format_decimal(&self, value: f64, max_fraction_digits: usize) -> String {
+        format_float(value, max_fraction_digits, true, self.number_format())
+    }
+
+    /// Formats a finite floating-point number with exactly `fraction_digits`
+    /// fractional digits and normalizing `-0` to `0`, matching
+    /// `Intl.NumberFormat(locale, { minimumFractionDigits, maximumFractionDigits })`.
+    pub fn format_fixed(&self, value: f64, fraction_digits: usize) -> String {
+        format_float(value, fraction_digits, false, self.number_format())
+    }
+
+    /// Formats an integer percentage value (e.g. `50` -> `"50%"` in English,
+    /// `"50\u{a0}%"` in German/Russian/French/Spanish), matching
+    /// `Intl.NumberFormat(locale, { style: 'percent' }).format(percent / 100)`.
+    #[allow(dead_code)]
+    pub fn format_percent(&self, percent: i64) -> String {
+        let fmt = self.number_format();
+        format!("{}{}", self.format_int(percent), fmt.percent_suffix)
+    }
+
+    /// Formats a percentage value (in percentage points, e.g. `12.5`) with up to
+    /// `max_fraction_digits` fractional digits, matching
+    /// `Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits })`.
+    #[allow(dead_code)]
+    pub fn format_percent_decimal(&self, percent: f64, max_fraction_digits: usize) -> String {
+        let fmt = self.number_format();
+        format!(
+            "{}{}",
+            self.format_decimal(percent, max_fraction_digits),
+            fmt.percent_suffix
+        )
     }
 
     /// Formats a byte count using Stable's `formatBytes` rules
@@ -97,17 +164,12 @@ impl Strings {
             "common.unitGigabyte",
             "common.unitTerabyte",
         ];
-        let fmt = NUMBER_FORMATS
-            .get(self.language)
-            .copied()
-            .unwrap_or(NumberFormat {
-                decimal: ".",
-                group: ",",
-                min_group_digits: 4,
-            });
         if bytes < 1024 {
-            let number = format_grouped_digits(&bytes.to_string(), fmt);
-            return format!("{number} {}", self.text("common.unitByte"));
+            return format!(
+                "{} {}",
+                self.format_uint(bytes),
+                self.text("common.unitByte")
+            );
         }
         let mut value = bytes as f64;
         let mut unit_index = 0usize;
@@ -119,17 +181,137 @@ impl Strings {
             unit_index += 1;
         }
         let decimals = if value >= 10.0 { 1 } else { 2 };
-        let raw = format!("{value:.decimals$}");
-        let formatted = match raw.split_once('.') {
-            Some((int_part, frac_part)) => format!(
-                "{}{}{}",
-                format_grouped_digits(int_part, fmt),
-                fmt.decimal,
-                frac_part
-            ),
-            None => format_grouped_digits(&raw, fmt),
-        };
-        format!("{formatted} {}", self.text(UNITS[unit_index]))
+        format!(
+            "{} {}",
+            self.format_fixed(value, decimals),
+            self.text(UNITS[unit_index])
+        )
+    }
+}
+
+/// Formats a finite floating-point number with up to `max_fraction_digits`
+/// fractional digits using `decimal_sep`, trimming trailing zeros, with
+/// half-away-from-zero rounding and no thousands grouping (for editable numeric
+/// inputs such as `ui::NumberField`).
+pub(crate) fn format_decimal_plain(
+    value: f64,
+    max_fraction_digits: usize,
+    decimal_sep: &str,
+) -> String {
+    if !value.is_finite() {
+        return "0".to_owned();
+    }
+    let negative = value.is_sign_negative();
+    let (int_part, frac_full) = round_decimal_half_away(value.abs(), max_fraction_digits);
+    let trimmed = frac_full.trim_end_matches('0');
+    let frac_part = (!trimmed.is_empty()).then_some(trimmed);
+    let is_zero = int_part.bytes().all(|b| b == b'0')
+        && frac_part.is_none_or(|frac| frac.bytes().all(|b| b == b'0'));
+    let sign = if negative && !is_zero { "-" } else { "" };
+    match frac_part {
+        Some(frac) => format!("{sign}{int_part}{decimal_sep}{frac}"),
+        None => format!("{sign}{int_part}"),
+    }
+}
+
+fn format_float(
+    value: f64,
+    fraction_digits: usize,
+    trim_trailing_zeros: bool,
+    fmt: NumberFormat,
+) -> String {
+    if !value.is_finite() {
+        return "0".to_owned();
+    }
+    let negative = value.is_sign_negative();
+    let (int_part, frac_full) = round_decimal_half_away(value.abs(), fraction_digits);
+    let frac_part = if trim_trailing_zeros {
+        let trimmed = frac_full.trim_end_matches('0');
+        (!trimmed.is_empty()).then_some(trimmed)
+    } else if frac_full.is_empty() {
+        None
+    } else {
+        Some(frac_full.as_str())
+    };
+    let is_zero = int_part.bytes().all(|b| b == b'0')
+        && frac_part.is_none_or(|frac| frac.bytes().all(|b| b == b'0'));
+    let grouped = format_grouped_digits(&int_part, fmt);
+    let sign = if negative && !is_zero { "-" } else { "" };
+    match frac_part {
+        Some(frac) => format!("{sign}{grouped}{}{frac}", fmt.decimal),
+        None => format!("{sign}{grouped}"),
+    }
+}
+
+/// Rounds a non-negative finite `f64` using its shortest decimal representation
+/// with half-away-from-zero rounding, matching ECMA-402 / `Intl.NumberFormat`
+/// (`halfExpand`). Returns `(integer_digits, fraction_digits)`.
+fn round_decimal_half_away(abs: f64, fraction_digits: usize) -> (String, String) {
+    let scientific = format!("{abs:e}");
+    let (mantissa, exp_str) = scientific
+        .split_once('e')
+        .expect("scientific format contains exponent");
+    let exp: i32 = exp_str.parse().unwrap_or(0);
+    let digits: Vec<u8> = mantissa
+        .bytes()
+        .filter(|b| b.is_ascii_digit())
+        .map(|b| b - b'0')
+        .collect();
+    if digits.is_empty() || digits.iter().all(|&d| d == 0) {
+        return ("0".to_owned(), "0".repeat(fraction_digits));
+    }
+
+    // Number of significant digits from digits[0] down to 10^(-fraction_digits).
+    let cut = exp as i64 + 1 + fraction_digits as i64;
+    if cut < 0 {
+        return ("0".to_owned(), "0".repeat(fraction_digits));
+    }
+    if cut == 0 {
+        if digits[0] >= 5 {
+            if fraction_digits == 0 {
+                return ("1".to_owned(), String::new());
+            }
+            let mut frac = "0".repeat(fraction_digits - 1);
+            frac.push('1');
+            return ("0".to_owned(), frac);
+        }
+        return ("0".to_owned(), "0".repeat(fraction_digits));
+    }
+
+    let keep = cut as usize;
+    let round_up = keep < digits.len() && digits[keep] >= 5;
+    let mut kept = digits[..keep.min(digits.len())].to_vec();
+    if kept.len() < keep {
+        kept.resize(keep, 0);
+    }
+    if round_up {
+        let mut carry = 1u8;
+        for d in kept.iter_mut().rev() {
+            let sum = *d + carry;
+            if sum >= 10 {
+                *d = sum - 10;
+                carry = 1;
+            } else {
+                *d = sum;
+                carry = 0;
+                break;
+            }
+        }
+        if carry > 0 {
+            kept.insert(0, carry);
+        }
+    }
+
+    let to_ascii = |slice: &[u8]| -> String { slice.iter().map(|&d| (b'0' + d) as char).collect() };
+    if fraction_digits == 0 {
+        (to_ascii(&kept), String::new())
+    } else if kept.len() <= fraction_digits {
+        let mut frac = "0".repeat(fraction_digits - kept.len());
+        frac.push_str(&to_ascii(&kept));
+        ("0".to_owned(), frac)
+    } else {
+        let split = kept.len() - fraction_digits;
+        (to_ascii(&kept[..split]), to_ascii(&kept[split..]))
     }
 }
 
@@ -172,6 +354,62 @@ mod tests {
                 assert_ne!(strings.text(key), *key, "{code} {key}");
             }
         }
+    }
+
+    /// The literal keys `source` hands to `call`, first or after a `cx` argument.
+    fn literal_keys<'a>(source: &'a str, call: &str) -> impl Iterator<Item = &'a str> {
+        source.split(call).skip(1).filter_map(|rest| {
+            let rest = rest.trim_start();
+            let rest = rest
+                .strip_prefix("cx,")
+                .or_else(|| rest.strip_prefix("&cx,"))
+                .unwrap_or(rest);
+            let (key, _) = rest.trim_start().strip_prefix('"')?.split_once('"')?;
+            let is_key = key.contains('.')
+                && key.split('.').all(|part| {
+                    !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                });
+            is_key.then_some(key)
+        })
+    }
+
+    #[test]
+    fn every_literal_key_in_the_sources_is_in_the_english_catalogue() {
+        let strings = Strings::new(language("en"));
+        let mut folders = vec![std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src"
+        ))];
+        let mut missing = Vec::new();
+        let mut checked = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|extension| extension != "rs") {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                // A plural message has no plain text, so `text` needs a string.
+                for key in literal_keys(&source, "text(") {
+                    checked += 1;
+                    if !strings.entries.get(key).is_some_and(Value::is_string) {
+                        missing.push(format!("{}: text {key}", path.display()));
+                    }
+                }
+                for key in literal_keys(&source, "count(") {
+                    checked += 1;
+                    if !strings.entries.contains_key(key) {
+                        missing.push(format!("{}: count {key}", path.display()));
+                    }
+                }
+            }
+        }
+        assert!(checked > 400, "only {checked} keys found");
+        assert!(missing.is_empty(), "{missing:#?}");
     }
 
     #[test]
@@ -241,5 +479,81 @@ mod tests {
             Strings::new(language("ru")).format_bytes(1_234 * tb),
             "1\u{a0}234,0 ТБ"
         );
+    }
+
+    #[test]
+    fn format_numbers_and_percents_match_stables_intl_rules_in_every_locale() {
+        let cases: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
+            // (code, decimal_sep, int 1234, int 12345, decimal -1234.50, fixed 12.5/2, percent 50)
+            ("en", ".", "1,234", "12,345", "-1,234.5", "12.50", "50%"),
+            (
+                "ru",
+                ",",
+                "1\u{a0}234",
+                "12\u{a0}345",
+                "-1\u{a0}234,5",
+                "12,50",
+                "50\u{a0}%",
+            ),
+            (
+                "fr",
+                ",",
+                "1\u{202f}234",
+                "12\u{202f}345",
+                "-1\u{202f}234,5",
+                "12,50",
+                "50\u{a0}%",
+            ),
+            (
+                "de",
+                ",",
+                "1.234",
+                "12.345",
+                "-1.234,5",
+                "12,50",
+                "50\u{a0}%",
+            ),
+            ("es", ",", "1234", "12.345", "-1234,5", "12,50", "50\u{a0}%"),
+            ("it", ",", "1234", "12.345", "-1234,5", "12,50", "50%"),
+            ("pt", ",", "1.234", "12.345", "-1.234,5", "12,50", "50%"),
+            ("pt-BR", ",", "1.234", "12.345", "-1.234,5", "12,50", "50%"),
+            ("nl", ",", "1.234", "12.345", "-1.234,5", "12,50", "50%"),
+        ];
+        assert_eq!(cases.len(), LANGUAGES.len());
+        for &(code, sep, i4, i5, dec, fixed, pct) in cases {
+            let strings = Strings::new(language(code));
+            assert_eq!(strings.decimal_separator(), sep, "{code} sep");
+            assert_eq!(strings.format_uint(1_234), i4, "{code} uint4");
+            assert_eq!(strings.format_uint(12_345), i5, "{code} uint5");
+            assert_eq!(strings.format_int(-1_234), format!("-{i4}"), "{code} int");
+            assert_eq!(strings.format_decimal(-1_234.50, 2), dec, "{code} dec");
+            assert_eq!(strings.format_fixed(12.5, 2), fixed, "{code} fixed");
+            assert_eq!(strings.format_percent(50), pct, "{code} pct");
+        }
+        let de = Strings::new(language("de"));
+        assert_eq!(de.format_decimal(-0.001, 2), "0");
+        assert_eq!(de.format_fixed(-0.001, 1), "0,0");
+        assert_eq!(de.format_decimal(12.0, 2), "12");
+        assert_eq!(de.format_decimal(9.99, 1), "10");
+        assert_eq!(de.format_decimal(f64::NAN, 1), "0");
+        assert_eq!(de.format_percent_decimal(12.5, 1), "12,5\u{a0}%");
+        assert_eq!(de.format_percent_decimal(12.0, 1), "12\u{a0}%");
+
+        // Exact ties round away from zero (Intl.NumberFormat halfExpand),
+        // matching Node's Intl.NumberFormat rather than Rust's ties-to-even.
+        let en = Strings::new(language("en"));
+        assert_eq!(en.format_fixed(0.5, 0), "1");
+        assert_eq!(en.format_fixed(12.5, 0), "13");
+        assert_eq!(en.format_fixed(12.25, 1), "12.3");
+        assert_eq!(en.format_fixed(1.125, 2), "1.13");
+        assert_eq!(en.format_fixed(-0.5, 0), "-1");
+        assert_eq!(en.format_fixed(-12.25, 1), "-12.3");
+        assert_eq!(en.format_fixed(1.005, 2), "1.01");
+        assert_eq!(en.format_fixed(1.0049999999999997, 2), "1.00");
+        assert_eq!(en.format_fixed(0.005, 2), "0.01");
+        assert_eq!(en.format_fixed(0.05, 2), "0.05");
+        assert_eq!(en.format_fixed(0.095, 2), "0.10");
+        // format_bytes inherits half-away-from-zero (12.25 KiB = 12,544 B -> 12.3 KB).
+        assert_eq!(en.format_bytes(12_544), "12.3 KB");
     }
 }

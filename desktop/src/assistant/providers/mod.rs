@@ -12,8 +12,10 @@ pub mod pi;
 mod rpc;
 
 use super::{
+    codex_registration::Codex,
     models::{Model, Settings},
     secrets::{Secret, Store},
+    shell_environment::{ShellEnvironment, Vars, value},
 };
 use serde::Deserialize;
 use std::{
@@ -302,6 +304,7 @@ const STRIPPED: &[&str] = &[
 pub enum Blocked {
     /// The CLI is not installed or not executable.
     Missing,
+    MissingNode,
     Disabled,
     /// A secret field needs a new value; nothing was started.
     Reauthorize(String),
@@ -331,7 +334,8 @@ fn executable(path: &Path) -> bool {
 
 /// The installed CLI: the instance's path, the driver's variable, `PATH`,
 /// then `~/.local/bin`. Nothing is installed or downloaded.
-pub fn resolve(instance: &Instance, env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+fn resolve(instance: &Instance, vars: &Vars) -> Option<PathBuf> {
+    let env = |name: &str| value(vars, name);
     if let Some(path) = &instance.binary_path {
         return executable(path).then(|| path.clone());
     }
@@ -356,7 +360,7 @@ pub fn resolve(instance: &Instance, env: &dyn Fn(&str) -> Option<OsString>) -> O
         candidates.push("/Applications/Codex.app/Contents/Resources/codex".into());
     }
     if let Some(path) = env("PATH") {
-        for dir in std::env::split_paths(&path) {
+        for dir in std::env::split_paths(path) {
             candidates.extend(names.iter().map(|n| dir.join(n)));
         }
     }
@@ -372,17 +376,77 @@ pub fn resolve(instance: &Instance, env: &dyn Fn(&str) -> Option<OsString>) -> O
         .find(|p| p.is_absolute() && executable(p))
 }
 
-/// The installed Codex CLI, for the External MCP registration.
-pub fn codex_cli(lookup: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    resolve(&Instance::slot(Driver::Codex, "codex"), lookup)
+fn child_env(shell: &ShellEnvironment) -> Vars {
+    shell
+        .get()
+        .iter()
+        .filter(|(k, _)| {
+            !STRIPPED
+                .iter()
+                .any(|s| k.to_str().is_some_and(|k| k.eq_ignore_ascii_case(s)))
+        })
+        .cloned()
+        .collect()
+}
+
+fn launch(instance: &Instance, mut env: Vars) -> Option<Launch> {
+    let program = resolve(instance, &env)?;
+    // npm often puts node beside the CLI even when that directory is absent
+    // from PATH. Keep the path of the shim, not the target of its symlink.
+    if let Some(dir) = program.parent().filter(|p| p.is_absolute()) {
+        let path = std::iter::once(dir.to_owned()).chain(
+            value(&env, "PATH")
+                .into_iter()
+                .flat_map(std::env::split_paths)
+                .filter(|p| p != dir),
+        );
+        if let Ok(path) = std::env::join_paths(path) {
+            env.retain(|(k, _)| k != "PATH");
+            env.push(("PATH".into(), path));
+        }
+    }
+    Some(Launch {
+        program,
+        env,
+        launch_args: split_args(instance.launch_args.as_deref().unwrap_or_default()),
+    })
+}
+
+/// External MCP registration uses the same CLI lookup and child environment.
+pub fn codex_cli(shell: &ShellEnvironment) -> Option<Codex> {
+    let cli = launch(&Instance::slot(Driver::Codex, "codex"), child_env(shell))?;
+    Some(Codex {
+        program: cli.program,
+        env: cli.env,
+    })
+}
+
+impl Launch {
+    // Check only npm shims with this interpreter. Native clients do not need Node.
+    fn missing_node(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::io::Read;
+            const SHEBANG: &[u8] = b"#!/usr/bin/env node\n";
+            let mut first = [0; SHEBANG.len()];
+            std::fs::File::open(&self.program)
+                .and_then(|mut f| f.read_exact(&mut first))
+                .is_ok()
+                && first == SHEBANG
+                && !value(&self.env, "PATH").is_some_and(|path| {
+                    std::env::split_paths(path).any(|dir| executable(&dir.join("node")))
+                })
+        }
+        #[cfg(not(unix))]
+        false
+    }
 }
 
 /// Everything one launch needs, with secrets resolved through D15.
 pub fn prepare(
     instance: &Instance,
     secrets: &Store,
-    base: &[(OsString, OsString)],
-    lookup: &dyn Fn(&str) -> Option<OsString>,
+    shell: &ShellEnvironment,
 ) -> Result<Launch, Blocked> {
     if !instance.enabled {
         return Err(Blocked::Disabled);
@@ -391,16 +455,7 @@ pub fn prepare(
         // The arguments exist only as an Electron blob, which is opaque here.
         return Err(Blocked::SecretArguments);
     }
-    let program = resolve(instance, lookup).ok_or(Blocked::Missing)?;
-    let mut env: Vec<(OsString, OsString)> = base
-        .iter()
-        .filter(|(k, _)| {
-            !STRIPPED
-                .iter()
-                .any(|s| k.to_str().is_some_and(|k| k.eq_ignore_ascii_case(s)))
-        })
-        .cloned()
-        .collect();
+    let mut env = child_env(shell);
     for entry in &instance.environment {
         let value = if entry.secret {
             match secrets.get(
@@ -421,8 +476,19 @@ pub fn prepare(
                 None => continue,
             }
         };
-        env.retain(|(k, _)| k != entry.name.as_str());
-        env.push((entry.name.clone().into(), value.into()));
+        let key = if cfg!(windows) {
+            entry.name.to_ascii_uppercase()
+        } else {
+            entry.name.clone()
+        };
+        env.retain(|(k, _)| {
+            if cfg!(windows) {
+                !k.eq_ignore_ascii_case(&key)
+            } else {
+                k != key.as_str()
+            }
+        });
+        env.push((key.into(), value.into()));
     }
     if let Some(home) = &instance.home_path {
         let key = match instance.driver {
@@ -435,11 +501,11 @@ pub fn prepare(
             env.push((key.into(), home.clone().into()));
         }
     }
-    Ok(Launch {
-        program,
-        env,
-        launch_args: split_args(instance.launch_args.as_deref().unwrap_or_default()),
-    })
+    let cli = launch(instance, env).ok_or(Blocked::Missing)?;
+    if cli.missing_node() {
+        return Err(Blocked::MissingNode);
+    }
+    Ok(cli)
 }
 
 /// Shell-like words: whitespace separates, quotes group, no expansion.

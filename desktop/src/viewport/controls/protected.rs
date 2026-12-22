@@ -383,7 +383,13 @@ impl Viewer {
             return;
         }
         match index {
-            FIELD | OPEN if !dialog.field.read(cx).text().is_empty() => {
+            FIELD => {
+                *selected = FIELD;
+                let field_focus = dialog.field.focus_handle(cx);
+                window.focus(&field_focus, cx);
+                cx.notify();
+            }
+            OPEN if !dialog.field.read(cx).text().is_empty() => {
                 dialog.checking = true;
                 dialog.incorrect = false;
                 let field = dialog.field.clone();
@@ -1167,6 +1173,62 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
         cx.update(|_, cx| !cx.global::<Settings>().suppresses_unencrypted_notice()),
         "Cancel must not suppress future unencrypted-save notices"
     );
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn password_dialog_clicking_field_selects_without_submitting(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("password-field-click", cx);
+    let path = dir.join("locked.pdf");
+
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.close(cx);
+        let id = viewer.next_document;
+        viewer.unlocked(id, path.clone(), Ok(Unlock::NeedsPassword), window, cx);
+    });
+    cx.run_until_parked();
+
+    cx.simulate_input("abc");
+    cx.run_until_parked();
+
+    // Move selection away to OPEN, then activate FIELD: must focus FIELD without submitting.
+    view.update_in(cx, |viewer, window, cx| {
+        if let Some(dialog) = &mut viewer.controls.dialog {
+            dialog.selected = OPEN;
+        }
+        viewer.activate_row(FIELD, 1, window, cx);
+        assert_eq!(
+            viewer.controls.dialog.as_ref().map(|d| d.selected),
+            Some(FIELD)
+        );
+        assert_eq!(
+            viewer.password_rows(cx),
+            vec![
+                "field:3",
+                "cancel",
+                "open",
+                "incorrect:false",
+                "checking:false"
+            ]
+        );
+    });
+
+    // Activating OPEN submits the password.
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.activate_row(OPEN, 1, window, cx);
+        assert_eq!(
+            viewer.password_rows(cx),
+            vec![
+                "field:0",
+                "cancel",
+                "open",
+                "incorrect:false",
+                "checking:true"
+            ]
+        );
+    });
 
     std::fs::remove_dir_all(dir).unwrap();
 }

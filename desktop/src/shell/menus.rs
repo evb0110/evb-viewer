@@ -305,6 +305,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     if focus.assistant_enabled {
         view_items.push(
             MenuItem::action(label("menu.assistant"), commands::ToggleAssistant)
+                .checked(focus.assistant_open)
                 .disabled(!enabled(Action::ToggleAssistant)),
         );
     }
@@ -371,7 +372,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     let mut window_items = vec![
         MenuItem::action(label("menu.minimizeWindow"), commands::Minimize)
             .disabled(!ctx.has_window),
-        MenuItem::action(label("common.close"), commands::CloseWindow).disabled(!ctx.has_window),
+        MenuItem::action(label("menu.closeWindow"), commands::CloseWindow)
+            .disabled(!ctx.has_window),
         MenuItem::separator(),
         MenuItem::action(
             label("menu.moveActiveTabToNewWindow"),
