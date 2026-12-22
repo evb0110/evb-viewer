@@ -62,6 +62,12 @@ const ANNOTATE_MENU: &[Action] = {
     ]
 };
 
+const SCAN_OCR_MENU: &[Action] = &[
+    Action::Reader(Command::ScanCleanup),
+    Action::Reader(Command::Ocr),
+    Action::Reader(Command::ToggleTextReview),
+];
+
 /// What a menu row acts on, captured when the menu opened.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Choice {
@@ -1465,7 +1471,7 @@ impl Viewer {
         cx: &App,
     ) -> Vec<ui::MenuEntry<Choice>> {
         let pages = self.page_targets();
-        let show_disabled = candidates == ANNOTATE_MENU;
+        let show_disabled = candidates == ANNOTATE_MENU || candidates == SCAN_OCR_MENU;
         candidates
             .iter()
             .copied()
@@ -1500,8 +1506,7 @@ impl Viewer {
             .collect()
     }
 
-    /// A toolbar dropdown (Stable's save split, zoom and task menus): `candidates` that can run
-    /// now, under the control `trigger` (its toolbar id), else at the pointer, named `label`.
+    /// A toolbar dropdown named `label`, under `trigger` (its toolbar id) or at the pointer.
     pub(super) fn open_command_menu(
         &mut self,
         candidates: &[Action],

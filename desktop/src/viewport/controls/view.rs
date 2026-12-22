@@ -1208,8 +1208,6 @@ impl Viewer {
     ) -> AnyElement {
         use Action::*;
         use Command::*;
-        const SCAN_OCR_MENU: &[Action] =
-            &[Reader(ScanCleanup), Reader(Ocr), Reader(ToggleTextReview)];
 
         let focus = self.visual_focus_state(window, cx);
         let pane_width = window.use_state(cx, |window, _| window.viewport_size().width);
@@ -1423,24 +1421,20 @@ impl Viewer {
                                 focus.tool.is_some_and(|tool| {
                                     tool != Reader(QuickNote) || !layout.interaction
                                 }),
-                                focus.editable && Draw.state(focus).enabled,
+                                focus.document.is_some(),
                                 cx,
                             ))
-                            .child(
-                                self.task_menu_trigger(
-                                    TaskTrigger {
-                                        id: "toolbar-scan-ocr",
-                                        label_key: "toolbar.scanAndOcr",
-                                        icon: None,
-                                        actions: SCAN_OCR_MENU,
-                                    },
-                                    focus.scan || focus.review,
-                                    SCAN_OCR_MENU
-                                        .iter()
-                                        .any(|action| action.state(focus).enabled),
-                                    cx,
-                                ),
-                            ),
+                            .child(self.task_menu_trigger(
+                                TaskTrigger {
+                                    id: "toolbar-scan-ocr",
+                                    label_key: "toolbar.scanAndOcr",
+                                    icon: None,
+                                    actions: super::SCAN_OCR_MENU,
+                                },
+                                focus.scan || focus.review,
+                                focus.document.is_some(),
+                                cx,
+                            )),
                     )
                     .child(toolbar_separator(theme, scale));
             }
@@ -2985,6 +2979,59 @@ fn recent_reveal_presentation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn djvu_task_menus_open_with_no_actions_available(cx: &mut gpui::TestAppContext) {
+        use crate::engine::{DjvuDocument, DjvuPageSize};
+
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("djvu-task-menus", cx);
+        cx.update(|window, cx| {
+            let size = DjvuPageSize {
+                width: 600,
+                height: 800,
+                dpi: 96,
+                rotation: 0,
+            };
+            let (source, pages) = crate::viewport_djvu::Djvu::new(DjvuDocument {
+                epoch: 1,
+                page_count: 4,
+                doc_type: "single".into(),
+                pages: vec![Some(size); 4],
+            })
+            .unwrap();
+            view.update(cx, |viewer, cx| {
+                let document = viewer.document.as_mut().unwrap();
+                document.source = crate::viewport::Source::Djvu(source);
+                document.pages = pages;
+                cx.notify();
+            });
+            window.resize(gpui::size(px(1440.), px(900.)));
+        });
+        cx.run_until_parked();
+        for id in ["toolbar-annotate", "toolbar-scan-ocr"] {
+            let position = cx.read(|cx| {
+                view.read(cx)
+                    .buttons
+                    .iter()
+                    .find(|(key, _)| *key == id)
+                    .unwrap()
+                    .1
+                    .center()
+            });
+            cx.simulate_click(position, gpui::Modifiers::none());
+            assert!(
+                cx.read(|cx| view.read(cx).menu_open(cx)),
+                "{id} should open"
+            );
+            cx.simulate_keystrokes("down enter");
+            assert!(
+                cx.read(|cx| view.read(cx).menu_open(cx)),
+                "{id} should have no keyboard choice"
+            );
+            cx.simulate_keystrokes("escape");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_long_recent_name_keeps_its_ending_apart() {
