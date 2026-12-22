@@ -2724,6 +2724,7 @@ export default {
         hideSizes: 'Скрыть размеры',
         pageCountOne: '1 страница',
         pageCountMany: 'Страниц: {count}',
+        pagePrefixOne: 'с. {pages}',
         pagesPrefix: 'с. {pages}',
         summaryOne: 'Будет изменена 1 страница.',
         summaryMany: 'Будет изменено страниц: {count}.',

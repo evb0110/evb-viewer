@@ -2687,6 +2687,7 @@ export default {
         hideSizes: 'Masquer les tailles',
         pageCountOne: '1 page',
         pageCountMany: '{count} pages',
+        pagePrefixOne: 'p. {pages}',
         pagesPrefix: 'p. {pages}',
         summaryOne: '1 page sera redimensionnée.',
         summaryMany: '{count} pages seront redimensionnées.',

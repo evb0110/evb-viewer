@@ -2699,6 +2699,7 @@ export default {
         hideSizes: 'Größen ausblenden',
         pageCountOne: '1 Seite',
         pageCountMany: '{count} Seiten',
+        pagePrefixOne: 'S. {pages}',
         pagesPrefix: 'S. {pages}',
         summaryOne: '1 Seite wird angepasst.',
         summaryMany: '{count} Seiten werden angepasst.',

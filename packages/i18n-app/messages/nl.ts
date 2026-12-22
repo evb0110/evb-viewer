@@ -2669,6 +2669,7 @@ export default {
         hideSizes: 'Groottes verbergen',
         pageCountOne: '1 pagina',
         pageCountMany: '{count} pagina’s',
+        pagePrefixOne: 'p. {pages}',
         pagesPrefix: 'p. {pages}',
         summaryOne: '1 pagina wordt geschaald.',
         summaryMany: '{count} pagina’s worden geschaald.',

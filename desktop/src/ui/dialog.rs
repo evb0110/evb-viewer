@@ -305,7 +305,10 @@ impl RenderOnce for Dialog {
         let selected = self.selected;
 
         let mut header = div()
+            .id("dialog-header")
+            .debug_selector(|| "dialog-header".into())
             .flex()
+            .flex_none()
             .items_start()
             .gap(pad(tokens::SPACE_LG))
             .min_h(pad(tokens::OVERLAY_HEADER_HEIGHT))
@@ -323,6 +326,7 @@ impl RenderOnce for Dialog {
                     .child(
                         div()
                             .id("dialog-title")
+                            .debug_selector(|| "dialog-title".into())
                             .role(Role::Heading)
                             .font_family(super::display_font(cx))
                             .text_size(pad(tokens::TEXT_SIZE_DISPLAY))
@@ -334,6 +338,7 @@ impl RenderOnce for Dialog {
                     .when_some(self.description.clone(), |column, description| {
                         column.child(
                             div()
+                                .debug_selector(|| "dialog-description".into())
                                 .text_size(pad(tokens::FONT_SIZE_SM))
                                 .text_color(theme.muted)
                                 .whitespace_normal()
@@ -405,6 +410,7 @@ impl RenderOnce for Dialog {
 
         let footer = (!buttons.is_empty()).then(|| {
             div()
+                .debug_selector(|| "dialog-footer".into())
                 .flex()
                 .flex_none()
                 .flex_wrap()
@@ -507,6 +513,7 @@ impl RenderOnce for Dialog {
 
         let mut surface = div()
             .id(ElementId::from(SharedString::from("reader-dialog")))
+            .debug_selector(|| "reader-dialog".into())
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label(self.title.clone())
@@ -517,7 +524,8 @@ impl RenderOnce for Dialog {
             .flex_col()
             .overflow_hidden()
             .w(px(width))
-            .max_h(px((f32::from(viewport.height) - gutter).max(0.)))
+            .max_w_full()
+            .max_h_full()
             .rounded(pad(tokens::RADIUS_3XL))
             .bg(theme.overlay)
             .text_color(theme.text)
@@ -567,6 +575,7 @@ impl RenderOnce for Dialog {
         div()
             .absolute()
             .inset_0()
+            .p(px(gutter * 0.5))
             .occlude()
             .flex()
             .items_center()
@@ -748,5 +757,128 @@ mod tests {
         assert_eq!(*seen.borrow(), ["save", "save", "cancel", "dismiss"]);
         let focus = cx.read(|cx| host.read(cx).focus.clone());
         cx.update(|window, _| assert!(focus.is_focused(window), "focus never left the dialog"));
+    }
+
+    #[gpui::test]
+    fn tall_dialog_keeps_wrapped_header_and_footer_visible_inside_pane(cx: &mut TestAppContext) {
+        struct TallHost {
+            focus: FocusHandle,
+            title: String,
+            description: String,
+        }
+        impl Render for TallHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut rows = div().flex().flex_col().gap(px(8.));
+                for i in 0..24 {
+                    rows = rows.child(div().h(px(48.)).child(format!("Row {i}")));
+                }
+                // Simulate a 40px tab bar above the viewer pane so the scrim container
+                // is shorter than the window viewport.
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_none().h(px(40.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .debug_selector(|| "pane-container".into())
+                            .child(
+                                Dialog::new(&self.focus, self.title.clone())
+                                    .description(self.description.clone())
+                                    .width(580.)
+                                    .on_dismiss("Close", |_, _| {})
+                                    .child(rows)
+                                    .button(DialogButton::primary("Apply", |_, _| {}))
+                                    .button(DialogButton::secondary("Close", |_, _| {})),
+                            ),
+                    )
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| TallHost {
+            focus: cx.focus_handle(),
+            title: "Привести страницы к одному размеру".into(),
+            description:
+                "Задаёт всем страницам один размер. Текст и изображения сохраняют исходное качество."
+                    .into(),
+        });
+
+        let cases = [
+            (
+                "ru",
+                "Привести страницы к одному размеру",
+                "Задаёт всем страницам один размер. Текст и изображения сохраняют исходное качество.",
+            ),
+            (
+                "de",
+                "Alle Seiten auf dieselbe Größe bringen",
+                "Bringt alle Seiten auf dieselbe Größe. Text und Bilder behalten ihre volle Qualität.",
+            ),
+            (
+                "fr",
+                "Donner la même taille à toutes les pages",
+                "Donne à toutes les pages la même taille. Le texte et les images gardent toute leur qualité.",
+            ),
+        ];
+
+        for scale_index in [1usize, 4usize] {
+            // 1 = default (1.0x), 4 = large (1.25x)
+            cx.update(|_, cx| {
+                Settings::set_preference(
+                    crate::shell::settings::PreferenceEdit::UiScale(scale_index),
+                    cx,
+                );
+            });
+            for (lang, title, desc) in cases {
+                host.update(cx, |host, cx| {
+                    host.title = title.into();
+                    host.description = desc.into();
+                    cx.notify();
+                });
+                cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+
+                let pane = cx.debug_bounds("pane-container").unwrap();
+                let dialog = cx.debug_bounds("reader-dialog").unwrap();
+                let header = cx.debug_bounds("dialog-header").unwrap();
+                let description = cx.debug_bounds("dialog-description").unwrap();
+                let body = cx.debug_bounds("dialog-body").unwrap();
+                let footer = cx.debug_bounds("dialog-footer").unwrap();
+                let apply = cx.debug_bounds("dialog-button-0").unwrap();
+                let close = cx.debug_bounds("dialog-button-1").unwrap();
+
+                assert!(
+                    dialog.top() >= pane.top() && dialog.bottom() <= pane.bottom(),
+                    "{lang} scale={scale_index}: dialog {dialog:?} overflows pane {pane:?}"
+                );
+                assert!(
+                    description.bottom() <= header.bottom(),
+                    "{lang} scale={scale_index}: description {description:?} crosses header {header:?}"
+                );
+                assert!(
+                    header.bottom() <= body.top() + px(1.),
+                    "{lang} scale={scale_index}: header {header:?} overlaps body {body:?}"
+                );
+                assert!(
+                    body.bottom() <= footer.top() + px(1.),
+                    "{lang} scale={scale_index}: body {body:?} overlaps footer {footer:?}"
+                );
+                assert!(
+                    apply.bottom() <= footer.bottom() && footer.bottom() <= dialog.bottom(),
+                    "{lang} scale={scale_index}: apply {apply:?} / footer {footer:?} clipped by dialog {dialog:?}"
+                );
+                assert!(
+                    close.bottom() <= pane.bottom(),
+                    "{lang} scale={scale_index}: close {close:?} clipped by pane {pane:?}"
+                );
+            }
+        }
     }
 }
