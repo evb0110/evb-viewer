@@ -258,6 +258,10 @@ pub(super) fn resolve_reveal_scroll_top(
     Some(target.clamp(0.0, max_scroll))
 }
 
+pub(super) fn drag_content_y(pointer_y: f32, top: f32, scroll: f32, limit: f32) -> f32 {
+    pointer_y - top + scroll.clamp(0.0, limit)
+}
+
 /// Edge auto-scroll delta per 16 ms tick during thumbnail reorder drag (ED-30, SB-T8).
 pub(super) fn drag_edge_delta(pointer_y: f32, rail_top: f32, rail_height: f32) -> f32 {
     if rail_height <= 0.0 {
@@ -654,11 +658,12 @@ impl Viewer {
         self.rested = false;
         // ED-30: wheel scrolling during a reorder drag updates the drop slot immediately.
         if self.rail.dropping.is_some()
-            && let Some(py) = self.rail.drag_pointer_y
+            && let (Some(py), Some(shown)) = (self.rail.drag_pointer_y, self.rail.shown)
         {
-            let content_y =
-                f64::from(py - f32::from(self.rail.origin.y)) + f64::from(self.rail.scroll);
-            self.rail.dropping = Some(self.rail.slot_at(content_y));
+            let limit = (self.rail.content_height - f64::from(f32::from(shown.size.height)))
+                .max(f64::from(self.rail.held)) as f32;
+            let y = drag_content_y(py, self.rail.origin.y.into(), self.rail.scroll, limit);
+            self.rail.dropping = Some(self.rail.slot_at(y.into()));
         }
     }
     fn sample_rail_aspect_ratio(&self) -> f64 {
@@ -2527,6 +2532,22 @@ mod tests {
                 !viewer.rested,
                 "auto-follow scroll must mark viewport un-rested so new thumbnails settle"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn rail_wheel_drop_slot_uses_scroll_limit(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, _| {
+            let rail = &mut viewer.rail;
+            rail.page_count = 10;
+            rail.row_height = 100.0;
+            rail.content_height = 10.0 * rail.stride();
+            rail.shown = Some(Bounds::new(rail.origin, size(px(120.), px(500.))));
+            rail.drag_pointer_y = Some(f32::from(rail.origin.y) + 50.0);
+            rail.dropping = Some(0);
+            let expected = rail.slot_at(rail.content_height - 450.0);
+            viewer.scroll_rail_wheel(gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))));
+            assert_eq!(viewer.rail.dropping, Some(expected));
         });
     }
 
