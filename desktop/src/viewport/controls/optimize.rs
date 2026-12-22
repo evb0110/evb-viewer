@@ -1657,7 +1657,7 @@ impl Viewer {
                             selected_preset,
                         )
                         .hide_legend(true)
-                        .variant(RadioCardVariant::Card)
+                        .variant(RadioCardVariant::Table)
                         .compact(true)
                         .disabled(is_running)
                         .on_change(move |index, window, cx| {
@@ -2643,12 +2643,17 @@ impl Viewer {
                         prev_entity.update(cx, |v, cx| v.optimize_step_preview_page(-1, cx));
                     }),
                 )
-                .child(div().w(s(tokens::START_SEARCH_MIN_WIDTH)).child(ui::select(
-                    &dialog.preview_page_select,
-                    "optimize-preview-page",
-                    strings.text("optimizePdf.preview.page").to_owned(),
-                    cx,
-                )))
+                .child(
+                    div().min_w_0().max_w_full().child(
+                        ui::select(
+                            &dialog.preview_page_select,
+                            "optimize-preview-page",
+                            strings.text("optimizePdf.preview.page").to_owned(),
+                            cx,
+                        )
+                        .compact(),
+                    ),
+                )
                 .child(
                     IconButton::new(
                         "optimize-preview-next",
@@ -3556,8 +3561,19 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1024.), px(768.)));
 
         cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.optimize_open(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        let first = cx.debug_bounds("optimize-presets-0").unwrap();
+        let second = cx.debug_bounds("optimize-presets-1").unwrap();
+        assert!(
+            (px(54.)..=px(56.)).contains(&first.size.height),
+            "{first:?}"
+        );
+        assert_eq!(second.top(), first.bottom() - px(1.));
+
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_open(window, cx);
                 let generation = viewer.shared().unwrap().read(cx).generation;
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 dialog.inspection = Some(Some(Inspection {
