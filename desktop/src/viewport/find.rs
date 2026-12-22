@@ -492,6 +492,27 @@ mod tests {
                 assert_eq!(view.current_mark_json()["ordinal"], 501);
             });
             assert_eq!(a.read(cx).found().unwrap().query.text, " Row ");
+            // The reader moved on to another page, and the tab went to sleep in the background.
+            b.update(cx, |view, cx| {
+                view.jump(4);
+                assert!(view.release_cold(cx) && view.resume_if_cold(cx));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            b.update(cx, |view, cx| {
+                assert!(requests().is_some(), "the woken tab asks again");
+                for answered in [false, true] {
+                    if answered {
+                        answer(view, cx);
+                    }
+                    let found = view.found().unwrap();
+                    assert_eq!(found.query, regex);
+                    assert_eq!((found.searching, found.results.len()), (!answered, 3));
+                    assert_eq!(view.current_mark_json()["ordinal"], 501);
+                    assert_eq!(view.page, 4, "waking a search must not move the page");
+                }
+            });
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1110,6 +1131,23 @@ impl Viewer {
         {
             worker.warm();
         }
+    }
+
+    /// A tab that woke up keeps the results, options and current match it went to sleep with while
+    /// the same window is asked for again, so the page on screen does not move.
+    pub(super) fn resume_search(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.document.as_ref().map(|document| document.id) else {
+            return;
+        };
+        if let Some(found) = self.found_mut() {
+            found.document = document;
+            if !found.searching && !found.query.text.is_empty() && found.error.is_none() {
+                found.searching = true;
+                found.provisional = true;
+                found.want = Want::First;
+            }
+        }
+        self.search_visibility_changed(cx);
     }
 
     /// The pane owns its requests and event stream. Linked panes share

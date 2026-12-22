@@ -967,13 +967,17 @@ impl Viewer {
                 match &mut self.tab.sidebar {
                     // A reopen keeps the sidebar and its focus handles, so the page list or the
                     // results list keeps the keyboard (M18). Results named the old bytes; a search
-                    // a page operation moved runs again.
+                    // a page operation moved runs again. A tab that wakes up asks for its own again.
                     Some(sidebar) => {
                         sidebar.open = open;
                         sidebar.text = text;
                         sidebar.selected = selected;
                         sidebar.panel = panel;
-                        sidebar.found = None;
+                        if self.tab.reopening {
+                            sidebar.found = None;
+                        } else {
+                            self.resume_search(cx);
+                        }
                     }
                     None => {
                         let mut sidebar = Sidebar::new(open, text, selected, cx);
@@ -1334,8 +1338,8 @@ impl Viewer {
                     && viewer.geometry.is_some()
                 {
                     let live = viewer.live_anchor();
-                    let total = viewer.pages().len();
-                    viewer.tab.history.settle(key, live, total, Distance::Far);
+                    let rows = viewer.navigation_rows();
+                    viewer.tab.history.settle(key, live, rows, Distance::Far);
                     viewer.remember(cx);
                     cx.notify();
                 }
@@ -1344,9 +1348,19 @@ impl Viewer {
     }
 
     pub(super) fn can_navigate(&self, step: Step, cx: &gpui::App) -> bool {
-        self.tab
-            .history
-            .can(self.history_key(cx), step, self.page, self.pages().len())
+        self.tab.history.can(
+            self.history_key(cx),
+            step,
+            self.page,
+            self.navigation_rows(),
+        )
+    }
+
+    pub(super) fn navigation_rows(&self) -> navigation::Rows {
+        navigation::Rows {
+            mode: self.view_mode,
+            total: self.pages().len(),
+        }
     }
 
     /// Back or Forward (A10, A11): the semantic anchor of the entry, in this tab only. Zoom stays.
@@ -1355,8 +1369,8 @@ impl Viewer {
             return;
         };
         let live = self.live_anchor();
-        let total = self.pages().len();
-        let Some(target) = self.tab.history.step(key, step, live, total) else {
+        let rows = self.navigation_rows();
+        let Some(target) = self.tab.history.step(key, step, live, rows) else {
             return;
         };
         self.wheel.fence();
@@ -1421,13 +1435,13 @@ impl Viewer {
     pub(super) fn jump_from_sidebar(
         &mut self,
         page: usize,
-        record: fn(&mut History, u64, Anchor, usize),
+        record: fn(&mut History, u64, Anchor, navigation::Rows),
         cx: &mut Context<Self>,
     ) {
         if let Some(key) = self.history_key(cx) {
             let live = self.live_anchor();
-            let total = self.pages().len();
-            record(&mut self.tab.history, key, live, total);
+            let rows = self.navigation_rows();
+            record(&mut self.tab.history, key, live, rows);
         }
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.selected = page;
@@ -1441,8 +1455,8 @@ impl Viewer {
     pub(super) fn follow_link(&mut self, page: usize, cx: &mut Context<Self>) {
         if let Some(key) = self.history_key(cx) {
             let live = self.live_anchor();
-            let total = self.pages().len();
-            self.tab.history.explicit_jump(key, live, total);
+            let rows = self.navigation_rows();
+            self.tab.history.explicit_jump(key, live, rows);
         }
         self.jump(page);
         cx.notify();

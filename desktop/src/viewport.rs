@@ -1937,7 +1937,9 @@ impl Viewer {
         }
         if let Some(key) = self.history_key(cx) {
             let live = self.live_anchor();
-            self.tab.history.explicit_jump(key, live, count);
+            self.tab
+                .history
+                .explicit_jump(key, live, self.navigation_rows());
         }
         self.page = page.clamp(1, count);
         let anchor = Anchor {
