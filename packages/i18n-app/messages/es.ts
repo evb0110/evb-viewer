@@ -2555,6 +2555,10 @@ export default {
             workingCopyLostTitle: 'No se encontraron los cambios sin guardar',
             workingCopyLostDescription:
                 'Los cambios sin guardar de {fileName} están en una copia de trabajo que falta o no se pudo leer en este equipo, así que el documento se abrió tal como se guardó por última vez. Se conservan para un inicio posterior que encuentre la copia de trabajo.',
+            changedWhileClosedDescription:
+                '{fileName} cambió mientras la aplicación estaba cerrada. Tus cambios sin guardar se muestran en la nueva versión. Comprueba que estén en el lugar correcto y usa Guardar como.',
+            changesDoNotFitDescription:
+                '{fileName} cambió mientras la aplicación estaba cerrada y tus cambios sin guardar no encajan en sus páginas, así que no se muestran. Se conservan. Para recuperarlos, vuelve a poner la versión anterior del archivo en su lugar y reinicia la aplicación.',
         },
         settings: {
             load: 'No se pudieron cargar los ajustes',

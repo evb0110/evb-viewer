@@ -2565,6 +2565,10 @@ export default {
             workingCopyLostTitle: 'Niet-opgeslagen wijzigingen niet gevonden',
             workingCopyLostDescription:
                 'De niet-opgeslagen wijzigingen in {fileName} staan in een werkkopie die op deze computer ontbreekt of niet kon worden gelezen, dus het document is geopend zoals het het laatst is opgeslagen. Ze blijven bewaard voor een latere start die de werkkopie vindt.',
+            changedWhileClosedDescription:
+                '{fileName} is gewijzigd terwijl de app gesloten was. Uw niet-opgeslagen wijzigingen staan op de nieuwe versie. Controleer of ze op de juiste plaats staan en gebruik daarna Opslaan als.',
+            changesDoNotFitDescription:
+                '{fileName} is gewijzigd terwijl de app gesloten was en uw niet-opgeslagen wijzigingen passen niet op de pagina’s, dus ze worden niet getoond. Ze blijven bewaard. Zet de eerdere versie van het bestand terug en start de app opnieuw om ze terug te krijgen.',
         },
         settings: {
             load: 'Instellingen konden niet worden geladen',

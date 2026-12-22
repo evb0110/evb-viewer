@@ -1236,6 +1236,7 @@ fn label_write_recovers_a_second_edit_before_the_first_save() {
     draft.restyle_label("color", serde_json::json!("#123456"));
     let permit = Arc::new(());
     doc.edits
+        .clone()
         .store_drafts(
             &doc.revision,
             &[("right".into(), draft)].into(),

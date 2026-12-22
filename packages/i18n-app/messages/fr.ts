@@ -2582,6 +2582,10 @@ export default {
             workingCopyLostTitle: 'Modifications non enregistrées introuvables',
             workingCopyLostDescription:
                 'Les modifications non enregistrées de {fileName} se trouvent dans une copie de travail absente de cet ordinateur ou qui n’a pas pu être lue ; le document a donc été ouvert dans sa dernière version enregistrée. Elles sont conservées pour un prochain démarrage qui retrouvera la copie de travail.',
+            changedWhileClosedDescription:
+                '{fileName} a été modifié pendant que l’application était fermée. Vos modifications non enregistrées sont affichées sur la nouvelle version. Vérifiez qu’elles sont au bon endroit, puis utilisez Enregistrer sous.',
+            changesDoNotFitDescription:
+                '{fileName} a été modifié pendant que l’application était fermée, et vos modifications non enregistrées ne correspondent pas à ses pages ; elles ne sont donc pas affichées. Elles sont conservées. Pour les retrouver, remettez la version précédente du fichier à sa place et redémarrez l’application.',
         },
         settings: {
             load: 'Impossible de charger les paramètres',

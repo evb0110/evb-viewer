@@ -551,10 +551,9 @@ impl SharedDocument {
         let notes = self.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
         let writer = permit.clone();
-        let task = cx.background_executor().spawn(async move {
-            edits.store_drafts(&revision, &notes, &writer)?;
-            Ok::<_, Error>(edits.directory_id())
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { edits.store_drafts(&revision, &notes, &writer) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             if permit.strong_count() == 0 {
@@ -569,7 +568,7 @@ impl SharedDocument {
                         document.drafts.failure = None;
                         if let Some(edits) = document.edits.clone() {
                             cx.background_executor()
-                                .spawn(async move { edits.remember_content(u64::MAX) })
+                                .spawn(async move { edits.keep_copy() })
                                 .detach();
                         }
                     }
