@@ -110,6 +110,14 @@ impl Rig {
         self.pump(move |c| c.get(&key).is_some_and(|c| !c.busy()));
     }
 
+    /// The only conversation's process, once it answers.
+    fn pid_once_running(&mut self) -> u32 {
+        let answering = |c: &Conversation| c.messages.iter().any(|m| m.role == Role::Assistant);
+        self.pump(|chats| chats.conversations.values().any(answering));
+        let conversation = self.chats.conversations.values().next().unwrap();
+        conversation.process_id().unwrap()
+    }
+
     fn last(&self, key: &Key) -> String {
         self.chats
             .get(key)
@@ -412,6 +420,33 @@ fn stop_interrupts_each_driver_and_ends_the_turns_grant() {
         assert!(rig.chats.get(&key).unwrap().process_id().is_some_and(alive));
         rig.chats.shutdown();
     }
+}
+
+#[test]
+fn ending_the_process_keeps_the_waiting_message_and_the_next_one_resumes() {
+    let mut rig = rig("");
+    let key = rig.key("claude", "tab-a");
+    let claude = instance("claude", Driver::Claude);
+    let send = |rig: &mut Rig, text: &str| {
+        let guard = rig.guard("tab-a");
+        rig.chats
+            .send(&key, &claude, 1, guard, say(text, None))
+            .unwrap();
+    };
+    send(&mut rig, "[slow] first");
+    let pid = rig.pid_once_running();
+    send(&mut rig, "second");
+    rig.chats.stop_provider_process(&key);
+    // A second click finds nothing to do.
+    rig.chats.stop_provider_process(&key);
+    let conversation = rig.chats.get(&key).unwrap();
+    assert!(!conversation.busy());
+    assert!(conversation.messages.iter().any(|m| m.text == "second"));
+    assert!(gone(pid));
+    send(&mut rig, "third");
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: third"));
+    rig.chats.shutdown();
 }
 
 #[test]

@@ -2,11 +2,14 @@
 //! Stable's `describeScanCleanupPage.ts`, `scanCleanupPageReviewEvidence.ts`, and
 //! `ScanCleanupPageFindings.vue`.
 use super::{
-    job::{Layout, MatchedSizeEntry, PageRecord, Records, SizeReviewAxes, SizeReviewRole},
+    job::{
+        Layout, MatchedSizeEntry, MatchedSizeReview, PageRecord, Records, SizeReviewAxes,
+        SizeReviewRole,
+    },
     settings::{Half, Options, PageLayout, PageOverride, Split},
 };
 use crate::{ocr::session::fill, shell::catalog::Strings};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// `SCAN_CLEANUP_LOW_LAYOUT_CONFIDENCE`.
 pub const LOW_LAYOUT_CONFIDENCE: f64 = 0.6;
@@ -68,7 +71,9 @@ pub fn page_findings(
     let layout_chosen = page_override.layout_override != PageLayout::Auto;
     let rotated = page_override.rotation_degrees != 0;
     let mut findings = Vec::new();
-    let effective_size = if page_override.excluded || size_acknowledged {
+    let manual_crop_edited = size_review
+        .is_some_and(|entry| page_override.manual_content_boxes.get(entry.half).is_some());
+    let effective_size = if page_override.excluded || size_acknowledged || manual_crop_edited {
         None
     } else {
         size_review
@@ -131,7 +136,9 @@ pub fn flagged_pages(
     (1..=total_pages)
         .filter(|&page| {
             let record = records.page(page);
-            let size_review = size_enabled.then(|| records.size_review(page)).flatten();
+            let size_review = size_enabled
+                .then(|| records.size_review_for(page, options))
+                .flatten();
             let page_override = options.page(page);
             is_page_flagged(
                 record,
@@ -409,6 +416,101 @@ pub fn apply_override_answer(
     }
 }
 
+/// The source page the matched size most depends on, and how many pages affect it
+/// (`IScanCleanupSizeReviewJump` in `describeScanCleanupPage.ts`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SizeReviewJump {
+    pub page: u32,
+    pub entry: MatchedSizeEntry,
+    pub count: usize,
+    /// `page` is the one output that sets the matched size.
+    pub unique_driver: bool,
+}
+
+/// Resolves the preview banner's size-review jump target from a settled `MatchedSizeReview`,
+/// skipping excluded or acknowledged pages (`resolveScanCleanupSizeReviewJump`).
+pub fn resolve_size_review_jump(
+    review: &MatchedSizeReview,
+    options: &Options,
+    acknowledged_sizes: &BTreeSet<u32>,
+) -> Option<SizeReviewJump> {
+    if !review.settled || !options.match_page_size {
+        return None;
+    }
+    let mut by_page: BTreeMap<u32, MatchedSizeEntry> = BTreeMap::new();
+    for entry in &review.entries {
+        if acknowledged_sizes.contains(&entry.page) || options.page(entry.page).excluded {
+            continue;
+        }
+        match by_page.get(&entry.page) {
+            Some(existing) if existing.role.rank() <= entry.role.rank() => {}
+            _ => {
+                by_page.insert(entry.page, entry.clone());
+            }
+        }
+    }
+    if by_page.is_empty() {
+        return None;
+    }
+    let drivers: Vec<u32> = by_page
+        .iter()
+        .filter_map(|(&page, entry)| (entry.role == SizeReviewRole::SetsSize).then_some(page))
+        .collect();
+    let page = drivers
+        .first()
+        .copied()
+        .or_else(|| by_page.keys().next().copied())?;
+    let entry = by_page.get(&page)?.clone();
+    Some(SizeReviewJump {
+        page,
+        entry,
+        count: by_page.len(),
+        unique_driver: drivers.len() == 1,
+    })
+}
+
+/// The preview's one-line explanation of the matched size and its review action
+/// (`scanCleanupSizeReviewJumpText` in `describeScanCleanupPage.ts`).
+pub fn size_review_jump_text(jump: &SizeReviewJump, strings: &Strings) -> (String, String) {
+    let named =
+        jump.count == 1 || (jump.unique_driver && jump.entry.role == SizeReviewRole::SetsSize);
+    let message = if !named {
+        strings.count("scanCleanup.preview.sizeReview.multiple", jump.count)
+    } else {
+        let key = match (jump.entry.role, jump.entry.axes) {
+            (SizeReviewRole::SetsSize, SizeReviewAxes::Width) => {
+                "scanCleanup.preview.sizeReview.setsWidth"
+            }
+            (SizeReviewRole::SetsSize, SizeReviewAxes::Height) => {
+                "scanCleanup.preview.sizeReview.setsHeight"
+            }
+            (SizeReviewRole::SetsSize, SizeReviewAxes::Both) => {
+                "scanCleanup.preview.sizeReview.setsBoth"
+            }
+            (SizeReviewRole::FittedToCanvas, SizeReviewAxes::Width) => {
+                "scanCleanup.preview.sizeReview.fittedWidth"
+            }
+            (SizeReviewRole::FittedToCanvas, SizeReviewAxes::Height) => {
+                "scanCleanup.preview.sizeReview.fittedHeight"
+            }
+            (SizeReviewRole::FittedToCanvas, SizeReviewAxes::Both) => {
+                "scanCleanup.preview.sizeReview.fittedBoth"
+            }
+            (SizeReviewRole::OversizedPeer, _) => "scanCleanup.preview.sizeReview.affects",
+        };
+        fill(strings.text(key), &[("page", jump.page.to_string())])
+    };
+    let action = if jump.count == 1 {
+        fill(
+            strings.text("scanCleanup.preview.sizeReview.reviewPage"),
+            &[("page", jump.page.to_string())],
+        )
+    } else {
+        strings.count("scanCleanup.preview.sizeReview.reviewPages", jump.count)
+    };
+    (message, action)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,5 +653,95 @@ mod tests {
         assert_eq!(MANUAL_SPLIT_MAX, 0.98);
         assert_eq!(0.95_f64.clamp(MANUAL_SPLIT_MIN, MANUAL_SPLIT_MAX), 0.95);
         assert_eq!(0.04_f64.clamp(MANUAL_SPLIT_MIN, MANUAL_SPLIT_MAX), 0.04);
+    }
+
+    #[test]
+    fn manual_crop_edit_and_exclusion_clear_stale_sets_width_finding() {
+        let mut record = sample_record(2);
+        record.text_axis_sideways = true;
+        let size = MatchedSizeEntry {
+            page: 2,
+            half: Half::Full,
+            axes: SizeReviewAxes::Width,
+            role: SizeReviewRole::SetsSize,
+            width_points: 720.0,
+            height_points: 800.0,
+        };
+        let mut page = PageOverride::default();
+        assert_eq!(
+            page_findings(Some(&record), &page, Some(&size), false),
+            vec![Finding::LayoutSize, Finding::SidewaysText]
+        );
+
+        // Editing the manual content box on the flagged half clears the stale width finding
+        // while keeping unrelated findings (such as sideways text).
+        page.manual_content_boxes.full = Some(crate::scan::settings::Rect {
+            rotation_degrees: 0,
+            x_normalized: 0.1,
+            y_normalized: 0.1,
+            width_normalized: 0.6,
+            height_normalized: 0.8,
+        });
+        assert_eq!(
+            page_findings(Some(&record), &page, Some(&size), false),
+            vec![Finding::SidewaysText]
+        );
+
+        // Excluding the page also suppresses the matched-size finding.
+        let excluded_page = PageOverride {
+            excluded: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            page_findings(Some(&record), &excluded_page, Some(&size), false),
+            vec![Finding::SidewaysText]
+        );
+
+        // `flagged_pages` also drops the page once a manual crop invalidates the detection-time
+        // matched-size review.
+        let dir = std::env::temp_dir().join(format!("evb-scan-findings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clean_record = sample_record(2);
+        let base_options = Options::default();
+        let records = Records::for_test(
+            &dir,
+            crate::scan::job::Basis {
+                input: dir.join("sample.pdf"),
+                generation: 1,
+            },
+            base_options.detection_signature(),
+            vec![sample_record(1), clean_record],
+        )
+        .with_matched_size_review(
+            &base_options,
+            MatchedSizeReview {
+                settled: true,
+                total_count: 1,
+                entries: vec![size],
+                ..Default::default()
+            },
+        );
+        let ack = BTreeSet::new();
+        assert_eq!(
+            flagged_pages(2, Some(&records), &base_options, &ack),
+            vec![2]
+        );
+
+        let mut cropped_options = base_options.clone();
+        cropped_options.edit_page(2, |p| {
+            p.manual_content_boxes.full = Some(crate::scan::settings::Rect {
+                rotation_degrees: 0,
+                x_normalized: 0.1,
+                y_normalized: 0.1,
+                width_normalized: 0.55,
+                height_normalized: 0.75,
+            });
+        });
+        assert!(flagged_pages(2, Some(&records), &cropped_options, &ack).is_empty());
+
+        let mut excluded_options = base_options.clone();
+        excluded_options.edit_page(2, |p| p.excluded = true);
+        assert!(flagged_pages(2, Some(&records), &excluded_options, &ack).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

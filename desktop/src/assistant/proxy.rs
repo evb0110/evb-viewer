@@ -20,12 +20,21 @@ use std::{
 use super::limits::{MAX_MESSAGE_BYTES as MAX_MESSAGE, TOOL_CALL_TIMEOUT as TIMEOUT};
 
 const SUFFIX: &str = "app.asar/scripts/evb-mcp-proxy.mjs";
+/// Native CLI argument that starts the stdio-to-loopback MCP proxy without
+/// Electron's `ELECTRON_RUN_AS_NODE=1` or `app.asar` path.
+pub const NATIVE_ARG: &str = "--mcp-proxy";
 const DEFAULT_PORT: &str = "38672";
 const MAX_BATCH: usize = 32;
 
-/// The exact legacy invocation: `ELECTRON_RUN_AS_NODE=1` and one argument
-/// that names the old proxy script inside an `app.asar`.
+/// Recognizes either the native `evb-viewer-next --mcp-proxy` invocation or
+/// Electron's legacy `ELECTRON_RUN_AS_NODE=1 .../app.asar/scripts/evb-mcp-proxy.mjs`
+/// registration so upgrades keep working.
 pub fn recognized(args: &[OsString], run_as_node: Option<&OsStr>) -> bool {
+    if let [arg] = args
+        && arg == OsStr::new(NATIVE_ARG)
+    {
+        return true;
+    }
     if run_as_node != Some(OsStr::new("1")) {
         return false;
     }
@@ -458,9 +467,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_exact_legacy_invocation_is_recognized() {
+    fn native_and_exact_legacy_invocations_are_recognized() {
         let one = |s: &str| vec![OsString::from(s)];
         let on = Some(OsStr::new("1"));
+        // Native invocation works without ELECTRON_RUN_AS_NODE or app.asar.
+        assert!(recognized(&one(NATIVE_ARG), None));
+        assert!(recognized(&one(NATIVE_ARG), on));
+        assert!(!recognized(
+            &[OsString::from(NATIVE_ARG), OsString::from("--extra")],
+            None
+        ));
         let unix = "/opt/EVB Viewer/resources/app.asar/scripts/evb-mcp-proxy.mjs";
         let windows = r"C:\Program Files\EVB Viewer\resources\app.asar\scripts\evb-mcp-proxy.mjs";
         let mac =

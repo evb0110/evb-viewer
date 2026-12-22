@@ -27,6 +27,7 @@ actions!(
         CheckForUpdates,
         About,
         Acknowledgements,
+        TaskManager,
         Hide,
         HideOthers,
         ShowAll,
@@ -190,6 +191,8 @@ pub enum Action {
     RepairAndSave,
     /// Combine Files to PDF (M18): files and images into one new PDF.
     CombineFiles,
+    /// Task Manager page showing live memory, CPU, caches, and safe stop/restart controls.
+    TaskManager,
     // Workspace commands (M14): the window in front runs them.
     NewTab,
     ReopenClosedTab,
@@ -406,6 +409,7 @@ impl Action {
             ),
             Self::RepairAndSave => ("repair-and-save", "menu.repairAndSave", "ph:wrench"),
             Self::CombineFiles => ("combine-files", "menu.combineFiles", "ph:stack"),
+            Self::TaskManager => ("task-manager", "menu.taskManager", "ph:gauge"),
             Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
             Self::ReopenClosedTab => (
                 "reopen-closed-tab",
@@ -723,7 +727,7 @@ impl Action {
             // Unlike Save it runs on a clean document too (`canRepairSave`).
             RepairAndSave => (focus.pdf, editing && !focus.saving),
             // M18: neither needs a document open, as BASE's Combine page.
-            CombineFiles => (true, true),
+            CombineFiles | TaskManager => (true, true),
             // A14: the copy is made from the saved bytes, after a Save of any edits.
             Reader(OptimizePdfForInteraction) => (focus.pdf, editing && !focus.saving),
             Reader(NavigateBack) => (open, focus.back && !composing),
@@ -849,6 +853,7 @@ impl Action {
             Self::ResetOpeningPage => Box::new(ResetOpeningPage),
             Self::RepairAndSave => Box::new(RepairAndSave),
             Self::CombineFiles => Box::new(CombineFiles),
+            Self::TaskManager => Box::new(TaskManager),
             Self::NewTab => Box::new(NewTab),
             Self::ReopenClosedTab => Box::new(ReopenClosedTab),
             Self::NextTab => Box::new(NextTab),
@@ -1028,6 +1033,8 @@ impl Action {
             Some(Self::RepairAndSave)
         } else if any.is::<CombineFiles>() {
             Some(Self::CombineFiles)
+        } else if any.is::<TaskManager>() {
+            Some(Self::TaskManager)
         } else if any.is::<NewTab>() {
             Some(Self::NewTab)
         } else if any.is::<ReopenClosedTab>() {
@@ -1930,6 +1937,7 @@ mod tests {
             ResetOpeningPage,
             RepairAndSave,
             CombineFiles,
+            TaskManager,
             NewTab,
             ReopenClosedTab,
             NextTab,
@@ -1999,6 +2007,7 @@ mod tests {
                 | ResetOpeningPage
                 | RepairAndSave
                 | CombineFiles
+                | TaskManager
                 | NewTab
                 | ReopenClosedTab
                 | NextTab

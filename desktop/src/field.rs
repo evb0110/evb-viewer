@@ -258,6 +258,8 @@ pub struct Field {
     font_size: f32,
     line_height: f32,
     visible_lines: usize,
+    min_visible_lines: usize,
+    max_visible_lines: Option<usize>,
     align: TextAlign,
     font_family: Option<&'static str>,
     disabled: bool,
@@ -350,7 +352,15 @@ impl Field {
     }
 
     pub fn composer(width: f32, cx: &mut Context<Self>) -> Self {
-        Self::new(cx.focus_handle().tab_stop(true), Mode::Composer, width)
+        let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Composer, width);
+        field.bare = true;
+        field.font_size = tokens::TEXT_SIZE_BODY;
+        field.line_height = (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_BODY).round();
+        field.visible_lines = 2;
+        field.min_visible_lines = 2;
+        field.max_visible_lines = Some(8);
+        field.font_family = Some(crate::ui::FONT);
+        field
     }
 
     /// The draft may already have text after an edit, a crash or a tab move.
@@ -815,6 +825,11 @@ impl Field {
                 Mode::Page | Mode::Zoom | Mode::Search | Mode::Password | Mode::Prefix => 1,
                 _ => VISIBLE_LINES,
             },
+            min_visible_lines: match mode {
+                Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix => 1,
+                _ => VISIBLE_LINES,
+            },
+            max_visible_lines: None,
             align: TextAlign::Left,
             font_family: None,
             disabled: false,
@@ -886,7 +901,9 @@ impl Field {
         next.bare = self.bare;
         next.font_size = self.font_size;
         next.line_height = self.line_height;
-        next.visible_lines = self.visible_lines;
+        next.visible_lines = self.min_visible_lines;
+        next.min_visible_lines = self.min_visible_lines;
+        next.max_visible_lines = self.max_visible_lines;
         next.ink = self.ink;
         next.align = self.align;
         next.font_family = self.font_family;
@@ -1371,6 +1388,13 @@ impl Field {
         }
     }
 
+    fn effective_visible_lines(&self, line_count: usize) -> usize {
+        match self.max_visible_lines {
+            Some(max) => line_count.clamp(self.min_visible_lines, max),
+            None => self.visible_lines,
+        }
+    }
+
     /// Scroll only far enough to keep the caret visible. The input method
     /// can query new text before its first paint, so use the same calculation
     /// for both sets of coordinates.
@@ -1378,10 +1402,11 @@ impl Field {
         if self.mode == Mode::Paragraph {
             return 0;
         }
+        let visible_lines = self.effective_visible_lines(layout.lines.len());
         let caret = layout.line_for(self.head, self.affinity);
         self.first_line.clamp(
-            (caret + 1).saturating_sub(self.visible_lines),
-            caret.min(layout.lines.len().saturating_sub(self.visible_lines)),
+            (caret + 1).saturating_sub(visible_lines),
+            caret.min(layout.lines.len().saturating_sub(visible_lines)),
         )
     }
 
@@ -1398,7 +1423,7 @@ impl Field {
     }
 
     fn horizontal_scroll(&self, layout: &Layout<Piece>, bounds: Bounds<Pixels>) -> f32 {
-        if !self.bare || self.inline_label() {
+        if !self.bare || self.inline_label() || self.mode == Mode::Composer {
             return 0.0;
         }
         let visible = f32::from(bounds.size.width).max(1.0);
@@ -2450,6 +2475,8 @@ impl Element for FieldElement {
         }
         let lines = if field.mode == Mode::Paragraph {
             field.layout(window).lines.len().max(1)
+        } else if field.max_visible_lines.is_some() {
+            field.effective_visible_lines(field.layout(window).lines.len())
         } else {
             field.visible_lines
         };
@@ -2514,7 +2541,7 @@ impl Element for FieldElement {
         let visible_count = if field.mode == Mode::Paragraph {
             layout.lines.len().max(1)
         } else {
-            field.visible_lines
+            field.effective_visible_lines(layout.lines.len())
         };
         let visible = self.first_line..self.first_line + visible_count;
         for (line, left, right) in layout.selection_rects(&selection) {

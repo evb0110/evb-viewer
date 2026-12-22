@@ -1,14 +1,205 @@
-//! Conversation transcript timeline, markdown rendering, copy, and live status.
-use super::{secret_control, text};
+//! Conversation transcript timeline, markdown rendering, copy, work groups,
+//! live elapsed status, Stable error cards, and scroll-follow state machine
+//! (`AssistantTimeline.vue` and `AssistantMessage.vue` parity).
+use super::{Target, composer, picker, text, work};
 use crate::{
     assistant::{
-        chat::{Conversation, DocumentTab, Role, Status},
-        runtime::{Assistant, CopiedTarget},
+        chat::{Conversation, DocumentTab, Key, Message, Notice, Role, Status, WorkItem},
+        runtime::{self, Assistant, CopiedTarget},
     },
-    shell::{catalog::Strings, theme::Theme},
+    shell::{
+        catalog::Strings,
+        settings::Settings,
+        theme::{KeyboardControl, Theme},
+    },
+    ui::{IconButton, tokens},
 };
-use gpui::{AnyElement, App, Role as A11y, ScrollHandle, SharedString, div, prelude::*};
+use gpui::{
+    AnyElement, App, ClickEvent, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton, Role as A11y,
+    ScrollEvent, ScrollHandle, SharedString, Task, Window, div, point, prelude::*, px, relative,
+    rgba, svg,
+};
+use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
 
+/// Distance from the bottom edge (in px) within which scrolling re-arms follow mode.
+pub(super) const END_BAND: f32 = 48.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ErrorAction {
+    ChangeModel,
+    Retry,
+}
+
+/// Classifies a `Notice` into a timeline error card (with Change model or Retry)
+/// vs a neutral status notice (`assistant.interrupted`, `dialogs.agentAssistant.freshContext`).
+pub(super) fn classify_error_notice(notice: &Notice, rendered: &str) -> Option<ErrorAction> {
+    if !notice.key.starts_with("dialogs.agentAssistant.")
+        || notice.key == "dialogs.agentAssistant.freshContext"
+    {
+        return None;
+    }
+    if matches!(
+        notice.key,
+        "dialogs.agentAssistant.nodeMissing"
+            | "dialogs.agentAssistant.codexMissing"
+            | "dialogs.agentAssistant.claudeMissing"
+            | "dialogs.agentAssistant.piMissing"
+            | "dialogs.agentAssistant.instanceUnavailable"
+    ) {
+        return Some(ErrorAction::ChangeModel);
+    }
+    let lower = rendered.to_lowercase();
+    if lower.contains("model_not_found")
+        || lower.contains("no such file or directory")
+        || lower.contains("not installed")
+        || (lower.contains("model")
+            && (lower.contains("not supported")
+                || lower.contains("unavailable")
+                || lower.contains("not found")
+                || lower.contains("unknown")))
+    {
+        Some(ErrorAction::ChangeModel)
+    } else {
+        Some(ErrorAction::Retry)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum FollowMode {
+    #[default]
+    Following,
+    Released,
+}
+
+/// Stable's timeline scroll-follow state machine (`AssistantTimeline.vue`):
+/// following keeps the live end in view; scrolling up off the end releases it;
+/// returning within `END_BAND` or clicking `Scroll to end` re-arms it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ScrollFollowState {
+    pub mode: FollowMode,
+    pub last_scroll_top: f32,
+    last_session_key: Option<String>,
+    last_user_count: usize,
+    last_content_signature: (usize, usize, usize),
+}
+
+impl ScrollFollowState {
+    /// Updates follow state after a scroll change. Returns `true` when `mode` changed.
+    pub(super) fn on_scroll(&mut self, scroll_top: f32, max_scroll_top: f32) -> bool {
+        let prev = self.mode;
+        let clamped_max = max_scroll_top.max(0.0);
+        let clamped_top = scroll_top.clamp(0.0, clamped_max);
+        let gap = (clamped_max - clamped_top).max(0.0);
+        if clamped_top < self.last_scroll_top && gap > 1.0 {
+            self.mode = FollowMode::Released;
+        } else if gap < END_BAND {
+            self.mode = FollowMode::Following;
+        }
+        self.last_scroll_top = clamped_top;
+        self.mode != prev
+    }
+
+    /// Re-arms following when the user activates `Scroll to end`.
+    pub(super) fn scroll_to_end(&mut self, max_scroll_top: f32) -> bool {
+        let prev = self.mode;
+        self.mode = FollowMode::Following;
+        self.last_scroll_top = max_scroll_top.max(0.0);
+        self.mode != prev
+    }
+
+    /// Reconciles follow state with the current conversation content.
+    /// Returns `true` when the viewport should scroll to the bottom.
+    pub(super) fn sync_content(
+        &mut self,
+        session_key: Option<&str>,
+        user_count: usize,
+        content_signature: (usize, usize, usize),
+        max_scroll_top: f32,
+    ) -> bool {
+        let session_changed = self.last_session_key.as_deref() != session_key;
+        if session_changed {
+            self.last_session_key = session_key.map(str::to_owned);
+            self.last_user_count = user_count;
+            self.last_content_signature = content_signature;
+            self.mode = FollowMode::Following;
+            self.last_scroll_top = max_scroll_top.max(0.0);
+            return true;
+        }
+        let sent_user = user_count > self.last_user_count;
+        let grew = content_signature != self.last_content_signature;
+        self.last_user_count = user_count;
+        self.last_content_signature = content_signature;
+        if sent_user {
+            self.mode = FollowMode::Following;
+            self.last_scroll_top = max_scroll_top.max(0.0);
+            return true;
+        }
+        if grew && self.mode == FollowMode::Following {
+            self.last_scroll_top = max_scroll_top.max(0.0);
+            return true;
+        }
+        if self.mode == FollowMode::Following {
+            self.last_scroll_top = max_scroll_top.max(0.0);
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+struct TimelineState {
+    open_work_groups: HashSet<u64>,
+    scroll_follow: ScrollFollowState,
+    busy: bool,
+    timer_task: Option<Task<()>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum TimelineRow<'a> {
+    Work {
+        id: u64,
+        turn: u64,
+        items: Vec<&'a WorkItem>,
+    },
+    Message {
+        index: usize,
+        message: &'a Message,
+    },
+}
+
+pub(super) fn build_timeline_rows(conversation: &Conversation) -> Vec<TimelineRow<'_>> {
+    let mut rows: Vec<TimelineRow<'_>> = Vec::new();
+    let msg_len = conversation.messages.len();
+    for msg_index in 0..=msg_len {
+        for item in conversation.work_items.iter().filter(|item| {
+            if msg_index == msg_len {
+                item.before_message >= msg_len
+            } else {
+                item.before_message == msg_index
+            }
+        }) {
+            if let Some(TimelineRow::Work { turn, items, .. }) = rows.last_mut()
+                && *turn == item.turn
+            {
+                items.push(item);
+            } else {
+                rows.push(TimelineRow::Work {
+                    id: item.id,
+                    turn: item.turn,
+                    items: vec![item],
+                });
+            }
+        }
+        if let Some(message) = conversation.messages.get(msg_index) {
+            rows.push(TimelineRow::Message {
+                index: msg_index,
+                message,
+            });
+        }
+    }
+    rows
+}
+
+#[cfg(test)]
 pub(super) fn busy_status_text(status: &Status, tool: Option<&str>, cx: &App) -> String {
     if matches!(status, Status::Stopping) {
         return text(cx, "assistant.stopping");
@@ -18,6 +209,15 @@ pub(super) fn busy_status_text(status: &Status, tool: Option<&str>, cx: &App) ->
         working = format!("{working} · {tool}");
     }
     working
+}
+
+pub(super) fn working_status_text(status: &Status, elapsed_secs: u64, strings: &Strings) -> String {
+    if matches!(status, Status::Stopping) {
+        return strings.text("assistant.stopping").to_owned();
+    }
+    strings
+        .text("assistant.workingFor")
+        .replace("{seconds}", &elapsed_secs.to_string())
 }
 
 pub(super) fn copy_transcript_text(
@@ -33,10 +233,56 @@ pub(super) fn copy_transcript_text(
     cx.refresh_windows();
 }
 
+/// Lazily reads message text from `Assistant.chats` on click so rendering never
+/// clones full message bodies into closures on every frame.
+pub(super) fn copy_message_at(owner: &DocumentTab, index: usize, cx: &mut App) {
+    let Some(instance) = runtime::selected_for(owner, cx) else {
+        return;
+    };
+    let key = Key {
+        instance,
+        owner: owner.clone(),
+    };
+    let strings = cx.global::<Settings>().active.strings.clone();
+    let content = cx
+        .global::<Assistant>()
+        .chats
+        .as_ref()
+        .and_then(|chats| chats.get(&key))
+        .and_then(|conversation| conversation.messages.get(index))
+        .map(|message| {
+            message
+                .notice
+                .as_ref()
+                .map_or_else(|| message.text.clone(), |notice| notice.render(&strings))
+        });
+    if let Some(content) = content {
+        copy_transcript_text(owner, CopiedTarget::Message(index), content, cx);
+    }
+}
+
 pub(super) fn render_markdown(
     owner: &DocumentTab,
     message_index: usize,
     body: &str,
+    copied: Option<CopiedTarget>,
+    cx: &App,
+) -> AnyElement {
+    render_markdown_block(
+        owner,
+        message_index,
+        0,
+        SharedString::from(body.to_owned()),
+        copied,
+        cx,
+    )
+}
+
+fn render_markdown_block(
+    owner: &DocumentTab,
+    message_index: usize,
+    block_index: usize,
+    body: SharedString,
     copied: Option<CopiedTarget>,
     cx: &App,
 ) -> AnyElement {
@@ -58,8 +304,11 @@ pub(super) fn render_markdown(
         copied_code: text(cx, "assistant.copyMessageCopied").into(),
     };
     crate::ui::markdown(
-        ("assistant-markdown", message_index),
-        body.to_owned(),
+        (
+            "assistant-markdown",
+            message_index.wrapping_mul(1024).wrapping_add(block_index),
+        ),
+        body,
         labels,
         copied_block,
         Some(on_copy),
@@ -68,219 +317,1355 @@ pub(super) fn render_markdown(
     .into_any_element()
 }
 
+/// Renders an assistant message using its sealed `Arc<str>` blocks + active tail
+/// so streamed deltas and repaints never copy earlier paragraphs.
+fn render_assistant_message(
+    owner: &DocumentTab,
+    message_index: usize,
+    message: &Message,
+    copied: Option<CopiedTarget>,
+    cx: &App,
+) -> AnyElement {
+    let committed = message.committed_blocks();
+    let tail = message.streaming_tail();
+    let total = committed.len() + usize::from(tail.is_some());
+    if total <= 1 {
+        let slice = committed
+            .first()
+            .cloned()
+            .or(tail)
+            .unwrap_or_else(|| Arc::from(""));
+        return render_markdown_block(
+            owner,
+            message_index,
+            0,
+            SharedString::from(slice),
+            copied,
+            cx,
+        );
+    }
+    let mut stack = div().flex().flex_col().gap(px(tokens::SPACE_7XL)).min_w_0();
+    for (block_idx, block) in committed.iter().enumerate() {
+        stack = stack.child(render_markdown_block(
+            owner,
+            message_index,
+            block_idx,
+            SharedString::from(Arc::clone(block)),
+            copied,
+            cx,
+        ));
+    }
+    if let Some(tail) = tail {
+        stack = stack.child(render_markdown_block(
+            owner,
+            message_index,
+            committed.len(),
+            SharedString::from(tail),
+            copied,
+            cx,
+        ));
+    }
+    stack.into_any_element()
+}
+
+fn render_working_status(
+    status: &Status,
+    elapsed_secs: u64,
+    strings: &Strings,
+    theme: Theme,
+    mono: &'static str,
+) -> AnyElement {
+    let spoken = working_status_text(status, elapsed_secs, strings);
+    let mut row = div()
+        .id("assistant-status")
+        .debug_selector(|| "assistant-status".to_owned())
+        .role(A11y::Status)
+        .aria_label(SharedString::from(spoken.clone()))
+        .flex()
+        .items_center()
+        .py(px(tokens::SPACE_LG))
+        .text_size(px(tokens::TEXT_SIZE_KICKER))
+        .text_color(theme.muted);
+    if matches!(status, Status::Stopping) {
+        row = row.child(spoken);
+    } else {
+        let template = strings.text("assistant.workingFor");
+        if let Some((before, after)) = template.split_once("{seconds}") {
+            row = row
+                .when(!before.is_empty(), |r| r.child(before.to_owned()))
+                .child(div().font_family(mono).child(elapsed_secs.to_string()))
+                .when(!after.is_empty(), |r| r.child(after.to_owned()));
+        } else {
+            row = row.font_family(mono).child(spoken);
+        }
+    }
+    row.into_any_element()
+}
+
+fn sync_timeline_timer(timeline_state: &Entity<TimelineState>, busy: bool, cx: &mut App) {
+    let needs_start = timeline_state.update(cx, |state, _| {
+        state.busy = busy;
+        if !busy {
+            state.timer_task = None;
+            false
+        } else {
+            state.timer_task.is_none()
+        }
+    });
+    if needs_start {
+        let weak = timeline_state.downgrade();
+        let task = cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let keep = cx.update(|cx| {
+                    let Some(entity) = weak.upgrade() else {
+                        return false;
+                    };
+                    let keep = entity.read(cx).busy;
+                    if keep {
+                        cx.refresh_windows();
+                    } else {
+                        entity.update(cx, |state, _| {
+                            state.timer_task = None;
+                        });
+                    }
+                    keep
+                });
+                if !keep {
+                    break;
+                }
+            }
+        });
+        timeline_state.update(cx, |state, _| {
+            state.timer_task = Some(task);
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_timeline(
     owner: &DocumentTab,
+    target: Option<Rc<Target>>,
+    conversation_key: Option<&Key>,
+    has_document: bool,
+    file_name: Option<&str>,
+    scroll: &ScrollHandle,
+    panel_copied: Option<CopiedTarget>,
+    empty_presets: Option<AnyElement>,
+    strings: &Strings,
+    theme: Theme,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let state_key = SharedString::from(format!(
+        "assistant-timeline-{}-{}",
+        owner.tab,
+        owner.document.unwrap_or(0)
+    ));
+    let timeline_state = window.use_keyed_state(state_key, cx, |_, _| TimelineState::default());
+
+    let (busy, session_key, user_count, content_signature) = {
+        let conversation = conversation_key.and_then(|key| {
+            cx.global::<Assistant>()
+                .chats
+                .as_ref()
+                .and_then(|chats| chats.get(key))
+        });
+        match conversation {
+            Some(c) => (
+                c.busy(),
+                Some(c.session_key().to_owned()),
+                c.messages.iter().filter(|m| m.role == Role::User).count(),
+                (
+                    c.messages.len(),
+                    c.messages.last().map_or(0, |m| m.text.len()),
+                    c.work_items.len(),
+                ),
+            ),
+            None => (false, None, 0, (0, 0, 0)),
+        }
+    };
+
+    sync_timeline_timer(&timeline_state, busy, cx);
+
+    let max_scroll_top = f32::from(scroll.max_offset().y).max(0.0);
+    let should_scroll_to_bottom = timeline_state.update(cx, |state, _| {
+        state.scroll_follow.sync_content(
+            session_key.as_deref(),
+            user_count,
+            content_signature,
+            max_scroll_top,
+        )
+    });
+    if should_scroll_to_bottom {
+        scroll.scroll_to_bottom();
+    }
+
+    let conversation = conversation_key.and_then(|key| {
+        cx.global::<Assistant>()
+            .chats
+            .as_ref()
+            .and_then(|chats| chats.get(key))
+    });
+    render_timeline_contents(
+        owner,
+        target,
+        has_document,
+        file_name,
+        conversation,
+        scroll,
+        panel_copied,
+        empty_presets,
+        &timeline_state,
+        strings,
+        theme,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_timeline_contents(
+    owner: &DocumentTab,
+    target: Option<Rc<Target>>,
     has_document: bool,
     file_name: Option<&str>,
     conversation: Option<&Conversation>,
     scroll: &ScrollHandle,
     panel_copied: Option<CopiedTarget>,
+    empty_presets: Option<AnyElement>,
+    timeline_state: &Entity<TimelineState>,
     strings: &Strings,
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
-    let mut messages = div()
-        .id("assistant-messages")
-        .role(A11y::Log)
-        .aria_label(SharedString::from(text(cx, "assistant.title")))
-        .flex_1()
-        .min_h_0()
+    let dark = cx
+        .try_global::<Settings>()
+        .is_some_and(|settings| settings.active.dark);
+    let mono = crate::ui::mono_font(cx);
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let user_bg: Hsla = rgba(palette.assistant_user_bg).into();
+    let follow_mode = timeline_state.read(cx).scroll_follow.mode;
+    let open_work_groups = timeline_state.read(cx).open_work_groups.clone();
+
+    let mut content = div()
         .flex()
         .flex_col()
-        .gap_2()
-        .p_2()
-        .overflow_y_scroll()
-        .track_scroll(scroll);
-    match conversation.filter(|c| !c.messages.is_empty()) {
-        None => {
-            let (title, body) = if has_document {
-                let name = file_name.unwrap_or_default();
-                (
-                    text(cx, "assistant.emptyDocumentTitle"),
-                    strings
+        .flex_none()
+        .w_full()
+        .min_w_0()
+        .h_auto()
+        .min_h_full()
+        .px(px(tokens::SPACE_9XL))
+        .py(px(tokens::SPACE_12XL));
+
+    let has_content = conversation.is_some_and(|c| {
+        !c.messages.is_empty() || !c.work_items.is_empty() || !c.queued().is_empty() || c.busy()
+    });
+
+    if !has_content {
+        let (title, body) = if has_document {
+            (
+                strings.text("assistant.emptyDocumentTitle").to_owned(),
+                match file_name.filter(|name| !name.is_empty()) {
+                    Some(name) => strings
                         .text("assistant.emptyDocumentDescriptionNamed")
                         .replace("{name}", name),
-                )
-            } else {
-                (
-                    text(cx, "assistant.emptyWorkspaceTitle"),
-                    text(cx, "assistant.emptyWorkspaceDescription"),
-                )
-            };
-            messages = messages
+                    None => strings
+                        .text("assistant.emptyDocumentDescription")
+                        .to_owned(),
+                },
+            )
+        } else {
+            (
+                strings.text("assistant.emptyWorkspaceTitle").to_owned(),
+                strings
+                    .text("assistant.emptyWorkspaceDescription")
+                    .to_owned(),
+            )
+        };
+        content = content.child(
+            div()
+                .id("assistant-empty-state")
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(tokens::SPACE_3XL))
+                .py(px(tokens::SPACE_16XL))
+                .text_center()
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_family(crate::ui::display_font(cx))
+                        .text_size(px(tokens::TEXT_SIZE_TITLE_LG))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(theme.text)
+                        .whitespace_normal()
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .mb(px(tokens::SPACE_3XL))
+                        .text_size(px(tokens::TEXT_SIZE_BODY))
+                        .line_height(px(
+                            (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_TEXT).round()
+                        ))
                         .text_color(theme.muted)
                         .whitespace_normal()
                         .child(body),
-                );
-        }
-        Some(conversation) => {
-            for (index, message) in conversation.messages.iter().enumerate() {
-                let (who, color) = match message.role {
-                    Role::User => (text(cx, "assistant.roleUser"), theme.text),
-                    Role::Assistant => (text(cx, "assistant.roleAssistant"), theme.text),
-                    Role::Notice => (String::new(), theme.warning),
-                };
-                let body = message
-                    .notice
-                    .as_ref()
-                    .map_or_else(|| message.text.clone(), |n| n.render(strings));
-                let images = message.images.join(", ");
-                let mut spoken = if who.is_empty() {
-                    body.clone()
-                } else {
-                    format!("{who}: {body}")
-                };
-                if !images.is_empty() {
-                    spoken = format!(
-                        "{spoken} · {}: {images}",
-                        text(cx, "assistant.imageAttachments")
-                    );
+                )
+                .when_some(empty_presets, |el, presets| el.child(presets)),
+        );
+    } else if let Some(conversation) = conversation {
+        let rows = build_timeline_rows(conversation);
+        let active_turn_first_row = conversation
+            .busy()
+            .then(|| {
+                let active_turn = conversation.active_turn()?;
+                rows.iter().position(|row| match row {
+                    TimelineRow::Work { turn, .. } => *turn == active_turn,
+                    TimelineRow::Message { message, .. } => {
+                        message.role != Role::User && message.turn == Some(active_turn)
+                    }
+                })
+            })
+            .flatten();
+
+        for (row_index, row) in rows.iter().enumerate() {
+            if conversation.busy() && active_turn_first_row == Some(row_index) {
+                content = content.child(render_working_status(
+                    &conversation.status,
+                    conversation.elapsed_turn_seconds(),
+                    strings,
+                    theme,
+                    mono,
+                ));
+            }
+            match row {
+                TimelineRow::Work { id, items, .. } => {
+                    let group_id = *id;
+                    let is_open = open_work_groups.contains(&group_id);
+                    let toggle_state = timeline_state.clone();
+                    content = content.child(work::render_work_group(
+                        owner,
+                        group_id,
+                        items,
+                        is_open,
+                        move |next, _, cx| {
+                            toggle_state.update(cx, |state, cx| {
+                                if next {
+                                    state.open_work_groups.insert(group_id);
+                                } else {
+                                    state.open_work_groups.remove(&group_id);
+                                }
+                                cx.notify();
+                            });
+                        },
+                        panel_copied,
+                        strings,
+                        theme,
+                        cx,
+                    ));
                 }
-                let can_copy = !matches!(message.role, Role::Notice) && !body.trim().is_empty();
-                let is_copied = panel_copied == Some(CopiedTarget::Message(index));
-                let copy_label = if is_copied {
-                    text(cx, "assistant.copyMessageCopied")
-                } else {
-                    text(cx, "assistant.copyMessage")
-                };
-                let copy_owner = owner.clone();
-                let copy_body = body.clone();
-                let rendered_body = if message.role == Role::Assistant {
-                    render_markdown(owner, index, &body, panel_copied, cx)
-                } else {
-                    div()
-                        .text_sm()
-                        .text_color(color)
-                        .whitespace_normal()
-                        .child(body)
-                        .into_any_element()
-                };
-                messages = messages.child(
-                    div()
+                TimelineRow::Message { index, message } => {
+                    let index = *index;
+                    if message.role == Role::Notice {
+                        let rendered = message
+                            .notice
+                            .as_ref()
+                            .map_or_else(|| message.text.clone(), |notice| notice.render(strings));
+                        if let Some(action) = message
+                            .notice
+                            .as_ref()
+                            .and_then(|notice| classify_error_notice(notice, &rendered))
+                        {
+                            let (btn_label, btn_icon) = match action {
+                                ErrorAction::ChangeModel => (
+                                    strings.text("assistant.changeModel").to_owned(),
+                                    "ph:caret-up-down",
+                                ),
+                                ErrorAction::Retry => (
+                                    strings.text("assistant.turnRetry").to_owned(),
+                                    "ph:arrow-counter-clockwise",
+                                ),
+                            };
+                            let act_owner = owner.clone();
+                            let act_target = target.clone();
+                            let key_owner = owner.clone();
+                            let key_target = target.clone();
+                            let show_action =
+                                action == ErrorAction::ChangeModel || target.is_some();
+                            content = content.child(
+                                div()
+                                    .id(("assistant-error", index))
+                                    .debug_selector(move || format!("assistant-error-{index}"))
+                                    .role(A11y::Alert)
+                                    .aria_label(SharedString::from(rendered.clone()))
+                                    .mb(px(tokens::SPACE_12XL))
+                                    .px(px(tokens::SPACE_9XL))
+                                    .py(px(tokens::SPACE_3XL))
+                                    .rounded(px(tokens::RADIUS_2XL))
+                                    .border_1()
+                                    .border_color(theme.error.opacity(0.28))
+                                    .bg(theme.error.opacity(0.08))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(tokens::SPACE_LG))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_start()
+                                            .gap(px(tokens::SPACE_3XL))
+                                            .child(
+                                                svg()
+                                                    .path("ph:warning-circle")
+                                                    .size(px(tokens::ICON_SIZE_MD))
+                                                    .flex_none()
+                                                    .mt(px(tokens::SPACE_XS))
+                                                    .text_color(theme.error),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                                    .text_color(theme.text)
+                                                    .whitespace_normal()
+                                                    .child(rendered),
+                                            ),
+                                    )
+                                    .when(show_action, |card| {
+                                        card.child(
+                                            div()
+                                                .pl(px(tokens::ICON_SIZE_MD + tokens::SPACE_3XL))
+                                                .flex()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .id(("assistant-error-action", index))
+                                                        .role(A11y::Button)
+                                                        .aria_label(SharedString::from(
+                                                            btn_label.clone(),
+                                                        ))
+                                                        .keyboard_control(theme)
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(tokens::SPACE_SM))
+                                                        .px(px(tokens::SPACE_3XL))
+                                                        .py(px(tokens::SPACE_SM))
+                                                        .rounded(px(tokens::RADIUS_SM))
+                                                        .bg(rgba(palette.bg_muted))
+                                                        .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                                        .text_color(theme.text)
+                                                        .cursor_pointer()
+                                                        .hover(move |s| s.bg(theme.hover))
+                                                        .on_click(
+                                                            move |_: &ClickEvent, window, cx| {
+                                                                match action {
+                                                                    ErrorAction::ChangeModel => {
+                                                                        picker::open_picker(
+                                                                            &act_owner, window, cx,
+                                                                        );
+                                                                    }
+                                                                    ErrorAction::Retry => {
+                                                                        if let Some(t) =
+                                                                            act_target.as_ref()
+                                                                        {
+                                                                            composer::retry_last(
+                                                                                t, window, cx,
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                }
+                                                            },
+                                                        )
+                                                        .on_key_down(
+                                                            move |event: &KeyDownEvent,
+                                                                  window,
+                                                                  cx| {
+                                                                if matches!(
+                                                                    event.keystroke.key.as_str(),
+                                                                    "enter" | "space"
+                                                                ) && !event
+                                                                    .keystroke
+                                                                    .modifiers
+                                                                    .modified()
+                                                                {
+                                                                    match action {
+                                                                        ErrorAction::ChangeModel => {
+                                                                            picker::open_picker(
+                                                                                &key_owner, window,
+                                                                                cx,
+                                                                            );
+                                                                        }
+                                                                        ErrorAction::Retry => {
+                                                                            if let Some(t) =
+                                                                                key_target.as_ref()
+                                                                            {
+                                                                                composer::retry_last(
+                                                                                    t, window, cx,
+                                                                                );
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    cx.stop_propagation();
+                                                                }
+                                                            },
+                                                        )
+                                                        .child(
+                                                            svg()
+                                                                .path(btn_icon)
+                                                                .size(px(tokens::ICON_SIZE_XS))
+                                                                .flex_none()
+                                                                .text_color(theme.muted),
+                                                        )
+                                                        .child(btn_label),
+                                                ),
+                                        )
+                                    }),
+                            );
+                        } else {
+                            content = content.child(
+                                div()
+                                    .id(("assistant-notice", index))
+                                    .debug_selector(move || format!("assistant-notice-{index}"))
+                                    .role(A11y::Status)
+                                    .aria_label(SharedString::from(rendered.clone()))
+                                    .py(px(tokens::SPACE_3XL))
+                                    .text_color(theme.muted)
+                                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                    .whitespace_normal()
+                                    .child(rendered),
+                            );
+                        }
+                        continue;
+                    }
+
+                    let is_user = message.role == Role::User;
+                    let role_label = if is_user {
+                        strings.text("assistant.roleUser")
+                    } else {
+                        strings.text("assistant.roleAssistant")
+                    };
+                    let notice_body = message.notice.as_ref().map(|n| n.render(strings));
+                    let has_text = notice_body
+                        .as_deref()
+                        .map_or_else(|| !message.text.trim().is_empty(), |t| !t.trim().is_empty());
+                    let images = message.images.join(", ");
+                    // Avoid copying the entire streaming answer into an accessibility string on every delta.
+                    let spoken: SharedString = if !message.finalized && !is_user {
+                        SharedString::from(role_label.to_owned())
+                    } else {
+                        let body_ref = notice_body.as_deref().unwrap_or(&message.text);
+                        let mut label = format!("{role_label}: {body_ref}");
+                        if !images.is_empty() {
+                            label = format!(
+                                "{label} · {}: {images}",
+                                strings.text("assistant.imageAttachments")
+                            );
+                        }
+                        SharedString::from(label)
+                    };
+                    let can_copy = message.finalized && has_text;
+                    let is_copied = panel_copied == Some(CopiedTarget::Message(index));
+                    let copy_icon = if is_copied { "ph:check" } else { "ph:copy" };
+                    let copy_label = if is_copied {
+                        strings.text("assistant.copyMessageCopied").to_owned()
+                    } else {
+                        strings.text("assistant.copyMessage").to_owned()
+                    };
+                    let copy_owner = owner.clone();
+
+                    let mut article = div()
                         .id(("assistant-message", index))
+                        .debug_selector(move || format!("assistant-message-{index}"))
                         .role(A11y::ListItem)
-                        .aria_label(SharedString::from(spoken))
+                        .aria_label(spoken)
                         .flex()
                         .flex_col()
-                        .gap_1()
-                        .when(!who.is_empty() || can_copy, |d| {
-                            d.child(
+                        .min_w_0()
+                        .pb(px(tokens::SPACE_12XL))
+                        .when(is_user, |el| el.items_end());
+
+                    if !images.is_empty() {
+                        article = article.child(
+                            div()
+                                .max_w(relative(0.8))
+                                .mb(px(tokens::SPACE_SM))
+                                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                .text_color(theme.muted)
+                                .whitespace_normal()
+                                .child(images),
+                        );
+                    }
+
+                    if is_user {
+                        if has_text {
+                            let shared: SharedString = match notice_body {
+                                Some(rendered) => SharedString::from(rendered),
+                                None => SharedString::from(message.shared_text()),
+                            };
+                            article = article.child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(div().text_xs().text_color(theme.muted).child(who))
-                                    .when(can_copy, |row| {
-                                        row.child(secret_control(
-                                            ("assistant-copy-message", index),
-                                            copy_label.clone(),
-                                            theme,
-                                            move |_, cx| {
-                                                copy_transcript_text(
-                                                    &copy_owner,
-                                                    CopiedTarget::Message(index),
-                                                    copy_body.clone(),
-                                                    cx,
-                                                );
-                                            },
-                                            copy_label,
-                                        ))
-                                    }),
-                            )
-                        })
-                        .child(rendered_body)
-                        .when(!images.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted)
-                                    .child(format!("🖼 {images}")),
-                            )
-                        }),
-                );
+                                    .debug_selector(move || {
+                                        format!("assistant-user-bubble-{index}")
+                                    })
+                                    .max_w(relative(0.8))
+                                    .p(px(tokens::SPACE_9XL))
+                                    .rounded(px(tokens::ASSISTANT_CARD_RADIUS))
+                                    .bg(user_bg)
+                                    .text_color(theme.text)
+                                    .text_size(px(tokens::TEXT_SIZE_BODY))
+                                    .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                                    .whitespace_normal()
+                                    .child(shared),
+                            );
+                        }
+                    } else {
+                        article = article.child(render_assistant_message(
+                            owner,
+                            index,
+                            message,
+                            panel_copied,
+                            cx,
+                        ));
+                    }
+
+                    article =
+                        article.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(tokens::SPACE_LG))
+                                .min_h(px(tokens::SPACE_16XL))
+                                .text_color(theme.muted)
+                                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                .when(can_copy, |meta| {
+                                    meta.child(
+                                        div()
+                                            .flex_none()
+                                            .debug_selector(move || {
+                                                format!("assistant-copy-message-{index}")
+                                            })
+                                            .child(
+                                                IconButton::new(
+                                                    ("assistant-copy-message", index),
+                                                    copy_icon,
+                                                    copy_label,
+                                                )
+                                                .size(px(tokens::CONTROL_HEIGHT_XS))
+                                                .icon_size(px(tokens::ICON_SIZE_XS))
+                                                .radius(px(tokens::RADIUS_SM))
+                                                .icon_color(theme.muted)
+                                                .hover_bg(theme.hover)
+                                                .hover_fg(theme.text)
+                                                .on_click(move |_: &ClickEvent, _, cx| {
+                                                    copy_message_at(&copy_owner, index, cx);
+                                                }),
+                                            ),
+                                    )
+                                }),
+                        );
+
+                    content = content.child(article);
+                }
             }
         }
+
+        // A steer waits, shown, until the interrupted turn settles.
+        for (index, queued) in conversation.queued().into_iter().enumerate() {
+            let role_label = strings.text("assistant.roleUser");
+            let sending = strings.text("assistant.sending");
+            let spoken = format!("{role_label} · {sending}: {queued}");
+            content = content.child(
+                div()
+                    .id(("assistant-queued", index))
+                    .role(A11y::ListItem)
+                    .aria_label(SharedString::from(spoken))
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .min_w_0()
+                    .pb(px(tokens::SPACE_12XL))
+                    .child(
+                        div()
+                            .max_w(relative(0.8))
+                            .p(px(tokens::SPACE_9XL))
+                            .rounded(px(tokens::ASSISTANT_CARD_RADIUS))
+                            .bg(user_bg)
+                            .text_color(theme.muted)
+                            .text_size(px(tokens::TEXT_SIZE_BODY))
+                            .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                            .whitespace_normal()
+                            .child(queued.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .min_h(px(tokens::SPACE_16XL))
+                            .text_size(px(tokens::TEXT_SIZE_KICKER))
+                            .text_color(theme.muted)
+                            .child(sending.to_owned()),
+                    ),
+            );
+        }
+
+        if conversation.busy() && active_turn_first_row.is_none() {
+            content = content.child(render_working_status(
+                &conversation.status,
+                conversation.elapsed_turn_seconds(),
+                strings,
+                theme,
+                mono,
+            ));
+        }
     }
-    // A steer waits, shown, until the interrupted turn settles.
-    for (index, queued) in conversation
-        .map(|c| c.queued())
-        .unwrap_or_default()
-        .into_iter()
-        .enumerate()
-    {
-        let who = text(cx, "assistant.roleUser");
-        let line = format!("{who} · {}", text(cx, "assistant.sending"));
-        messages = messages.child(
-            div()
-                .id(("assistant-queued", index))
-                .role(A11y::ListItem)
-                .aria_label(SharedString::from(format!("{line}: {queued}")))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_xs().text_color(theme.muted).child(line))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .whitespace_normal()
-                        .child(queued.to_owned()),
-                ),
+
+    let on_scroll_handle = scroll.clone();
+    let on_scroll_state = timeline_state.clone();
+    let viewport = div()
+        .id("assistant-messages")
+        .role(A11y::Log)
+        .aria_label(SharedString::from(
+            strings.text("assistant.conversation").to_owned(),
+        ))
+        .size_full()
+        .flex()
+        .flex_col()
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .on_scroll(move |_: &ScrollEvent, _, cx| {
+            let max_y = f32::from(on_scroll_handle.max_offset().y).max(0.0);
+            let scroll_top = (-f32::from(on_scroll_handle.offset().y)).clamp(0.0, max_y);
+            on_scroll_state.update(cx, |state, cx| {
+                if state.scroll_follow.on_scroll(scroll_top, max_y) {
+                    cx.notify();
+                }
+            });
+        })
+        .child(content);
+
+    let scroll_to_end_pill = (follow_mode == FollowMode::Released).then(|| {
+        let scroll_label = strings.text("assistant.scrollToEnd").to_owned();
+        let click_scroll = scroll.clone();
+        let click_state = timeline_state.clone();
+        let key_scroll = scroll.clone();
+        let key_state = timeline_state.clone();
+        let jump = |handle: &ScrollHandle, state: &Entity<TimelineState>, cx: &mut App| {
+            let max_y = f32::from(handle.max_offset().y).max(0.0);
+            let current_x = handle.offset().x;
+            handle.set_offset(point(current_x, px(-max_y)));
+            handle.scroll_to_bottom();
+            state.update(cx, |s, cx| {
+                s.scroll_follow.scroll_to_end(max_y);
+                cx.notify();
+            });
+        };
+        div()
+            .absolute()
+            .bottom(px(tokens::SPACE_3XL))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("assistant-scroll-to-end")
+                    .debug_selector(|| "assistant-scroll-to-end".to_owned())
+                    .role(A11y::Button)
+                    .aria_label(SharedString::from(scroll_label.clone()))
+                    .keyboard_control(theme)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM))
+                    .h(px(tokens::CONTROL_HEIGHT_XS))
+                    .px(px(tokens::SPACE_9XL))
+                    .rounded(px(tokens::RADIUS_FULL))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.elevated)
+                    .text_color(theme.text)
+                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                    .shadow_sm()
+                    .hover(move |s| s.bg(theme.hover))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |_: &ClickEvent, _, cx| {
+                        jump(&click_scroll, &click_state, cx);
+                    })
+                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                            && !event.keystroke.modifiers.modified()
+                        {
+                            cx.stop_propagation();
+                            jump(&key_scroll, &key_state, cx);
+                        }
+                    })
+                    .child(
+                        svg()
+                            .path("ph:caret-down")
+                            .size(px(tokens::ICON_SIZE_XS))
+                            .flex_none()
+                            .text_color(theme.muted),
+                    )
+                    .child(scroll_label),
+            )
+    });
+
+    crate::ui::vertical_scrollbar(
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(viewport)
+            .children(scroll_to_end_pill),
+        scroll,
+    )
+    .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        assistant::{
+            chat::{Chats, Environment, Notice, WorkItemKind, WorkItemStatus},
+            providers::Driver,
+            scope::Scopes,
+            secrets,
+            shell_environment::ShellEnvironment,
+        },
+        shell::catalog::LANGUAGES,
+        viewport::{Options, TabSeed, Viewer},
+    };
+    use futures::channel::mpsc;
+    use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, size};
+    use std::sync::Arc;
+
+    fn test_message(role: Role, text: &str, notice: Option<Notice>) -> Message {
+        Message::for_test(role, text, notice, Some(1))
+    }
+
+    #[test]
+    fn scroll_follow_state_transitions_match_stable_end_band_rules() {
+        let mut state = ScrollFollowState::default();
+        assert_eq!(state.mode, FollowMode::Following);
+
+        // Initial session attaches and scrolls to bottom.
+        assert!(state.sync_content(Some("session-1"), 1, (1, 5, 0), 400.0));
+        assert_eq!(state.mode, FollowMode::Following);
+        assert_eq!(state.last_scroll_top, 400.0);
+
+        // Scrolling up off the end releases follow mode.
+        assert!(state.on_scroll(260.0, 400.0));
+        assert_eq!(state.mode, FollowMode::Released);
+
+        // Streaming growth while released does not hijack scroll position.
+        assert!(!state.sync_content(Some("session-1"), 1, (2, 120, 0), 520.0));
+        assert_eq!(state.mode, FollowMode::Released);
+
+        // Scrolling down but still outside END_BAND (48 px) stays released.
+        assert!(!state.on_scroll(450.0, 520.0));
+        assert_eq!(state.mode, FollowMode::Released);
+
+        // Scrolling within END_BAND re-arms following.
+        assert!(state.on_scroll(480.0, 520.0));
+        assert_eq!(state.mode, FollowMode::Following);
+
+        // Scrolling up again releases; Scroll to end button re-arms immediately.
+        assert!(state.on_scroll(100.0, 520.0));
+        assert_eq!(state.mode, FollowMode::Released);
+        assert!(state.scroll_to_end(520.0));
+        assert_eq!(state.mode, FollowMode::Following);
+        assert_eq!(state.last_scroll_top, 520.0);
+
+        // Sending a new user message while released re-arms following.
+        assert!(state.on_scroll(120.0, 520.0));
+        assert_eq!(state.mode, FollowMode::Released);
+        assert!(state.sync_content(Some("session-1"), 2, (3, 12, 0), 540.0));
+        assert_eq!(state.mode, FollowMode::Following);
+
+        // Switching to a new chat session resets to following.
+        assert!(state.on_scroll(100.0, 540.0));
+        assert_eq!(state.mode, FollowMode::Released);
+        assert!(state.sync_content(Some("session-2"), 0, (0, 0, 0), 0.0));
+        assert_eq!(state.mode, FollowMode::Following);
+    }
+
+    #[test]
+    fn fresh_context_and_interrupted_are_non_error_notices_while_errors_render_as_alerts() {
+        let fresh = Notice::new(
+            "dialogs.agentAssistant.freshContext",
+            &[("provider", "Codex")],
+        );
+        let interrupted = Notice::new("assistant.interrupted", &[]);
+        let failed = Notice::new(
+            "dialogs.agentAssistant.providerReported",
+            &[("provider", "Codex"), ("detail", "rate limit")],
+        );
+        let missing = Notice::new("dialogs.agentAssistant.codexMissing", &[]);
+
+        assert_eq!(classify_error_notice(&fresh, "fresh"), None);
+        assert_eq!(classify_error_notice(&interrupted, "Interrupted"), None);
+        assert_eq!(
+            classify_error_notice(&failed, "rate limit"),
+            Some(ErrorAction::Retry)
+        );
+        assert_eq!(
+            classify_error_notice(&missing, "missing"),
+            Some(ErrorAction::ChangeModel)
         );
     }
-    if let Some(conversation) = conversation.filter(|c| !c.tool_history.is_empty()) {
-        let trail = conversation.tool_history.join(" → ");
-        messages = messages.child(
-            div()
-                .id("assistant-tool-activity")
-                .role(A11y::Status)
-                .aria_label(SharedString::from(trail.clone()))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.overlay)
-                .text_xs()
-                .text_color(theme.muted)
-                .whitespace_normal()
-                .child(trail),
+
+    #[test]
+    fn working_status_and_fresh_context_render_in_all_nine_locales() {
+        assert_eq!(LANGUAGES.len(), 9);
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            let working = working_status_text(&Status::Streaming, 12, &strings);
+            assert_ne!(working, "assistant.workingFor", "{code}");
+            assert!(working.contains("12"), "{code}: {working}");
+            let stopping = working_status_text(&Status::Stopping, 12, &strings);
+            assert_ne!(stopping, "assistant.stopping", "{code}");
+            assert_ne!(stopping, working, "{code}");
+            let scroll_end = strings.text("assistant.scrollToEnd");
+            assert_ne!(scroll_end, "assistant.scrollToEnd", "{code}");
+            let fresh = Notice::new(
+                "dialogs.agentAssistant.freshContext",
+                &[("provider", "Codex")],
+            )
+            .render(&strings);
+            assert_ne!(fresh, "dialogs.agentAssistant.freshContext", "{code}");
+            assert!(fresh.contains("Codex"), "{code}: {fresh}");
+        }
+    }
+
+    #[test]
+    fn build_timeline_rows_groups_consecutive_same_turn_work_items_chronologically() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Arc::new(Environment {
+            secrets: secrets::Store::open(dir.path(), secrets::system()),
+            profile: Some(dir.path().to_path_buf()),
+            cwd: dir.path().to_path_buf(),
+            shell: Arc::new(ShellEnvironment::new(Vec::new())),
+            server_url: Box::new(|| Err("unused".into())),
+        });
+        let (send, _recv) = mpsc::unbounded();
+        let mut chats = Chats::new(Scopes::default(), env, send);
+        let key = Key {
+            instance: "codex".into(),
+            owner: DocumentTab {
+                tab: "rows".into(),
+                document: Some(1),
+            },
+        };
+        let convo = chats.open_for_test(&key, Driver::Codex);
+        convo.messages = vec![
+            test_message(Role::User, "Find chapter 2", None),
+            test_message(Role::Assistant, "Checking pages...", None),
+            test_message(Role::Assistant, "Found on page 12.", None),
+        ];
+        convo.work_items = vec![
+            WorkItem {
+                id: 1,
+                turn: 1,
+                before_message: 1,
+                kind: WorkItemKind::Tool,
+                status: WorkItemStatus::Completed,
+                tool_name: Some("evb_workspace_snapshot".into()),
+                detail: None,
+                text: String::new(),
+            },
+            WorkItem {
+                id: 2,
+                turn: 1,
+                before_message: 1,
+                kind: WorkItemKind::Tool,
+                status: WorkItemStatus::Completed,
+                tool_name: Some("evb_search_document".into()),
+                detail: None,
+                text: String::new(),
+            },
+            WorkItem {
+                id: 3,
+                turn: 1,
+                before_message: 2,
+                kind: WorkItemKind::Tool,
+                status: WorkItemStatus::Completed,
+                tool_name: Some("evb_go_to_page".into()),
+                detail: None,
+                text: String::new(),
+            },
+        ];
+        let rows = build_timeline_rows(convo);
+        assert_eq!(rows.len(), 5);
+        assert!(matches!(rows[0], TimelineRow::Message { index: 0, .. }));
+        assert!(matches!(
+            &rows[1],
+            TimelineRow::Work { id: 1, turn: 1, items } if items.len() == 2
+        ));
+        assert!(matches!(rows[2], TimelineRow::Message { index: 1, .. }));
+        assert!(matches!(
+            &rows[3],
+            TimelineRow::Work { id: 3, turn: 1, items } if items.len() == 1
+        ));
+        assert!(matches!(rows[4], TimelineRow::Message { index: 2, .. }));
+    }
+
+    struct TimelineHarness {
+        owner: DocumentTab,
+        key: Key,
+        scroll: ScrollHandle,
+        force_released: bool,
+    }
+
+    impl Render for TimelineHarness {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let strings = cx.global::<Settings>().active.strings.clone();
+            let theme = Theme::new(cx.global::<Settings>().active.dark);
+            let copied = cx
+                .global::<Assistant>()
+                .panels
+                .get(&self.owner)
+                .and_then(|p| p.copied);
+            let element = render_timeline(
+                &self.owner,
+                None,
+                Some(&self.key),
+                true,
+                Some("sample.pdf"),
+                &self.scroll,
+                copied,
+                None,
+                &strings,
+                theme,
+                window,
+                cx,
+            );
+            if self.force_released {
+                let state_key = SharedString::from(format!(
+                    "assistant-timeline-{}-{}",
+                    self.owner.tab,
+                    self.owner.document.unwrap_or(0)
+                ));
+                let timeline_state =
+                    window.use_keyed_state(state_key, cx, |_, _| TimelineState::default());
+                timeline_state.update(cx, |s, _| {
+                    s.scroll_follow.mode = FollowMode::Released;
+                });
+                self.force_released = false;
+            }
+            div().size_full().flex().flex_col().child(element)
+        }
+    }
+
+    fn install_test_chat(
+        owner: &DocumentTab,
+        messages: Vec<Message>,
+        work_items: Vec<WorkItem>,
+        cx: &mut App,
+    ) -> (Key, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let env = Arc::new(Environment {
+            secrets: secrets::Store::open(&path, secrets::system()),
+            profile: Some(path.clone()),
+            cwd: path,
+            shell: Arc::new(ShellEnvironment::new(Vec::new())),
+            server_url: Box::new(|| Err("unused".into())),
+        });
+        let (send, _recv) = mpsc::unbounded();
+        let mut chats = Chats::new(Scopes::default(), env, send);
+        let key = Key {
+            instance: "codex".into(),
+            owner: owner.clone(),
+        };
+        let conversation = chats.open_for_test(&key, Driver::Codex);
+        conversation.messages = messages;
+        conversation.work_items = work_items;
+        conversation.status = Status::Idle;
+        conversation.turn_started_at = None;
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.selected = Some("codex".into());
+        assistant.chats = Some(chats);
+        (key, dir)
+    }
+
+    #[gpui::test]
+    fn icon_only_copy_button_copies_lazily_without_shifting_bounds(cx: &mut TestAppContext) {
+        let owner = DocumentTab {
+            tab: "tab-copy-ui".into(),
+            document: Some(7),
+        };
+        let (key, _dir) = cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(None, false, Vec::new(), cx);
+            super::super::ensure(&owner, cx);
+            install_test_chat(
+                &owner,
+                vec![
+                    test_message(Role::User, "Summarize page 1", None),
+                    test_message(Role::Assistant, "Page 1 introduces the study.", None),
+                    test_message(
+                        Role::Notice,
+                        "Fresh context",
+                        Some(Notice::new(
+                            "dialogs.agentAssistant.freshContext",
+                            &[("provider", "Codex")],
+                        )),
+                    ),
+                    test_message(
+                        Role::Notice,
+                        "Provider error",
+                        Some(Notice::new(
+                            "dialogs.agentAssistant.providerReported",
+                            &[("provider", "Codex"), ("detail", "timeout")],
+                        )),
+                    ),
+                ],
+                vec![WorkItem {
+                    id: 1,
+                    turn: 1,
+                    before_message: 1,
+                    kind: WorkItemKind::Tool,
+                    status: WorkItemStatus::Completed,
+                    tool_name: Some("evb_read_document_pages".into()),
+                    detail: Some("pages 1-2".into()),
+                    text: String::new(),
+                }],
+                cx,
+            )
+        });
+        let harness_owner = owner.clone();
+        let handle = cx.open_window(size(px(380.), px(440.)), |_, _| TimelineHarness {
+            owner: harness_owner,
+            key,
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // User bubble, freshContext status notice, and error alert card all render.
+        assert!(cx.debug_bounds("assistant-user-bubble-0").is_some());
+        assert!(cx.debug_bounds("assistant-notice-2").is_some());
+        assert!(cx.debug_bounds("assistant-error-3").is_some());
+
+        let copy_before = cx
+            .debug_bounds("assistant-copy-message-1")
+            .expect("assistant message copy button should render");
+        assert!(
+            (f32::from(copy_before.size.width) - tokens::CONTROL_HEIGHT_XS).abs() <= 0.5
+                && (f32::from(copy_before.size.height) - tokens::CONTROL_HEIGHT_XS).abs() <= 0.5,
+            "copy button should be fixed icon-only square, got {copy_before:?}"
+        );
+
+        // Clicking reads text lazily from Assistant.chats, writes clipboard, and updates panel.copied.
+        cx.simulate_click(copy_before.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()),
+                Some("Page 1 introduces the study.".into())
+            );
+            assert_eq!(
+                cx.global::<Assistant>().panels[&owner].copied,
+                Some(CopiedTarget::Message(1))
+            );
+            window.draw(cx).clear(cx);
+        });
+
+        let copy_after = cx
+            .debug_bounds("assistant-copy-message-1")
+            .expect("copy button should remain rendered after toggle");
+        assert_eq!(
+            copy_after, copy_before,
+            "toggling ph:copy <-> ph:check must not shift layout"
         );
     }
-    if let Some(conversation) = conversation.filter(|c| c.busy()) {
-        let working = busy_status_text(&conversation.status, conversation.tool.as_deref(), cx);
-        let show_tool =
-            conversation.tool.is_some() && !matches!(conversation.status, Status::Stopping);
-        messages = messages.child(
-            div()
-                .id("assistant-status")
-                .role(A11y::Status)
-                .aria_label(SharedString::from(working.clone()))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .when(show_tool, |d| {
-                    d.border_1().border_color(theme.primary).bg(theme.selected)
-                })
-                .text_xs()
-                .text_color(if show_tool {
-                    theme.primary
-                } else {
-                    theme.muted
-                })
-                .child(working),
+
+    #[gpui::test]
+    fn new_chat_clears_panel_copied_state(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        let viewer_options = options.clone();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            let recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+            crate::workspace::session::install(None, None, recent, options, (800., 600.), cx);
+            runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
+        });
+
+        struct ViewerHost {
+            viewer: Entity<Viewer>,
+        }
+        impl Render for ViewerHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        let (host, visual) = cx.add_window_view(move |window, cx| {
+            let viewer = cx.new(|cx| {
+                Viewer::tab(
+                    viewer_options,
+                    TabSeed {
+                        tab_id: Some("tab-new-chat".into()),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            });
+            ViewerHost { viewer }
+        });
+
+        visual.update(|_, cx| {
+            let viewer = host.read(cx).viewer.clone();
+            let owner = DocumentTab {
+                tab: "tab-new-chat".into(),
+                document: None,
+            };
+            super::super::ensure(&owner, cx);
+            copy_transcript_text(&owner, CopiedTarget::Message(0), "Old reply".into(), cx);
+            assert_eq!(
+                cx.global::<Assistant>().panels[&owner].copied,
+                Some(CopiedTarget::Message(0))
+            );
+            let target = super::super::Target {
+                owner: owner.clone(),
+                viewer,
+            };
+            super::super::header::new_chat(&target, cx);
+            assert_eq!(
+                cx.global::<Assistant>().panels[&owner].copied,
+                None,
+                "New Chat must clear panel.copied so Copied never leaks onto another message"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn scroll_to_end_pill_renders_when_released_and_rearms_follow_on_click(
+        cx: &mut TestAppContext,
+    ) {
+        let owner = DocumentTab {
+            tab: "tab-scroll-pill".into(),
+            document: Some(9),
+        };
+        let (key, _dir) = cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(None, false, Vec::new(), cx);
+            super::super::ensure(&owner, cx);
+            install_test_chat(
+                &owner,
+                vec![
+                    test_message(Role::User, "Hello", None),
+                    test_message(Role::Assistant, "Reply text", None),
+                ],
+                Vec::new(),
+                cx,
+            )
+        });
+        let harness_owner = owner.clone();
+        let handle = cx.open_window(size(px(380.), px(440.)), |_, _| TimelineHarness {
+            owner: harness_owner,
+            key,
+            scroll: ScrollHandle::new(),
+            force_released: true,
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let pill = cx
+            .debug_bounds("assistant-scroll-to-end")
+            .expect("Scroll to end pill should render when follow mode is released");
+        cx.simulate_click(pill.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("assistant-scroll-to-end").is_none(),
+            "clicking Scroll to end must re-arm following and hide the pill"
         );
     }
-    messages.into_any_element()
+
+    #[gpui::test]
+    fn overflowing_timeline_paints_visible_scrollbar_thumb(cx: &mut TestAppContext) {
+        let owner = DocumentTab {
+            tab: "tab-scrollbar".into(),
+            document: Some(10),
+        };
+        let messages: Vec<Message> = (0..12)
+            .map(|i| {
+                test_message(
+                    if i % 2 == 0 {
+                        Role::User
+                    } else {
+                        Role::Assistant
+                    },
+                    &format!("Line {i} with enough content to overflow the assistant timeline viewport cleanly."),
+                    None,
+                )
+            })
+            .collect();
+        let (key, _dir) = cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(None, false, Vec::new(), cx);
+            super::super::ensure(&owner, cx);
+            install_test_chat(&owner, messages, Vec::new(), cx)
+        });
+        let harness_owner = owner.clone();
+        let scroll_ref = ScrollHandle::new();
+        let scroll_check = scroll_ref.clone();
+        let handle = cx.open_window(size(px(360.), px(220.)), move |_, _| TimelineHarness {
+            owner: harness_owner,
+            key,
+            scroll: scroll_ref,
+            force_released: false,
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+            let max_y = scroll_check.max_offset().y;
+            assert!(
+                max_y > px(0.),
+                "timeline must overflow vertically for scrollbar test, got max_y={max_y:?}"
+            );
+            let thumb: Hsla = rgba(tokens::LIGHT.scrollbar_thumb).into();
+            let has_thumb = window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.background == gpui::solid_background(thumb));
+            assert!(
+                has_thumb,
+                "overflowing assistant timeline must paint a visible scrollbar thumb (max_y={max_y:?}, quads={})",
+                window.painted_quads().len()
+            );
+        });
+    }
 }

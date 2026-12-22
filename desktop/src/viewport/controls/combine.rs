@@ -280,6 +280,7 @@ impl Viewer {
     pub(crate) fn open_combine_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
         self.controls.settings_page = None;
+        self.controls.task_manager_page = None;
         if self.controls.combine_page.is_none() {
             self.controls.combine_page = Some(CombinePage::new());
         }

@@ -32,28 +32,18 @@ pub struct Launch {
     pub url: String,
 }
 
-/// Electron's launch shape for this installation: the proxy script inside
-/// `resources/app.asar`, beside the executable (macOS: `Contents/Resources`).
+/// Native launch shape for this installation: the installed `evb-viewer-next`
+/// executable with its `--mcp-proxy` argument (no Electron or `app.asar` paths).
 pub fn launch(exe: &Path, url: &str) -> Launch {
-    let dir = exe.parent().unwrap_or(Path::new(""));
-    let resources = if dir.file_name().is_some_and(|n| n == "MacOS") {
-        dir.with_file_name("Resources")
-    } else {
-        dir.join("resources")
-    };
-    let script = resources
-        .join("app.asar")
-        .join("scripts")
-        .join("evb-mcp-proxy.mjs");
     Launch {
         command: exe.to_owned(),
-        args: vec![script.to_string_lossy().into_owned()],
+        args: vec![super::proxy::NATIVE_ARG.to_owned()],
         url: url.to_owned(),
     }
 }
 
 /// The shell-ready setup commands and the Cursor JSON of the setup guide,
-/// as `getLocalMcpSetupSnippets` builds them.
+/// using the native executable and `--mcp-proxy` per platform.
 pub fn snippets(name: &str, launch: &Launch, token: &str) -> [(&'static str, String); 3] {
     let quote = |value: &str| {
         if cfg!(windows) {
@@ -66,7 +56,6 @@ pub fn snippets(name: &str, launch: &Launch, token: &str) -> [(&'static str, Str
         let mut parts: Vec<String> = prefix.iter().map(|p| (*p).to_owned()).collect();
         parts.push(quote(name));
         for env in [
-            "ELECTRON_RUN_AS_NODE=1".to_owned(),
             format!("EVB_MCP_URL={}", launch.url),
             format!("EVB_MCP_TOKEN={token}"),
         ] {
@@ -81,7 +70,7 @@ pub fn snippets(name: &str, launch: &Launch, token: &str) -> [(&'static str, Str
     let cursor = serde_json::json!({"mcpServers": {name: {
         "command": launch.command.to_string_lossy(),
         "args": launch.args,
-        "env": {"ELECTRON_RUN_AS_NODE": "1", "EVB_MCP_URL": launch.url, "EVB_MCP_TOKEN": token},
+        "env": {"EVB_MCP_URL": launch.url, "EVB_MCP_TOKEN": token},
     }}});
     [
         ("codex", command(&["codex", "mcp", "add"], "--env")),
@@ -205,7 +194,6 @@ impl Codex {
             && transport["type"] == "stdio"
             && transport["command"].as_str() == Some(&*launch.command.to_string_lossy())
             && args == launch.args.iter().map(String::as_str).collect::<Vec<_>>()
-            && env["ELECTRON_RUN_AS_NODE"] == "1"
             && env["EVB_MCP_URL"].as_str() == Some(launch.url.as_str())
             && env["EVB_MCP_TOKEN"].as_str() == Some(token);
         Ok(if ours {
@@ -243,8 +231,6 @@ impl Codex {
             "mcp",
             "add",
             name,
-            "--env",
-            "ELECTRON_RUN_AS_NODE=1",
             "--env",
             &url,
             "--env",
@@ -331,13 +317,10 @@ mod tests {
         std::fs::write(home.path().join("config.toml"), other).unwrap();
         let codex = codex(home.path());
         let launch = launch(
-            Path::new("/opt/EVB Viewer/evb-viewer"),
+            Path::new("/opt/EVB Viewer/evb-viewer-next"),
             "http://127.0.0.1:38671",
         );
-        assert_eq!(
-            launch.args,
-            ["/opt/EVB Viewer/resources/app.asar/scripts/evb-mcp-proxy.mjs"]
-        );
+        assert_eq!(launch.args, ["--mcp-proxy"]);
         let token = "a".repeat(64);
         assert_eq!(
             codex.state("evb_viewer", &launch, &token).unwrap(),
@@ -381,22 +364,25 @@ mod tests {
     }
 
     #[test]
-    fn macos_bundles_keep_the_proxy_in_resources() {
+    fn native_launch_and_snippets_avoid_electron_and_asar_paths() {
         let launch = launch(
-            Path::new("/Applications/EVB Viewer.app/Contents/MacOS/EVB Viewer"),
+            Path::new("/Applications/EVB Viewer Next.app/Contents/MacOS/evb-viewer-next"),
             "http://127.0.0.1:38671",
         );
-        assert_eq!(
-            launch.args,
-            ["/Applications/EVB Viewer.app/Contents/Resources/app.asar/scripts/evb-mcp-proxy.mjs"]
-        );
+        assert_eq!(launch.args, ["--mcp-proxy"]);
         assert!(crate::assistant::proxy::recognized(
             &[launch.args[0].clone().into()],
-            Some("1".as_ref())
+            None
         ));
         let [(_, codex), (_, claude), (_, cursor)] = snippets("evb_viewer", &launch, "TOKEN");
-        assert!(codex.starts_with("codex mcp add 'evb_viewer' --env 'ELECTRON_RUN_AS_NODE=1'"));
-        assert!(claude.contains("--scope user 'evb_viewer' -e 'ELECTRON_RUN_AS_NODE=1'"));
+        assert!(codex.starts_with("codex mcp add 'evb_viewer' --env 'EVB_MCP_URL="));
+        assert!(codex.ends_with("'--mcp-proxy'"));
+        assert!(claude.contains("--scope user 'evb_viewer' -e 'EVB_MCP_URL="));
         assert!(cursor.contains("\"EVB_MCP_TOKEN\": \"TOKEN\""));
+        assert!(cursor.contains("\"--mcp-proxy\""));
+        for text in [&codex, &claude, &cursor] {
+            assert!(!text.contains("ELECTRON_RUN_AS_NODE"), "{text}");
+            assert!(!text.contains("app.asar"), "{text}");
+        }
     }
 }
