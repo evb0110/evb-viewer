@@ -2,7 +2,7 @@
 //! executable: `run` for one job, `view` for the long-lived process that
 //! serves one open document. Every reply is checked once, here at the pipe
 //! (W2). The UI process never parses document bytes or pixels (D09).
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     env, fmt, fs,
@@ -68,10 +68,12 @@ impl From<io::Error> for Error {
 }
 
 /// Reads the page count and page sizes of one PDF through the real engine.
+/// Decodes straight into `PageSizes` from the pipe without building a `Value` tree.
 pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     let scratch = Scratch::create()?;
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readPageSizes" } });
-    page_sizes(run(&[pdf], &scratch, job)?.report)
+    let report = run_typed::<PageSizesReport>(&[pdf], &scratch, job)?.report;
+    validate_page_sizes(report.data)
 }
 
 /// The PDF catalog is optional. Failure to resolve an opening destination
@@ -120,10 +122,7 @@ pub fn read_pdf_catalog(pdf: &Path) -> Result<PdfCatalog, Error> {
     }
     let scratch = Scratch::create()?;
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readCatalog" } });
-    let report = run(&[pdf], &scratch, job)?.report;
-    serde_json::from_value::<Report>(report)
-        .map(|report| report.data)
-        .map_err(|error| Error::new("protocol", error))
+    Ok(run_typed::<Report>(&[pdf], &scratch, job)?.report.data)
 }
 
 /// The same length/mtime pair the view engine uses to fence its open handle.
@@ -154,25 +153,43 @@ pub struct Outcome {
 
 /// Runs one durable job through `evb-engine run` and waits for it.
 pub fn run(inputs: &[&Path], scratch: &Scratch, job: Value) -> Result<Outcome, Error> {
-    let (sender, events) = mpsc::channel();
-    let process = RunProcess::spawn(&engine_path()?, inputs, &scratch.0, &job, move |event| {
-        let _ = sender.send(event);
-    })?;
-    let result = loop {
-        match events.recv() {
-            Ok(RunEvent::Progress { .. }) => continue,
-            Ok(RunEvent::Finished(result)) => break result,
-            Err(_) => break Err(Error::new("exited", "the engine ended without a reply")),
-        }
-    };
+    let outcome = run_typed::<Value>(inputs, scratch, job)?;
+    Ok(Outcome {
+        output: outcome.output,
+        report: outcome.report,
+    })
+}
+
+struct TypedOutcome<R> {
+    output: Option<PathBuf>,
+    report: R,
+}
+
+/// Runs one durable job through `evb-engine run`, streaming its reply directly
+/// into `R` without an intermediate `serde_json::Value` tree.
+fn run_typed<R: DeserializeOwned>(
+    inputs: &[&Path],
+    scratch: &Scratch,
+    job: Value,
+) -> Result<TypedOutcome<R>, Error> {
+    let request = build_run_request(inputs, &scratch.0, &job, job_budget(1));
+    let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
+    line.push(b'\n');
+    let mut engine = Engine::spawn(&engine_path()?, "run")?;
+    let mut stdin = engine.child.stdin.take().expect("piped stdin");
+    let stdout = engine.child.stdout.take().expect("piped stdout");
+    stdin.write_all(&line)?;
+    drop(stdin);
+    let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
+    let result = parse_reply_typed::<R>(reader, &mut |_, _| ());
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
-        Ok(_) => process.finish(RUN_EXIT_TIMEOUT)?,
-        Err(_) => process.kill()?,
+        Ok(_) => engine.finish(RUN_EXIT_TIMEOUT)?,
+        Err(_) => engine.kill()?,
     }
     let result = result?;
-    Ok(Outcome {
+    Ok(TypedOutcome {
         output: result.output.map(|name| scratch.0.join(name)),
         report: result.report,
     })
@@ -314,19 +331,30 @@ impl RunProcess {
     }
 }
 
+/// Flat wire representation of an `evb-engine run` NDJSON event. Avoiding
+/// `#[serde(tag = "type")]` lets serde stream `result` directly into `R`
+/// without buffering the whole reply into an internal `Content` tree.
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
-enum Event {
-    Progress { completed: u32, total: u32 },
-    Result { result: JobResult },
-    Error { code: String, message: String },
+struct RawEvent<R> {
+    #[serde(rename = "type")]
+    kind: String,
+    completed: Option<u32>,
+    total: Option<u32>,
+    result: Option<JobResult<R>>,
+    code: Option<String>,
+    message: Option<String>,
 }
 
 /// A job's result: its output, relative to the job's scratch, and its report.
 #[derive(Debug, Deserialize)]
-pub struct JobResult {
+pub struct JobResult<R = Value> {
     pub output: Option<String>,
-    pub report: Value,
+    pub report: R,
+}
+
+#[derive(Deserialize)]
+struct PageSizesReport {
+    data: PageSizes,
 }
 
 /// The trust boundary for engine replies (W2): one check, here. An output
@@ -335,16 +363,41 @@ fn parse_reply(
     reader: impl BufRead,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<JobResult, Error> {
-    for line in reader.split(b'\n') {
-        let event =
-            serde_json::from_slice(&line?).map_err(|error| Error::new("protocol", error))?;
-        let result = match event {
-            Event::Progress { completed, total } => {
+    parse_reply_typed::<Value>(reader, progress)
+}
+
+/// Streams NDJSON replies from `evb-engine run` directly into `R`.
+fn parse_reply_typed<R: DeserializeOwned>(
+    reader: impl BufRead,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<JobResult<R>, Error> {
+    let stream = serde_json::Deserializer::from_reader(reader).into_iter::<RawEvent<R>>();
+    for item in stream {
+        let event = item.map_err(|error| {
+            if error.is_io() {
+                Error::new("io", error)
+            } else {
+                Error::new("protocol", error)
+            }
+        })?;
+        let result = match event.kind.as_str() {
+            "progress" => {
+                let (Some(completed), Some(total)) = (event.completed, event.total) else {
+                    return Err(Error::new("protocol", "malformed progress reply"));
+                };
                 progress(completed, total);
                 continue;
             }
-            Event::Error { code, message } => return Err(Error { code, message }),
-            Event::Result { result } => result,
+            "error" => {
+                let (Some(code), Some(message)) = (event.code, event.message) else {
+                    return Err(Error::new("protocol", "malformed error reply"));
+                };
+                return Err(Error { code, message });
+            }
+            "result" => event
+                .result
+                .ok_or_else(|| Error::new("protocol", "missing result payload"))?,
+            _ => return Err(Error::new("protocol", "unknown engine event type")),
         };
         if let Some(name) = &result.output {
             let mut parts = Path::new(name).components().peekable();
@@ -357,15 +410,15 @@ fn parse_reply(
     Err(Error::new("exited", "engine exited without a reply"))
 }
 
+/// Parses and validates a `readPageSizes` NDJSON stream directly into `PageSizes`.
+#[cfg(test)]
+fn parse_page_sizes_reply(reader: impl BufRead) -> Result<PageSizes, Error> {
+    let report = parse_reply_typed::<PageSizesReport>(reader, &mut |_, _| ())?.report;
+    validate_page_sizes(report.data)
+}
+
 /// Checks a `readPageSizes` report once, where it is read.
-fn page_sizes(report: Value) -> Result<PageSizes, Error> {
-    #[derive(Deserialize)]
-    struct Report {
-        data: PageSizes,
-    }
-    let sizes = serde_json::from_value::<Report>(report)
-        .map_err(|error| Error::new("protocol", error))?
-        .data;
+fn validate_page_sizes(mut sizes: PageSizes) -> Result<PageSizes, Error> {
     let numbered = sizes
         .pages
         .iter()
@@ -384,6 +437,7 @@ fn page_sizes(report: Value) -> Result<PageSizes, Error> {
     if sizes.page_count as usize != sizes.pages.len() || !numbered || !sized {
         return Err(Error::new("protocol", "inconsistent page-size reply"));
     }
+    sizes.pages.shrink_to_fit();
     Ok(sizes)
 }
 
@@ -997,23 +1051,90 @@ mod tests {
 
     #[test]
     fn reads_the_engine_page_size_reply() {
-        let sizes = page_sizes(
-            parse_reply(NOLDEKE.as_bytes(), &mut |_, _| ())
-                .unwrap()
-                .report,
-        )
-        .unwrap();
+        let sizes = parse_page_sizes_reply(NOLDEKE.as_bytes()).unwrap();
         assert_eq!(sizes.page_count, 4);
         assert_eq!(sizes.pages[1].height_points, 1008.0);
+
+        // Optional future/engine fields (such as D49's `hasViewport`) decode cleanly without error.
+        let with_extra = NOLDEKE.replace(
+            r#""pageNumber":2,"#,
+            r#""pageNumber":2,"hasViewport":true,"#,
+        );
+        let sizes_extra = parse_page_sizes_reply(with_extra.as_bytes()).unwrap();
+        assert_eq!(sizes_extra, sizes);
     }
 
     #[test]
     fn rejects_a_reply_whose_count_disagrees_with_its_pages() {
         let reply = NOLDEKE.replace(r#""data":{"pageCount":4"#, r#""data":{"pageCount":5"#);
-        let report = parse_reply(reply.as_bytes(), &mut |_, _| ())
-            .unwrap()
-            .report;
-        assert_eq!(page_sizes(report).unwrap_err().code, "protocol");
+        let error = parse_page_sizes_reply(reply.as_bytes()).unwrap_err();
+        assert_eq!(
+            error,
+            Error::new("protocol", "inconsistent page-size reply")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_page_numbers_dimensions_and_user_unit() {
+        for (label, bad) in [
+            (
+                "non-sequential pageNumber",
+                NOLDEKE.replace(r#""pageNumber":2"#, r#""pageNumber":9"#),
+            ),
+            (
+                "zero width",
+                NOLDEKE.replace(r#""widthPoints":672.0"#, r#""widthPoints":0.0"#),
+            ),
+            (
+                "negative height",
+                NOLDEKE.replace(r#""heightPoints":1008.0"#, r#""heightPoints":-1.0"#),
+            ),
+            (
+                "zero userUnit",
+                NOLDEKE.replace(r#""userUnit":1.0"#, r#""userUnit":0.0"#),
+            ),
+        ] {
+            let error = parse_page_sizes_reply(bad.as_bytes()).unwrap_err();
+            assert_eq!(
+                error,
+                Error::new("protocol", "inconsistent page-size reply"),
+                "{label}"
+            );
+        }
+        let error = parse_page_sizes_reply(
+            br#"{"type":"error","code":"ENOENT","message":"missing"}"#.as_slice(),
+        )
+        .unwrap_err();
+        assert_eq!(error, Error::new("ENOENT", "missing"));
+    }
+
+    #[test]
+    fn streams_large_21601_page_reply_directly_into_typed_page_sizes() {
+        use std::fmt::Write as _;
+        const PAGES: u32 = 21_601;
+        let mut reply = String::with_capacity(PAGES as usize * 120);
+        reply.push_str(r#"{"type":"progress","completed":0,"total":1}"#);
+        reply.push('\n');
+        let _ = write!(
+            reply,
+            r#"{{"type":"result","result":{{"output":null,"kind":"pdf-operation","report":{{"pageCount":0,"bytes":0,"appended":false,"data":{{"pageCount":{PAGES},"pages":["#
+        );
+        for page in 1..=PAGES {
+            if page > 1 {
+                reply.push(',');
+            }
+            let _ = write!(
+                reply,
+                r#"{{"pageNumber":{page},"xPoints":0.0,"yPoints":0.0,"widthPoints":595.0,"heightPoints":842.0,"rotation":0,"userUnit":1.0}}"#
+            );
+        }
+        reply.push_str("]}}}}}}\n");
+        let sizes = parse_page_sizes_reply(reply.as_bytes()).unwrap();
+        assert_eq!(sizes.page_count, PAGES);
+        assert_eq!(sizes.pages.len(), PAGES as usize);
+        assert_eq!(sizes.pages.capacity(), PAGES as usize);
+        assert_eq!(sizes.pages[0].page_number, 1);
+        assert_eq!(sizes.pages[PAGES as usize - 1].page_number, PAGES);
     }
 
     #[test]
