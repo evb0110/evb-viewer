@@ -1,8 +1,8 @@
 //! A clicked label sizes itself to the field. Dragging chooses the wrap
 //! width instead. Size both in the displayed page, then undo the view turn.
 use super::{
-    Action, Context, Editor, Field, NoteDraft, PageBox, Pixels, Point, Settings, Theme, Viewer,
-    Window,
+    Action, Context, Draft, Editor, Field, NoteDraft, PageBox, Pixels, Point, Settings, Theme,
+    Viewer, Window,
 };
 use crate::pilot_edit::geometry::{Rect, label_page, marker_point};
 use crate::pilot_edit::label_height;
@@ -92,21 +92,49 @@ impl Label {
         Some((self.number, Rect::from_pdf(self.page, pdf).ok()?))
     }
 
-    pub(super) fn fit(self, field: &Field, window: &mut Window) -> Rect {
+    fn fit(self, field: &Field, window: &mut Window) -> Rect {
         // The PDF writer pads each side by 0.3 em.
         let (width, lines) = field.measure_note(window, self.available() / self.em()[0] - 0.6);
         self.sized(width, lines)
     }
 }
 
+impl Draft {
+    pub(super) fn new_label_rect(&self, window: &mut Window, cx: &gpui::App) -> Option<Rect> {
+        let mut label = self.label?;
+        label.size = self.note.label_field("fontSize")?.as_f64()?;
+        Some(label.layout(label.fit(self.field.read(cx), window)))
+    }
+}
+
 impl Editor {
-    pub(in crate::viewport) fn editing_label(&self) -> Option<&str> {
+    pub(in crate::viewport) fn label_draft(&self) -> Option<&NoteDraft> {
         let draft = self.draft.as_ref()?;
-        (!draft.note.sticky_note()).then(|| draft.note.id())
+        (!draft.note.sticky_note()).then_some(&draft.note)
+    }
+
+    pub(in crate::viewport) fn editing_label(&self) -> Option<&str> {
+        self.label_draft().map(NoteDraft::id)
     }
 }
 
 impl Viewer {
+    pub(in crate::viewport) fn restyle_label(
+        &mut self,
+        key: &str,
+        value: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editor.busy
+            && let Some(draft) = &mut self.editor.draft
+            && !draft.note.sticky_note()
+        {
+            draft.note.restyle_label(key, value);
+            self.sync_note(cx);
+            cx.notify();
+        }
+    }
+
     /// Use the same per-view slice as a drag. Neither the saved glyphs nor
     /// a pending appearance should show through the editable text.
     pub(in crate::viewport) fn hide_edited_label(&mut self) {
@@ -146,9 +174,9 @@ impl Viewer {
         let doc = self.document.as_ref()?;
         let pane = self.page_hitbox.as_ref()?.bounds;
         let fields = &draft.note.annotation().fields;
-        let font_size = fields.get("fontSize")?.as_f64()?;
-        let rect = if let Some(label) = draft.label {
-            label.layout(label.fit(field.read(cx), window))
+        let font_size = draft.note.label_field("fontSize")?.as_f64()?;
+        let rect = if let Some(rect) = draft.new_label_rect(window, cx) {
+            rect
         } else {
             // The reopened box retains its width. Preview growth in its
             // reading direction without changing the linked edit's base.
@@ -166,7 +194,7 @@ impl Viewer {
         let (bounds, scale) = doc.label_bounds(&draft.note, rect)?;
         let offset = bounds.origin - pane.origin;
         let em = font_size as f32 * scale;
-        let ink = crate::viewport::annotations::color(fields.get("color"), 1.)
+        let ink = crate::viewport::annotations::color(draft.note.label_field("color"), 1.)
             .unwrap_or_else(|| gpui::rgb(0x111827).into());
         let content = size(
             bounds.size.width - px(0.6 * em),

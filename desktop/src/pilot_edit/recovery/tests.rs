@@ -53,6 +53,7 @@ fn a_markup_and_its_open_comment_are_recovered_separately() {
     let host = edits.live().next().unwrap().clone();
     let draft = NoteDraft {
         base: Arc::new(host.clone()),
+        style: Default::default(),
         generation: 1,
         text: "draft comment".into(),
     };
@@ -618,6 +619,37 @@ fn electron_editors_on_saved_annotations_reopen_with_their_text() {
     let saved = edits.get("anno_n1").unwrap();
     assert_eq!(saved.fields["contents"], "committed");
     assert_eq!(saved.identity.pdf_ref.as_deref(), Some("5 0 R"));
+}
+
+#[test]
+fn an_open_label_keeps_its_style_in_v3_and_bad_paint_cannot_lose_text() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    let mut note = NoteDraft::editing(edits.get("anno_t1").unwrap()).unwrap();
+    note.text = "Still typing".into();
+    note.restyle_label("fontSize", json!(22.));
+    note.restyle_label("color", json!("#a1b2c3"));
+    let notes = NoteDrafts::from([("tab".into(), note)]);
+    let mut record = encode(&edits, &notes, "book", 2).unwrap();
+    let read = |record: &Value| {
+        let recovered = decode(record, &directory(), &manifest(), "tab", |_| {
+            Some(square_page())
+        })
+        .unwrap();
+        assert!(recovered.entities.is_empty());
+        let draft = &recovered.notes["tab"];
+        assert_eq!(draft.text, "Still typing");
+        draft.clone()
+    };
+    let draft = read(&record);
+    assert_eq!(draft.label_field("fontSize"), Some(&json!(22.)));
+    assert_eq!(draft.label_field("color"), Some(&json!("#a1b2c3")));
+    assert!(draft.style_changed(edits.get("anno_t1").unwrap()));
+    assert!(!edits.dirty());
+    let entity = &mut record["annotationRecovery"]["payload"]["entities"][0];
+    entity["fontSize"] = json!(-1);
+    entity["color"] = json!("invalid");
+    assert!(read(&record).style.is_empty());
 }
 
 /// A one-pixel PNG.
