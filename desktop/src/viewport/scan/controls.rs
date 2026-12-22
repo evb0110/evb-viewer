@@ -4404,6 +4404,7 @@ impl Viewer {
                             t("scanCleanup.output.pageLabel"),
                             cx,
                         )
+                        .wrap_trigger_label()
                         .placeholder(mixed_label.clone()),
                     )
                     .when_some(page_auto_output_note, |el, note| {

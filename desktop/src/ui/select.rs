@@ -243,6 +243,7 @@ pub fn select<T: Clone + PartialEq + 'static>(
         compact: false,
         fit_content: false,
         borderless: false,
+        wrap_trigger_label: false,
     }
 }
 
@@ -257,9 +258,16 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
     compact: bool,
     fit_content: bool,
     borderless: bool,
+    wrap_trigger_label: bool,
 }
 
 impl<T: Clone + PartialEq + 'static> SelectElement<T> {
+    /// Wrap the trigger label and reserve room for every option.
+    pub fn wrap_trigger_label(mut self) -> Self {
+        self.wrap_trigger_label = true;
+        self
+    }
+
     /// Stable's `size="xs"` trigger, for dense sidebar forms.
     pub fn compact(mut self) -> Self {
         self.compact = true;
@@ -447,7 +455,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                             el.when_else(
                                 self.fit_content,
                                 |el| el.whitespace_nowrap(),
-                                |el| el.flex_1().truncate(),
+                                |el| {
+                                    el.flex_1()
+                                        .when(!self.wrap_trigger_label, |el| el.truncate())
+                                },
                             )
                             .text_size(px(if self.compact {
                                 FONT_SIZE_XS
@@ -461,7 +472,23 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     } else {
                         theme.strong
                     })
-                    .child(display_text),
+                    .when_else(
+                        self.wrap_trigger_label,
+                        |el| {
+                            el.grid()
+                                .grid_cols(1)
+                                .items_center()
+                                .children(options.iter().map(|opt| {
+                                    div()
+                                        .col_start(1)
+                                        .row_start(1)
+                                        .invisible()
+                                        .child(opt.label.clone())
+                                }))
+                                .child(div().col_start(1).row_start(1).child(display_text.clone()))
+                        },
+                        |el| el.child(display_text.clone()),
+                    ),
             )
             .child(
                 svg()
