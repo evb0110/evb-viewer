@@ -173,7 +173,7 @@ fn fold_with_utf16_spans(value: &str) -> (String, Vec<(usize, usize)>) {
 
 /// Matches `native/pdf-search::contains_unsegmented_script`: CJK literal
 /// whole-word queries do not impose Latin-style adjacent-letter boundaries.
-fn contains_unsegmented_script(value: &str) -> bool {
+pub(crate) fn contains_unsegmented_script(value: &str) -> bool {
     static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
     PATTERN
         .get_or_init(|| Regex::new(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]").ok())
@@ -182,7 +182,7 @@ fn contains_unsegmented_script(value: &str) -> bool {
 }
 
 // The engine's WORD_CHARACTER_CLASS.
-fn word(c: char) -> bool {
+pub(crate) fn word(c: char) -> bool {
     matches!(c, '_' | '\'' | '’')
         || matches!(
             c.general_category_group(),

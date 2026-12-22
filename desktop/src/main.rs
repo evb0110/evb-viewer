@@ -55,6 +55,7 @@ mod local_time;
 mod ocr;
 mod output;
 mod page_labels;
+mod page_range;
 mod pilot_edit;
 #[cfg(test)]
 #[path = "../tests/pilot_edit/process.rs"]

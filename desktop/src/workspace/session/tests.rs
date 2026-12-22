@@ -5093,6 +5093,23 @@ fn show_in_folder_says_once_that_a_moved_file_could_not_be_shown(cx: &mut gpui::
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn opening_a_moved_export_shows_its_filename_in_a_notice(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("open-moved", &["moved.pdf"], cx);
+    let path = root.join("moved.pdf");
+    std::fs::rename(&path, root.join("elsewhere.pdf")).unwrap();
+    view.update(|_, cx| {
+        let _ = crate::shell::reveal::open_saved_file(&path, cx);
+    });
+    view.run_until_parked();
+    let notices = handle
+        .update(&mut view, |w, _, _| w.notice_texts())
+        .unwrap();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].ends_with("moved.pdf"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Clean PDF `a.pdf` with a real store, saved as `b.pdf`. Returns its document, now `b.pdf`.
 fn saved_as(
     root: &std::path::Path,

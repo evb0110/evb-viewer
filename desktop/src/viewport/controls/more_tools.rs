@@ -650,7 +650,7 @@ impl Viewer {
                     .replace("{size}", &format_bytes(bytes, strings)),
             );
         }
-        let zoom_pct = (self.scale(self.viewport) * 100.0).round() as i32;
+        let zoom_pct = self.zoom_percent();
         if zoom_pct > 0 {
             parts.push(format!("{zoom_pct}%"));
         }
@@ -1344,6 +1344,23 @@ mod tests {
             Panel::MoreTools(sheet) => sheet,
             _ => panic!("expected MoreTools"),
         }
+    }
+
+    #[gpui::test]
+    fn every_surface_shows_the_same_zoom_percent(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("zoom-percent", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.zoom = crate::viewport::Zoom::Manual(1.125);
+                assert_eq!(viewer.zoom_label(), "113%");
+                let (_, details) = viewer.more_tools_document_summary(cx);
+                assert!(details.unwrap().ends_with("113%"));
+                viewer.open_zoom_popover(window, cx);
+                let field = viewer.controls.zoom_popover_field().unwrap();
+                assert_eq!(field.read(cx).text(), "113");
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

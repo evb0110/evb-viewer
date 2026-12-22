@@ -325,7 +325,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
 
         let read = self.entity.read(cx);
         let is_open = read.open && !self.disabled;
-        let trigger_focus = read.trigger_focus.clone();
+        let trigger_focus = read.trigger_focus.clone().tab_stop(!self.disabled);
         let list_focus = read.list_focus.clone();
         let trigger_bounds_cell = read.trigger_bounds.clone();
         let trigger_bounds = trigger_bounds_cell.get();
@@ -430,7 +430,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                         })
                 },
             )
-            .when(disabled, |el| el.opacity(OPACITY_DISABLED))
+            .when(disabled, |el| {
+                el.opacity(OPACITY_DISABLED)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
             // Stable's select opens on the press, before the release.
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 if disabled {
@@ -1042,14 +1045,36 @@ mod tests {
     struct SelectHarness {
         select: Entity<Select<&'static str>>,
         picked: Rc<RefCell<Vec<&'static str>>>,
+        disabled: bool,
     }
 
     impl Render for SelectHarness {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().p(px(16.)).w(px(300.)).child(
-                select(&self.select, "lang-select", "Language", cx).placeholder("Choose language"),
+                select(&self.select, "lang-select", "Language", cx)
+                    .placeholder("Choose language")
+                    .disabled(self.disabled),
             )
         }
+    }
+
+    #[gpui::test]
+    fn disabled_select_is_skipped_by_tab(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let handle = cx.open_window(size(px(360.), px(320.)), |_, cx| SelectHarness {
+            select: Select::new(vec![SelectOption::new("en", "English")], Some("en"), cx),
+            picked: Rc::default(),
+            disabled: true,
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+            assert!(window.focused(cx).is_none());
+        });
     }
 
     #[gpui::test]
@@ -1080,6 +1105,7 @@ mod tests {
         let handle = cx.open_window(size(px(360.), px(320.)), move |_, _| SelectHarness {
             select: select_for_view,
             picked,
+            disabled: false,
         });
         let mut cx = VisualTestContext::from_window(handle.into(), cx);
         cx.simulate_accessibility_activation();
@@ -1230,6 +1256,7 @@ mod tests {
         let handle = cx.open_window(size(px(360.), px(320.)), move |_, _| SelectHarness {
             select: select_for_view,
             picked: Rc::new(RefCell::new(Vec::new())),
+            disabled: false,
         });
         let mut cx = VisualTestContext::from_window(handle.into(), cx);
 
@@ -1410,6 +1437,7 @@ mod tests {
         let handle = cx.open_window(size(px(700.), px(320.)), move |_, _| SelectHarness {
             select: view,
             picked: Rc::default(),
+            disabled: false,
         });
         let mut cx = VisualTestContext::from_window(handle.into(), cx);
         cx.update(|window, cx| {
