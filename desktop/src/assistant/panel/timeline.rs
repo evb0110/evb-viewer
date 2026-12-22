@@ -33,20 +33,22 @@ pub(super) enum ErrorAction {
 /// Classifies a `Notice` into a timeline error card (with Change model or Retry)
 /// vs a neutral status notice (`assistant.interrupted`, `dialogs.agentAssistant.freshContext`).
 pub(super) fn classify_error_notice(notice: &Notice, rendered: &str) -> Option<ErrorAction> {
-    if !notice.key.starts_with("dialogs.agentAssistant.")
-        || notice.key == "dialogs.agentAssistant.freshContext"
-    {
-        return None;
-    }
-    if matches!(
-        notice.key,
-        "dialogs.agentAssistant.nodeMissing"
-            | "dialogs.agentAssistant.codexMissing"
-            | "dialogs.agentAssistant.claudeMissing"
-            | "dialogs.agentAssistant.piMissing"
-            | "dialogs.agentAssistant.instanceUnavailable"
-    ) {
-        return Some(ErrorAction::ChangeModel);
+    if let Notice::Localized { key, .. } = notice {
+        if !key.starts_with("dialogs.agentAssistant.")
+            || *key == "dialogs.agentAssistant.freshContext"
+        {
+            return None;
+        }
+        if matches!(
+            *key,
+            "dialogs.agentAssistant.nodeMissing"
+                | "dialogs.agentAssistant.codexMissing"
+                | "dialogs.agentAssistant.claudeMissing"
+                | "dialogs.agentAssistant.piMissing"
+                | "dialogs.agentAssistant.instanceUnavailable"
+        ) {
+            return Some(ErrorAction::ChangeModel);
+        }
     }
     let lower = rendered.to_lowercase();
     if lower.contains("model_not_found")
@@ -547,6 +549,7 @@ fn render_timeline_contents(
     let follow_mode = timeline_state.read(cx).scroll_follow.mode;
     let open_work_groups = timeline_state.read(cx).open_work_groups.clone();
 
+    let scrollbar_gutter = tokens::SPACE_15XL;
     let mut content = div()
         .flex()
         .flex_col()
@@ -555,7 +558,8 @@ fn render_timeline_contents(
         .min_w_0()
         .h_auto()
         .min_h_full()
-        .px(px(tokens::SPACE_9XL))
+        .pl(px(tokens::SPACE_9XL))
+        .pr(px(tokens::SPACE_9XL + scrollbar_gutter))
         .py(px(tokens::SPACE_12XL));
 
     let has_content = conversation.is_some_and(|c| {
@@ -692,6 +696,7 @@ fn render_timeline_contents(
                             let act_target = target.clone();
                             let key_owner = owner.clone();
                             let key_target = target.clone();
+                            let warning_size = px(12.0);
                             let show_action =
                                 action == ErrorAction::ChangeModel || target.is_some();
                             content = content.child(
@@ -718,7 +723,7 @@ fn render_timeline_contents(
                                             .child(
                                                 svg()
                                                     .path("ph:warning-circle")
-                                                    .size(px(tokens::ICON_SIZE_MD))
+                                                    .size(warning_size)
                                                     .flex_none()
                                                     .mt(px(tokens::SPACE_XS))
                                                     .text_color(theme.error),
@@ -736,7 +741,7 @@ fn render_timeline_contents(
                                     .when(show_action, |card| {
                                         card.child(
                                             div()
-                                                .pl(px(tokens::ICON_SIZE_MD + tokens::SPACE_3XL))
+                                                .pl(warning_size + px(tokens::SPACE_3XL))
                                                 .flex()
                                                 .items_center()
                                                 .child(
@@ -751,9 +756,9 @@ fn render_timeline_contents(
                                                         .items_center()
                                                         .gap(px(tokens::SPACE_SM))
                                                         .px(px(tokens::SPACE_3XL))
-                                                        .py(px(tokens::SPACE_SM))
+                                                        .h(px(tokens::CONTROL_HEIGHT_XS))
                                                         .rounded(px(tokens::RADIUS_SM))
-                                                        .bg(rgba(palette.bg_muted))
+                                                        .bg(theme.elevated)
                                                         .text_size(px(tokens::TEXT_SIZE_KICKER))
                                                         .text_color(theme.text)
                                                         .cursor_pointer()
@@ -1202,10 +1207,7 @@ mod tests {
             &[("provider", "Codex")],
         );
         let interrupted = Notice::new("assistant.interrupted", &[]);
-        let failed = Notice::new(
-            "dialogs.agentAssistant.providerReported",
-            &[("provider", "Codex"), ("detail", "rate limit")],
-        );
+        let failed = Notice::ProviderError("rate limit".into());
         let missing = Notice::new("dialogs.agentAssistant.codexMissing", &[]);
 
         assert_eq!(classify_error_notice(&fresh, "fresh"), None);
