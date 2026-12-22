@@ -3886,7 +3886,7 @@ impl Viewer {
                     "bookmarks": metadata.bookmarks.as_deref().map(titles),
                     "labelsDirty": edits.labels_dirty(), "dirty": edits.dirty()})
             }),
-            "outlineSelected": self.tab.sidebar.as_ref().and_then(|s| s.outline.selected.clone()),
+            "outlineSelected": self.tab.sidebar.as_ref().and_then(|s| s.outline.cursor().cloned()),
             "dialog": self.dialog_json(cx),
             "selected": self.selected_json(),
             "choices": self.controls.choices(cx),
