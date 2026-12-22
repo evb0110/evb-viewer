@@ -8,10 +8,17 @@ use crate::{
         chat::{DocumentTab, WorkItem, WorkItemKind, WorkItemStatus},
         runtime::CopiedTarget,
     },
-    shell::{catalog::Strings, theme::Theme},
-    ui::{Badge, BadgeSize, BadgeTone, BadgeVariant, CaretSide, Disclosure, tokens},
+    shell::{
+        catalog::Strings,
+        theme::{KeyboardControl, Theme},
+    },
+    ui::{mono_font, tokens},
 };
-use gpui::{AnyElement, App, SharedString, Window, div, prelude::*, px, svg};
+use gpui::{
+    AnyElement, App, ClickEvent, FocusHandle, KeyDownEvent, MouseButton, Role, SharedString,
+    Window, div, prelude::*, px, svg,
+};
+use std::rc::Rc;
 
 /// Phosphor stop-circle icon registered in `icons.rs` (matches `AssistantWorkGroup.vue`).
 pub(super) const INTERRUPTED_WORK_ICON: &str = "ph:stop-circle";
@@ -213,6 +220,135 @@ pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(items: &[T]) -> W
     present(kind, state)
 }
 
+type WorkToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+struct WorkGroupTrigger {
+    group_id: u64,
+    spoken: SharedString,
+    summary_label: String,
+    summary_status: Option<String>,
+    steps_label: Option<String>,
+    summary_icon: &'static str,
+    summary_icon_color: gpui::Hsla,
+    summary_status_color: gpui::Hsla,
+    open: bool,
+    theme: Theme,
+    on_toggle: WorkToggleHandler,
+}
+
+impl RenderOnce for WorkGroupTrigger {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let group_id = self.group_id;
+        let open = self.open;
+        let theme = self.theme;
+        let caret_icon = if open {
+            "ph:caret-down"
+        } else {
+            "ph:caret-right"
+        };
+        let focus_handle: FocusHandle = window
+            .use_keyed_state(("assistant-work-focus", group_id), cx, |_, cx| {
+                cx.focus_handle()
+            })
+            .read(cx)
+            .clone();
+        let click_focus = focus_handle.clone();
+        let click_toggle = self.on_toggle.clone();
+        let key_toggle = self.on_toggle;
+        let hover_fg = theme.text;
+
+        div()
+            .id(SharedString::from(format!(
+                "assistant-work-disclosure-{group_id}-trigger"
+            )))
+            .debug_selector(move || format!("assistant-work-disclosure-{group_id}-trigger"))
+            .role(Role::Button)
+            .aria_label(self.spoken)
+            .aria_expanded(open)
+            .track_focus(&focus_handle)
+            .keyboard_control(theme)
+            .flex()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .min_h(px(tokens::SPACE_16XL))
+            .gap(px(tokens::SPACE_LG))
+            .rounded(px(tokens::RADIUS_MD))
+            .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+            .text_color(theme.muted)
+            .cursor_pointer()
+            .hover(move |s| s.text_color(hover_fg))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(move |_: &ClickEvent, window, cx| {
+                window.focus(&click_focus, cx);
+                click_toggle(!open, window, cx);
+            })
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    && !event.keystroke.modifiers.modified()
+                {
+                    cx.stop_propagation();
+                    key_toggle(!open, window, cx);
+                }
+            })
+            .child(
+                div()
+                    .debug_selector(move || format!("assistant-work-icon-{group_id}"))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(tokens::ICON_SIZE_XS))
+                    .child(
+                        svg()
+                            .path(self.summary_icon)
+                            .size(px(tokens::ICON_SIZE_XS))
+                            .flex_none()
+                            .text_color(self.summary_icon_color),
+                    ),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("assistant-work-label-{group_id}"))
+                    .min_w_0()
+                    .truncate()
+                    .child(self.summary_label),
+            )
+            .when_some(self.summary_status, |row, status| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_color(self.summary_status_color)
+                        .child(status),
+                )
+            })
+            .when_some(self.steps_label, |row, steps| {
+                row.child(
+                    div()
+                        .debug_selector(move || format!("assistant-work-steps-{group_id}"))
+                        .flex_none()
+                        .text_color(theme.dimmed)
+                        .child(steps),
+                )
+            })
+            .child(
+                div()
+                    .debug_selector(move || format!("assistant-work-caret-{group_id}"))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .child(
+                        svg()
+                            .path(caret_icon)
+                            .size(px(tokens::ICON_SIZE_XS))
+                            .flex_none()
+                            .text_color(theme.dimmed),
+                    ),
+            )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_work_group(
     owner: &DocumentTab,
@@ -227,26 +363,11 @@ pub(super) fn render_work_group(
 ) -> AnyElement {
     let summary = summarize_work(items);
     let summary_label = strings.text(summary.label_key).to_owned();
-    let badge_tone = if summary.state == WorkState::Failed {
-        BadgeTone::Error
-    } else {
-        BadgeTone::Neutral
-    };
-    let badge = if items.len() > 1 {
-        Some(
-            Badge::new(strings.count("assistant.work.steps", items.len()))
-                .tone(badge_tone)
-                .variant(BadgeVariant::Soft)
-                .size(BadgeSize::Xs),
-        )
-    } else {
-        summary.status_key.map(|status_key| {
-            Badge::new(strings.text(status_key).to_owned())
-                .tone(badge_tone)
-                .variant(BadgeVariant::Soft)
-                .size(BadgeSize::Xs)
-        })
-    };
+    let summary_status = summary
+        .status_key
+        .map(|status_key| strings.text(status_key).to_owned());
+    let steps_label = (items.len() > 1).then(|| strings.count("assistant.work.steps", items.len()));
+    let mono = mono_font(cx);
 
     let entries: Vec<AnyElement> = items
         .iter()
@@ -285,7 +406,7 @@ pub(super) fn render_work_group(
                         .items_center()
                         .w_full()
                         .min_w_0()
-                        .min_h(px(tokens::CONTROL_HEIGHT_XS))
+                        .min_h(px(tokens::SPACE_16XL))
                         .gap(px(tokens::SPACE_LG))
                         .child(
                             svg()
@@ -296,7 +417,6 @@ pub(super) fn render_work_group(
                         )
                         .child(
                             div()
-                                .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(tokens::TEXT_SIZE_BODY_SM))
@@ -307,7 +427,7 @@ pub(super) fn render_work_group(
                             row.child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
                                     .text_color(status_color)
                                     .child(status),
                             )
@@ -317,9 +437,13 @@ pub(super) fn render_work_group(
             if item.kind == WorkItemKind::Reasoning {
                 if !item.text.trim().is_empty() {
                     let markdown_slot = usize::MAX.saturating_sub(item.id as usize);
-                    entry = entry.child(div().pl(px(tokens::SPACE_15XL)).w_full().min_w_0().child(
-                        render_markdown(owner, markdown_slot, &item.text, panel_copied, cx),
-                    ));
+                    entry = entry.child(div().w_full().min_w_0().child(render_markdown(
+                        owner,
+                        markdown_slot,
+                        &item.text,
+                        panel_copied,
+                        cx,
+                    )));
                 }
             } else {
                 if let Some(tool_name) = item.tool_name.as_deref().filter(|t| !t.is_empty()) {
@@ -328,8 +452,8 @@ pub(super) fn render_work_group(
                             .debug_selector(move || {
                                 format!("assistant-work-tool-{group_id}-{entry_index}")
                             })
-                            .pl(px(tokens::SPACE_15XL))
-                            .font_family(tokens::FONT_MONO[0])
+                            .mt(px(tokens::SPACE_SM))
+                            .font_family(mono)
                             .text_size(px(tokens::TEXT_SIZE_MICRO))
                             .text_color(theme.dimmed)
                             .whitespace_normal()
@@ -342,7 +466,8 @@ pub(super) fn render_work_group(
                             .debug_selector(move || {
                                 format!("assistant-work-detail-{group_id}-{entry_index}")
                             })
-                            .pl(px(tokens::SPACE_15XL))
+                            .mt(px(tokens::SPACE_SM))
+                            .mb(px(tokens::SPACE_3XL))
                             .text_size(px(tokens::TEXT_SIZE_KICKER))
                             .text_color(theme.muted)
                             .whitespace_normal()
@@ -355,50 +480,64 @@ pub(super) fn render_work_group(
         })
         .collect();
 
-    let mut disclosure = Disclosure::new(
-        SharedString::from(format!("assistant-work-disclosure-{group_id}")),
-        summary_label,
-        open,
-        on_toggle,
-    )
-    .caret_side(CaretSide::Trailing)
-    .children(entries);
-    if let Some(badge) = badge {
-        disclosure = disclosure.badge(badge);
-    }
-
     let summary_icon_color = if summary.state == WorkState::Failed {
         theme.error
     } else {
         theme.muted
     };
-    div()
+    let summary_status_color = if summary.state == WorkState::Failed {
+        theme.error
+    } else {
+        theme.dimmed
+    };
+
+    let mut spoken = summary_label.clone();
+    if let Some(status) = &summary_status {
+        spoken.push(' ');
+        spoken.push_str(status);
+    }
+    if let Some(steps) = &steps_label {
+        spoken.push(' ');
+        spoken.push_str(steps);
+    }
+
+    let trigger = WorkGroupTrigger {
+        group_id,
+        spoken: SharedString::from(spoken),
+        summary_label,
+        summary_status,
+        steps_label,
+        summary_icon: summary.state.icon(),
+        summary_icon_color,
+        summary_status_color,
+        open,
+        theme,
+        on_toggle: Rc::new(on_toggle),
+    };
+
+    let mut group = div()
         .id(("assistant-work-group", group_id))
         .debug_selector(move || format!("assistant-work-group-{group_id}"))
         .flex()
-        .items_start()
+        .flex_col()
         .w_full()
         .min_w_0()
         .pb(px(tokens::SPACE_3XL))
-        .gap(px(tokens::SPACE_LG))
-        .child(
+        .child(trigger);
+
+    if open && !entries.is_empty() {
+        group = group.child(
             div()
-                .debug_selector(move || format!("assistant-work-icon-{group_id}"))
                 .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .h(px(tokens::CONTROL_HEIGHT_XS))
-                .child(
-                    svg()
-                        .path(summary.state.icon())
-                        .size(px(tokens::ICON_SIZE_XS))
-                        .flex_none()
-                        .text_color(summary_icon_color),
-                ),
-        )
-        .child(div().flex_1().min_w_0().child(disclosure))
-        .into_any_element()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .pl(px(tokens::ASSISTANT_WORK_INDENT))
+                .children(entries),
+        );
+    }
+
+    group.into_any_element()
 }
 
 #[cfg(test)]
@@ -636,6 +775,20 @@ mod tests {
             .debug_bounds("assistant-work-disclosure-1-trigger")
             .unwrap();
         let icon_before = cx.debug_bounds("assistant-work-icon-1").unwrap();
+        let label_before = cx.debug_bounds("assistant-work-label-1").unwrap();
+        let steps_before = cx.debug_bounds("assistant-work-steps-1").unwrap();
+        let caret_before = cx.debug_bounds("assistant-work-caret-1").unwrap();
+        // Stable inline layout: "✓ Searching the document  2 steps  >" with count and caret right after text.
+        assert!(
+            f32::from(steps_before.left()) >= f32::from(label_before.right()) - 0.5
+                && f32::from(steps_before.left()) - f32::from(label_before.right()) <= 16.0,
+            "step count must sit directly after label: label={label_before:?} steps={steps_before:?}"
+        );
+        assert!(
+            f32::from(caret_before.left()) >= f32::from(steps_before.right()) - 0.5
+                && f32::from(caret_before.left()) - f32::from(steps_before.right()) <= 16.0,
+            "caret must sit directly after step count (not pushed to far right): steps={steps_before:?} caret={caret_before:?}"
+        );
         assert!(cx.debug_bounds("assistant-work-entry-1-0").is_none());
 
         // Click to expand: trigger and leading icon keep identical bounds, nested entries appear.

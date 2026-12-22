@@ -1,20 +1,26 @@
 //! Markdown view wrapper (D32 / C3): `gpui_component::text::TextView` themed
-//! with Next's tokens, safe external link routing via Track A's
-//! `selection::external_url`, and localized per-block code Copy actions.
+//! with Stable's `AssistantMarkdown.vue` + `AssistantHighlightedCode.vue`
+//! styling, safe external link routing via Track A's `selection::external_url`,
+//! zero-dependency syntax highlighting ported from `highlightAssistantCode.ts`,
+//! Stable-exact horizontal-rule tables, and dedicated code-block header rows
+//! with always-visible language label and icon-only Copy button.
 
 use crate::shell::{settings::Settings, theme::Theme};
-use crate::ui::tokens;
+use crate::ui::{mono_font, tokens};
 use gpui::{
-    App, ClickEvent, ClipboardItem, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StyleRefinement, Styled as _, div,
-    prelude::FluentBuilder as _, px, rems,
+    App, Axis, ClickEvent, ClipboardItem, ElementId, FontStyle, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledText, UnderlineStyle,
+    Window, div, prelude::FluentBuilder as _, px, relative, rems, rgba,
 };
 use gpui_component::{
     highlighter::HighlightTheme,
-    text::{TextView, TextViewStyle},
+    scroll::{ScrollableElement as _, ScrollableMask},
+    text::{MarkdownExtensions, MarkdownNode, TextView, TextViewStyle, markdown_ast},
 };
 use std::{
     hash::{Hash, Hasher},
+    ops::Range,
     sync::Arc,
 };
 
@@ -36,17 +42,1140 @@ fn approved_url(raw: &str) -> Option<url::Url> {
     crate::selection::external_url(raw)
 }
 
-fn text_view_style(dark: bool) -> TextViewStyle {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CodeTokenKind {
+    Plain,
+    Comment,
+    Keyword,
+    Literal,
+    Number,
+    Operator,
+}
+
+fn normalize_language(language: Option<&str>) -> String {
+    let normalized = language.unwrap_or("").trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "bash" | "sh" | "zsh" => "shell".into(),
+        "cjs" | "js" | "jsx" | "mjs" => "javascript".into(),
+        "html" | "vue" | "xml" => "markup".into(),
+        "py" => "python".into(),
+        "rb" => "ruby".into(),
+        "rs" => "rust".into(),
+        "ts" | "tsx" => "typescript".into(),
+        "yml" => "yaml".into(),
+        _ => normalized,
+    }
+}
+
+fn is_keyword(lang: &str, word: &str) -> bool {
+    match lang {
+        "javascript" => matches!(
+            word,
+            "async"
+                | "await"
+                | "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "debugger"
+                | "default"
+                | "delete"
+                | "do"
+                | "else"
+                | "export"
+                | "extends"
+                | "finally"
+                | "for"
+                | "from"
+                | "function"
+                | "get"
+                | "if"
+                | "implements"
+                | "import"
+                | "in"
+                | "instanceof"
+                | "interface"
+                | "let"
+                | "new"
+                | "of"
+                | "package"
+                | "private"
+                | "protected"
+                | "public"
+                | "return"
+                | "set"
+                | "static"
+                | "super"
+                | "switch"
+                | "throw"
+                | "try"
+                | "typeof"
+                | "undefined"
+                | "var"
+                | "void"
+                | "while"
+                | "with"
+                | "yield"
+                | "true"
+                | "false"
+                | "null"
+        ),
+        "typescript" => matches!(
+            word,
+            "abstract"
+                | "any"
+                | "as"
+                | "asserts"
+                | "async"
+                | "await"
+                | "bigint"
+                | "boolean"
+                | "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "constructor"
+                | "continue"
+                | "declare"
+                | "default"
+                | "delete"
+                | "do"
+                | "else"
+                | "enum"
+                | "export"
+                | "extends"
+                | "false"
+                | "finally"
+                | "for"
+                | "from"
+                | "function"
+                | "get"
+                | "if"
+                | "implements"
+                | "import"
+                | "in"
+                | "infer"
+                | "instanceof"
+                | "interface"
+                | "is"
+                | "keyof"
+                | "let"
+                | "module"
+                | "namespace"
+                | "never"
+                | "new"
+                | "null"
+                | "number"
+                | "object"
+                | "of"
+                | "override"
+                | "package"
+                | "private"
+                | "protected"
+                | "public"
+                | "readonly"
+                | "require"
+                | "return"
+                | "satisfies"
+                | "set"
+                | "static"
+                | "string"
+                | "super"
+                | "switch"
+                | "symbol"
+                | "this"
+                | "throw"
+                | "true"
+                | "try"
+                | "type"
+                | "typeof"
+                | "undefined"
+                | "unique"
+                | "unknown"
+                | "var"
+                | "void"
+                | "while"
+                | "with"
+                | "yield"
+        ),
+        "python" => matches!(
+            word,
+            "and"
+                | "as"
+                | "assert"
+                | "async"
+                | "await"
+                | "break"
+                | "class"
+                | "continue"
+                | "def"
+                | "del"
+                | "elif"
+                | "else"
+                | "except"
+                | "False"
+                | "finally"
+                | "for"
+                | "from"
+                | "global"
+                | "if"
+                | "import"
+                | "in"
+                | "is"
+                | "lambda"
+                | "None"
+                | "nonlocal"
+                | "not"
+                | "or"
+                | "pass"
+                | "raise"
+                | "return"
+                | "True"
+                | "try"
+                | "while"
+                | "with"
+                | "yield"
+        ),
+        "rust" => matches!(
+            word,
+            "as" | "async"
+                | "await"
+                | "break"
+                | "const"
+                | "continue"
+                | "crate"
+                | "dyn"
+                | "else"
+                | "enum"
+                | "extern"
+                | "false"
+                | "fn"
+                | "for"
+                | "if"
+                | "impl"
+                | "in"
+                | "let"
+                | "loop"
+                | "match"
+                | "mod"
+                | "move"
+                | "mut"
+                | "pub"
+                | "ref"
+                | "return"
+                | "self"
+                | "Self"
+                | "static"
+                | "struct"
+                | "super"
+                | "trait"
+                | "true"
+                | "type"
+                | "unsafe"
+                | "use"
+                | "where"
+                | "while"
+        ),
+        "shell" => matches!(
+            word,
+            "case"
+                | "do"
+                | "done"
+                | "elif"
+                | "else"
+                | "esac"
+                | "export"
+                | "fi"
+                | "for"
+                | "function"
+                | "if"
+                | "in"
+                | "local"
+                | "readonly"
+                | "return"
+                | "set"
+                | "then"
+                | "unset"
+                | "while"
+        ),
+        "ruby" => matches!(
+            word,
+            "alias"
+                | "and"
+                | "begin"
+                | "break"
+                | "case"
+                | "class"
+                | "def"
+                | "defined"
+                | "do"
+                | "else"
+                | "elsif"
+                | "end"
+                | "ensure"
+                | "false"
+                | "for"
+                | "if"
+                | "in"
+                | "module"
+                | "next"
+                | "nil"
+                | "not"
+                | "or"
+                | "redo"
+                | "rescue"
+                | "retry"
+                | "return"
+                | "self"
+                | "super"
+                | "then"
+                | "true"
+                | "undef"
+                | "unless"
+                | "until"
+                | "when"
+                | "while"
+                | "yield"
+        ),
+        "css" => matches!(word, "and" | "important" | "not" | "only" | "or"),
+        "json" => matches!(word, "true" | "false" | "null"),
+        "yaml" => matches!(word, "true" | "false" | "null" | "yes" | "no"),
+        "sql" => matches!(
+            word.to_ascii_uppercase().as_str(),
+            "SELECT"
+                | "FROM"
+                | "WHERE"
+                | "JOIN"
+                | "LEFT"
+                | "RIGHT"
+                | "INNER"
+                | "ON"
+                | "AS"
+                | "AND"
+                | "OR"
+                | "NOT"
+                | "NULL"
+                | "INSERT"
+                | "INTO"
+                | "VALUES"
+                | "UPDATE"
+                | "SET"
+                | "DELETE"
+                | "CREATE"
+                | "TABLE"
+                | "ORDER"
+                | "BY"
+                | "GROUP"
+                | "LIMIT"
+        ),
+        "go" => matches!(
+            word,
+            "break"
+                | "case"
+                | "chan"
+                | "const"
+                | "continue"
+                | "default"
+                | "defer"
+                | "else"
+                | "fallthrough"
+                | "for"
+                | "func"
+                | "go"
+                | "goto"
+                | "if"
+                | "import"
+                | "interface"
+                | "map"
+                | "package"
+                | "range"
+                | "return"
+                | "select"
+                | "struct"
+                | "switch"
+                | "type"
+                | "var"
+                | "true"
+                | "false"
+                | "nil"
+        ),
+        _ => false,
+    }
+}
+
+/// Zero-dependency syntax tokenizer ported directly from Stable's
+/// `app/modules/agent-panel/utils/highlightAssistantCode.ts`.
+pub(crate) fn tokenize_code(
+    code: &str,
+    language: Option<&str>,
+) -> Vec<(Range<usize>, CodeTokenKind)> {
+    let lang = normalize_language(language);
+    let hash_comments = matches!(lang.as_str(), "python" | "ruby" | "shell" | "yaml");
+    let markup = lang == "markup";
+    let bytes = code.as_bytes();
+    let len = bytes.len();
+    let mut out: Vec<(Range<usize>, CodeTokenKind)> = Vec::new();
+    let mut i = 0;
+
+    while i < len {
+        let rest = &code[i..];
+
+        // Comments
+        if markup && rest.starts_with("<!--") {
+            let end = rest.find("-->").map_or(len, |pos| i + pos + 3);
+            out.push((i..end, CodeTokenKind::Comment));
+            i = end;
+            continue;
+        }
+        if !markup && rest.starts_with("/*") {
+            let end = rest[2..].find("*/").map_or(len, |pos| i + 2 + pos + 2);
+            out.push((i..end, CodeTokenKind::Comment));
+            i = end;
+            continue;
+        }
+        if !markup && rest.starts_with("//") {
+            let end = rest.find('\n').map_or(len, |pos| i + pos);
+            out.push((i..end, CodeTokenKind::Comment));
+            i = end;
+            continue;
+        }
+        if !markup && hash_comments && bytes[i] == b'#' {
+            let end = rest.find('\n').map_or(len, |pos| i + pos);
+            out.push((i..end, CodeTokenKind::Comment));
+            i = end;
+            continue;
+        }
+
+        // String literals (", ', `)
+        if matches!(bytes[i], b'"' | b'\'' | b'`') {
+            let quote = bytes[i];
+            let mut j = i + 1;
+            let mut closed = false;
+            while j < len {
+                if bytes[j] == b'\\' && j + 1 < len {
+                    // Advance past escape and following UTF-8 char.
+                    let next_len = code[j + 1..].chars().next().map_or(1, char::len_utf8);
+                    j += 1 + next_len;
+                    continue;
+                }
+                if bytes[j] == quote {
+                    j += 1;
+                    closed = true;
+                    break;
+                }
+                if bytes[j] == b'\n' && quote != b'`' {
+                    break;
+                }
+                j += code[j..].chars().next().map_or(1, char::len_utf8);
+            }
+            if closed {
+                out.push((i..j, CodeTokenKind::Literal));
+                i = j;
+                continue;
+            }
+        }
+
+        // Numeric literals
+        if bytes[i].is_ascii_digit() {
+            let mut j = i;
+            if bytes[i] == b'0'
+                && i + 1 < len
+                && matches!(bytes[i + 1], b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
+            {
+                j += 2;
+                while j < len && (bytes[j].is_ascii_hexdigit() || bytes[j] == b'_') {
+                    j += 1;
+                }
+            } else {
+                while j < len && (bytes[j].is_ascii_digit() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                if j + 1 < len && bytes[j] == b'.' && bytes[j + 1].is_ascii_digit() {
+                    j += 1;
+                    while j < len && (bytes[j].is_ascii_digit() || bytes[j] == b'_') {
+                        j += 1;
+                    }
+                }
+                if j < len && matches!(bytes[j], b'e' | b'E') {
+                    let mut exp = j + 1;
+                    if exp < len && matches!(bytes[exp], b'+' | b'-') {
+                        exp += 1;
+                    }
+                    if exp < len && bytes[exp].is_ascii_digit() {
+                        j = exp;
+                        while j < len && bytes[j].is_ascii_digit() {
+                            j += 1;
+                        }
+                    }
+                }
+            }
+            out.push((i..j, CodeTokenKind::Number));
+            i = j;
+            continue;
+        }
+
+        // Identifiers / keywords
+        let ch = rest.chars().next().unwrap();
+        if ch.is_alphabetic() || ch == '_' || ch == '$' {
+            let mut j = i + ch.len_utf8();
+            while j < len {
+                let next = code[j..].chars().next().unwrap();
+                if next.is_alphanumeric() || matches!(next, '_' | '$' | '-') {
+                    j += next.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let word = &code[i..j];
+            let kind = if is_keyword(&lang, word) {
+                CodeTokenKind::Keyword
+            } else {
+                CodeTokenKind::Plain
+            };
+            out.push((i..j, kind));
+            i = j;
+            continue;
+        }
+
+        // Punctuation / operators or plain characters
+        let next = i + ch.len_utf8();
+        let kind = if matches!(
+            ch,
+            '{' | '}'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '.'
+                | ','
+                | ':'
+                | ';'
+                | '+'
+                | '*'
+                | '/'
+                | '%'
+                | '&'
+                | '|'
+                | '^'
+                | '~'
+                | '!'
+                | '?'
+                | '<'
+                | '>'
+                | '='
+                | '-'
+        ) {
+            CodeTokenKind::Operator
+        } else {
+            CodeTokenKind::Plain
+        };
+        out.push((i..next, kind));
+        i = next;
+    }
+
+    out
+}
+
+fn code_highlights(
+    code: &str,
+    language: Option<&str>,
+    theme: Theme,
+    dark: bool,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let warning: gpui::Hsla = rgba(palette.warning).into();
+    tokenize_code(code, language)
+        .into_iter()
+        .filter_map(|(range, kind)| {
+            let color = match kind {
+                CodeTokenKind::Keyword => theme.primary,
+                CodeTokenKind::Literal => theme.success,
+                CodeTokenKind::Number => warning,
+                CodeTokenKind::Comment => theme.dimmed,
+                CodeTokenKind::Plain | CodeTokenKind::Operator => return None,
+            };
+            Some((range, HighlightStyle::color(color)))
+        })
+        .collect()
+}
+
+const CODE_BLOCK_NODE: &str = "evb-code";
+const TABLE_BLOCK_NODE: &str = "evb-table";
+const HEADING_BLOCK_NODE: &str = "evb-heading";
+
+#[derive(Clone, Debug)]
+struct ParsedCodeBlock {
+    code: SharedString,
+    lang: Option<SharedString>,
+    block_key: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CellAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InlineRunKind {
+    Bold,
+    Italic,
+    Code,
+    Strike,
+    Link,
+}
+
+#[derive(Clone, Debug)]
+struct ParsedInline {
+    text: SharedString,
+    runs: Vec<(Range<usize>, InlineRunKind)>,
+}
+
+#[derive(Clone, Debug)]
+struct ParsedTable {
+    align: Vec<CellAlign>,
+    header: Vec<ParsedInline>,
+    rows: Vec<Vec<ParsedInline>>,
+    table_key: usize,
+}
+
+#[derive(Clone, Debug)]
+struct ParsedHeading {
+    depth: u8,
+    inline: ParsedInline,
+}
+
+fn collect_inline(
+    nodes: &[markdown_ast::Node],
+    buf: &mut String,
+    runs: &mut Vec<(Range<usize>, InlineRunKind)>,
+) {
+    for node in nodes {
+        match node {
+            markdown_ast::Node::Text(t) => buf.push_str(&t.value),
+            markdown_ast::Node::InlineCode(c) => {
+                let start = buf.len();
+                buf.push_str(&c.value);
+                let end = buf.len();
+                if end > start {
+                    runs.push((start..end, InlineRunKind::Code));
+                }
+            }
+            markdown_ast::Node::Strong(s) => {
+                let start = buf.len();
+                collect_inline(&s.children, buf, runs);
+                let end = buf.len();
+                if end > start {
+                    runs.push((start..end, InlineRunKind::Bold));
+                }
+            }
+            markdown_ast::Node::Emphasis(e) => {
+                let start = buf.len();
+                collect_inline(&e.children, buf, runs);
+                let end = buf.len();
+                if end > start {
+                    runs.push((start..end, InlineRunKind::Italic));
+                }
+            }
+            markdown_ast::Node::Delete(d) => {
+                let start = buf.len();
+                collect_inline(&d.children, buf, runs);
+                let end = buf.len();
+                if end > start {
+                    runs.push((start..end, InlineRunKind::Strike));
+                }
+            }
+            markdown_ast::Node::Link(l) => {
+                let start = buf.len();
+                collect_inline(&l.children, buf, runs);
+                let end = buf.len();
+                if end > start && approved_url(&l.url).is_some() {
+                    runs.push((start..end, InlineRunKind::Link));
+                }
+            }
+            markdown_ast::Node::Image(img) => buf.push_str(&img.alt),
+            markdown_ast::Node::Break(_) => buf.push(' '),
+            markdown_ast::Node::Html(h) => buf.push_str(&h.value),
+            _ => {
+                if let Some(children) = node.children() {
+                    collect_inline(children, buf, runs);
+                }
+            }
+        }
+    }
+}
+
+fn parse_inline(nodes: &[markdown_ast::Node]) -> ParsedInline {
+    let mut buf = String::new();
+    let mut runs = Vec::new();
+    collect_inline(nodes, &mut buf, &mut runs);
+    ParsedInline {
+        text: SharedString::from(buf),
+        runs,
+    }
+}
+
+fn styled_inline(inline: &ParsedInline, theme: Theme, dark: bool, base_bold: bool) -> StyledText {
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let code_bg: gpui::Hsla = rgba(palette.bg_accented).into();
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = inline
+        .runs
+        .iter()
+        .map(|(range, kind)| {
+            let style = match kind {
+                InlineRunKind::Bold => HighlightStyle {
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+                InlineRunKind::Italic => HighlightStyle {
+                    font_style: Some(FontStyle::Italic),
+                    ..Default::default()
+                },
+                InlineRunKind::Code => HighlightStyle {
+                    background_color: Some(code_bg),
+                    ..Default::default()
+                },
+                InlineRunKind::Strike => HighlightStyle {
+                    strikethrough: Some(gpui::StrikethroughStyle {
+                        thickness: px(1.0),
+                        color: Some(theme.muted),
+                    }),
+                    ..Default::default()
+                },
+                InlineRunKind::Link => HighlightStyle {
+                    color: Some(theme.primary),
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(theme.primary),
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                },
+            };
+            (range.clone(), style)
+        })
+        .collect();
+    if base_bold && !inline.text.is_empty() {
+        highlights.insert(
+            0,
+            (
+                0..inline.text.len(),
+                HighlightStyle {
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            ),
+        );
+    }
+    StyledText::new(inline.text.clone()).with_highlights(highlights)
+}
+
+fn parse_custom_block(
+    node: &markdown_ast::Node,
+    cx: &gpui_component::text::MarkdownParseContext<'_>,
+) -> Option<MarkdownNode> {
+    match node {
+        markdown_ast::Node::Code(code) => {
+            let block_key = code
+                .position
+                .as_ref()
+                .map_or(0, |pos| pos.start.offset)
+                .saturating_add(cx.offset());
+            let lang = code
+                .lang
+                .as_deref()
+                .and_then(|raw| raw.split_whitespace().next())
+                .filter(|s| !s.is_empty())
+                .map(|s| SharedString::from(s.to_owned()));
+            let raw_md = cx
+                .node_source(node)
+                .map_or_else(|| code.value.clone(), str::to_owned);
+            let parsed = ParsedCodeBlock {
+                code: SharedString::from(code.value.clone()),
+                lang,
+                block_key,
+            };
+            Some(
+                MarkdownNode::new(CODE_BLOCK_NODE, parsed)
+                    .text(code.value.clone())
+                    .markdown(raw_md),
+            )
+        }
+        markdown_ast::Node::Table(table) => {
+            let table_key = table
+                .position
+                .as_ref()
+                .map_or(0, |pos| pos.start.offset)
+                .saturating_add(cx.offset());
+            let align: Vec<CellAlign> = table
+                .align
+                .iter()
+                .map(|kind| match kind {
+                    markdown_ast::AlignKind::Center => CellAlign::Center,
+                    markdown_ast::AlignKind::Right => CellAlign::Right,
+                    markdown_ast::AlignKind::Left | markdown_ast::AlignKind::None => {
+                        CellAlign::Left
+                    }
+                })
+                .collect();
+            let mut rows_iter = table.children.iter().filter_map(|child| match child {
+                markdown_ast::Node::TableRow(row) => Some(
+                    row.children
+                        .iter()
+                        .map(|cell| match cell {
+                            markdown_ast::Node::TableCell(tc) => parse_inline(&tc.children),
+                            _ => ParsedInline {
+                                text: SharedString::default(),
+                                runs: Vec::new(),
+                            },
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            });
+            let header = rows_iter.next().unwrap_or_default();
+            let rows: Vec<Vec<ParsedInline>> = rows_iter.collect();
+            let mut plain = String::new();
+            for row in std::iter::once(&header).chain(rows.iter()) {
+                if !plain.is_empty() {
+                    plain.push('\n');
+                }
+                for (ix, cell) in row.iter().enumerate() {
+                    if ix > 0 {
+                        plain.push('\t');
+                    }
+                    plain.push_str(&cell.text);
+                }
+            }
+            let raw_md = cx
+                .node_source(node)
+                .map_or_else(|| plain.clone(), str::to_owned);
+            let parsed = ParsedTable {
+                align,
+                header,
+                rows,
+                table_key,
+            };
+            Some(
+                MarkdownNode::new(TABLE_BLOCK_NODE, parsed)
+                    .text(plain)
+                    .markdown(raw_md),
+            )
+        }
+        markdown_ast::Node::Heading(heading) => {
+            let inline = parse_inline(&heading.children);
+            let raw_md = cx
+                .node_source(node)
+                .map_or_else(|| inline.text.to_string(), str::to_owned);
+            let text = inline.text.clone();
+            let parsed = ParsedHeading {
+                depth: heading.depth,
+                inline,
+            };
+            Some(
+                MarkdownNode::new(HEADING_BLOCK_NODE, parsed)
+                    .text(text)
+                    .markdown(raw_md),
+            )
+        }
+        _ => None,
+    }
+}
+
+fn render_code_block(
+    data: &ParsedCodeBlock,
+    view_key: u64,
+    labels: &MarkdownLabels,
+    copied_block: Option<usize>,
+    on_copy_code: Option<&CodeCopyHandler>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let dark = cx
+        .try_global::<Settings>()
+        .is_some_and(|settings| settings.active.dark);
     let theme = Theme::new(dark);
-    let code_block = StyleRefinement::default()
-        .rounded(px(tokens::RADIUS_MD))
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let mono = mono_font(cx);
+
+    let block_key = data.block_key;
+    let is_copied = copied_block == Some(block_key);
+    let label = if is_copied {
+        labels.copied_code.clone()
+    } else {
+        labels.copy_code.clone()
+    };
+    let icon = if is_copied { "ph:check" } else { "ph:copy" };
+    let code_for_copy = data.code.to_string();
+    let handler = on_copy_code.cloned();
+
+    let scroll_handle = window
+        .use_keyed_state(
+            ("md-code-scroll", view_key ^ (block_key as u64)),
+            cx,
+            |_, _| ScrollHandle::default(),
+        )
+        .read(cx)
+        .clone();
+
+    let highlights = code_highlights(&data.code, data.lang.as_deref(), theme, dark);
+
+    let header = div()
+        .debug_selector(|| "markdown-code-header".to_owned())
+        .flex()
+        .items_center()
+        .justify_between()
+        .w_full()
+        .min_h(px(tokens::CONTROL_HEIGHT_XS))
+        .px(px(tokens::SPACE_3XL))
+        .pt(px(tokens::SPACE_XS))
+        .child(
+            div()
+                .debug_selector(|| "markdown-code-lang".to_owned())
+                .pl(px(tokens::SPACE_SM))
+                .text_size(px(tokens::TEXT_SIZE_MICRO))
+                .text_color(theme.muted)
+                .child(data.lang.clone().unwrap_or_default()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .debug_selector(|| "markdown-copy-code".to_owned())
+                .child(
+                    crate::ui::IconButton::new(
+                        SharedString::from(format!("markdown-copy-code-{view_key}-{block_key}")),
+                        icon,
+                        label,
+                    )
+                    .size(px(tokens::CONTROL_HEIGHT_XS))
+                    .icon_size(px(tokens::ICON_SIZE_XS))
+                    .radius(px(tokens::RADIUS_SM))
+                    .icon_color(theme.muted)
+                    .hover_bg(theme.hover)
+                    .hover_fg(theme.text)
+                    .on_click(move |_: &ClickEvent, _, cx| {
+                        if let Some(handler) = &handler {
+                            handler(block_key, code_for_copy.clone(), cx);
+                        } else {
+                            cx.write_to_clipboard(ClipboardItem::new_string(code_for_copy.clone()));
+                        }
+                    }),
+                ),
+        );
+
+    let body_scroll = div()
+        .debug_selector(|| "markdown-code-body".to_owned())
+        .relative()
+        .w_full()
+        .min_w_0()
+        .child(
+            div()
+                .id(SharedString::from(format!(
+                    "markdown-code-pre-{view_key}-{block_key}"
+                )))
+                .w_full()
+                .min_w_0()
+                .overflow_x_hidden()
+                .track_scroll(&scroll_handle)
+                .flex()
+                .child(
+                    div()
+                        .flex_grow(1.0)
+                        .px(px(tokens::SPACE_9XL))
+                        .pt(px(tokens::SPACE_SM))
+                        .pb(px(tokens::SPACE_12XL))
+                        .font_family(mono)
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                        .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                        .text_color(theme.text)
+                        .whitespace_nowrap()
+                        .child(StyledText::new(data.code.clone()).with_highlights(highlights)),
+                ),
+        )
+        .child(
+            ScrollableMask::new(Axis::Horizontal, &scroll_handle).id(SharedString::from(format!(
+                "markdown-code-mask-{view_key}-{block_key}"
+            ))),
+        )
+        .horizontal_scrollbar(&scroll_handle);
+
+    div()
+        .debug_selector(|| "markdown-code-block".to_owned())
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .rounded(px(tokens::RADIUS_2XL))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.overlay)
-        .font_family(tokens::FONT_MONO[0])
-        .text_xs();
+        .bg(rgba(palette.bg_muted))
+        .overflow_hidden()
+        .child(header)
+        .child(body_scroll)
+}
+
+fn render_table_block(
+    data: &ParsedTable,
+    view_key: u64,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let dark = cx
+        .try_global::<Settings>()
+        .is_some_and(|settings| settings.active.dark);
+    let theme = Theme::new(dark);
+    let header_rule = theme.dimmed.opacity(0.55);
+    let col_count = data
+        .header
+        .len()
+        .max(data.rows.iter().map(Vec::len).max().unwrap_or(0));
+
+    let scroll_handle = window
+        .use_keyed_state(
+            ("md-table-scroll", view_key ^ (data.table_key as u64)),
+            cx,
+            |_, _| ScrollHandle::default(),
+        )
+        .read(cx)
+        .clone();
+
+    let render_cell = |col_ix: usize, cell: Option<&ParsedInline>, is_header: bool| {
+        let align = data.align.get(col_ix).copied().unwrap_or(CellAlign::Left);
+        let pl_px = if col_ix == 0 { 0.0 } else { tokens::SPACE_9XL };
+        let pr_px = if col_ix + 1 >= col_count {
+            0.0
+        } else {
+            tokens::SPACE_9XL
+        };
+        let mut box_el = div()
+            .flex()
+            .flex_1()
+            .min_w(px(64.0))
+            .py(px(tokens::SPACE_LG))
+            .pl(px(pl_px))
+            .pr(px(pr_px))
+            .items_start()
+            .when(align == CellAlign::Center, |d| d.justify_center())
+            .when(align == CellAlign::Right, |d| d.justify_end());
+        if let Some(inline) = cell {
+            box_el = box_el.child(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(styled_inline(inline, theme, dark, is_header)),
+            );
+        }
+        box_el
+    };
+
+    let mut table_rows = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+        .line_height(relative(tokens::LINE_HEIGHT_BODY))
+        .text_color(theme.text);
+
+    if !data.header.is_empty() {
+        let mut head_row = div()
+            .debug_selector(|| "markdown-table-header".to_owned())
+            .flex()
+            .flex_row()
+            .w_full()
+            .min_w_0()
+            .border_b_1()
+            .border_color(header_rule)
+            .font_weight(FontWeight::SEMIBOLD);
+        for col_ix in 0..col_count {
+            head_row = head_row.child(render_cell(col_ix, data.header.get(col_ix), true));
+        }
+        table_rows = table_rows.child(head_row);
+    }
+
+    for (row_ix, row) in data.rows.iter().enumerate() {
+        let mut body_row = div()
+            .id(SharedString::from(format!(
+                "markdown-table-row-{view_key}-{}-{row_ix}",
+                data.table_key
+            )))
+            .flex()
+            .flex_row()
+            .w_full()
+            .min_w_0()
+            .border_b_1()
+            .border_color(theme.border);
+        for col_ix in 0..col_count {
+            body_row = body_row.child(render_cell(col_ix, row.get(col_ix), false));
+        }
+        table_rows = table_rows.child(body_row);
+    }
+
+    div()
+        .debug_selector(|| "markdown-table".to_owned())
+        .relative()
+        .w_full()
+        .min_w_0()
+        .child(
+            div()
+                .id(SharedString::from(format!(
+                    "markdown-table-scroll-{view_key}-{}",
+                    data.table_key
+                )))
+                .w_full()
+                .min_w_0()
+                .overflow_x_hidden()
+                .track_scroll(&scroll_handle)
+                .child(table_rows),
+        )
+        .child(
+            ScrollableMask::new(Axis::Horizontal, &scroll_handle).id(SharedString::from(format!(
+                "markdown-table-mask-{view_key}-{}",
+                data.table_key
+            ))),
+        )
+        .horizontal_scrollbar(&scroll_handle)
+}
+
+fn render_heading_block(data: &ParsedHeading, cx: &App) -> impl IntoElement {
+    let dark = cx
+        .try_global::<Settings>()
+        .is_some_and(|settings| settings.active.dark);
+    let theme = Theme::new(dark);
+    let size = match data.depth {
+        1 => tokens::TEXT_SIZE_TITLE_LG,
+        2 => tokens::TEXT_SIZE_TITLE_MD,
+        _ => tokens::TEXT_SIZE_BODY,
+    };
+    div()
+        .debug_selector(|| format!("markdown-heading-h{}", data.depth))
+        .w_full()
+        .min_w_0()
+        .pt(px(tokens::SPACE_15XL))
+        .text_size(px(size))
+        .line_height(relative(tokens::LINE_HEIGHT_SNUG))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.text)
+        .whitespace_normal()
+        .child(styled_inline(&data.inline, theme, dark, true))
+}
+
+fn text_view_style(dark: bool, mono: &'static str) -> TextViewStyle {
+    let theme = Theme::new(dark);
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let code_block = StyleRefinement::default()
+        .rounded(px(tokens::RADIUS_2XL))
+        .border_1()
+        .border_color(theme.border)
+        .bg(rgba(palette.bg_muted))
+        .font_family(mono)
+        .text_size(px(tokens::TEXT_SIZE_BODY_SM));
     TextViewStyle {
-        paragraph_gap: rems(tokens::SPACE_3XL / tokens::FONT_SIZE_BASE),
+        paragraph_gap: rems(tokens::SPACE_7XL / tokens::FONT_SIZE_BASE),
         heading_base_font_size: px(tokens::TEXT_SIZE_BODY),
         highlight_theme: if dark {
             HighlightTheme::default_dark()
@@ -54,14 +1183,19 @@ fn text_view_style(dark: bool) -> TextViewStyle {
             HighlightTheme::default_light()
         },
         code_block,
+        inline_code: HighlightStyle {
+            background_color: Some(rgba(palette.bg_accented).into()),
+            ..Default::default()
+        },
         is_dark: dark,
         ..TextViewStyle::default()
     }
 }
 
-/// Renders Markdown source on the library's `TextView` with Next's token
-/// colours, safe external link filtering, text selection, and localized
-/// per-block Copy buttons.
+/// Renders Markdown source on `TextView` with Stable's `AssistantMarkdown.vue`
+/// tokens, syntax-highlighted code blocks with dedicated header rows,
+/// horizontal-rule tables, darker inline code pills, safe external link
+/// filtering, and text selection.
 pub fn markdown(
     id: impl Into<ElementId>,
     source: impl Into<SharedString>,
@@ -74,9 +1208,15 @@ pub fn markdown(
         .try_global::<Settings>()
         .is_some_and(|settings| settings.active.dark);
     let theme = Theme::new(dark);
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let mono = mono_font(cx);
+
     let inline_code = StyleRefinement::default()
-        .font_family(tokens::FONT_MONO[0])
-        .rounded(px(tokens::RADIUS_XS));
+        .font_family(mono)
+        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+        .bg(rgba(palette.bg_accented))
+        .rounded(px(tokens::RADIUS_XS))
+        .px(px(tokens::SPACE_SM));
     let blockquote = StyleRefinement::default()
         .border_color(theme.border)
         .text_color(theme.muted);
@@ -86,75 +1226,52 @@ pub fn markdown(
     element_id.hash(&mut hasher);
     let view_key = hasher.finish();
 
+    let extensions = MarkdownExtensions::default()
+        .raw_html(false)
+        .block_parser(parse_custom_block)
+        .block_renderer(CODE_BLOCK_NODE, move |node, window, cx| {
+            let Some(data) = node.data::<ParsedCodeBlock>() else {
+                return div().into_any_element();
+            };
+            render_code_block(
+                data,
+                view_key,
+                &labels,
+                copied_block,
+                on_copy_code.as_ref(),
+                window,
+                cx,
+            )
+            .into_any_element()
+        })
+        .block_renderer(TABLE_BLOCK_NODE, move |node, window, cx| {
+            let Some(data) = node.data::<ParsedTable>() else {
+                return div().into_any_element();
+            };
+            render_table_block(data, view_key, window, cx).into_any_element()
+        })
+        .block_renderer(HEADING_BLOCK_NODE, move |node, _, cx| {
+            let Some(data) = node.data::<ParsedHeading>() else {
+                return div().into_any_element();
+            };
+            render_heading_block(data, cx).into_any_element()
+        })
+        .parser_revision(1);
+
     TextView::markdown(element_id, source)
         .selectable(true)
-        .style(text_view_style(dark))
+        .markdown_extensions(extensions)
+        .style(text_view_style(dark, mono))
         .inline_code_style(inline_code)
         .blockquote_style(blockquote)
-        .text_sm()
+        .text_size(px(tokens::TEXT_SIZE_BODY))
+        .line_height(relative(tokens::LINE_HEIGHT_BODY))
         .text_color(theme.text)
         .link(|link, _| approved_url(link.url.as_str()).map(|_| link.clone()))
         .on_link_click(|url, _, _, cx| {
             if let Some(valid) = approved_url(url.as_str()) {
                 cx.open_url(valid.as_str());
             }
-        })
-        .code_block_actions(move |block, _, cx| {
-            let dark = cx
-                .try_global::<Settings>()
-                .is_some_and(|settings| settings.active.dark);
-            let theme = Theme::new(dark);
-            let block_key = block.span.map_or(0, |span| span.start);
-            let is_copied = copied_block == Some(block_key);
-            let label = if is_copied {
-                labels.copied_code.clone()
-            } else {
-                labels.copy_code.clone()
-            };
-            let icon = if is_copied { "ph:check" } else { "ph:copy" };
-            let code = block.code().to_string();
-            let handler = on_copy_code.clone();
-            let lang = block.lang().filter(|lang| !lang.trim().is_empty());
-
-            div()
-                .flex()
-                .items_center()
-                .gap(px(tokens::SPACE_LG))
-                .when_some(lang, |row, lang| {
-                    row.child(
-                        div()
-                            .text_size(px(tokens::TEXT_SIZE_MICRO))
-                            .text_color(theme.muted)
-                            .child(lang),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .debug_selector(|| "markdown-copy-code".to_owned())
-                        .child(
-                            crate::ui::IconButton::new(
-                                SharedString::from(format!(
-                                    "markdown-copy-code-{view_key}-{block_key}"
-                                )),
-                                icon,
-                                label,
-                            )
-                            .size(px(tokens::CONTROL_HEIGHT_XS))
-                            .icon_size(px(tokens::ICON_SIZE_XS))
-                            .radius(px(tokens::RADIUS_SM))
-                            .icon_color(theme.muted)
-                            .hover_bg(theme.hover)
-                            .hover_fg(theme.text)
-                            .on_click(move |_: &ClickEvent, _, cx| {
-                                if let Some(handler) = &handler {
-                                    handler(block_key, code.clone(), cx);
-                                } else {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-                                }
-                            }),
-                        ),
-                )
         })
 }
 
@@ -212,6 +1329,28 @@ mod tests {
         assert!(approved_url("data:text/html,<script>alert(1)</script>").is_none());
     }
 
+    #[test]
+    fn tokenizer_highlights_keywords_numbers_strings_and_comments_without_crates() {
+        let code = "const pages = [1, 2]; // count\nexport function countPages(list: number[]) { return \"ok\"; }";
+        let tokens = tokenize_code(code, Some("ts"));
+        let kinds = |needle: &str| {
+            let start = code.find(needle).unwrap();
+            let end = start + needle.len();
+            tokens
+                .iter()
+                .find(|(range, _)| range.start == start && range.end == end)
+                .map(|(_, kind)| *kind)
+        };
+        assert_eq!(kinds("const"), Some(CodeTokenKind::Keyword));
+        assert_eq!(kinds("1"), Some(CodeTokenKind::Number));
+        assert_eq!(kinds("// count"), Some(CodeTokenKind::Comment));
+        assert_eq!(kinds("export"), Some(CodeTokenKind::Keyword));
+        assert_eq!(kinds("function"), Some(CodeTokenKind::Keyword));
+        assert_eq!(kinds("number"), Some(CodeTokenKind::Keyword));
+        assert_eq!(kinds("return"), Some(CodeTokenKind::Keyword));
+        assert_eq!(kinds("\"ok\""), Some(CodeTokenKind::Literal));
+    }
+
     #[gpui::test]
     fn markdown_renders_rich_blocks_and_safe_links_in_light_and_dark_themes(
         cx: &mut TestAppContext,
@@ -225,6 +1364,9 @@ mod tests {
         let source = SharedString::from(
             "# Heading\n\n\
              Paragraph with **bold**, `inline`, [safe](https://example.org) and [blocked](javascript:alert(1)).\n\n\
+             | Page | Marker | Status |\n\
+             | --- | --- | --- |\n\
+             | 1 | PAGE 1 | Ready |\n\n\
              - Bullet one\n\
              2. Numbered\n\n\
              > Quoted text\n\n\
@@ -241,9 +1383,33 @@ mod tests {
         visual.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
+        let header = visual
+            .debug_bounds("markdown-code-header")
+            .expect("code block header row should render");
+        let body = visual
+            .debug_bounds("markdown-code-body")
+            .expect("code block body should render");
+        let lang = visual
+            .debug_bounds("markdown-code-lang")
+            .expect("code block language label should render");
         let copy_bounds = visual
             .debug_bounds("markdown-copy-code")
             .expect("code block copy button should render");
+        // Header row sits cleanly above code body; language sits on the left, copy on the right.
+        assert!(
+            f32::from(header.bottom()) <= f32::from(body.top()) + 1.0,
+            "code header must sit above code body: header={header:?} body={body:?}"
+        );
+        assert!(
+            f32::from(lang.left()) < f32::from(copy_bounds.left()),
+            "language label must sit on the left of the header row: lang={lang:?} copy={copy_bounds:?}"
+        );
+        assert!(
+            visual.debug_bounds("markdown-table").is_some()
+                && visual.debug_bounds("markdown-table-header").is_some(),
+            "markdown table and header row should render"
+        );
+
         visual.simulate_click(copy_bounds.center(), gpui::Modifiers::none());
         visual.run_until_parked();
         assert_eq!(

@@ -4181,8 +4181,19 @@ impl Render for WorkspaceWindow {
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         let zen = shell::fullscreen(window);
         let layout = self.shown_layout(window);
-        // The assistant sits beside the panes: on a drawn frame it keeps the title row's end.
-        let assistant = (!zen)
+        // In single-pane mode, dock the assistant inside the active Viewer's body
+        // row below its full-width reader toolbar (matching Stable). In multi-pane
+        // splits, keep the window-level side column beside all panes.
+        let dock_assistant_in_pane = self.model.panes.len() == 1;
+        let active_tab_id = self.model.active_tab().cloned();
+        for (tab_id, viewer) in &self.tabs {
+            let should_dock =
+                dock_assistant_in_pane && active_tab_id.as_deref() == Some(tab_id.as_str());
+            viewer.update(cx, |viewer, _| {
+                viewer.set_assistant_docked_in_pane(should_dock);
+            });
+        }
+        let assistant = (!zen && !dock_assistant_in_pane)
             .then(|| {
                 crate::assistant::panel::mount(
                     self.model.active_tab().cloned(),
