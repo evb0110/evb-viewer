@@ -192,9 +192,8 @@ impl Recent {
         let Some(profile) = self.path.as_deref().and_then(Path::parent) else {
             return Ok(());
         };
-        let mut reloaded = Self::load(Some(profile), false)?;
+        let reloaded = Self::load(Some(profile), false)?;
         if reloaded.writable {
-            reloaded.check_availability();
             *self = reloaded;
             Ok(())
         } else {
@@ -214,10 +213,16 @@ impl Recent {
         Ok(self.entries.len() != before)
     }
 
-    pub(super) fn check_availability(&mut self) {
-        for entry in self.entries.iter_mut().take(LIMIT) {
-            entry.unavailable = !Path::new(&entry.original_path).is_file();
+    pub(super) fn mark_unavailable(&mut self, path: &str) -> bool {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.original_path == path && !entry.unavailable)
+        {
+            entry.unavailable = true;
+            return true;
         }
+        false
     }
 
     fn save(&mut self) -> io::Result<()> {
@@ -235,14 +240,14 @@ impl Recent {
     }
 
     /// An open moves the file to the front, keeping its stored view (`addRecentFile`).
-    pub fn opened(&mut self, path: &Path) -> io::Result<()> {
+    pub fn opened(&mut self, path: &Path) -> io::Result<bool> {
         if !self.writable {
             return Err(io::Error::other(
                 "recent files cannot be updated after a load error",
             ));
         }
         let Some((size, modified)) = version(path) else {
-            return Ok(());
+            return Ok(false);
         };
         let original = path.to_string_lossy().into_owned();
         let saved_entries = self.entries.clone();
@@ -275,7 +280,7 @@ impl Recent {
             self.entries = saved_entries;
             return Err(error);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Remembers where a reader left a file already in the list; never adds one.
@@ -475,7 +480,7 @@ mod tests {
         assert!(recent.remember(&second, view(7)).unwrap());
         assert!(!recent.remove_missing(&first).unwrap());
         fs::remove_file(&first).unwrap();
-        recent.check_availability();
+        assert!(recent.mark_unavailable(&first.to_string_lossy()));
         assert!(!recent.entries()[0].unavailable);
         assert!(recent.entries()[1].unavailable);
         assert!(recent.remove_missing(&first).unwrap());
