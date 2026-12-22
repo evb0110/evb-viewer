@@ -2599,6 +2599,7 @@ export default {
         rangePlaceholder: 'p. ej. 1-3, 7, 10-12',
         invalidRange: 'Introduzca un rango de páginas válido.',
         selectionTooLarge: 'Esta selección parcial es demasiado grande. Reduce el rango de páginas e inténtalo de nuevo.',
+        format: 'Formato de imagen',
         exportImagesAction: 'Exportar imágenes',
         exportTiffAction: 'Exportar TIFF',
         dialogDescription: 'Elija qué páginas exportar y con qué alcance.',

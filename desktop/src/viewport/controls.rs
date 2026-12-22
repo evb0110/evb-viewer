@@ -1575,7 +1575,7 @@ impl Viewer {
             Panel::Crop(_) => ("crop", Vec::new()),
             Panel::Equalize(_) => ("equalize", self.equalize_rows()),
             Panel::Output(dialog) => ("output", dialog.ids()),
-            Panel::Password(_) => ("password", self.password_rows()),
+            Panel::Password(_) => ("password", self.password_rows(cx)),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
@@ -1583,6 +1583,33 @@ impl Viewer {
             _ => ("other", Vec::new()),
         };
         json!({"panel": kind, "rows": rows, "selected": dialog.selected})
+    }
+
+    /// The row of one command: its availability, checked state, shortcut and icon.
+    fn command_item(
+        &self,
+        action: Action,
+        key: &'static str,
+        state: crate::shell::commands::State,
+        pages: Targets,
+        cx: &App,
+    ) -> ui::MenuItem<Choice> {
+        let item = ui::MenuItem::new(
+            Choice::Command {
+                action,
+                target: state.target,
+                pages: Some(pages),
+            },
+            text(cx, key),
+        )
+        .disabled(!state.enabled)
+        .shortcut(action.hint())
+        .icon(shell::menu_icons::icon(action));
+        if state.selected {
+            item.checked(true)
+        } else {
+            item
+        }
     }
 
     fn command_entries(
@@ -1608,21 +1635,10 @@ impl Viewer {
                     Action::Reader(Command::ToggleTextReview) => "toolbar.reviewText",
                     _ => action.descriptor().1,
                 };
-                let mut item = ui::MenuItem::new(
-                    Choice::Command {
-                        action,
-                        target: state.target,
-                        pages: Some(pages.clone()),
-                    },
-                    text(cx, key),
+                Some(
+                    self.command_item(action, key, state, pages.clone(), cx)
+                        .into(),
                 )
-                .disabled(!state.enabled)
-                .shortcut(action.hint())
-                .icon(shell::menu_icons::icon(action));
-                if state.selected {
-                    item = item.checked(true);
-                }
-                Some(item.into())
             })
             .collect()
     }
@@ -1712,7 +1728,7 @@ impl Viewer {
     /// into the password dialog's field when open, else pastes an image into
     /// the document.
     pub(crate) fn handle_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.password_paste(cx) {
+        if self.password_paste(window, cx) {
             return;
         }
         self.platform(Action::PasteImage, window, cx);
@@ -2300,6 +2316,7 @@ impl Viewer {
                         (selected + 1) % len
                     };
                     dialog.scroll.scroll_to_item(dialog.selected);
+                    window.focus(&dialog.focus, cx);
                     cx.notify();
                 }
                 "space" | "enter" if !event.is_held => self.activate_row(selected, 1, window, cx),

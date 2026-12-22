@@ -14,7 +14,10 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, SegmentOption, Select, SelectChanged, SelectOption},
+    ui::{
+        self, NumberCommitted, NumberField, NumberFieldConfig, SegmentOption, Select,
+        SelectChanged, SelectOption,
+    },
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
@@ -57,7 +60,10 @@ pub(in crate::viewport) struct SidebarNumbering {
     style_select: Entity<Select<usize>>,
     style_locale_marker: String,
     prefix: Entity<Field>,
-    start: u32,
+    start: Entity<NumberField>,
+    /// The Opening Page box of the same section, and the page and page count it last showed.
+    opening: Entity<NumberField>,
+    opening_shown: (u32, u32),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -92,9 +98,13 @@ impl SidebarNumbering {
             .map(format_range)
             .unwrap_or_default();
         let range_label = text(cx, "pageNumbering.pageRange");
-        let range = cx.new(|cx| Field::inline_search(&initial_range, range_label, cx));
+        let range = cx.new(|cx| Field::inline_search(&initial_range, range_label, cx).compact());
         let prefix_label = text(cx, "pageNumbering.prefix");
-        let prefix = cx.new(|cx| Field::prefix(prefix_label, cx).with_inline_style());
+        let prefix = cx.new(|cx| {
+            Field::prefix(prefix_label, cx)
+                .with_inline_style()
+                .compact()
+        });
         let style_locale_marker = text(cx, STYLES[0].1);
         let style_select = Select::new(style_options(cx), Some(0), cx);
 
@@ -129,6 +139,20 @@ impl SidebarNumbering {
             },
         );
 
+        let pages = |total: u32| NumberFieldConfig::range(1., f64::from(total), 1.);
+        let start_label = text(cx, "pageNumbering.startAt");
+        let start = NumberField::new(pages(u32::MAX), Some(1.), start_label, cx);
+        let opening_label = text(cx, "pageNumbering.openingPage");
+        let opening = NumberField::new(pages(1), Some(1.), opening_label, cx);
+        let start_sub = cx.observe(&start, |_, _, cx| cx.notify());
+        // Typing commits on Enter or on leaving the box, a held button on release: one Undo step.
+        let opening_sub = cx.subscribe(&opening, |viewer, _, event: &NumberCommitted, cx| {
+            if let Some(page) = event.0 {
+                // Stored from zero; page 1 is the default.
+                viewer.set_opening_page(Some(page as u32 - 1), cx);
+            }
+        });
+
         Self {
             typed: None,
             range,
@@ -137,9 +161,15 @@ impl SidebarNumbering {
             style_select,
             style_locale_marker,
             prefix,
-            start: 1,
-            _subscriptions: vec![range_sub, prefix_sub, style_sub],
+            start,
+            opening,
+            opening_shown: (1, 1),
+            _subscriptions: vec![range_sub, prefix_sub, style_sub, start_sub, opening_sub],
         }
+    }
+
+    pub(in crate::viewport) fn opening_field(&self) -> &Entity<NumberField> {
+        &self.opening
     }
 
     fn sync_locale(&mut self, cx: &mut App) {
@@ -350,7 +380,7 @@ impl Viewer {
             selection: contiguous_selection(selected),
             range: state.range.read(cx).text().to_owned(),
             style: state.style,
-            start: state.start.to_string(),
+            start: state.start.read(cx).value().unwrap_or(1.).to_string(),
             total,
             labels,
         })
@@ -515,6 +545,23 @@ impl Viewer {
             state.typed = None;
         }
         let shown = state.range_text(selected);
+        // Only a change of the document's value replaces what is in the box.
+        if let Some(document) = &self.document {
+            let opening = document
+                .edits
+                .as_ref()
+                .and_then(|edits| edits.metadata().opening.as_ref().and_then(|o| o.0))
+                .map_or(1, |zero_based| zero_based + 1);
+            let next = (opening, (document.pages.len() as u32).max(1));
+            if state.opening_shown != next {
+                state.opening_shown = next;
+                state.opening.update(cx, |field, cx| {
+                    let pages = NumberFieldConfig::range(1., f64::from(next.1), 1.);
+                    field.set_config(pages, Some(window), cx);
+                    field.set_value(Some(f64::from(next.0)), Some(window), cx);
+                });
+            }
+        }
         if state.last_range_text != shown {
             state.last_range_text = shown.clone();
             state
@@ -602,101 +649,16 @@ impl Viewer {
         .compact();
 
         let start_label = text(cx, "pageNumbering.startAt");
-        let start_value = state.start;
-        let dec_disabled = prefix_only || start_value <= 1;
-        let start_stepper = div()
-            .id("sidebar-numbering-start")
-            .flex()
-            .items_center()
-            .justify_between()
-            .h(px(ui::tokens::CONTROL_HEIGHT_XS * scale))
-            .rounded(px(ui::tokens::CONTROL_RADIUS))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.overlay)
-            .when(prefix_only, |s| s.opacity(ui::tokens::OPACITY_DISABLED))
-            .child(
-                div()
-                    .id("sidebar-numbering-start-dec")
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!("{start_label} -")))
-                    .keyboard_control(theme)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(28. * scale))
-                    .h_full()
-                    .text_xs()
-                    .text_color(if dec_disabled {
-                        theme.dimmed
-                    } else {
-                        theme.text
-                    })
-                    .when(!dec_disabled, |btn| {
-                        btn.cursor_pointer()
-                            .hover(move |s| s.bg(theme.hover))
-                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                if let Some(state) = viewer
-                                    .tab
-                                    .sidebar
-                                    .as_mut()
-                                    .and_then(|s| s.numbering.as_mut())
-                                {
-                                    state.start = state.start.saturating_sub(1).max(1);
-                                    cx.notify();
-                                }
-                            }))
-                    })
-                    .child("−"),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .text_center()
-                    .text_xs()
-                    .text_color(theme.text)
-                    .child(start_value.to_string()),
-            )
-            .child(
-                div()
-                    .id("sidebar-numbering-start-inc")
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!("{start_label} +")))
-                    .keyboard_control(theme)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(28. * scale))
-                    .h_full()
-                    .text_xs()
-                    .text_color(if prefix_only {
-                        theme.dimmed
-                    } else {
-                        theme.text
-                    })
-                    .when(!prefix_only, |btn| {
-                        btn.cursor_pointer()
-                            .hover(move |s| s.bg(theme.hover))
-                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                if let Some(state) = viewer
-                                    .tab
-                                    .sidebar
-                                    .as_mut()
-                                    .and_then(|s| s.numbering.as_mut())
-                                {
-                                    state.start = state.start.saturating_add(1);
-                                    cx.notify();
-                                }
-                            }))
-                    })
-                    .child("+"),
-            );
+        let start_field = ui::number_field(
+            &state.start,
+            "sidebar-numbering-start",
+            start_label.clone(),
+            text(cx, "common.decrement"),
+            text(cx, "common.increment"),
+            cx,
+        )
+        .compact()
+        .disabled(prefix_only);
 
         let field_group = |label: String, control: AnyElement| {
             div()
@@ -815,7 +777,7 @@ impl Viewer {
                 .child(field_group(range_label, range_field.into_any_element()))
                 .child(field_group(style_label, style_field.into_any_element()))
                 .child(field_group(prefix_label, prefix_field.into_any_element()))
-                .child(field_group(start_label, start_stepper.into_any_element()))
+                .child(field_group(start_label, start_field.into_any_element()))
                 .into_any_element(),
             footer,
         ))
@@ -1000,7 +962,9 @@ mod tests {
                     .as_mut()
                     .expect("inline numbering state initialized");
                 state.style = 1; // Roman lower
-                state.start = 2;
+                state
+                    .start
+                    .update(cx, |field, cx| field.set_value(Some(2.), None, cx));
                 let prefix = state.prefix.clone();
                 prefix.update(cx, |field, cx| {
                     field.replace_text_in_range(None, "P-", window, cx);
@@ -1013,6 +977,68 @@ mod tests {
                 );
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_typed_opening_page_applies_on_enter_as_one_undo_step(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            history::metadata::{Metadata, Opening},
+            shell::commands::{Action, Origin},
+        };
+        use gpui::{Focusable, VisualTestContext};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("typed-opening", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.pages()[0];
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page; 400];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.import_metadata(Metadata {
+                    labels: Some(metadata::normalize(&[], 400)),
+                    opening: Some(Opening(None)),
+                    ..Default::default()
+                });
+                viewer.commit_edits(edits, cx);
+                viewer.run_action(Action::NumberPages, Origin::Toolbar, window, cx);
+            });
+        });
+        let settle = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                let _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+        };
+        let opening =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).rail_opening_page());
+        settle(cx);
+        cx.update(|window, cx| {
+            let sidebar = view.read(cx).tab.sidebar.as_ref().unwrap();
+            let focus = sidebar.numbering.as_ref().unwrap().opening.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        settle(cx);
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        cx.simulate_input("300");
+        settle(cx);
+        assert_eq!(opening(cx), None, "typing alone writes nothing");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(opening(cx), Some(300));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let undo = Action::Reader(crate::shell::catalog::Command::Undo);
+                viewer.run_action(undo, Origin::Toolbar, window, cx);
+            });
+        });
+        settle(cx);
+        assert_eq!(opening(cx), None, "one Undo takes the whole number back");
         let _ = std::fs::remove_dir_all(dir);
     }
 

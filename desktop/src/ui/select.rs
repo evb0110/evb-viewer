@@ -429,9 +429,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                 .text_size(px(TEXT_SIZE_BODY * scale))
                         },
                         |el| {
-                            el.flex_1()
-                                .truncate()
-                                .text_size(px(TEXT_SIZE_BODY_SM * scale))
+                            el.flex_1().truncate().text_size(px(if self.compact {
+                                FONT_SIZE_XS
+                            } else {
+                                TEXT_SIZE_BODY_SM
+                            } * scale))
                         },
                     )
                     .text_color(if is_placeholder {

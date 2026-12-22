@@ -106,6 +106,7 @@ pub enum MenuEntry<T> {
 }
 
 /// A row that can be chosen.
+#[derive(Clone)]
 pub struct MenuItem<T> {
     pub value: T,
     pub label: SharedString,

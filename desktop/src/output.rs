@@ -1,5 +1,6 @@
 //! Offline output owns its snapshot and destinations. It never moves the document's Save frontier.
 pub mod capture;
+pub mod djvu_convert;
 pub mod docx;
 mod extract;
 mod printing;
