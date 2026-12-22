@@ -61,6 +61,7 @@ pub(super) struct PanDrag {
 pub(super) struct PreviewUiState {
     pub(super) pan_drag: Option<PanDrag>,
     pub(super) stage_bounds: Option<Bounds<Pixels>>,
+    pub(super) stage_scale_factor: f32,
     pub(super) cleaned_cutter: Option<CutterLine>,
     pub(super) error_details_open: bool,
     pub(super) size_review_generation: u64,
@@ -147,36 +148,68 @@ pub(super) fn zoomed_bounds(fitted: Bounds<Pixels>, zoom: f32, pan: (f32, f32)) 
     Bounds::new(point(px(ox), px(oy)), size(px(zw), px(zh)))
 }
 
-/// Normalized visible sub-region of a zoomed preview at `(zoom, pan)` (PR-S12).
-pub(super) fn visible_detail_viewport(zoom: f32, pan: (f32, f32)) -> Area {
-    let z = clamp_preview_zoom(zoom);
-    if z <= 1.001 {
-        return Area {
-            x: 0.0,
-            y: 0.0,
-            w: 1.0,
-            h: 1.0,
+/// Determines which cleaned outputs currently display at more device pixels than their base
+/// raster holds (`displayed_logical * scale_factor > intrinsic_px * 1.001`), returning each
+/// eligible half's visible normalized viewport quantized outward to 1/64ths.
+pub(super) fn detail_viewports_needed(
+    stage: Bounds<Pixels>,
+    scale_factor: f32,
+    outputs: &[Shown],
+    output_bounds: &[(Half, Bounds<Pixels>)],
+) -> Vec<(Half, (u16, u16, u16, u16), Area)> {
+    if !scale_factor.is_finite() || scale_factor <= 0.0 {
+        return Vec::new();
+    }
+    let full = Area {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    };
+    let mut needed = Vec::new();
+    for output in outputs {
+        let Some(&(_, fitted_half)) = output_bounds.iter().find(|(h, _)| *h == output.half) else {
+            continue;
         };
+        let (image_bounds, _) =
+            detail_tile_geometry(fitted_half, output.canvas_content, output.fold_clip, full);
+        let disp_w = f32::from(image_bounds.size.width);
+        let disp_h = f32::from(image_bounds.size.height);
+        if disp_w <= 0.0 || disp_h <= 0.0 {
+            continue;
+        }
+        let raw_size = output.image.size(0);
+        let img_w = raw_size.width.0.max(1) as f32;
+        let img_h = raw_size.height.0.max(1) as f32;
+        if disp_w * scale_factor <= img_w * 1.001 && disp_h * scale_factor <= img_h * 1.001 {
+            continue;
+        }
+        let left =
+            ((f32::from(stage.left()) - f32::from(image_bounds.left())) / disp_w).clamp(0.0, 1.0);
+        let top =
+            ((f32::from(stage.top()) - f32::from(image_bounds.top())) / disp_h).clamp(0.0, 1.0);
+        let right =
+            ((f32::from(stage.right()) - f32::from(image_bounds.left())) / disp_w).clamp(left, 1.0);
+        let bottom =
+            ((f32::from(stage.bottom()) - f32::from(image_bounds.top())) / disp_h).clamp(top, 1.0);
+        if right <= left || bottom <= top {
+            continue;
+        }
+        let q_down = |v: f32| ((f64::from(v) * 64.0).floor() as i32).clamp(0, 63) as u16;
+        let q_up = |v: f32| ((f64::from(v) * 64.0).ceil() as i32).clamp(1, 64) as u16;
+        let x64 = q_down(left);
+        let y64 = q_down(top);
+        let w64 = q_up(right).saturating_sub(x64).clamp(1, 64 - x64);
+        let h64 = q_up(bottom).saturating_sub(y64).clamp(1, 64 - y64);
+        let area = Area {
+            x: f64::from(x64) / 64.0,
+            y: f64::from(y64) / 64.0,
+            w: f64::from(w64) / 64.0,
+            h: f64::from(h64) / 64.0,
+        };
+        needed.push((output.half, (x64, y64, w64, h64), area));
     }
-    let (px_off, py_off) = clamp_preview_pan(z, pan);
-    let span = f64::from(1.0 / z);
-    let x = (0.5 - span * 0.5 - f64::from(px_off / z)).clamp(0.0, 1.0 - span);
-    let y = (0.5 - span * 0.5 - f64::from(py_off / z)).clamp(0.0, 1.0 - span);
-    Area {
-        x,
-        y,
-        w: span.min(1.0 - x),
-        h: span.min(1.0 - y),
-    }
-}
-
-pub(super) fn quantize_viewport(area: Area) -> (u16, u16, u16, u16) {
-    let q = |v: f64| (v.clamp(0.0, 1.0) * 100.0).round() as u16;
-    let x = q(area.x).min(99);
-    let y = q(area.y).min(99);
-    let w = q(area.w).clamp(1, 100 - x);
-    let h = q(area.h).clamp(1, 100 - y);
-    (x, y, w, h)
+    needed
 }
 
 pub(super) fn number(value: &Value, key: &str) -> f64 {
@@ -282,7 +315,11 @@ impl Rendered {
                 let fold_clip = placement.fold_clip_fractions();
                 Some(Shown {
                     half,
-                    image: image_of(output.composed(), 0),
+                    image: image_of(output.image, 0),
+                    canvas_size: (
+                        placement.canvas_width as f32,
+                        placement.canvas_height as f32,
+                    ),
                     mode,
                     region,
                     content,
@@ -487,7 +524,6 @@ impl Viewer {
         self.scan.pan = next_pan;
         if next <= PREVIEW_ZOOM_MIN + 0.001 {
             self.scan.preview_ui.pan_drag = None;
-            self.scan.clear_detail();
         }
         self.record(json!({"event": "scan-zoom", "zoom": next}));
         cx.notify();
@@ -705,20 +741,27 @@ impl Viewer {
         }));
     }
 
-    /// Requests sharper zoomed detail tiles over the retained base preview when zoomed in (PR-S12).
+    /// Requests sharper detail tiles over the retained base preview whenever the screen displays
+    /// a cleaned picture at more device pixels than the base raster contains (scale factor counts).
     pub(super) fn scan_refresh_detail(&mut self, cx: &mut Context<Self>) {
-        if self.scan.zoom <= PREVIEW_ZOOM_MIN + 0.05 {
-            if self.scan.detail_pending.is_some() || self.scan.detail_shown.is_some() {
-                self.scan.clear_detail();
-            }
+        if self.scan.compare_original_held
+            || self.scan.pending.is_some()
+            || self.scan.preview_ui.pan_drag.is_some()
+            || self.scan.cutter_drag.is_some()
+            || self.scan.placement_drag.is_some()
+        {
             return;
         }
         let Some(shared) = self.shared().cloned() else {
             return;
         };
         let options = shared.read(cx).scan.options.clone();
-        if options.preserve_original_quality {
-            self.scan.clear_detail();
+        if options.preserve_original_quality
+            || self.scan.preview_view_mode == PreviewViewMode::Original
+        {
+            if options.preserve_original_quality {
+                self.scan.clear_detail();
+            }
             return;
         }
         let Some(shown) = self.scan_current_preview() else {
@@ -728,10 +771,28 @@ impl Viewer {
         if shown.outputs.is_empty() {
             return;
         }
-        let viewport = visible_detail_viewport(self.scan.zoom, self.scan.pan);
+        let Some(stage) = self.scan.preview_ui.stage_bounds else {
+            return;
+        };
+        let scale_factor = self.scan.preview_ui.stage_scale_factor;
+        let needed = detail_viewports_needed(
+            stage,
+            scale_factor,
+            &shown.outputs,
+            &self.scan.output_bounds,
+        );
+        if needed.is_empty() {
+            if self.scan.detail_pending.is_some()
+                || self.scan.detail_shown.is_some()
+                || self.scan.detail_failed.is_some()
+            {
+                self.scan.clear_detail();
+            }
+            return;
+        }
         let detail_key = DetailKey {
             base: shown.key.clone(),
-            viewport_pct: quantize_viewport(viewport),
+            viewports: needed.iter().map(|&(half, q, _)| (half, q)).collect(),
         };
         if self
             .scan
@@ -752,14 +813,14 @@ impl Viewer {
             return;
         }
         let mut viewports = serde_json::Map::new();
-        for output in &shown.outputs {
+        for &(half, _, area) in &needed {
             viewports.insert(
-                output.half.id().to_owned(),
+                half.id().to_owned(),
                 json!({
-                    "xNormalized": viewport.x,
-                    "yNormalized": viewport.y,
-                    "widthNormalized": viewport.w,
-                    "heightNormalized": viewport.h,
+                    "xNormalized": area.x,
+                    "yNormalized": area.y,
+                    "widthNormalized": area.w,
+                    "heightNormalized": area.h,
                     "rotationDegrees": shown.rotation,
                 }),
             );
@@ -1750,8 +1811,7 @@ impl Viewer {
 
                 for output in &shown.outputs {
                     let half = output.half;
-                    let s = output.image.size(0);
-                    canvas_sizes.push((s.width.0 as f32, s.height.0 as f32));
+                    canvas_sizes.push(output.canvas_size);
                     output_halves.push(half);
                     let half_label = strings.text(half_key(half)).to_owned();
                     labels.push(format!(
@@ -1833,7 +1893,7 @@ impl Viewer {
                     })
                     .child(
                         canvas(
-                            move |bounds, _, cx| {
+                            move |bounds, window, cx| {
                                 let (_, half_rects) =
                                     fit_cleaned_spread(bounds, &canvas_sizes, zoom, pan);
                                 let rest_cutter = (half_rects.len() == 2)
@@ -1845,8 +1905,10 @@ impl Viewer {
                                         )
                                     })
                                     .flatten();
-                                entity_clean.update(cx, |viewer, _| {
+                                let scale_factor = window.scale_factor();
+                                entity_clean.update(cx, |viewer, cx| {
                                     viewer.scan.preview_ui.stage_bounds = Some(bounds);
+                                    viewer.scan.preview_ui.stage_scale_factor = scale_factor;
                                     viewer.scan.preview_ui.cleaned_cutter = rest_cutter;
                                     viewer.scan.output_bounds.clear();
                                     for (&half, &rect) in
@@ -1854,6 +1916,7 @@ impl Viewer {
                                     {
                                         viewer.scan_output_painted(half, rect);
                                     }
+                                    viewer.scan_refresh_detail(cx);
                                 });
                                 half_rects
                             },
@@ -1861,33 +1924,47 @@ impl Viewer {
                                 if half_rects.is_empty() {
                                     return;
                                 }
+                                let full = Area {
+                                    x: 0.0,
+                                    y: 0.0,
+                                    w: 1.0,
+                                    h: 1.0,
+                                };
                                 for (item, &fitted_half) in
                                     paint_outputs.iter().zip(half_rects.iter())
                                 {
                                     paint_paper_backdrop(window, fitted_half, dark);
-                                    let _ = window.paint_image(
+                                    let (image_bounds, clip_bounds) = detail_tile_geometry(
                                         fitted_half,
-                                        fitted_half,
-                                        Default::default(),
-                                        item.image.clone(),
-                                        0,
-                                        false,
+                                        item.canvas_content,
+                                        item.fold_clip,
+                                        full,
                                     );
-                                    // PR-S12: paint sharper detail tile over the retained base,
-                                    // aligned to matched-canvas content bounds and fold-clipped.
-                                    if let Some((region, tile_image)) = item.detail_tile.clone() {
-                                        let (tile_bounds, clip_bounds) = detail_tile_geometry(
-                                            fitted_half,
-                                            item.canvas_content,
-                                            item.fold_clip,
-                                            region,
-                                        );
-                                        let mask =
-                                            clip_bounds.intersect(&window.content_mask().bounds);
-                                        if mask.size.width > px(0.0) && mask.size.height > px(0.0) {
-                                            window.with_content_mask(
-                                                Some(gpui::ContentMask { bounds: mask }),
-                                                |window| {
+                                    let mask = clip_bounds.intersect(&window.content_mask().bounds);
+                                    if mask.size.width > px(0.0) && mask.size.height > px(0.0) {
+                                        window.with_content_mask(
+                                            Some(gpui::ContentMask { bounds: mask }),
+                                            |window| {
+                                                let _ = window.paint_image(
+                                                    image_bounds,
+                                                    image_bounds,
+                                                    Default::default(),
+                                                    item.image.clone(),
+                                                    0,
+                                                    false,
+                                                );
+                                                // PR-S12: paint sharper detail tile over the
+                                                // retained base, aligned to matched-canvas content
+                                                // bounds and fold-clipped.
+                                                if let Some((region, tile_image)) =
+                                                    item.detail_tile.clone()
+                                                {
+                                                    let (tile_bounds, _) = detail_tile_geometry(
+                                                        fitted_half,
+                                                        item.canvas_content,
+                                                        item.fold_clip,
+                                                        region,
+                                                    );
                                                     let _ = window.paint_image(
                                                         tile_bounds,
                                                         tile_bounds,
@@ -1896,9 +1973,9 @@ impl Viewer {
                                                         0,
                                                         false,
                                                     );
-                                                },
-                                            );
-                                        }
+                                                }
+                                            },
+                                        );
                                     }
                                     paint_paper_border(window, fitted_half, border_color);
                                     if show_content_boxes {

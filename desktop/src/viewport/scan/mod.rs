@@ -191,14 +191,17 @@ pub(super) struct Area {
 /// One cleaned output of the shown preview.
 pub(super) struct Shown {
     pub(super) half: Half,
+    /// Raw engine cleaned raster kept at its intrinsic pixels (never pre-shrunk onto canvas).
     pub(super) image: Arc<RenderImage>,
+    /// Output page canvas size in canvas pixels (`canvasWidthPx` × `canvasHeightPx`).
+    pub(super) canvas_size: (f32, f32),
     pub(super) mode: OutputMode,
     /// Where this output's source lies on the turned page.
     pub(super) region: Area,
     /// The box the engine measured or was given, relative to the page.
     pub(super) content: Option<Area>,
     /// Where the cleaned raster sits on the output canvas (`0..1`, `x`/`y` may be negative when
-    /// intrinsic overflow extends past the canvas edge), for detail tile alignment (PR-S12).
+    /// intrinsic overflow extends past the canvas edge).
     pub(super) canvas_content: Area,
     /// `(left, right)` fractions of `canvas_content.w` excluded by spine fold clipping.
     pub(super) fold_clip: (f64, f64),
@@ -214,12 +217,12 @@ pub(super) struct Key {
     pub(super) generation: u64,
 }
 
-/// Identifies a zoomed detail tile render over a retained base preview (PR-S12).
+/// Identifies a high-DPI detail tile render over a retained base preview (PR-S12).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct DetailKey {
     pub(super) base: Key,
-    /// Quantized visible viewport `(x%, y%, w%, h%)` in 0..=100.
-    pub(super) viewport_pct: (u16, u16, u16, u16),
+    /// Quantized visible viewport `(x64, y64, w64, h64)` in 0..=64 per eligible half.
+    pub(super) viewports: Vec<(Half, (u16, u16, u16, u16))>,
 }
 
 /// A high-DPI detail tile painted over its retained base output (PR-S12).
@@ -1875,8 +1878,7 @@ mod tests {
         overlays::{MIN_BOX, alignment_from_normalized, clamp_split_x, zone_bounds_from_drag},
         preview::{
             PREVIEW_ZOOM_MAX, clamp_preview_pan, clamp_preview_zoom, detail_area,
-            detail_tile_geometry, fit_with_shared_scale, image_of, placed, quantize_viewport,
-            visible_detail_viewport,
+            detail_tile_geometry, detail_viewports_needed, fit_with_shared_scale, image_of, placed,
         },
         rail::{
             SCAN_RAIL_GAP, scan_rail_count_badge, scan_rail_displayed_pages,
@@ -2138,18 +2140,121 @@ mod tests {
     }
 
     #[test]
-    fn preview_zoom_clamps_pan_and_computes_visible_detail_viewport() {
+    fn preview_zoom_clamps_pan_and_requests_detail_by_device_pixels() {
         assert_eq!(clamp_preview_zoom(0.5), PREVIEW_ZOOM_MIN);
         assert_eq!(clamp_preview_zoom(9.0), PREVIEW_ZOOM_MAX);
         assert_eq!(clamp_preview_pan(1.0, (1.0, -1.0)), (0.0, 0.0));
         assert_eq!(clamp_preview_pan(2.0, (2.0, -2.0)), (0.5, -0.5));
 
-        let center_2x = visible_detail_viewport(2.0, (0.0, 0.0));
-        assert!((center_2x.x - 0.25).abs() < 1e-6);
-        assert!((center_2x.y - 0.25).abs() < 1e-6);
-        assert!((center_2x.w - 0.5).abs() < 1e-6);
-        assert!((center_2x.h - 0.5).abs() < 1e-6);
-        assert_eq!(quantize_viewport(center_2x), (25, 25, 50, 50));
+        let shown = Shown {
+            half: Half::Full,
+            image: image_of(image::RgbaImage::new(600, 900), 0),
+            canvas_size: (600.0, 900.0),
+            mode: OutputMode::Bw,
+            region: Area {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            content: None,
+            canvas_content: Area {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            fold_clip: (0.0, 0.0),
+        };
+        let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
+        let sheet = Bounds::new(point(px(150.), px(25.)), size(px(500.), px(750.)));
+        let outputs = [shown];
+        let bounds = [(Half::Full, sheet)];
+
+        // At scale 1, 500x750 device px fits inside 600x900 intrinsic px: no detail needed.
+        assert!(detail_viewports_needed(stage, 1.0, &outputs, &bounds).is_empty());
+
+        // At scale 2 (even at Fit!), 1000x1500 device px exceeds 600x900 intrinsic px: detail requested.
+        let at_2x = detail_viewports_needed(stage, 2.0, &outputs, &bounds);
+        assert_eq!(at_2x.len(), 1);
+        assert_eq!(at_2x[0].0, Half::Full);
+        assert_eq!(at_2x[0].1, (0, 0, 64, 64));
+
+        // Zoomed in past the stage: requests only the visible clipped slice.
+        let zoomed_sheet = Bounds::new(point(px(-200.), px(-200.)), size(px(1200.), px(1200.)));
+        let zoomed = detail_viewports_needed(stage, 1.0, &outputs, &[(Half::Full, zoomed_sheet)]);
+        assert_eq!(zoomed.len(), 1);
+        let (x64, y64, w64, h64) = zoomed[0].1;
+        assert!(x64 > 0 && y64 > 0 && w64 < 64 && h64 < 64);
+
+        // R2.3: centered 400% two-half spread requests distinct per-half inner strips and skips
+        // any half that is completely offscreen.
+        let make_half = |half| Shown {
+            half,
+            image: image_of(image::RgbaImage::new(375, 500), 0),
+            canvas_size: (375.0, 500.0),
+            mode: OutputMode::Grayscale,
+            region: Area {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            content: None,
+            canvas_content: Area {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            fold_clip: (0.0, 0.0),
+        };
+        let spread = [make_half(Half::Left), make_half(Half::Right)];
+        let spread_stage = Bounds::new(point(px(0.), px(0.)), size(px(750.), px(500.)));
+        let (_, zoomed_halves) = preview::fit_cleaned_spread(
+            spread_stage,
+            &[(375.0, 500.0), (375.0, 500.0)],
+            4.0,
+            (0.0, 0.0),
+        );
+        let spread_detail = detail_viewports_needed(
+            spread_stage,
+            1.0,
+            &spread,
+            &[
+                (Half::Left, zoomed_halves[0]),
+                (Half::Right, zoomed_halves[1]),
+            ],
+        );
+        assert_eq!(spread_detail.len(), 2);
+        let left_q = spread_detail.iter().find(|d| d.0 == Half::Left).unwrap().1;
+        let right_q = spread_detail.iter().find(|d| d.0 == Half::Right).unwrap().1;
+        assert!(
+            left_q.0 >= 44 && left_q.0 + left_q.2 == 64,
+            "left half must request its inner right strip, got {left_q:?}"
+        );
+        assert!(
+            right_q.0 == 0 && right_q.2 <= 20,
+            "right half must request its inner left strip, got {right_q:?}"
+        );
+        // Panned far left so right half is completely offscreen: only left half is requested.
+        let offscreen = detail_viewports_needed(
+            spread_stage,
+            1.0,
+            &spread,
+            &[
+                (
+                    Half::Left,
+                    Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(1000.))),
+                ),
+                (
+                    Half::Right,
+                    Bounds::new(point(px(1200.), px(0.)), size(px(1000.), px(1000.))),
+                ),
+            ],
+        );
+        assert_eq!(offscreen.len(), 1);
+        assert_eq!(offscreen[0].0, Half::Left);
     }
 
     #[test]
@@ -2597,6 +2702,10 @@ mod tests {
             true,
         );
         let shown = &rendered.outputs[0];
+        // Base image keeps the engine's intrinsic 800x1000 pixels (not pre-shrunk to 600x800 canvas).
+        let raw_px = shown.image.size(0);
+        assert_eq!((raw_px.width.0, raw_px.height.0), (800, 1000));
+        assert_eq!(shown.canvas_size, (600.0, 800.0));
         // Left = 50 - 20 = 30 on 600 canvas (0.05); top = 40 - 10 = 30 on 800 canvas (0.0375).
         assert!((shown.canvas_content.x - 30.0 / 600.0).abs() < 1e-6);
         assert!((shown.canvas_content.y - 30.0 / 800.0).abs() < 1e-6);
@@ -2662,6 +2771,7 @@ mod tests {
                         Shown {
                             half: Half::Left,
                             image: image_of(image::RgbaImage::new(4, 4), 0),
+                            canvas_size: (4.0, 4.0),
                             mode: OutputMode::Bw,
                             region: narrowed_left,
                             content: None,
@@ -2676,6 +2786,7 @@ mod tests {
                         Shown {
                             half: Half::Right,
                             image: image_of(image::RgbaImage::new(4, 4), 0),
+                            canvas_size: (4.0, 4.0),
                             mode: OutputMode::Bw,
                             region: narrowed_right,
                             content: None,
@@ -3056,6 +3167,86 @@ mod tests {
         assert_eq!(orig_line.top, orig.top());
         assert_eq!(orig_line.bottom, orig.bottom());
         assert!(!orig_line.hit_test(stage, point(orig_line.x, orig.bottom() + px(2.0))));
+    }
+
+    #[gpui::test]
+    fn detail_request_does_not_repeat_for_the_same_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-detail-dedup", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let key = Key {
+                    page: 1,
+                    settings: String::new(),
+                    records: 0,
+                    generation: 0,
+                };
+                let shown = Arc::new(Rendered {
+                    key: key.clone(),
+                    original: image_of(image::RgbaImage::new(800, 1000), 0),
+                    turned: (800, 1000),
+                    rotation: 0,
+                    outputs: vec![Shown {
+                        half: Half::Full,
+                        image: image_of(image::RgbaImage::new(600, 900), 0),
+                        canvas_size: (600.0, 900.0),
+                        mode: OutputMode::Bw,
+                        region: Area {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 1.0,
+                            h: 1.0,
+                        },
+                        content: None,
+                        canvas_content: Area {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 1.0,
+                            h: 1.0,
+                        },
+                        fold_clip: (0.0, 0.0),
+                    }],
+                    detected: true,
+                });
+                viewer.scan.shown = Some(shown);
+                let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
+                let sheet = Bounds::new(point(px(150.), px(25.)), size(px(500.), px(750.)));
+                viewer.scan.preview_ui.stage_bounds = Some(stage);
+                viewer.scan.preview_ui.stage_scale_factor = 2.0;
+                viewer.scan.output_bounds = vec![(Half::Full, sheet)];
+
+                // First call schedules one detail request at Fit on scale 2.
+                viewer.scan_refresh_detail(cx);
+                let (first_key, first_stop) = viewer
+                    .scan
+                    .detail_pending
+                    .as_ref()
+                    .expect("detail request scheduled at scale 2")
+                    .clone();
+                assert_eq!(first_key.viewports, vec![(Half::Full, (0, 0, 64, 64))]);
+
+                // Second call for the exact same view must not cancel or repeat it.
+                viewer.scan_refresh_detail(cx);
+                assert!(!first_stop.stopped());
+                assert_eq!(
+                    viewer.scan.detail_pending.as_ref().map(|(k, _)| k),
+                    Some(&first_key)
+                );
+
+                // Once shown for that key, refreshing again must not schedule another request.
+                viewer.scan.detail_pending = None;
+                viewer.scan.detail_shown = Some((first_key.clone(), Vec::new()));
+                viewer.scan_refresh_detail(cx);
+                assert!(viewer.scan.detail_pending.is_none());
+
+                // At scale 1 (500x750 <= 600x900), detail tiles are no longer needed and clear.
+                viewer.scan.preview_ui.stage_scale_factor = 1.0;
+                viewer.scan_refresh_detail(cx);
+                assert!(viewer.scan.detail_pending.is_none());
+                assert!(viewer.scan.detail_shown.is_none());
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
