@@ -75,6 +75,7 @@ pub(super) struct NoteList {
     query: String,
     language: usize,
     rows: Rc<Vec<Row>>,
+    focuses: Rc<Vec<(gpui::FocusHandle, gpui::FocusHandle)>>,
     state: ListState,
 }
 
@@ -400,7 +401,16 @@ impl super::tab::Sidebar {
 impl Viewer {
     /// The rows in view: live annotations ordered by page, creation time, then
     /// source order, filtered by the query.
-    fn note_rows(&mut self, query: &str, cx: &gpui::App) -> Option<(Rc<Vec<Row>>, ListState)> {
+    #[allow(clippy::type_complexity)]
+    fn note_rows(
+        &mut self,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<(
+        Rc<Vec<Row>>,
+        Rc<Vec<(gpui::FocusHandle, gpui::FocusHandle)>>,
+        ListState,
+    )> {
         let document = self.shared()?.entity_id();
         let edits = self.document.as_ref()?.edits.as_ref()?;
         let generation = edits.generation();
@@ -415,7 +425,7 @@ impl Viewer {
             && list.generation == generation
             && list.language == language
         {
-            return Some((list.rows.clone(), list.state.clone()));
+            return Some((list.rows.clone(), list.focuses.clone(), list.state.clone()));
         }
         let mut rows: Vec<Row> = edits
             .live()
@@ -432,17 +442,28 @@ impl Viewer {
             scroll.item_ix = scroll.item_ix.min(rows.len() - 1);
             state.scroll_to(scroll);
         }
+        let focuses: Rc<Vec<_>> = (0..rows.len())
+            .map(|_| {
+                (
+                    cx.focus_handle().tab_stop(true),
+                    cx.focus_handle().tab_stop(true),
+                )
+            })
+            .collect::<Vec<_>>()
+            .into();
         let rows = Rc::new(rows);
+        let sidebar = self.tab.sidebar.as_mut()?;
         sidebar.notes = Some(NoteList {
             document,
             generation,
             query: query.to_owned(),
             language,
             rows: rows.clone(),
+            focuses: focuses.clone(),
             state: state.clone(),
         });
         self.clear_note_bounds();
-        Some((rows, state))
+        Some((rows, focuses, state))
     }
 
     /// A row's press: the view goes to the annotation's page, with the annotation in view, and selects it.
@@ -501,20 +522,29 @@ impl Viewer {
         let field = sidebar.notes_filter(cx);
         let normalized_query = field.read(cx).text(cx).trim().to_lowercase();
         let rows = self.note_rows(&normalized_query, cx);
-        let count = rows.as_ref().map_or(0, |(rows, _)| rows.len());
+        let count = rows.as_ref().map_or(0, |(rows, _, _)| rows.len());
         let filtered = !normalized_query.is_empty();
         let header = div()
             .flex()
             .flex_none()
             .items_center()
             .gap_2()
-            .child(div().flex_1().min_w_0().child(ui::search_field(
-                &field,
-                "notes-filter",
-                strings.text("sidebar.searchAnnotations").to_owned(),
-                strings.text("search.clearSearchLabel").to_owned(),
-                cx,
-            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(|| "notes-filter-slot".into())
+                    .child(
+                        ui::search_field(
+                            &field,
+                            "notes-filter",
+                            strings.text("sidebar.searchAnnotations").to_owned(),
+                            strings.text("search.clearSearchLabel").to_owned(),
+                            cx,
+                        )
+                        .icon(None),
+                    ),
+            )
             .when(count > 0 || filtered, |h| {
                 h.child(
                     div()
@@ -638,7 +668,7 @@ impl Viewer {
                     }),
             );
         }
-        let Some((rows, state)) = rows else {
+        let Some((rows, focuses, state)) = rows else {
             self.clear_note_bounds();
             return panel.into_any_element();
         };
@@ -697,12 +727,21 @@ impl Viewer {
         let page_word = strings.text("annotations.page").to_owned();
         let delete_label = strings.text("annotations.delete").to_owned();
         let query_for_rows = normalized_query;
-        let listed = list(state, move |ix, _window, _cx| {
+        let listed = list(state, move |ix, window, cx| {
             let Some(row) = rows.get(ix) else {
                 return div().into_any_element();
             };
             let kind = strings.text(row.kind).to_owned();
             let selected = row.selected(selection.as_deref());
+            let (row_focus, delete_focus) = focuses.get(ix).cloned().unzip();
+            let keyboard_focused = row_focus
+                .as_ref()
+                .is_some_and(|handle| handle.contains_focused(window, cx))
+                || delete_focus
+                    .as_ref()
+                    .is_some_and(|handle| handle.is_focused(window));
+            let reveal_delete = selected || keyboard_focused;
+            let row_group: gpui::SharedString = format!("note-row-group-{}", row.id).into();
             let page = format!("{page_word} {}", row.page);
             let mut heading = format!("{page} · {kind}");
             let id = row.id.clone();
@@ -712,7 +751,7 @@ impl Viewer {
             let delete_entity = entity.clone();
             let bounds_entity = entity.clone();
             let delete = row.deletable.then(|| {
-                crate::ui::IconButton::new(
+                let mut btn = crate::ui::IconButton::new(
                     (gpui::ElementId::from("note-delete"), id.clone()),
                     "ph:trash",
                     format!("{delete_label} · {heading}"),
@@ -723,7 +762,19 @@ impl Viewer {
                 .on_click(move |_: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     delete_entity.update(cx, |viewer, cx| viewer.delete_note(&delete_id, cx));
-                })
+                });
+                if let Some(handle) = delete_focus {
+                    btn = btn.focus_handle(handle);
+                }
+                div()
+                    .id((gpui::ElementId::from("note-delete-slot"), id.clone()))
+                    .flex_none()
+                    .size(px(tokens::SIDEBAR_ACTION_SIZE))
+                    .when(!reveal_delete, |slot| {
+                        slot.opacity(0.0)
+                            .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                    })
+                    .child(btn)
             });
             let chip = row.color.map(|[r, g, b]| {
                 div()
@@ -881,6 +932,8 @@ impl Viewer {
                 .child(
                     div()
                         .id((gpui::ElementId::from("note-row"), id.clone()))
+                        .group(row_group)
+                        .when_some(row_focus, |card, handle| card.track_focus(&handle))
                         .role(Role::Button)
                         .aria_label(row.accessible_name(&heading, &time_label))
                         .aria_selected(selected)
@@ -1268,10 +1321,10 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                let (first, _) = viewer.note_rows("", cx).unwrap();
+                let (first, _, _) = viewer.note_rows("", cx).unwrap();
                 assert_eq!(first.len(), 1);
                 viewer.focus_note("a", window, cx);
-                let (selected, _) = viewer.note_rows("", cx).unwrap();
+                let (selected, _, _) = viewer.note_rows("", cx).unwrap();
                 assert!(Rc::ptr_eq(&first, &selected), "selection rebuilt every row");
                 assert!(viewer.note_rows("absent", cx).unwrap().0.is_empty());
                 let (_, mut edits) = viewer.edit_snapshot().unwrap();
@@ -1741,5 +1794,135 @@ mod tests {
         let rtl_ranges = match_byte_ranges(text, "שלום");
         assert_eq!(rtl_ranges.len(), 1);
         assert_eq!(&text[rtl_ranges[0].clone()], "שלום");
+    }
+
+    #[gpui::test]
+    fn annotation_filter_omits_leading_magnifier_and_row_delete_preserves_slot_and_a11y(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("list-polish", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .import(
+                        vec![entity("r1", 0, Kind::Note, json!({"contents": "Note one"}))],
+                        "rev-1",
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // 1. Filter field has no leading magnifier: clicking 14 px from the left edge
+        // lands inside the text input itself rather than on a 14 px + 6 px leading icon.
+        let filter_bounds = cx
+            .debug_bounds("notes-filter-slot")
+            .expect("notes-filter-slot bounds");
+        let filter_focus = cx.read(|cx| {
+            view.read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .notes_query
+                .as_ref()
+                .unwrap()
+                .focus_handle(cx)
+        });
+        cx.update(|window, cx| window.focus(&filter_focus, cx));
+        cx.simulate_input("abcdef");
+        cx.run_until_parked();
+        cx.simulate_click(
+            gpui::point(filter_bounds.left() + px(14.), filter_bounds.center().y),
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_input("X");
+        cx.run_until_parked();
+        let query_text = cx.read(|cx| {
+            view.read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .notes_query
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .text(cx)
+                .to_owned()
+        });
+        assert!(
+            !query_text.ends_with('X') && query_text.contains('X'),
+            "clicking 14 px from notes-filter left edge should hit the text input (no leading magnifier), got {query_text:?}"
+        );
+        cx.update(|window, cx| {
+            let query = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .notes_query
+                .clone()
+                .unwrap();
+            query.update(cx, |field, cx| field.clear(window, cx));
+        });
+        cx.run_until_parked();
+
+        // 2. Unselected row keeps delete button in the a11y tree and reserves its exact slot width.
+        let (unselected_row_bounds, row_focus) = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let delete_label = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("annotations.delete");
+            assert!(
+                tree.contains(delete_label),
+                "unselected row delete button must remain reachable for screen readers"
+            );
+            let viewer = view.read(cx);
+            let row_bounds = viewer.note_bounds.get("r1").expect("r1 bounds").0;
+            let focus = viewer
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .notes
+                .as_ref()
+                .unwrap()
+                .focuses[0]
+                .0
+                .clone();
+            (row_bounds, focus)
+        });
+
+        // Focusing or selecting the row keeps identical row bounds (no layout shift).
+        cx.update(|window, cx| {
+            window.focus(&row_focus, cx);
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some("r1".into()));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(row_focus.contains_focused(window, cx));
+            let selected_row_bounds = view.read(cx).note_bounds.get("r1").expect("r1 bounds").0;
+            assert_eq!(
+                unselected_row_bounds.size, selected_row_bounds.size,
+                "showing delete icon on select/focus must not shift row layout"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

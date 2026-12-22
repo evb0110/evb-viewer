@@ -89,6 +89,28 @@ pub struct Theme {
     pub success: Hsla,
 }
 
+/// Sticky note popup colours from Stable's `PdfAnnotationNoteWindow.vue`,
+/// tinted by the note's accent colour (`--annotation-note-color`, fallback `--app-warning`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoteTheme {
+    pub bg: Hsla,
+    pub border: Hsla,
+    pub title_bg: Hsla,
+    pub title_border: Hsla,
+    pub text: Hsla,
+    pub text_heading: Hsla,
+    pub text_secondary: Hsla,
+    pub text_dim: Hsla,
+    pub text_status: Hsla,
+    pub button_border: Hsla,
+    pub button_bg: Hsla,
+    pub button_fg: Hsla,
+    pub delete_border: Hsla,
+    pub delete_bg: Hsla,
+    pub delete_fg: Hsla,
+    pub marker: Hsla,
+}
+
 /// `color-mix(in srgb, a, b t)`: Stable mixes these tab colours in OKLab; at
 /// these near-neutral tokens the two agree within a unit per channel.
 fn mix(a: u32, b: u32, t: f32) -> Hsla {
@@ -135,6 +157,57 @@ impl Theme {
             warning: color(tokens.error),
             info: color(tokens.info),
             success: color(tokens.success),
+        }
+    }
+
+    /// Sticky note popup colours from Stable's `PdfAnnotationNoteWindow.vue`.
+    pub fn note(dark: bool, accent_rgb: Option<[u8; 3]>) -> NoteTheme {
+        let tokens = if dark { tokens::DARK } else { tokens::LIGHT };
+        let color = |value: u32| -> Hsla { rgba(value).into() };
+        let accent = accent_rgb.map_or(tokens.warning, |[r, g, b]| {
+            u32::from_be_bytes([r, g, b, 0xff])
+        });
+        let (
+            bg,
+            text,
+            text_heading,
+            text_secondary,
+            text_dim,
+            text_status,
+            button_border,
+            button_bg,
+            button_fg,
+            delete_border,
+            delete_bg,
+            delete_fg,
+        ) = if dark {
+            (
+                0x3d3520ff, 0xe8dfc0ff, 0xf0e8d0ff, 0xe8dfc0cc, 0xe8dfc0b8, 0xe8dfc0ad, 0x5c503080,
+                0x00000038, 0xe8dfc0ff, 0xdc505059, 0x00000038, 0xf08080ff,
+            )
+        } else {
+            (
+                0xfff5a0ff, 0x2b2206ff, 0x473b08ff, 0x473b08e0, 0x473b08d6, 0x473b08d1, 0x58480747,
+                0xffffffb3, 0x3e3307ff, 0xa1171742, 0xffffffb8, 0xa61414ff,
+            )
+        };
+        NoteTheme {
+            bg: color(bg),
+            border: mix(tokens.border, accent, 0.62),
+            title_bg: mix(tokens.bg, accent, 0.18),
+            title_border: mix(tokens.border, accent, 0.42),
+            text: color(text),
+            text_heading: color(text_heading),
+            text_secondary: color(text_secondary),
+            text_dim: color(text_dim),
+            text_status: color(text_status),
+            button_border: color(button_border),
+            button_bg: color(button_bg),
+            button_fg: color(button_fg),
+            delete_border: color(delete_border),
+            delete_bg: color(delete_bg),
+            delete_fg: color(delete_fg),
+            marker: color(accent),
         }
     }
 }
@@ -187,5 +260,23 @@ mod tests {
         let white = hex(0xffffffff);
         assert_eq!(Theme::new(false).page, white);
         assert_eq!(Theme::new(true).page, white);
+    }
+
+    #[test]
+    fn sticky_note_theme_matches_stables_tokens_in_both_modes() {
+        let light = Theme::note(false, Some([0xf5, 0x9e, 0x0b]));
+        let dark = Theme::note(true, Some([0xf5, 0x9e, 0x0b]));
+        assert_eq!(light.bg, hex(0xfff5a0ff));
+        assert_eq!(light.text, hex(0x2b2206ff));
+        assert_eq!(light.text_heading, hex(0x473b08ff));
+        assert_eq!(light.delete_fg, hex(0xa61414ff));
+        assert_eq!(dark.bg, hex(0x3d3520ff));
+        assert_eq!(dark.text, hex(0xe8dfc0ff));
+        assert_eq!(dark.text_heading, hex(0xf0e8d0ff));
+        assert_eq!(dark.delete_fg, hex(0xf08080ff));
+        // Header tint follows the note's accent colour.
+        let blue = Theme::note(false, Some([0x25, 0x63, 0xeb]));
+        assert_ne!(light.title_bg, blue.title_bg);
+        assert_ne!(light.border, blue.border);
     }
 }
