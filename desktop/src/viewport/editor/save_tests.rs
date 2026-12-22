@@ -93,9 +93,7 @@ fn save_as_answer_survives_the_same_document_reopening(cx: &mut gpui::TestAppCon
         cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
         cx.run_until_parked();
         assert!(cx.did_prompt_for_new_path());
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| viewer.document.as_mut().unwrap().id += 1)
-        });
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.document.as_mut().unwrap().id += 1));
         cx.simulate_new_path_selection(|_| choice.clone());
         cx.run_until_parked();
         cx.read(|cx| {
