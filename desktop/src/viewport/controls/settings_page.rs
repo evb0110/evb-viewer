@@ -531,6 +531,15 @@ impl Viewer {
         let viewport_width = self.effective_pane_width(window);
         let layout = start_layout(viewport_width, scale);
         let (top_inset, bottom_inset) = settings_page_vertical_insets(scale);
+        // Narrow Combine scrolls as one page, rail included, and stacks the rail
+        // below Stable's 28rem (`PdfEmptyState.vue`). The other sections keep theirs.
+        let page_scrolls = active == StartRailSection::Combine && !layout.side_rail;
+        let stacked = page_scrolls && viewport_width <= 448.0 * scale;
+        let pane_py = if page_scrolls {
+            0.0
+        } else {
+            START_PANE_PADDING.0
+        };
         let recent_count = session::recent_entries(cx).len();
 
         let recent_label = text(cx, "emptyState.recentFiles");
@@ -558,7 +567,7 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .gap(px(tokens::SPACE_8XL * scale))
-                .when(layout.side_rail, |d| d.w_full())
+                .when(layout.side_rail || stacked, |d| d.w_full())
                 .h(px(START_RAIL_ITEM_HEIGHT * scale))
                 .px(px(tokens::SPACE_5XL * scale))
                 .rounded(px(tokens::CONTROL_RADIUS))
@@ -672,10 +681,13 @@ impl Viewer {
                     .flex_wrap()
                     .items_center()
                     .gap(px(tokens::SPACE_XL * scale))
-                    .pb(px(tokens::SPACE_3XL * scale))
+            })
+            .when(!layout.side_rail && !page_scrolls, |d| {
+                d.pb(px(tokens::SPACE_3XL * scale))
                     .border_b_1()
                     .border_color(theme.border)
             })
+            .when(stacked, |d| d.flex_col().flex_nowrap().items_stretch())
             .child(recent_btn)
             .child(combine_btn)
             .child(settings_btn);
@@ -695,18 +707,22 @@ impl Viewer {
             .h_full()
             .min_h_0()
             .mx_auto()
-            .pt(px(tokens::SPACE_10XL * scale))
-            .pb(px(tokens::SPACE_12XL * scale))
+            .pt(px(
+                (START_PANE_PADDING.0 - pane_py + tokens::SPACE_10XL) * scale
+            ))
+            .pb(px(
+                (START_PANE_PADDING.0 - pane_py + tokens::SPACE_12XL) * scale
+            ))
+            .when(page_scrolls, |d| d.overflow_y_scroll())
             .child(rail)
             .child(
                 div()
                     .id("start-main")
                     .flex()
                     .flex_col()
-                    .flex_1()
                     .min_w_0()
-                    .min_h_0()
-                    .h_full()
+                    .when(page_scrolls, |d| d.flex_none())
+                    .when(!page_scrolls, |d| d.flex_1().min_h_0().h_full())
                     .child(main_content),
             );
 
@@ -718,7 +734,7 @@ impl Viewer {
             .bottom(px(bottom_inset))
             .right(self.assistant_pane_width)
             .overflow_hidden()
-            .py(px(START_PANE_PADDING.0 * scale))
+            .py(px(pane_py * scale))
             .px(px(START_PANE_PADDING.1 * scale))
             .bg(start_bg(dark))
             .child(shell)
