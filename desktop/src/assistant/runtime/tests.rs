@@ -166,7 +166,11 @@ fn external_mcp_changes_are_confirmed_and_register_with_codex(cx: &mut gpui::Tes
         "{config}"
     );
     assert!(
-        config.contains("app.asar/scripts/evb-mcp-proxy.mjs") && !config.contains("PLACEHOLDER")
+        config.contains("--mcp-proxy")
+            && !config.contains("app.asar")
+            && !config.contains("ELECTRON_RUN_AS_NODE")
+            && !config.contains("PLACEHOLDER"),
+        "{config}"
     );
     assert!(serves_http(free));
     cx.read(|cx| {

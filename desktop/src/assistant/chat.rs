@@ -94,7 +94,36 @@ impl Notice {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkItemKind {
+    Tool,
+    #[allow(dead_code)] // Constructed once Track A adds reasoning events and in unit tests.
+    Reasoning,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkItemStatus {
+    Streaming,
+    Completed,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkItem {
+    pub id: u64,
+    pub turn: u64,
+    /// Index into `Conversation::messages` before which this work item started,
+    /// so the timeline interleaves work groups in chronological order.
+    pub before_message: usize,
+    pub kind: WorkItemKind,
+    pub status: WorkItemStatus,
+    pub tool_name: Option<String>,
+    pub detail: Option<String>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct Message {
     pub role: Role,
     pub text: String,
@@ -106,29 +135,109 @@ pub struct Message {
     pub item_id: Option<String>,
     /// True once a completed message or subsequent tool/turn boundary seals this item.
     pub finalized: bool,
+    /// Turn that produced this message, when known.
+    pub turn: Option<u64>,
+    /// Completed Markdown blocks sealed once as immutable `Arc<str>` slices so
+    /// streaming deltas and repaints never recopy earlier paragraphs.
+    committed_blocks: Vec<Arc<str>>,
+    /// Byte offset in `text` already sealed into `committed_blocks`.
+    committed_len: usize,
+    /// Byte offset in `text` already scanned for line/fence boundaries.
+    scanned_len: usize,
+    /// Open fenced code block marker `(char, run_len)` if the active tail is fenced.
+    open_fence: Option<(char, usize)>,
+    /// Cached `Arc<str>` for the active streaming tail (invalidated only when `text` grows).
+    tail_cache: std::cell::OnceCell<Arc<str>>,
+    /// Cached `Arc<str>` for plain text (user messages), allocated at most once.
+    shared_cache: std::cell::OnceCell<Arc<str>>,
+}
+
+impl PartialEq for Message {
+    fn eq(&self, other: &Self) -> bool {
+        self.role == other.role
+            && self.text == other.text
+            && self.notice == other.notice
+            && self.images == other.images
+            && self.item_id == other.item_id
+            && self.finalized == other.finalized
+            && self.turn == other.turn
+    }
+}
+
+fn fence_run(line: &str) -> Option<(char, usize, &str)> {
+    let stripped = line.strip_suffix('\r').unwrap_or(line);
+    let indent = stripped.bytes().take_while(|&b| b == b' ').count();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &stripped[indent..];
+    let marker = rest.chars().next().filter(|&c| c == '`' || c == '~')?;
+    let count = rest.bytes().take_while(|&b| b == marker as u8).count();
+    (count >= 3).then_some((marker, count, &rest[count..]))
 }
 
 impl Message {
     fn says(role: Role, text: String) -> Self {
-        Self {
+        let mut msg = Self {
             role,
             text,
             notice: None,
             images: Vec::new(),
             item_id: None,
             finalized: true,
+            turn: None,
+            committed_blocks: Vec::new(),
+            committed_len: 0,
+            scanned_len: 0,
+            open_fence: None,
+            tail_cache: std::cell::OnceCell::new(),
+            shared_cache: std::cell::OnceCell::new(),
+        };
+        if msg.role == Role::Assistant {
+            msg.finalize();
         }
+        msg
     }
 
-    fn streaming(item_id: Option<String>, text: String, finalized: bool) -> Self {
-        Self {
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        role: Role,
+        text: impl Into<String>,
+        notice: Option<Notice>,
+        turn: Option<u64>,
+    ) -> Self {
+        let mut msg = Self::says(role, text.into());
+        msg.notice = notice;
+        msg.turn = turn;
+        msg
+    }
+
+    pub(crate) fn streaming(
+        item_id: Option<String>,
+        text: String,
+        finalized: bool,
+        turn: Option<u64>,
+    ) -> Self {
+        let mut msg = Self {
             role: Role::Assistant,
-            text,
+            text: String::new(),
             notice: None,
             images: Vec::new(),
             item_id,
-            finalized,
+            finalized: false,
+            turn,
+            committed_blocks: Vec::new(),
+            committed_len: 0,
+            scanned_len: 0,
+            open_fence: None,
+            tail_cache: std::cell::OnceCell::new(),
+            shared_cache: std::cell::OnceCell::new(),
+        };
+        msg.append_delta(&text);
+        if finalized {
+            msg.finalize();
         }
+        msg
     }
 
     fn notice(notice: Notice) -> Self {
@@ -136,6 +245,109 @@ impl Message {
             notice: Some(notice.clone()),
             ..Self::says(Role::Notice, notice.english())
         }
+    }
+
+    /// Appends a streamed chunk in O(chunk.len()), sealing completed top-level
+    /// Markdown blocks once so rendering never recopies earlier paragraphs.
+    pub(crate) fn append_delta(&mut self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        self.text.push_str(delta);
+        self.tail_cache = std::cell::OnceCell::new();
+        self.shared_cache = std::cell::OnceCell::new();
+        self.scan_completed_blocks();
+    }
+
+    /// Replaces the text with the provider's finalized message without
+    /// discarding already-sealed blocks when the content is unchanged.
+    pub(crate) fn replace_finalized(&mut self, text: String) {
+        if self.text == text {
+            self.finalize();
+            return;
+        }
+        self.text = text;
+        self.committed_blocks.clear();
+        self.committed_len = 0;
+        self.scanned_len = 0;
+        self.open_fence = None;
+        self.tail_cache = std::cell::OnceCell::new();
+        self.shared_cache = std::cell::OnceCell::new();
+        self.scan_completed_blocks();
+        self.finalize();
+    }
+
+    /// Seals any remaining uncommitted tail once so subsequent renders perform
+    /// zero string copies.
+    pub(crate) fn finalize(&mut self) {
+        self.finalized = true;
+        if self.committed_len < self.text.len() {
+            let tail = self.text[self.committed_len..].trim_matches(['\r', '\n']);
+            if !tail.is_empty() {
+                self.committed_blocks.push(Arc::from(tail));
+            }
+            self.committed_len = self.text.len();
+            self.scanned_len = self.text.len();
+            self.open_fence = None;
+            self.tail_cache = std::cell::OnceCell::new();
+        }
+    }
+
+    fn scan_completed_blocks(&mut self) {
+        let bytes = self.text.as_bytes();
+        while let Some(rel_nl) = bytes[self.scanned_len..].iter().position(|&b| b == b'\n') {
+            let line_start = self.scanned_len;
+            let line_end = line_start + rel_nl;
+            let next_start = line_end + 1;
+            let line = &self.text[line_start..line_end];
+
+            if let Some((marker, count)) = self.open_fence {
+                if let Some((close_marker, close_count, after)) = fence_run(line)
+                    && close_marker == marker
+                    && close_count >= count
+                    && after.trim().is_empty()
+                {
+                    self.open_fence = None;
+                }
+            } else if let Some((marker, count, after)) = fence_run(line) {
+                if marker != '`' || !after.contains('`') {
+                    self.open_fence = Some((marker, count));
+                }
+            } else if line.trim().is_empty() {
+                let block = self.text[self.committed_len..line_start].trim_matches(['\r', '\n']);
+                if !block.is_empty() {
+                    self.committed_blocks.push(Arc::from(block));
+                }
+                self.committed_len = next_start;
+            }
+            self.scanned_len = next_start;
+        }
+    }
+
+    /// Immutable completed Markdown blocks sealed during streaming or finalization.
+    pub fn committed_blocks(&self) -> &[Arc<str>] {
+        &self.committed_blocks
+    }
+
+    /// The active uncommitted tail while streaming, cached per delta so
+    /// hover/resize repaints allocate nothing.
+    pub fn streaming_tail(&self) -> Option<Arc<str>> {
+        if self.committed_len >= self.text.len() {
+            return None;
+        }
+        let tail = self.text[self.committed_len..].trim_start_matches(['\r', '\n']);
+        if tail.is_empty() {
+            return None;
+        }
+        Some(Arc::clone(self.tail_cache.get_or_init(|| Arc::from(tail))))
+    }
+
+    /// Cached shared full text (used for plain user messages without per-frame cloning).
+    pub fn shared_text(&self) -> Arc<str> {
+        Arc::clone(
+            self.shared_cache
+                .get_or_init(|| Arc::from(self.text.as_str())),
+        )
     }
 }
 
@@ -178,6 +390,10 @@ pub struct Conversation {
     pub tool: Option<String>,
     /// Ordered tool names invoked in this conversation (W39).
     pub tool_history: Vec<String>,
+    /// Structured tool and reasoning steps for collapsible work groups.
+    pub work_items: Vec<WorkItem>,
+    /// When the active turn started, for the live `Working for {seconds}s` timer.
+    pub turn_started_at: Option<std::time::Instant>,
     /// The provider's own id to resume after its process ends.
     pub resumable: Option<String>,
     /// The settings the running process started with (Claude fixes them).
@@ -186,6 +402,7 @@ pub struct Conversation {
     session_key: String,
     generation: u64,
     turn: Option<u64>,
+    next_work_id: u64,
     process: Shared,
     /// Set when the current turn is stopped or steered before it was sent:
     /// its start then submits nothing, as Electron's start does.
@@ -198,6 +415,19 @@ impl Conversation {
             self.status,
             Status::Starting | Status::Streaming | Status::Stopping
         )
+    }
+
+    pub fn active_turn(&self) -> Option<u64> {
+        self.turn
+    }
+
+    pub fn session_key(&self) -> &str {
+        &self.session_key
+    }
+
+    pub fn elapsed_turn_seconds(&self) -> u64 {
+        self.turn_started_at
+            .map_or(0, |started| started.elapsed().as_secs())
     }
 
     /// The transcript lines of a steer still waiting for its turn.
@@ -267,6 +497,11 @@ impl Chats {
         self.conversations.get(key)
     }
 
+    #[cfg(test)]
+    pub fn open_for_test(&mut self, key: &Key, driver: Driver) -> &mut Conversation {
+        self.open(key, driver)
+    }
+
     fn open(&mut self, key: &Key, driver: Driver) -> &mut Conversation {
         self.conversations
             .entry(key.clone())
@@ -276,6 +511,8 @@ impl Chats {
                 status: Status::Idle,
                 tool: None,
                 tool_history: Vec::new(),
+                work_items: Vec::new(),
+                turn_started_at: None,
                 resumable: None,
                 started_with: None,
                 queued: None,
@@ -287,6 +524,7 @@ impl Chats {
                 ),
                 generation: 0,
                 turn: None,
+                next_work_id: 1,
                 process: Arc::default(),
                 cancel: Arc::default(),
             })
@@ -388,9 +626,13 @@ impl Chats {
                 outgoing.images.iter().map(|i| i.name.clone()).collect(),
             )]
         });
+        let turn = scopes.next_turn();
+        conversation.turn = Some(turn);
+        conversation.turn_started_at = Some(std::time::Instant::now());
         for (text, images) in lines {
             conversation.messages.push(Message {
                 images,
+                turn: Some(turn),
                 ..Message::says(Role::User, text)
             });
         }
@@ -403,8 +645,6 @@ impl Chats {
         {
             thread::spawn(move || old.stop());
         }
-        let turn = scopes.next_turn();
-        conversation.turn = Some(turn);
         scopes.bind(Binding {
             session: conversation.session_key.clone(),
             turn,
@@ -622,19 +862,25 @@ impl Chats {
         if conversation.generation != tagged.generation {
             return false;
         }
-        let end_turn = |c: &mut Conversation, scopes: &Scopes| {
+        let end_turn = |c: &mut Conversation, scopes: &Scopes, work_status: WorkItemStatus| {
             if let Some(turn) = c.turn.take() {
                 scopes.unbind(&c.session_key, turn);
             }
+            c.turn_started_at = None;
             c.tool = None;
             for message in &mut c.messages {
-                message.finalized = true;
+                message.finalize();
+            }
+            for item in &mut c.work_items {
+                if item.status == WorkItemStatus::Streaming {
+                    item.status = work_status;
+                }
             }
         };
         let provider = conversation.driver.label();
         match tagged.event {
             Err(notice) => {
-                end_turn(conversation, &self.scopes);
+                end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
                 conversation.status = Status::Blocked(notice.clone());
                 conversation.messages.push(Message::notice(notice));
             }
@@ -669,11 +915,14 @@ impl Chats {
                         }),
                     };
                 if let Some(existing) = target {
-                    existing.text.push_str(&text);
+                    existing.append_delta(&text);
                 } else {
-                    conversation
-                        .messages
-                        .push(Message::streaming(item_id, text, false));
+                    conversation.messages.push(Message::streaming(
+                        item_id,
+                        text,
+                        false,
+                        conversation.turn,
+                    ));
                 }
             }
             Ok(Event::Message { item_id, text }) => {
@@ -687,37 +936,66 @@ impl Chats {
                         }),
                     };
                 if let Some(existing) = target {
-                    existing.text = text;
-                    existing.finalized = true;
+                    existing.replace_finalized(text);
                 } else {
-                    conversation
-                        .messages
-                        .push(Message::streaming(item_id, text, true));
+                    conversation.messages.push(Message::streaming(
+                        item_id,
+                        text,
+                        true,
+                        conversation.turn,
+                    ));
                 }
             }
             Ok(Event::Tool(name)) => {
                 if let Some(last) = conversation.messages.last_mut()
                     && last.role == Role::Assistant
                 {
-                    last.finalized = true;
+                    last.finalize();
                 }
+                for item in &mut conversation.work_items {
+                    if item.status == WorkItemStatus::Streaming {
+                        item.status = WorkItemStatus::Completed;
+                    }
+                }
+                let id = conversation.next_work_id;
+                conversation.next_work_id += 1;
+                conversation.work_items.push(WorkItem {
+                    id,
+                    turn: conversation.turn.unwrap_or(0),
+                    before_message: conversation.messages.len(),
+                    kind: WorkItemKind::Tool,
+                    status: WorkItemStatus::Streaming,
+                    tool_name: Some(name.clone()),
+                    detail: None,
+                    text: String::new(),
+                });
                 conversation.tool = Some(name.clone());
                 conversation.tool_history.push(name);
             }
-            Ok(Event::ToolDone) => conversation.tool = None,
+            Ok(Event::ToolDone) => {
+                conversation.tool = None;
+                if let Some(item) = conversation
+                    .work_items
+                    .iter_mut()
+                    .rev()
+                    .find(|item| item.status == WorkItemStatus::Streaming)
+                {
+                    item.status = WorkItemStatus::Completed;
+                }
+            }
             Ok(Event::Done) => {
-                end_turn(conversation, &self.scopes);
+                end_turn(conversation, &self.scopes, WorkItemStatus::Completed);
                 conversation.status = Status::Idle;
             }
             Ok(Event::Interrupted) => {
-                end_turn(conversation, &self.scopes);
+                end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
                 conversation.status = Status::Idle;
                 conversation
                     .messages
                     .push(Message::notice(Notice::new("assistant.interrupted", &[])));
             }
             Ok(Event::Failed(detail)) => {
-                end_turn(conversation, &self.scopes);
+                end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
                 conversation.status = Status::Idle;
                 conversation.messages.push(Message::notice(Notice::new(
                     "dialogs.agentAssistant.providerReported",
@@ -725,7 +1003,7 @@ impl Chats {
                 )));
             }
             Ok(Event::Exited(reason)) => {
-                end_turn(conversation, &self.scopes);
+                end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
                 conversation.process.lock().unwrap().take();
                 // The next message starts a new process, resuming when it can.
                 if conversation.status != Status::Idle || conversation.driver == Driver::Pi {
