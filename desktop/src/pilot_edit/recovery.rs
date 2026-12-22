@@ -425,9 +425,6 @@ pub(super) fn encode(
         // An editor reopened on an annotation the history holds edits its current revision.
         let held = edits.get(&id);
         let mut entity = portable(held.cloned().unwrap_or_else(|| (*note.base).clone()));
-        // A v3 editor's TextBox entity is its proposal, not a history entry.
-        // Older builds reject extra fields on the editor and its geometry.
-        entity.fields.extend(note.style.clone());
         let mut draft = json!({
             "kind": entity.kind, "annotationId": id,
             "canonicalRevision": entity.revision, "text": note.text,
@@ -437,10 +434,12 @@ pub(super) fn encode(
             draft["geometry"] = entity.fields["rect"].clone();
         }
         drafts.push(draft);
-        if let Some(known) = entities.iter_mut().find(|known| known.identity.id == id) {
-            *known = entity;
+        if changes.contains_key(&id) {
             continue;
         }
+        // The working bytes hold any committed style. The v3 entity can
+        // carry the proposal without adding fields older readers reject.
+        entity.fields.extend(note.style.clone());
         // A new annotation lists every field; a saved one the editor reopened lists none.
         if held.is_none() {
             changes.insert(id, json!(entity.changed_since(None)));
