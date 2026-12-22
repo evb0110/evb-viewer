@@ -692,6 +692,17 @@ impl Viewer {
         self.editor.composing() || self.shared().is_some_and(|shared| shared.read(cx).dirty())
     }
 
+    pub(crate) fn is_composing(&self) -> bool {
+        self.editor.composing()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn restore_note_for_test(&mut self, note: NoteDraft, cx: &mut Context<Self>) {
+        self.editor.restore_note(note, cx);
+        self.sync_note(cx);
+        cx.notify();
+    }
+
     pub fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
         self.editor.note_draft(cx)
     }
@@ -954,21 +965,27 @@ impl Viewer {
             self.hide_edited_label();
         }
         self.tab.restoring = None;
-        self.tab.reopening = false;
+        let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         self.tab.opened_ok = true;
         if !self.tab.settled {
             self.tab.settled = true;
             cx.emit(TabEvent::Ready { ok: true });
         }
+        if was_reopening {
+            cx.defer(|cx| session::update_restart_reopen_finished(true, cx));
+        }
     }
 
     /// The view's open failed. A tab that was moving or restoring answers its window.
     pub(super) fn open_failed(&mut self, cx: &mut Context<Self>) {
-        self.tab.reopening = false;
+        let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         if !self.tab.settled {
             self.tab.settled = true;
             self.tab.opened_ok = false;
             cx.emit(TabEvent::Ready { ok: false });
+        }
+        if was_reopening {
+            cx.defer(|cx| session::update_restart_reopen_finished(false, cx));
         }
     }
 
@@ -1028,6 +1045,7 @@ impl Viewer {
                 }
             } else if self.retained_output() {
                 self.tab.generation = generation;
+                self.tab.reopening = true;
                 self.start_open(path, cx);
             } else {
                 self.reopen(path, generation, moved, cx);
@@ -1078,9 +1096,17 @@ impl Viewer {
             .flatten();
         let readers = cx.global::<session::Session>().readers.clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
-        let task = cx
-            .background_executor()
-            .spawn(async move { Opened::open(path, None, readers, lease) });
+        #[cfg(test)]
+        let gate = readers.take_open_gate();
+        let task = cx.background_executor().spawn(async move {
+            #[cfg(test)]
+            if let Some(gate) = gate
+                && let Ok(Err(error)) = gate.await
+            {
+                return Err(error);
+            }
+            Opened::open(path, None, readers, lease)
+        });
         cx.spawn(async move |this, cx| {
             let opened = task.await;
             let _ = this.update(cx, |viewer, cx| match opened {
@@ -1153,7 +1179,7 @@ impl Viewer {
                     }
                 }
                 Err(error) => {
-                    viewer.tab.reopening = false;
+                    let was_reopening = std::mem::replace(&mut viewer.tab.reopening, false);
                     if matches!(moved, Ok(None)) {
                         viewer.editor.feedback(format!(
                             "The file was saved but could not reopen. Your edits are still open. {error}"
@@ -1161,6 +1187,9 @@ impl Viewer {
                     } else {
                         viewer.editor.disarm();
                         viewer.editor.feedback_key("errors.pageOps.changed");
+                    }
+                    if was_reopening {
+                        cx.defer(|cx| session::update_restart_reopen_finished(false, cx));
                     }
                     cx.notify();
                 }

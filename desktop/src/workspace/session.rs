@@ -169,11 +169,55 @@ impl Trace {
 
 type RestartReady = Box<dyn FnOnce(bool, &mut App)>;
 
+/// Maximum time update-restart waits for post-save tab reopens to settle before
+/// staying open and asking the user to retry.
+pub(crate) const UPDATE_RESTART_REOPEN_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(10);
+
+/// Snapshot of every open document's edit state and every tab's note draft taken
+/// when update-restart starts waiting for a post-save reopen. Any difference when
+/// reopen finishes means new work appeared during the wait, so the app stays open.
+#[derive(Clone, Debug, PartialEq)]
+struct WorkSnapshot {
+    documents: BTreeMap<u64, (bool, u64, u64)>,
+    tabs: BTreeMap<String, (bool, Option<crate::pilot_edit::NoteDraft>)>,
+}
+
+impl WorkSnapshot {
+    fn capture(cx: &App) -> Self {
+        let mut documents_map = BTreeMap::new();
+        for doc in documents(cx) {
+            let doc = doc.read(cx);
+            let edit_gen = doc.edits.as_ref().map_or(0, PilotEdit::generation);
+            documents_map.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
+        }
+        let mut tabs = BTreeMap::new();
+        for handle in workspaces(cx) {
+            let _ = handle.read(cx).map(|workspace| {
+                workspace.work_snapshot(cx, &mut documents_map, &mut tabs);
+            });
+        }
+        Self {
+            documents: documents_map,
+            tabs,
+        }
+    }
+}
+
+struct ReopenWait {
+    id: u64,
+    snapshot: WorkSnapshot,
+    _timeout: gpui::Task<()>,
+}
+
 struct Restarting {
     answers: Confirmations,
     /// Called once every window is ready and checkpoints have flushed (`true`),
     /// or when a busy state or preservation write failure holds the restart (`false`).
     on_ready: Option<RestartReady>,
+    /// Bounded wait after a successful Save in `Scope::UpdateRestart` while the
+    /// saved document's views reopen the written bytes.
+    reopen_wait: Option<ReopenWait>,
 }
 
 pub struct Session {
@@ -183,6 +227,7 @@ pub struct Session {
     documents: Vec<WeakEntity<SharedDocument>>,
     pub readers: crate::viewport::Readers,
     next_key: u64,
+    next_reopen_wait_id: u64,
     recent: history::History,
     inspected: Option<SessionInspected>,
     inspection: Option<Inspection>,
@@ -231,6 +276,7 @@ pub fn install(
         documents: Vec::new(),
         readers: Default::default(),
         next_key: 0,
+        next_reopen_wait_id: 0,
         inspected: None,
         inspection: None,
         waiting: Vec::new(),
@@ -475,18 +521,31 @@ pub fn workspaces(cx: &App) -> Vec<WorkspaceHandle> {
 }
 
 /// A restart may not skip a failed claim, a non-workspace window or a busy tab.
-pub fn can_restart(cx: &App) -> bool {
+fn restart_state(cx: &App) -> crate::viewport::RestartState {
     let session = cx.global::<Session>();
     let windows = workspaces(cx);
-    session.inspected.is_some()
-        && session.quitting.is_none()
-        && !windows.is_empty()
-        && windows.len() == cx.windows().len()
-        && windows.iter().all(|window| {
-            window
+    if session.inspected.is_none()
+        || session.quitting.is_some()
+        || windows.is_empty()
+        || windows.len() != cx.windows().len()
+    {
+        return crate::viewport::RestartState::Busy;
+    }
+    windows
+        .iter()
+        .fold(crate::viewport::RestartState::Ready, |state, window| {
+            let next = window
                 .read(cx)
-                .is_ok_and(|workspace| workspace.can_restart(cx))
+                .map_or(crate::viewport::RestartState::Busy, |workspace| {
+                    workspace.restart_state(cx)
+                });
+            state.combine(next)
         })
+}
+
+/// A restart may not skip a failed claim, a non-workspace window or a busy tab.
+pub fn can_restart(cx: &App) -> bool {
+    restart_state(cx) == crate::viewport::RestartState::Ready
 }
 
 /// The window activations open into: the active one, else the last in front, else any.
@@ -895,6 +954,7 @@ pub fn begin_update_restart(on_ready: impl FnOnce(bool, &mut App) + 'static, cx:
     cx.global_mut::<Session>().restarting = Some(Restarting {
         answers: Confirmations::default(),
         on_ready: Some(Box::new(on_ready)),
+        reopen_wait: None,
     });
     continue_update_restart(cx);
 }
@@ -906,15 +966,108 @@ pub fn confirm_update_restart(changes: &Changes, cx: &mut App) {
     }
 }
 
+fn fail_restarting(mut restarting: Restarting, cx: &mut App) {
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.dismiss_update_restart_prompt(window, cx);
+        });
+    }
+    if let Some(on_ready) = restarting.on_ready.take() {
+        on_ready(false, cx);
+    }
+}
+
+/// Notifies an in-flight update restart that a post-save tab reopen finished.
+/// On failure, new edits/drafts during the wait, or any newly busy tab, the
+/// restart is held so the app stays open with its recovery message.
+pub(crate) fn update_restart_reopen_finished(ok: bool, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if !ok {
+        if let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
+            fail_restarting(restarting, cx);
+        }
+        return;
+    }
+    let snapshot = {
+        let session = cx.global::<Session>();
+        let Some(restarting) = session.restarting.as_ref() else {
+            return;
+        };
+        let Some(wait) = restarting.reopen_wait.as_ref() else {
+            return;
+        };
+        wait.snapshot.clone()
+    };
+    if WorkSnapshot::capture(cx) != snapshot {
+        if let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
+            fail_restarting(restarting, cx);
+        }
+        return;
+    }
+    match restart_state(cx) {
+        crate::viewport::RestartState::Busy => {
+            if let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
+                fail_restarting(restarting, cx);
+            }
+        }
+        crate::viewport::RestartState::Reopening => {}
+        crate::viewport::RestartState::Ready => {
+            if let Some(restarting) = cx.global_mut::<Session>().restarting.as_mut() {
+                restarting.reopen_wait = None;
+            }
+            continue_update_restart(cx);
+        }
+    }
+}
+
+fn timeout_update_restart_reopen(wait_id: u64, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let expired = cx
+        .global::<Session>()
+        .restarting
+        .as_ref()
+        .and_then(|r| r.reopen_wait.as_ref())
+        .is_some_and(|wait| wait.id == wait_id);
+    if expired && let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
+        fail_restarting(restarting, cx);
+    }
+}
+
 fn continue_update_restart(cx: &mut App) {
     let Some(mut restarting) = cx.global_mut::<Session>().restarting.take() else {
         return;
     };
-    if !can_restart(cx) {
-        if let Some(on_ready) = restarting.on_ready.take() {
-            on_ready(false, cx);
+    match restart_state(cx) {
+        crate::viewport::RestartState::Busy => {
+            fail_restarting(restarting, cx);
+            return;
         }
-        return;
+        crate::viewport::RestartState::Reopening => {
+            let wait_id = {
+                let session = cx.global_mut::<Session>();
+                session.next_reopen_wait_id += 1;
+                session.next_reopen_wait_id
+            };
+            let snapshot = WorkSnapshot::capture(cx);
+            let timeout = cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(UPDATE_RESTART_REOPEN_TIMEOUT)
+                    .await;
+                cx.update(|cx| timeout_update_restart_reopen(wait_id, cx));
+            });
+            restarting.reopen_wait = Some(ReopenWait {
+                id: wait_id,
+                snapshot,
+                _timeout: timeout,
+            });
+            cx.global_mut::<Session>().restarting = Some(restarting);
+            return;
+        }
+        crate::viewport::RestartState::Ready => {}
     }
     let windows = workspaces(cx);
     for handle in &windows {
@@ -933,9 +1086,7 @@ fn continue_update_restart(cx: &mut App) {
                 return;
             }
             Ok(Decision::Blocked) | Err(_) => {
-                if let Some(on_ready) = restarting.on_ready.take() {
-                    on_ready(false, cx);
-                }
+                fail_restarting(restarting, cx);
                 return;
             }
         }
