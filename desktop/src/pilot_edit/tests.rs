@@ -1063,8 +1063,9 @@ fn has_note(path: &Path) -> bool {
         .any(|entity| entity.fields.get("contents") == Some(&json!("Mine")))
 }
 
-/// Another program replaces or rewrites the open PDF. Save never overwrites that file. Save As, Save
-/// and a page command apply the edits to the pages that were opened, or say why they cannot.
+/// Another program replaces, rewrites or only touches the open PDF. Save never overwrites other bytes.
+/// Save As, Save, a page command and OCR apply to the pages that were opened, or say why they cannot. For
+/// a file with the same bytes nothing has changed.
 #[test]
 #[ignore = "requires evb-engine beside the test executable"]
 fn edits_never_join_the_pages_of_a_file_another_program_put_there() {
@@ -1076,24 +1077,33 @@ fn edits_never_join_the_pages_of_a_file_another_program_put_there() {
         PageThenSaveAs,
         Ocr,
     }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Other {
+        Replaced,
+        Rewritten,
+        Touched,
+        SameBytes,
+    }
     let root = crate::store::testing::scratch("replaced-source");
-    let cases = [
+    let mut cases = Vec::new();
+    for command in [
         Command::SaveAs,
         Command::CleanSaveAs,
         Command::SaveThenSaveAs,
         Command::PageThenSaveAs,
         Command::Ocr,
-    ]
-    .into_iter()
-    .flat_map(|command| {
-        [
-            (command, true, false),
-            (command, true, true),
-            (command, false, false),
-        ]
-    });
-    for (index, (command, checkpointed, in_place)) in cases.enumerate() {
-        let case = format!("{command:?}, checkpointed {checkpointed}, in place {in_place}");
+    ] {
+        for other in [
+            Other::Replaced,
+            Other::Rewritten,
+            Other::Touched,
+            Other::SameBytes,
+        ] {
+            cases.extend([true, false].map(|checkpointed| (command, other, checkpointed)));
+        }
+    }
+    for (index, (command, other, checkpointed)) in cases.into_iter().enumerate() {
+        let case = format!("{command:?}, {other:?}, checkpointed {checkpointed}");
         let dir = root.join(index.to_string());
         std::fs::create_dir(&dir).unwrap();
         let source = dir.join("open.pdf");
@@ -1106,6 +1116,7 @@ fn edits_never_join_the_pages_of_a_file_another_program_put_there() {
         edits
             .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
             .unwrap();
+        edits.remember_content(u64::MAX);
         let mut note = NoteDraft::sticky(1, pages[1], [80., 700.], "#ffd400").unwrap();
         note.text = "Mine".into();
         edits.accept_sticky(note).unwrap();
@@ -1118,25 +1129,54 @@ fn edits_never_join_the_pages_of_a_file_another_program_put_there() {
         if command == Command::CleanSaveAs {
             assert!(edits.undo());
         }
-        let other = other_program_pdf();
-        if in_place {
-            std::fs::write(&source, &other).unwrap();
-        } else {
-            let replacement = dir.join("replacement.pdf");
-            std::fs::write(&replacement, &other).unwrap();
-            std::fs::rename(&replacement, &source).unwrap();
+        let opened = std::fs::read(&source).unwrap();
+        let bytes = match other {
+            Other::Replaced | Other::Rewritten => other_program_pdf(),
+            Other::Touched | Other::SameBytes => opened,
+        };
+        match other {
+            Other::Rewritten => std::fs::write(&source, &bytes).unwrap(),
+            Other::Touched => {
+                let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+                let file = File::options().write(true).open(&source).unwrap();
+                file.set_modified(later).unwrap();
+            }
+            Other::Replaced | Other::SameBytes => {
+                let replacement = dir.join("replacement.pdf");
+                std::fs::write(&replacement, &bytes).unwrap();
+                std::fs::rename(&replacement, &source).unwrap();
+            }
         }
+        assert_ne!(engine::file_revision(&source).unwrap(), revision, "{case}");
+        let same = matches!(other, Other::Touched | Other::SameBytes);
 
-        let target = dir.join("copy.pdf");
         match command {
             Command::SaveAs | Command::CleanSaveAs => {}
             Command::Ocr => {
-                assert_eq!(edits.ocr_basis().err().unwrap().code, "conflict", "{case}");
+                let basis = edits.ocr_basis().unwrap();
+                let candidate = dir.join("candidate.pdf");
+                std::fs::copy(&basis.input, &candidate).unwrap();
+                let adopted =
+                    edits.adopt_ocr(&basis, &revision, &candidate, &Default::default(), &|| {
+                        false
+                    });
+                assert_eq!(adopted.is_ok(), same, "{case}: {:?}", adopted.err());
+                continue;
             }
             Command::SaveThenSaveAs => {
-                let error = edits.save(None, &revision, &pages).unwrap_err();
-                let expected = if in_place { "revision" } else { "conflict" };
-                assert_eq!(error.code, expected, "{case}");
+                let saved = edits.save(None, &revision, &pages);
+                if same {
+                    saved.unwrap_or_else(|error| panic!("{case}: {error:?}"));
+                    assert_eq!(words(&source), (2, 0), "{case}");
+                    assert!(has_note(&source) && !edits.dirty(), "{case}");
+                    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "{case}");
+                    continue;
+                }
+                let code = saved.unwrap_err().code;
+                assert!(
+                    matches!(code.as_str(), "conflict" | "revision"),
+                    "{case}: {code}"
+                );
                 assert!(edits.dirty(), "{case}");
             }
             Command::PageThenSaveAs => {
@@ -1148,18 +1188,32 @@ fn edits_never_join_the_pages_of_a_file_another_program_put_there() {
                     .begin_pages(op, &revision, pages.into())
                     .unwrap()
                     .run();
-                let moved = edits.finish_pages(done);
-                assert_eq!(moved.is_ok(), checkpointed && !in_place, "{case}");
+                let turned = edits.finish_pages(done);
+                assert_eq!(
+                    turned.is_ok(),
+                    same || (other == Other::Replaced && checkpointed),
+                    "{case}"
+                );
+                if same {
+                    // The next plain Save still knows the file.
+                    edits
+                        .save(None, &revision, &pages)
+                        .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+                    assert_eq!(words(&source), (2, 0), "{case}");
+                    assert!(has_note(&source), "{case}");
+                    continue;
+                }
             }
         }
+        let target = dir.join("copy.pdf");
         let saved = edits.save(Some(&target), &revision, &pages);
-        assert_eq!(std::fs::read(&source).unwrap(), other, "{case}");
-        if in_place {
+        assert_eq!(std::fs::read(&source).unwrap(), bytes, "{case}");
+        if other == Other::Rewritten {
             assert_eq!(saved.unwrap_err().code, "revision", "{case}");
             assert!(!target.exists(), "{case}");
             continue;
         }
-        saved.unwrap();
+        saved.unwrap_or_else(|error| panic!("{case}: {error:?}"));
         assert_eq!(words(&target), (2, 0), "{case}");
         assert_eq!(has_note(&target), command != Command::CleanSaveAs, "{case}");
     }

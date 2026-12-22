@@ -26,12 +26,7 @@ impl SharedDocument {
             return Err("errors.ocr.disabled");
         }
         let edits = self.edits.as_ref().ok_or("errors.ocr.noDocument")?;
-        let basis = edits
-            .ocr_basis()
-            .map_err(|error| match error.code.as_str() {
-                "conflict" => "errors.save.originalChanged",
-                _ => "errors.ocr.noDocument",
-            })?;
+        let basis = edits.ocr_basis().map_err(|_| "errors.ocr.noDocument")?;
         let supervisor = jobs::app().map_err(|_| "errors.ocr.start")?;
         let models = ocr_session::models(cx);
         let request = Request {
@@ -107,7 +102,7 @@ impl SharedDocument {
                     Err(error) if error.code == "cancelled" => {
                         document.end_ocr(Finish::Cancelled, cx)
                     }
-                    Err(error) if matches!(error.code.as_str(), "revision" | "conflict") => {
+                    Err(error) if error.code == "revision" => {
                         document.finish_ocr(Outcome::Changed, cx)
                     }
                     Err(error) => document.end_ocr(

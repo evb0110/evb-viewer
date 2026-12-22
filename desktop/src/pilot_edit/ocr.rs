@@ -7,9 +7,7 @@
 //! writes them onto the searchable copy. Saved ones are in those bytes, which the engine carries over,
 //! and a Save finds them again by their `/NM` name. The drafts a crash keeps are rebound to the new
 //! revision in the same commit.
-use super::{
-    Error, NoteDrafts, PilotEdit, ensure_directory, holds, recovery, replaced, store_error,
-};
+use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error};
 use crate::{
     engine,
     history::{
@@ -43,8 +41,7 @@ pub struct OcrBasis {
 }
 
 impl PilotEdit {
-    /// The bytes an OCR run reads now: what the views show. A file another program replaced holds a
-    /// different document, whose text must not join these edits.
+    /// The bytes an OCR run reads now: what the views show.
     pub fn ocr_basis(&self) -> Result<OcrBasis, Error> {
         let slot = self.document.directory.lock().unwrap();
         let document = slot.as_ref();
@@ -62,17 +59,8 @@ impl PilotEdit {
         let input = document
             .and_then(|document| document.state().destination)
             .map_or_else(|| self.source.clone(), PathBuf::from);
-        let read = engine::file_revision(&input)?;
-        let same = match (document, &self.document.opened) {
-            (Some(document), _) => holds(&input, &document.state().baseline.unwrap_or_default()),
-            (None, Some(opened)) => engine::handle_revision(&opened.lock().unwrap())? == read,
-            (None, None) => true,
-        };
-        if !same {
-            return Err(replaced());
-        }
         Ok(OcrBasis {
-            file_revision: Some(read),
+            file_revision: Some(engine::file_revision(&input)?),
             input,
             expected: None,
             lease: None,
@@ -100,7 +88,10 @@ impl PilotEdit {
             let destination = state
                 .destination
                 .map_or_else(|| self.source.clone(), PathBuf::from);
-            if engine::file_revision(&destination)? != *read {
+            // Text recognized in a file another program put there must not join these edits.
+            if engine::file_revision(&destination)? != *read
+                || self.document.destination(document)?.is_none()
+            {
                 return Err(changed());
             }
         }

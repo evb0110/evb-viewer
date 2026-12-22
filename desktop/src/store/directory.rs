@@ -862,6 +862,15 @@ impl DocumentDirectory {
         Ok(Some(current))
     }
 
+    /// The destination holds the baseline's bytes under other metadata, `fact`.
+    pub fn rebaseline(&mut self, fact: String) -> Result<(), StoreError> {
+        self.admit()?;
+        self.commit(Manifest {
+            baseline: Some(fact),
+            ..self.manifest.clone()
+        })
+    }
+
     /// Protects the signed original at `path`: from now on a plain Save needs Save As, and Save As refuses it.
     #[allow(
         dead_code,
