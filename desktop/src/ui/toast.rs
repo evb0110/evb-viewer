@@ -745,14 +745,15 @@ impl Render for ToastHost {
                             .py(px(tokens::SPACE_XS))
                             .rounded(px(tokens::RADIUS_SM))
                             .text_xs()
+                            .border_1()
                             .when(primary, |btn| {
-                                btn.bg(primary_bg)
+                                btn.border_color(primary_bg)
+                                    .bg(primary_bg)
                                     .text_color(primary_fg)
                                     .hover(move |s| s.opacity(0.9))
                             })
                             .when(!primary, |btn| {
-                                btn.border_1()
-                                    .border_color(border_default)
+                                btn.border_color(border_default)
                                     .bg(popover_bg)
                                     .text_color(popover_fg)
                                     .hover(move |s| s.bg(theme.hover))

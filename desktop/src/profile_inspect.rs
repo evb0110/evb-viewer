@@ -13,7 +13,7 @@
 //! `electron/settings.ts`, `recentFiles.ts`, `updateHealthMarker.ts`, `file-access/` and the feature
 //! stores for the user-data files. Each file is validated once, here, when it is read (W2 item 3).
 
-use crate::store::witness;
+use crate::store::{publication, witness};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -1304,13 +1304,10 @@ fn publish_checks(checks: &mut Vec<Value>, role: &str, record: &Pending, baselin
         check["siblingTempName"] = Value::Bool(sibling);
         checks.push(check);
     }
-    if let (Some(parent), Some(name)) = (destination.parent(), destination.file_name()) {
-        let mut displaced = OsString::from(".");
-        displaced.push(name);
-        displaced.push(".evb-replaced");
+    if destination.file_name().is_some() {
         checks.push(external(
             &format!("{role}.displacedOriginal"),
-            &parent.join(displaced).to_string_lossy(),
+            &publication::displaced_path(destination).to_string_lossy(),
             &[("baseline", baseline)],
         ));
     }
