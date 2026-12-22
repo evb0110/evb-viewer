@@ -161,6 +161,12 @@ pub fn start(start: Start, events: Events) -> Result<Pi, String> {
     env.push(("EVB_MCP_TOKEN".into(), start.mcp_token.clone().into()));
     env.push(("EVB_MCP_ALLOWED_TOOLS".into(), tools.into()));
     env.push(("EVB_PI_VERIFY_NONCE".into(), nonce.clone().into()));
+    env.push((
+        "EVB_MCP_TOOL_TIMEOUT_MS".into(),
+        crate::assistant::limits::TOOL_CALL_TIMEOUT_MS
+            .to_string()
+            .into(),
+    ));
     let (lines, received) = mpsc::channel();
     let provider = Provider::spawn(
         Spec {

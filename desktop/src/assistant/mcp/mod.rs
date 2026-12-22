@@ -83,12 +83,97 @@ pub struct Contract {
     pub pi_extension: String,
 }
 
+/// Explicit Next-only MCP input schema additions layered on top of Stable's `contract.json`,
+/// so `contract.json` stays identical to what Stable generates.
+pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mut [Value]) {
+    let char_offset = (
+        "charOffset",
+        json!({
+            "type": "number",
+            "description": "Zero-based character offset into each page text for continuing past maxCharsPerPage. Defaults to 0.",
+        }),
+    );
+    let search_offset = (
+        "offset",
+        json!({
+            "type": "number",
+            "description": "Zero-based match offset for paginating past maxResults. Defaults to 0.",
+        }),
+    );
+
+    let insert_prop = |schema: &mut Value, (key, spec): (&str, &Value)| {
+        if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            props.insert(key.to_owned(), spec.clone());
+        }
+    };
+
+    for tool in tools {
+        let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        match name.as_str() {
+            "evb_read_document_pages" => {
+                if let Some(schema) = tool.get_mut("inputSchema") {
+                    insert_prop(schema, (char_offset.0, &char_offset.1));
+                }
+            }
+            "evb_search_document" | "evb_viewer_search_open_document" => {
+                if let Some(schema) = tool.get_mut("inputSchema") {
+                    insert_prop(schema, (search_offset.0, &search_offset.1));
+                }
+            }
+            "evb_read_action" | "evb_run_action" => {
+                if let Some(branches) = tool
+                    .get_mut("inputSchema")
+                    .and_then(|s| s.get_mut("oneOf"))
+                    .and_then(Value::as_array_mut)
+                {
+                    for branch in branches {
+                        let cap_id = branch
+                            .pointer("/properties/id/const")
+                            .and_then(Value::as_str);
+                        let addition = match cap_id {
+                            Some("document.read_pages") => Some((char_offset.0, &char_offset.1)),
+                            Some("document.search") => Some((search_offset.0, &search_offset.1)),
+                            _ => None,
+                        };
+                        if let Some(addition) = addition
+                            && let Some(input_schema) = branch.pointer_mut("/properties/input")
+                        {
+                            insert_prop(input_schema, addition);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for capability in capabilities {
+        let addition = match capability.get("id").and_then(Value::as_str) {
+            Some("document.read_pages") => Some((char_offset.0, &char_offset.1)),
+            Some("document.search") => Some((search_offset.0, &search_offset.1)),
+            _ => None,
+        };
+        if let Some(addition) = addition
+            && let Some(schema) = capability.get_mut("inputSchema")
+        {
+            insert_prop(schema, addition);
+        }
+    }
+}
+
 pub fn contract() -> &'static Contract {
     static CONTRACT: OnceLock<Contract> = OnceLock::new();
     CONTRACT.get_or_init(|| {
         let mut data: Value =
             serde_json::from_str(include_str!("contract.json")).expect("valid MCP contract");
         let take = |data: &mut Value, key: &str| data[key].take();
+        let mut tools: Vec<Value> =
+            serde_json::from_value(take(&mut data, "tools")).unwrap_or_default();
+        let mut capabilities: Vec<Value> =
+            serde_json::from_value(take(&mut data, "capabilities")).unwrap_or_default();
+        apply_next_schema_additions(&mut tools, &mut capabilities);
         Contract {
             protocol_version: take(&mut data, "protocolVersion")
                 .as_str()
@@ -99,7 +184,7 @@ pub fn contract() -> &'static Contract {
                 .as_str()
                 .unwrap_or_default()
                 .into(),
-            tools: serde_json::from_value(take(&mut data, "tools")).unwrap_or_default(),
+            tools,
             internal_overrides: serde_json::from_value(take(&mut data, "internalOverrides"))
                 .unwrap_or_default(),
             assistant_tools: serde_json::from_value(take(&mut data, "assistantTools"))
@@ -108,8 +193,7 @@ pub fn contract() -> &'static Contract {
             prompts: serde_json::from_value(take(&mut data, "prompts")).unwrap_or_default(),
             prompt_texts: serde_json::from_value(take(&mut data, "promptTexts"))
                 .unwrap_or_default(),
-            capabilities: serde_json::from_value(take(&mut data, "capabilities"))
-                .unwrap_or_default(),
+            capabilities,
             role_prompt: take(&mut data, "rolePrompt")
                 .as_str()
                 .unwrap_or_default()

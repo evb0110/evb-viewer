@@ -25,7 +25,6 @@ pub const OCR_TIMEOUT: Duration = Duration::from_secs(4 * 3600);
 /// Save or OCR is never reported as failed while the app is still running it.
 pub const TOOL_CALL_TIMEOUT: Duration = OCR_TIMEOUT;
 pub const TOOL_TIMEOUT_SECONDS: u32 = TOOL_CALL_TIMEOUT.as_secs() as u32;
-#[cfg(test)]
 pub const TOOL_CALL_TIMEOUT_MS: u64 = TOOL_CALL_TIMEOUT.as_millis() as u64;
 
 /// Maximum loopback HTTP JSON-RPC request body accepted by the MCP server (16 MiB).
@@ -62,22 +61,15 @@ mod tests {
         );
 
         let pi_ext = &mcp::contract().pi_extension;
-        let pi_timeout = pi_ext
-            .lines()
-            .find_map(|line| {
-                line.trim()
-                    .strip_prefix("const TOOL_CALL_TIMEOUT_MS = ")
-                    .and_then(|rest| rest.strip_suffix(';'))
-            })
-            .expect("Pi extension must declare TOOL_CALL_TIMEOUT_MS");
-        let parsed: u64 = pi_timeout
-            .replace('_', "")
-            .parse()
-            .expect("numeric TOOL_CALL_TIMEOUT_MS");
-        assert_eq!(
-            parsed, TOOL_CALL_TIMEOUT_MS,
-            "Pi extension TOOL_CALL_TIMEOUT_MS must match limits::TOOL_CALL_TIMEOUT_MS"
+        assert!(
+            pi_ext.contains("const DEFAULT_TOOL_CALL_TIMEOUT_MS = 120_000;"),
+            "Pi extension must keep Stable's 120s default timeout"
         );
+        assert!(
+            pi_ext.contains("const TOOL_TIMEOUT_ENV = 'EVB_MCP_TOOL_TIMEOUT_MS';"),
+            "Pi extension must read Next's EVB_MCP_TOOL_TIMEOUT_MS override"
+        );
+        assert_eq!(TOOL_CALL_TIMEOUT_MS, 14_400_000);
     }
 
     #[test]

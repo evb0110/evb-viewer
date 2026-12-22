@@ -46,9 +46,13 @@ fn the_contract_matches_the_typescript_server_exactly() {
         workspace: &fake,
         cancel: &cancel,
     };
+    let mut expected_tools: Vec<Value> = serde_json::from_value(golden["tools"].clone()).unwrap();
+    let mut expected_capabilities: Vec<Value> =
+        serde_json::from_value(golden["capabilities"].clone()).unwrap();
+    super::apply_next_schema_additions(&mut expected_tools, &mut expected_capabilities);
     assert_eq!(
         call(&external, "tools/list", json!({}))["result"]["tools"],
-        golden["tools"]
+        Value::Array(expected_tools)
     );
     let scopes = Scopes::default();
     let internal = Context {
@@ -134,7 +138,7 @@ fn the_contract_matches_the_typescript_server_exactly() {
         .as_array()
         .unwrap()
         .iter()
-        .zip(golden["capabilities"].as_array().unwrap())
+        .zip(expected_capabilities.iter())
     {
         for key in [
             "id",
@@ -940,4 +944,37 @@ fn read_pages_and_search_paginate_completely_with_offsets() {
         assert_eq!(body["truncated"], next_offset.is_some());
     }
     assert_eq!(collected.len(), 5);
+
+    // Next-only schema additions also validate through evb_read_action capability dispatch.
+    let via_read_action = tool(
+        &cx,
+        "evb_read_action",
+        json!({
+            "tabId": "tab-a",
+            "id": "document.read_pages",
+            "input": {"pages": [1], "maxCharsPerPage": 4, "charOffset": 4}
+        }),
+    );
+    assert_eq!(
+        via_read_action["structuredContent"]["pages"][0]["text"],
+        "εζηθ"
+    );
+    let via_search_action = tool(
+        &cx,
+        "evb_read_action",
+        json!({
+            "tabId": "tab-a",
+            "id": "document.search",
+            "input": {"pages": [2], "query": "hit", "maxResults": 2, "offset": 3}
+        }),
+    );
+    assert_eq!(via_search_action["structuredContent"]["offset"], 3);
+    assert_eq!(
+        via_search_action["structuredContent"]["results"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(via_search_action["structuredContent"]["nextOffset"].is_null());
 }

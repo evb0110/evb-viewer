@@ -281,12 +281,6 @@ const MCP_TOOL_SCHEMA_DEFINITIONS = [
             maxCharsPerPage: v.optional(
                 v.pipe(v.number(), v.description('Maximum characters to return per page. Defaults to 6000 and is capped at 30000.')),
             ),
-            charOffset: v.optional(
-                v.pipe(
-                    v.number(),
-                    v.description('Zero-based character offset into each page text for continuing past maxCharsPerPage. Defaults to 0.'),
-                ),
-            ),
         }),
         outputSchema: OBJECT_OUTPUT_SCHEMA,
         annotations: READ_ONLY_CLOSED_ANNOTATIONS,

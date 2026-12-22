@@ -16,12 +16,24 @@ const URL_ENV = 'EVB_MCP_URL';
 const TOKEN_ENV = 'EVB_MCP_TOKEN';
 const ALLOWED_TOOLS_ENV = 'EVB_MCP_ALLOWED_TOOLS';
 const VERIFY_NONCE_ENV = 'EVB_PI_VERIFY_NONCE';
+const TOOL_TIMEOUT_ENV = 'EVB_MCP_TOOL_TIMEOUT_MS';
 const VERIFY_STATUS_KEY = 'evb-mcp-isolation';
 const FAIL_CLOSED_EXIT_CODE = 7;
 const STARTUP_TIMEOUT_MS = 10_000;
-// Matches desktop/src/assistant/limits.rs::TOOL_CALL_TIMEOUT (4 hours, covering long OCR jobs).
-const TOOL_CALL_TIMEOUT_MS = 14_400_000;
+const DEFAULT_TOOL_CALL_TIMEOUT_MS = 120_000;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+/** @returns {number} */
+function resolveToolCallTimeoutMs() {
+    const raw = process.env[TOOL_TIMEOUT_ENV]?.trim();
+    if (!raw) {
+        return DEFAULT_TOOL_CALL_TIMEOUT_MS;
+    }
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : DEFAULT_TOOL_CALL_TIMEOUT_MS;
+}
+
+const TOOL_CALL_TIMEOUT_MS = resolveToolCallTimeoutMs();
 
 /** @param {string} rawUrl */
 function parseLoopbackEndpoint(rawUrl) {
