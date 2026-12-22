@@ -296,6 +296,9 @@ impl Viewer {
                 window.prevent_default();
                 cx.stop_propagation();
             })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(field.clone())
             .child(div().absolute().inset_0().border_1().border_color(border));
         let mut layer = div().absolute().inset_0().child(editor);
