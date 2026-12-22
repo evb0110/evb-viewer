@@ -4275,12 +4275,18 @@ impl Render for Viewer {
                 if viewer.sidebar_dragging() {
                     viewer.move_sidebar_drag(event, cx);
                 }
+                if viewer.review_dragging() {
+                    viewer.move_review_drag(event, cx);
+                }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
                     if viewer.sidebar_dragging() {
                         viewer.finish_sidebar_drag(cx);
+                    }
+                    if viewer.review_dragging() {
+                        viewer.finish_review_drag(cx);
                     }
                 }),
             )
@@ -4298,10 +4304,9 @@ impl Render for Viewer {
                             canvas(
                                 move |bounds: Bounds<Pixels>, _, cx| {
                                     body_entity.update(cx, |viewer, cx| {
-                                        viewer.record_sidebar_pane_width(
-                                            f32::from(bounds.size.width),
-                                            cx,
-                                        );
+                                        let width = f32::from(bounds.size.width);
+                                        viewer.record_sidebar_pane_width(width, cx);
+                                        viewer.sync_review_pane_width(width, cx);
                                     });
                                 },
                                 |_, _, _, _| {},
@@ -4324,6 +4329,7 @@ impl Render for Viewer {
                     .flatten(),
             )
             .children(self.controls.menu_layer(cx))
+            .children(self.review_menu_layer(cx))
     }
 }
 
@@ -4350,6 +4356,9 @@ impl Viewer {
         }
         if let Some(print_warning) = self.print_warning_toast(tab_id, viewer) {
             items.push(print_warning);
+        }
+        if let Some(review) = self.review_toast(tab_id, viewer, cx) {
+            items.push(review);
         }
         items
     }
