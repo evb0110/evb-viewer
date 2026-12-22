@@ -574,6 +574,7 @@ impl WorkspaceWindow {
         });
         let activation = cx.observe_window_activation(window, |workspace, window, cx| {
             if window.is_window_active() {
+                ui::motion::follow_system(cx);
                 session::set_front(window.window_handle(), cx);
                 // Refresh the snapshot and defer menu rebuilding until this
                 // `&mut WorkspaceWindow` borrow ends; calling `shell::menus`

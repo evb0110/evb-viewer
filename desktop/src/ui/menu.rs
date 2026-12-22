@@ -1792,13 +1792,14 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     .position(sub.anchor)
                     .anchor(Anchor::TopLeft)
                     .snap_to_window_with_margin(px(8.))
-                    .child(
+                    .child(super::motion::menu_in(
                         div().relative().child(sub.popup.clone()).child(
                             canvas(move |bounds, _, _| bounds_cell.set(bounds), |_, _, _, _| {})
                                 .absolute()
                                 .inset_0(),
                         ),
-                    ),
+                        ("submenu-in", sub.popup.entity_id()),
+                    )),
             )
             .with_priority(MENU_PRIORITY + 1)
             .into_any_element()
@@ -2429,7 +2430,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
             Anchor::TopRight,
         ),
     };
-    let child: AnyElement = match &open.content {
+    let (child, opening) = match &open.content {
         OpenContent::Popup {
             popup,
             pending_select_first,
@@ -2437,7 +2438,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
         } => {
             let popup_handle = popup.clone();
             let pending = pending_select_first.clone();
-            div()
+            let surface = div()
                 .on_children_prepainted(move |_, window, cx| {
                     if pending.replace(false) {
                         let popup_handle = popup_handle.clone();
@@ -2450,11 +2451,11 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
                         });
                     }
                 })
-                .child(popup.clone())
-                .into_any_element()
+                .child(popup.clone());
+            (surface, popup.entity_id())
         }
-        OpenContent::Panel { panel, .. } => panel.clone().into_any_element(),
-        OpenContent::Rich { panel, .. } => panel.clone().into_any_element(),
+        OpenContent::Panel { panel, .. } => (div().child(panel.clone()), panel.entity_id()),
+        OpenContent::Rich { panel, .. } => (div().child(panel.clone()), panel.entity_id()),
     };
     Some(
         deferred(
@@ -2462,7 +2463,8 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
                 .position(position)
                 .anchor(corner)
                 .snap_to_window_with_margin(px(8.))
-                .child(child),
+                // Each opening has its own entity, so a menu that replaces another fades in too.
+                .child(super::motion::menu_in(child, ("menu-in", opening))),
         )
         .with_priority(MENU_PRIORITY)
         .into_any_element(),

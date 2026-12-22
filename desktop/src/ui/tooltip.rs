@@ -106,7 +106,7 @@ impl Render for AppTooltipView {
             return div().into_any_element();
         }
         live.shown = true;
-        div().child(self.inner.clone()).into_any_element()
+        super::motion::menu_in(div().child(self.inner.clone()), "tooltip-in").into_any_element()
     }
 }
 
@@ -538,6 +538,8 @@ mod tests {
         cx.update(|cx| {
             cx.set_global(crate::shell::settings::Settings::load(None));
             crate::ui::install(cx);
+            // Judges the finished tooltip, not its fade.
+            cx.set_reduce_motion(true);
         });
         let probe = cx.new(|_| RowListProbe { rows, unique_ids });
         let window = cx.update(|cx| {

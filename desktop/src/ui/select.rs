@@ -717,11 +717,12 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                             let max_height =
                                 (viewport.height - frame.top - frame.bottom - margin * 2.)
                                     .max(px(0.));
-                            let mut list = list
+                            let list = list
                                 .min_w(popup_width.min(max_width))
                                 .max_w(max_width)
-                                .max_h(px(SELECT_CONTENT_MAX_HEIGHT * scale).min(max_height))
-                                .into_any_element();
+                                .max_h(px(SELECT_CONTENT_MAX_HEIGHT * scale).min(max_height));
+                            let mut list =
+                                super::motion::menu_in(list, "select-in").into_any_element();
                             let measured = list.layout_as_root(
                                 size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
                                 window,

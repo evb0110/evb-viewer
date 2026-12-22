@@ -1305,7 +1305,7 @@ impl Viewer {
                 anchored()
                     .position(anchor_pos)
                     .snap_to_window_with_margin(Edges::all(px(8.0)))
-                    .child(content),
+                    .child(crate::ui::motion::menu_in(content, "zoom-popover-in")),
             )
             .with_priority(100)
             .into_any_element(),
@@ -3542,6 +3542,8 @@ mod tests {
 
     #[gpui::test]
     fn toolbar_icon_tooltip_paints_on_tab_focus(cx: &mut gpui::TestAppContext) {
+        // Judges the finished surface, not its fade.
+        cx.update(|cx| cx.set_reduce_motion(true));
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("toolbar-focus-tip", cx);
         let handle = cx.update(|window, _| window.window_handle());
         cx.simulate_window_resize(handle, gpui::size(px(1000.), px(820.)));

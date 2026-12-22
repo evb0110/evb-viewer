@@ -339,7 +339,7 @@ impl RenderOnce for PopoverElement {
                         .position(anchor_pos)
                         .anchor(anchor_corner)
                         .snap_to_window_with_margin(px(POPOVER_MARGIN * scale))
-                        .child(surface),
+                        .child(super::motion::menu_in(surface, "popover-in")),
                 )
                 .with_priority(POPOVER_PRIORITY),
             );
