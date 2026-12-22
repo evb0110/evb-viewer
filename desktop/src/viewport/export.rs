@@ -16,6 +16,7 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
+    ui::{Dialog, DialogButton},
 };
 use gpui::{
     AnyElement, ClickEvent, Context, MouseButton, Role, SharedString, Task, Window, div,
@@ -36,6 +37,8 @@ pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
     /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
     outcome: Option<ExportOutcome>,
+    /// Outcome of the most recent completed export run, for agent waiters.
+    last_result: Option<Result<(), String>>,
     /// Non-blocking print warning toast (omitted annotations / layout warnings, matching Stable).
     print_warning: Option<(String, String)>,
     _task: Option<Task<()>>,
@@ -45,14 +48,17 @@ enum Running {
     Docx(Stop),
     Engine(Stop, output::Format),
     PreparingPrint(Stop),
-    SystemPrint,
+    SystemPrint(Option<Stop>),
 }
 
 impl Running {
     fn stop(&self) {
         match self {
-            Self::Docx(stop) | Self::Engine(stop, _) | Self::PreparingPrint(stop) => stop.stop(),
-            Self::SystemPrint => {}
+            Self::Docx(stop)
+            | Self::Engine(stop, _)
+            | Self::PreparingPrint(stop)
+            | Self::SystemPrint(Some(stop)) => stop.stop(),
+            Self::SystemPrint(None) => {}
         }
     }
 }
@@ -88,11 +94,24 @@ impl Viewer {
 
     #[cfg(test)]
     pub(crate) fn set_exporting_for_test(&mut self, running: bool) {
-        self.export.running = running.then_some((Running::SystemPrint, 0, 1));
+        self.export.running = running.then_some((Running::SystemPrint(None), 0, 1));
     }
 
     pub(super) fn exporting_docx(&self) -> bool {
         matches!(self.export.running, Some((Running::Docx(_), ..)))
+    }
+
+    pub(super) fn clear_export_result(&mut self) {
+        self.export.last_result = None;
+    }
+
+    pub(super) fn export_result(&self) -> Option<Result<(), String>> {
+        self.export.last_result.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_export_result_for_test(&mut self, result: Option<Result<(), String>>) {
+        self.export.last_result = result;
     }
 
     /// Surfaces a completed Extract-to-New-PDF file through the standard saved-file
@@ -165,6 +184,7 @@ impl Viewer {
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
         self.export.outcome = None;
+        self.export.last_result = None;
         let request = Request {
             source,
             pages: Some(pages),
@@ -217,6 +237,12 @@ impl Viewer {
                     return;
                 }
                 let strings = &cx.global::<Settings>().active.strings;
+                viewer.export.last_result = Some(match &result {
+                    Ok(Outcome::Saved { .. }) => Ok(()),
+                    Ok(Outcome::NoText) => Err(strings.text("errors.ocr.noText").to_owned()),
+                    Ok(Outcome::Cancelled) => Err("DOCX export was cancelled.".into()),
+                    Err(message) => Err(message.clone()),
+                });
                 let (event, outcome) = match result {
                     Ok(Outcome::Saved { unavailable }) if unavailable.is_empty() => (
                         "saved",
@@ -297,8 +323,10 @@ impl Viewer {
             let event = match cancel {
                 Running::Docx(_) => "docx-cancel-requested",
                 Running::Engine(..) => "output-cancel-requested",
-                Running::PreparingPrint(_) => "print-cancel-requested",
-                Running::SystemPrint => return,
+                Running::PreparingPrint(_) | Running::SystemPrint(Some(_)) => {
+                    "print-cancel-requested"
+                }
+                Running::SystemPrint(None) => return,
             };
             self.record(serde_json::json!({"event": event}));
             cx.notify();
@@ -315,14 +343,18 @@ impl Viewer {
         use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone};
         let strings = &cx.global::<Settings>().active.strings;
         let weak = viewer.downgrade();
+        // A conversion shows its progress in its own dialog, not here.
+        if self.converting() {
+            return None;
+        }
         if let Some((active, done, total)) = &self.export.running {
             let label = strings.text(match active {
                 Running::Docx(_) => "toolbar.exportDocx",
                 Running::Engine(_, format) => format.status(),
                 Running::PreparingPrint(_) => "print.preparing",
-                Running::SystemPrint => "print.waitingForSystem",
+                Running::SystemPrint(_) => "print.waitingForSystem",
             });
-            let line = if matches!(active, Running::SystemPrint) {
+            let line = if matches!(active, Running::SystemPrint(_)) {
                 label.to_owned()
             } else {
                 format!("{label} · {done}/{total}")
@@ -330,7 +362,7 @@ impl Viewer {
             let mut item = ToastItem::new(format!("export-{tab_id}"), ToastTone::Info, line)
                 .lifetime(ToastLifetime::Persistent)
                 .dismissible(false);
-            if !matches!(active, Running::SystemPrint) {
+            if !matches!(active, Running::SystemPrint(None)) {
                 let cancel_label = strings
                     .text(if matches!(active, Running::Docx(_)) {
                         "toolbar.cancelDocxExport"
@@ -372,9 +404,6 @@ impl Viewer {
         } else {
             ToastLifetime::Default
         });
-        if *warn {
-            item = item.details(line.clone()).copy_text(line.clone());
-        }
         if let Some(retry) = *retry {
             let retry_label = strings.text("common.retry").to_owned();
             let retry_viewer = weak.clone();
@@ -490,7 +519,7 @@ impl Viewer {
             .document
             .as_ref()
             .is_some_and(|doc| matches!(doc.source, super::Source::Djvu(_)));
-        if !is_djvu || self.converting() {
+        if !is_djvu {
             return None;
         }
         let active = &cx.global::<Settings>().active;
@@ -559,77 +588,68 @@ impl Viewer {
         )
     }
 
-    pub(super) fn conversion_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The one progress display of a DjVu conversion, over its own view
+    /// (Stable `DjvuConversionOverlay`). Its keys are the viewer's: Escape,
+    /// Enter and Space cancel.
+    pub(super) fn conversion_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some((Running::Engine(_, output::Format::Pdf), done, total)) = &self.export.running
+        else {
+            return None;
+        };
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
         let title = active.strings.text("djvu.overlayConverting").to_owned();
         let cancel = active.strings.text("common.cancel").to_owned();
-        let (_, done, total) = self.export.running.as_ref().unwrap();
-        let label = format!("{title} · {done}/{total}");
-        let fill = if *total > 0 {
-            ((*done as f32) / ((*total).max(1) as f32)).clamp(0.0, 1.0)
-        } else {
-            0.15
-        };
-        div()
-            .id("conversion-progress")
-            .role(Role::Dialog)
-            .aria_label(SharedString::from(label.clone()))
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .child(
-                div()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.overlay)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_4()
-                    .w(px(360. * scale))
-                    .max_w_full()
-                    .text_size(px(14. * scale))
-                    .child(label)
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(6. * scale))
-                            .rounded_full()
-                            .bg(theme.border)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(gpui::relative(fill))
-                                    .rounded_full()
-                                    .bg(theme.primary),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("cancel-conversion")
-                            .role(Role::Button)
-                            .track_focus(&self.focus)
-                            .aria_label(SharedString::from(cancel.clone()))
-                            .rounded_md()
-                            .px_3()
-                            .py_2()
-                            .bg(theme.selected)
-                            .text_color(theme.primary)
-                            .cursor_pointer()
-                            .child(cancel)
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                viewer.cancel_export(cx)
-                            })),
-                    ),
-            )
-            .into_any_element()
+        let count = format!("{done}/{total}");
+        let fill = ((*done as f32) / ((*total).max(1) as f32)).clamp(0.0, 1.0);
+        let viewer = cx.entity().downgrade();
+        Some(
+            Dialog::new(&self.focus, title)
+                .width(440.)
+                .keyboard(false)
+                .button(DialogButton::secondary(cancel, move |_, cx| {
+                    let _ = viewer.update(cx, |viewer, cx| viewer.cancel_export(cx));
+                }))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(6. * scale))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(theme.border)
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(fill))
+                                .rounded_full()
+                                .bg(theme.primary),
+                        ),
+                )
+                .child(div().text_color(theme.muted).child(count))
+                .into_any_element(),
+        )
+    }
+
+    /// The converted PDF takes the DjVu's place in this view, on the same
+    /// page and at the same zoom. `pages` are the source pages it holds.
+    pub(super) fn open_converted(
+        &mut self,
+        pdf: super::Opened,
+        pages: &[u32],
+        cx: &mut Context<Self>,
+    ) {
+        let mut anchor = self.live_anchor();
+        anchor.page = pages.partition_point(|&page| (page as usize) < anchor.page) + 1;
+        anchor.page = anchor.page.min(pages.len().max(1));
+        let (zoom, rotation) = (self.zoom, self.rotation);
+        let (continuous, view_mode) = (self.continuous, self.view_mode);
+        self.release(cx);
+        self.accept(pdf, cx);
+        (self.zoom, self.rotation) = (zoom, rotation);
+        (self.continuous, self.view_mode) = (continuous, view_mode);
+        self.page = anchor.page;
+        self.tab.anchor = Some(anchor);
     }
 
     /// The text catalog follows the working PDF and the review drafts. Visual
@@ -699,9 +719,11 @@ impl Viewer {
         let suffix = request.format.suffix();
         let name = crate::store::publication::name_with_suffix(&format!("{stem}.{suffix}"), "")
             .unwrap_or_else(|_| format!("document.{suffix}"));
+        let previous = window.focused(cx);
         let response = cx.prompt_for_new_path(folder, Some(&name));
         self.controls.set_picker(true);
         self.export.outcome = None;
+        self.export.last_result = None;
         self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
             let response = response.await;
             let _ = viewer.update_in(cx, |viewer, window, cx| {
@@ -713,9 +735,9 @@ impl Viewer {
                             .shared()
                             .is_some_and(|s| s.read(cx).key == source.owner) =>
                     {
-                        if request.format == output::Format::Pdf
-                            && viewer.focus.contains_focused(window, cx)
-                        {
+                        // The conversion dialog takes the keys, unless the
+                        // reader has moved elsewhere while choosing.
+                        if request.format == output::Format::Pdf && window.focused(cx) == previous {
                             window.focus(&viewer.focus, cx);
                         }
                         viewer.run_output(source, request, path, cx);
@@ -737,6 +759,7 @@ impl Viewer {
         let strings = cx.global::<Settings>().active.strings.clone();
         let stop = Stop::default();
         let count = request.pages.len() as u32;
+        let chosen = request.pages.clone();
         let format = request.format;
         let readers = cx
             .global::<crate::workspace::session::Session>()
@@ -773,14 +796,16 @@ impl Viewer {
                 }
                 if let Some(opened) = opened {
                     match opened {
-                        Ok(pdf) => {
-                            viewer.release(cx);
-                            viewer.accept(pdf, cx);
-                        }
+                        Ok(pdf) => viewer.open_converted(pdf, &chosen, cx),
                         Err(path) => viewer.open_error("errors.file.open", Some(path), cx),
                     }
                 }
                 let strings = &cx.global::<Settings>().active.strings;
+                viewer.export.last_result = Some(match &result {
+                    output::Outcome::Saved { .. } => Ok(()),
+                    output::Outcome::Warning(message) => Err(message.clone()),
+                    output::Outcome::Cancelled => Err("The export was cancelled.".into()),
+                });
                 let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved { paths, omitted } => {
                         let first = paths.first().cloned();
@@ -920,8 +945,8 @@ impl Viewer {
         Some(prepared)
     }
 
-    // Once the native dialog owns the job only it can cancel. Keep the PDF in
-    // the worker, even if its tab disappears before the system returns.
+    // Windows draws each sheet itself and can still cancel between sheets.
+    // Other platforms hand cancellation to the native print system.
     pub(super) fn deliver_print(
         &mut self,
         prepared: output::Prepared,
@@ -931,10 +956,16 @@ impl Viewer {
     ) {
         #[cfg(target_os = "linux")]
         let parent = crate::print::dialog_parent(_window);
-        self.export.running = Some((Running::SystemPrint, 0, prepared.sheets));
+        #[cfg(windows)]
+        let stop = Stop::default();
+        #[cfg(windows)]
+        let running = Running::SystemPrint(Some(stop.clone()));
+        #[cfg(not(windows))]
+        let running = Running::SystemPrint(None);
+        self.export.running = Some((running, 0, prepared.sheets));
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
             let result = cx.background_executor().spawn(async move {
-                prepared.deliver(printer, #[cfg(target_os="linux")] parent)
+                prepared.deliver(printer, #[cfg(windows)] stop, #[cfg(target_os="linux")] parent)
             }).await;
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.export.running = None;
@@ -1007,6 +1038,26 @@ mod tests {
     use crate::ui::ToastTone;
     use crate::viewport::tab::tests::editable_tab;
     use std::{fs, time::Duration};
+
+    #[gpui::test]
+    fn only_a_print_job_still_drawing_sheets_offers_cancel(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("cancel-print-sheets", cx);
+        let stop = Stop::default();
+        cx.update(|window, cx| {
+            let toast = view.update(cx, |viewer, cx| {
+                viewer.export.running = Some((Running::SystemPrint(None), 0, 21));
+                let native = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+                assert!(native.actions.is_empty());
+                viewer.export.running = Some((Running::SystemPrint(Some(stop.clone())), 0, 21));
+                viewer.export_toast("t", &cx.entity(), cx).unwrap()
+            });
+            assert_eq!(toast.actions.len(), 1);
+            assert!(!stop.stopped());
+            (toast.actions[0].on_click)(window, cx);
+            assert!(stop.stopped());
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[gpui::test]
     fn finished_export_offers_open_and_folder_for_eight_seconds(cx: &mut gpui::TestAppContext) {
@@ -1158,6 +1209,132 @@ mod tests {
                     "CUPS queues must still open Panel::PrintConfirm"
                 );
             });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A conversion covers its view with one box and no toast; the page stays
+    /// where it was through the box and its cancellation.
+    #[gpui::test]
+    fn a_conversion_shows_one_box_over_the_unchanged_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("convert-overlay", cx);
+        let stop = Stop::default();
+        let placed = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let document = view.read(cx).document.as_ref().unwrap();
+                document.text.placement(1).map(|place| place.bounds)
+            })
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.zoom = super::super::Zoom::Manual(3.);
+                window.focus(&viewer.focus, cx);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scroll.top = 120.;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let before = (placed(cx), cx.update(|_, cx| view.read(cx).scroll));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.export.running =
+                    Some((Running::Engine(stop.clone(), output::Format::Pdf), 1, 3));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let button = cx.debug_bounds("dialog-button-0").expect("one Cancel");
+        assert!(cx.debug_bounds("dialog-button-1").is_none());
+        assert_eq!(placed(cx), before.0, "the page stays behind the box");
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.export_toast("t", &view, cx).is_none());
+            assert!(!viewer.accepts_input());
+        });
+        // Neither the wheel nor Tab reaches the covered view.
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(button.center().x, button.top() - gpui::px(200.)),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., -5.)),
+            ..Default::default()
+        });
+        cx.simulate_keystrokes("tab pagedown");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| view.read(cx).scroll), before.1);
+        assert!(!stop.stopped());
+        cx.simulate_keystrokes("escape");
+        assert!(stop.stopped(), "Escape cancels, as in Stable");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.export.running = None;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("dialog-button-0").is_none());
+        assert_eq!(
+            (placed(cx), cx.update(|_, cx| view.read(cx).scroll)),
+            before
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Other exports keep their toast as their only progress, and choosing a
+    /// file is not opening one.
+    #[gpui::test]
+    fn an_image_export_keeps_its_toast_and_a_picker_shows_none(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("image-toast", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let quiet = viewer.collect_toasts("t", &cx.entity(), cx).len();
+                viewer.controls.set_picker(true);
+                assert_eq!(viewer.collect_toasts("t", &cx.entity(), cx).len(), quiet);
+                viewer.controls.set_picker(false);
+                viewer.export.running =
+                    Some((Running::Engine(Stop::default(), output::Format::Png), 1, 3));
+                assert_eq!(
+                    viewer.collect_toasts("t", &cx.entity(), cx).len(),
+                    quiet + 1
+                );
+                assert!(viewer.conversion_dialog(cx).is_none());
+            })
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_converted_pdf_opens_at_the_same_page_and_zoom(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("converted-view", cx);
+        let path = dir.join("converted.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.zoom = super::super::Zoom::Manual(2.);
+                viewer.jump(3);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let pages = vec![crate::viewport::tab::tests::PAGE; 3];
+                let pdf = crate::viewport::reader::Readers::default()
+                    .inert_pdf_pages(path.clone(), pages);
+                // Source pages 2 to 4 were converted: page 3 is the second.
+                viewer.open_converted(pdf, &[2, 3, 4], cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.document.as_ref().unwrap().path, path);
+            assert_eq!(viewer.page, 2);
+            assert_eq!(viewer.zoom, super::super::Zoom::Manual(2.));
         });
         let _ = fs::remove_dir_all(dir);
     }

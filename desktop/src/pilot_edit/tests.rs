@@ -68,15 +68,138 @@ fn a_sharing_violation_after_staging_is_identified_only_if_the_original_remains(
 }
 
 #[test]
-fn unrepresentable_selection_is_not_silently_replaced_by_its_bounds() {
+fn markers_accepts_tilted_rtl_rotated_and_cropped_ocr_quads() {
+    // Cropped scanned page: MediaBox 595x842, CropBox [9, 36, 568, 824].
+    let cropped_page = PageBox {
+        view_box: [9., 36., 568., 824.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let crop_w = 568. - 9.;
+    let crop_h = 824. - 36.;
+
+    let tilted_quad =
+        |origin_x: f64, origin_y: f64, width: f64, height: f64, deg: f64| -> [f64; 8] {
+            let rad = deg.to_radians();
+            let (cos, sin) = (rad.cos(), rad.sin());
+            let (ax, ay) = (cos * width, sin * width);
+            let (cx, cy) = (-sin * height, cos * height);
+            [
+                origin_x + cx,
+                origin_y + cy,
+                origin_x + ax + cx,
+                origin_y + ay + cy,
+                origin_x,
+                origin_y,
+                origin_x + ax,
+                origin_y + ay,
+            ]
+        };
+
+    // 1. Tilt of 0.3° and 2° on an offset CropBox.
+    for deg in [0.3_f64, 2.0_f64, -2.0_f64] {
+        let q = tilted_quad(100., 500., 160., 14., deg);
+        let (bounds, lines) = geometry::markers(cropped_page, &[q]).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert!(bounds.valid());
+        assert_eq!(bounds, lines[0]);
+        let xs = [q[0], q[2], q[4], q[6]];
+        let ys = [q[1], q[3], q[5], q[7]];
+        let expected_left = (xs.into_iter().reduce(f64::min).unwrap() - 9.) / crop_w;
+        let expected_right = (xs.into_iter().reduce(f64::max).unwrap() - 9.) / crop_w;
+        let expected_top = (824. - ys.into_iter().reduce(f64::max).unwrap()) / crop_h;
+        let expected_bottom = (824. - ys.into_iter().reduce(f64::min).unwrap()) / crop_h;
+        assert!((bounds.left - expected_left).abs() < 1e-10);
+        assert!((bounds.width - (expected_right - expected_left)).abs() < 1e-10);
+        assert!((bounds.top - expected_top).abs() < 1e-10);
+        assert!((bounds.height - (expected_bottom - expected_top)).abs() < 1e-10);
+    }
+
+    // 2. Mirrored right-to-left (x0 > x1) and reversed corner orders.
+    let rtl = [320., 614., 200., 614., 320., 600., 200., 600.];
+    let (rtl_bounds, rtl_lines) = geometry::markers(cropped_page, &[rtl]).unwrap();
+    assert_eq!(rtl_lines.len(), 1);
+    assert!(rtl_bounds.valid());
+    assert!((rtl_bounds.left - (200. - 9.) / crop_w).abs() < 1e-10);
+    assert!((rtl_bounds.width - 120. / crop_w).abs() < 1e-10);
+
+    // 3. Strongly turned text (90°).
+    let vertical = tilted_quad(300., 400., 120., 14., 90.0);
+    let (vert_bounds, vert_lines) = geometry::markers(cropped_page, &[vertical]).unwrap();
+    assert_eq!(vert_lines.len(), 1);
+    assert!(vert_bounds.valid());
+    assert!((vert_bounds.width - 14. / crop_w).abs() < 1e-10);
+    assert!((vert_bounds.height - 120. / crop_h).abs() < 1e-10);
+
+    // 4. Glyph sticking past the crop edge clips to the crop box; fully-outside and empty quads drop.
+    let past_left_and_top = [2., 832., 80., 832., 2., 810., 80., 810.];
+    let fully_outside = [580., 500., 595., 500., 580., 480., 595., 480.];
+    let empty_quad = [200., 500., 200., 500., 200., 500., 200., 500.];
+    let (clipped_bounds, clipped_lines) = geometry::markers(
+        cropped_page,
+        &[fully_outside, empty_quad, past_left_and_top],
+    )
+    .unwrap();
+    assert_eq!(clipped_lines.len(), 1);
+    assert!(clipped_bounds.valid());
+    assert_eq!(clipped_bounds.left, 0.0);
+    assert_eq!(clipped_bounds.top, 0.0);
+    assert!((clipped_bounds.width - (80. - 9.) / crop_w).abs() < 1e-10);
+    assert!((clipped_bounds.height - (824. - 810.) / crop_h).abs() < 1e-10);
+
+    // 5. Fails with "selection-empty" only when no usable boxes remain.
     let mut session = PilotEdit::new("unused.pdf".into(), None);
-    assert!(session.highlight(0, page(), &[]).is_err());
-    assert!(
-        session
-            .highlight(0, page(), &[[30., 100., 110., 100., 31., 90., 111., 90.]])
-            .is_err()
-    );
+    let err_empty = session.highlight(0, cropped_page, &[]).unwrap_err();
+    assert_eq!(err_empty.code, "selection-empty");
+    let err_outside = session
+        .highlight(0, cropped_page, &[fully_outside, empty_quad])
+        .unwrap_err();
+    assert_eq!(err_outside.code, "selection-empty");
     assert!(!session.undo());
+
+    // 6. All four markup subtypes succeed on tilted + RTL + cropped OCR quads;
+    //    Highlight unions overlapping tilted lines while Underline keeps per-quad rects.
+    let line_1 = tilted_quad(60., 520., 400., 14., 2.0);
+    let line_2 = tilted_quad(60., 504., 400., 14., 2.0);
+    for subtype in ["Highlight", "Underline", "StrikeOut", "Squiggly"] {
+        let mut edits = PilotEdit::new("unused.pdf".into(), None);
+        let id = edits
+            .markup(
+                subtype,
+                0,
+                cropped_page,
+                &[line_1, line_2, rtl],
+                "#ffd400",
+                0.5,
+            )
+            .unwrap();
+        let entity = edits.get(&id).unwrap();
+        let rects: Vec<geometry::Rect> =
+            serde_json::from_value(entity.fields["quadPoints"].clone()).unwrap();
+        assert!(!rects.is_empty());
+        assert!(rects.iter().all(geometry::Rect::valid));
+        if subtype == "Highlight" {
+            for (i, a) in rects.iter().enumerate() {
+                for b in &rects[i + 1..] {
+                    assert!(
+                        !geometry::overlaps(a, b),
+                        "Highlight union must not double-paint overlapping tilted lines"
+                    );
+                }
+            }
+        } else {
+            assert_eq!(
+                rects.len(),
+                3,
+                "{subtype} must keep one marker rect per usable quad"
+            );
+        }
+    }
+
+    // 7. Rect::from_pdf keeps strict bounds validation for notes and labels.
+    assert!(geometry::Rect::from_pdf(cropped_page, [2., 810., 80., 832.]).is_err());
+    assert!(geometry::Rect::from_pdf(cropped_page, [80., 500., 40., 520.]).is_err());
+    assert!(geometry::Rect::from_pdf(cropped_page, [50., 500., 150., 520.]).is_ok());
 }
 
 #[test]
@@ -735,4 +858,406 @@ fn new_annotations_carry_the_configured_author_into_save_payload() {
     assert_eq!(payload["markup"]["hints"][0]["author"], "Alice Reader");
     assert_eq!(payload["shapes"]["shapes"][0]["author"], "Alice Reader");
     assert_eq!(payload["notes"][0]["author"], "Alice Reader");
+}
+
+/// Builds a JPEG whose stored pixels are the inverse of EXIF `orientation` (1..=8) applied to a
+/// canonical 60x100 portrait 4-quadrant test card (TL=Red, TR=Green, BL=Blue, BR=Yellow) with a
+/// valid EXIF APP1 orientation tag.
+pub(crate) fn exif_oriented_portrait_jpeg(orientation: u8) -> Vec<u8> {
+    use image::metadata::Orientation;
+
+    let upright = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(60, 100, |x, y| {
+        match (x >= 30, y >= 50) {
+            (false, false) => image::Rgb([235, 20, 20]), // TL: Red
+            (true, false) => image::Rgb([20, 225, 20]),  // TR: Green
+            (false, true) => image::Rgb([20, 20, 235]),  // BL: Blue
+            (true, true) => image::Rgb([235, 235, 20]),  // BR: Yellow
+        }
+    }));
+    let inverse = match orientation {
+        1 => Orientation::NoTransforms,
+        2 => Orientation::FlipHorizontal,
+        3 => Orientation::Rotate180,
+        4 => Orientation::FlipVertical,
+        5 => Orientation::Rotate90FlipH,
+        6 => Orientation::Rotate270,
+        7 => Orientation::Rotate270FlipH,
+        8 => Orientation::Rotate90,
+        _ => unreachable!(),
+    };
+    let mut stored = upright;
+    stored.apply_orientation(inverse);
+    let mut raw = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut raw, 98);
+    enc.encode_image(&stored).unwrap();
+    assert_eq!(&raw[..2], &[0xFF, 0xD8]);
+    let mut app1 = Vec::with_capacity(36);
+    app1.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x22]);
+    app1.extend_from_slice(b"Exif\0\0");
+    app1.extend_from_slice(b"II");
+    app1.extend_from_slice(&[0x2A, 0x00, 0x08, 0x00, 0x00, 0x00]);
+    app1.extend_from_slice(&[0x01, 0x00]);
+    app1.extend_from_slice(&[
+        0x12,
+        0x01,
+        0x03,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        orientation,
+        0x00,
+        0x00,
+        0x00,
+    ]);
+    app1.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+    let mut out = Vec::with_capacity(raw.len() + app1.len());
+    out.extend_from_slice(&raw[..2]);
+    out.extend_from_slice(&app1);
+    out.extend_from_slice(&raw[2..]);
+    out
+}
+
+fn assert_upright_quadrants(img: &image::RgbImage, context: &str) {
+    let (w, h) = img.dimensions();
+    assert!(
+        h > w,
+        "{context}: expected portrait output (h > w), got {w}x{h}"
+    );
+    let sample = |u: f32, v: f32| {
+        img.get_pixel((w as f32 * u) as u32, (h as f32 * v) as u32)
+            .0
+    };
+    let tl = sample(0.25, 0.25);
+    let tr = sample(0.75, 0.25);
+    let bl = sample(0.25, 0.75);
+    let br = sample(0.75, 0.75);
+    assert!(
+        tl[0] > 180 && tl[1] < 80 && tl[2] < 80,
+        "{context}: TL must be red, got {tl:?}"
+    );
+    assert!(
+        tr[1] > 180 && tr[0] < 80 && tr[2] < 80,
+        "{context}: TR must be green, got {tr:?}"
+    );
+    assert!(
+        bl[2] > 180 && bl[0] < 80 && bl[1] < 80,
+        "{context}: BL must be blue, got {bl:?}"
+    );
+    assert!(
+        br[0] > 180 && br[1] > 180 && br[2] < 80,
+        "{context}: BR must be yellow, got {br:?}"
+    );
+}
+
+#[test]
+fn placed_image_exif_orientations_preserve_plain_turns_bake_mirrored_and_fit_rotated_pages() {
+    use base64::Engine as _;
+
+    for page_rotation in [0u16, 90, 180, 270] {
+        let mut p = page();
+        p.rotation = page_rotation;
+        let (_, pw, ph) = crate::layout::page_transform(p.view_box, p.user_unit, 1., p.rotation);
+
+        for orientation in 1u8..=8 {
+            let jpeg = exif_oriented_portrait_jpeg(orientation);
+            let draft = PilotEdit::image_draft(0, p, &jpeg).unwrap();
+            let rotation = draft.fields["rotation"].as_u64().unwrap() as u16;
+            let image_obj = &draft.fields["image"];
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(image_obj["dataBase64"].as_str().unwrap())
+                .unwrap();
+
+            let expected_turn = match orientation {
+                1 => Some(0),
+                3 => Some(180),
+                6 => Some(90),
+                8 => Some(270),
+                _ => None,
+            };
+            if let Some(turn) = expected_turn {
+                assert_eq!(
+                    rotation, turn,
+                    "orientation {orientation} must start at {turn}°"
+                );
+                assert_eq!(image_obj["mimeType"], "image/jpeg");
+                assert_eq!(
+                    bytes, jpeg,
+                    "plain turn orientation {orientation} must keep original JPEG bytes"
+                );
+                // Verify raw stored pixels turned by `rotation` produce upright quadrants.
+                let mut decoded = image::load_from_memory(&bytes).unwrap();
+                decoded = match rotation {
+                    90 => decoded.rotate90(),
+                    180 => decoded.rotate180(),
+                    270 => decoded.rotate270(),
+                    _ => decoded,
+                };
+                assert_upright_quadrants(
+                    &decoded.to_rgb8(),
+                    &format!("plain orientation={orientation} page_rot={page_rotation}"),
+                );
+            } else {
+                assert_eq!(
+                    rotation, 0,
+                    "mirrored orientation {orientation} must bake to rotation 0"
+                );
+                assert_eq!(image_obj["mimeType"], "image/png");
+                let decoded = image::load_from_memory(&bytes).unwrap().to_rgb8();
+                assert_upright_quadrants(
+                    &decoded,
+                    &format!("mirrored orientation={orientation} page_rot={page_rotation}"),
+                );
+            }
+
+            // Displayed footprint fits within half the turned page and preserves portrait 60:100 ratio.
+            let frame = kinds::handles::Frame::of(&draft, p).unwrap();
+            let visible = frame.visible();
+            assert!(
+                visible.width <= 0.5 + 1e-6 && visible.height <= 0.5 + 1e-6,
+                "orientation {orientation} page_rot {page_rotation} exceeds half-page: {visible:?}"
+            );
+            assert!(
+                visible.left >= -1e-6
+                    && visible.top >= -1e-6
+                    && visible.left + visible.width <= 1.0 + 1e-6
+                    && visible.top + visible.height <= 1.0 + 1e-6,
+                "orientation {orientation} page_rot {page_rotation} out of page: {visible:?}"
+            );
+            let aspect = (visible.width * pw) / (visible.height * ph);
+            assert!(
+                (aspect - 0.6).abs() < 1e-4,
+                "orientation {orientation} page_rot {page_rotation} aspect={aspect} (expected 0.6)"
+            );
+        }
+    }
+}
+
+/// The fixture as another program could rewrite it: the same two pages in form, other words on them.
+fn other_program_pdf() -> Vec<u8> {
+    let mut bytes = std::fs::read("tests/fixtures/print/marked-two-page.pdf").unwrap();
+    for start in 0..bytes.len() {
+        if bytes[start..].starts_with(b"(PAGE ") {
+            bytes[start + 1..start + 5].copy_from_slice(b"EVIL");
+        }
+    }
+    bytes.extend(b"% rewritten\n");
+    bytes
+}
+
+/// How many of the PDF's page contents have the words of the opened file and of the other one.
+fn words(path: &Path) -> (usize, usize) {
+    let bytes = std::fs::read(path).unwrap();
+    let count = |word: &[u8]| {
+        bytes
+            .windows(word.len())
+            .filter(|found| *found == word)
+            .count()
+    };
+    (count(b"(PAGE "), count(b"(EVIL "))
+}
+
+fn has_note(path: &Path) -> bool {
+    let entities = PilotEdit::read_annotations(path).unwrap();
+    entities
+        .iter()
+        .any(|entity| entity.fields.get("contents") == Some(&json!("Mine")))
+}
+
+/// Another program replaces, rewrites or only touches the open PDF. Save never overwrites other bytes.
+/// Save As, Save, a page command and OCR apply to the pages that were opened, or say why they cannot. For
+/// a file with the same bytes nothing has changed.
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn edits_never_join_the_pages_of_a_file_another_program_put_there() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Command {
+        SaveAs,
+        CleanSaveAs,
+        SaveThenSaveAs,
+        PageThenSaveAs,
+        Ocr,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Other {
+        Replaced,
+        Rewritten,
+        Touched,
+        SameBytes,
+    }
+    let root = crate::store::testing::scratch("replaced-source");
+    let mut cases = Vec::new();
+    for command in [
+        Command::SaveAs,
+        Command::CleanSaveAs,
+        Command::SaveThenSaveAs,
+        Command::PageThenSaveAs,
+        Command::Ocr,
+    ] {
+        for other in [
+            Other::Replaced,
+            Other::Rewritten,
+            Other::Touched,
+            Other::SameBytes,
+        ] {
+            cases.extend([true, false].map(|checkpointed| (command, other, checkpointed)));
+        }
+    }
+    for (index, (command, other, checkpointed)) in cases.into_iter().enumerate() {
+        let case = format!("{command:?}, {other:?}, checkpointed {checkpointed}");
+        let dir = root.join(index.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let source = dir.join("open.pdf");
+        std::fs::copy("tests/fixtures/print/marked-two-page.pdf", &source).unwrap();
+        let revision = engine::file_revision(&source).unwrap();
+        let boxes = recovery::pages(&source);
+        let pages = [boxes(0).unwrap(), boxes(1).unwrap()];
+        let store = Store::open(&dir.join("store")).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store));
+        edits
+            .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+            .unwrap();
+        edits.remember_content(u64::MAX);
+        let mut note = NoteDraft::sticky(1, pages[1], [80., 700.], "#ffd400").unwrap();
+        note.text = "Mine".into();
+        edits.accept_sticky(note).unwrap();
+        if checkpointed {
+            let permit = Arc::new(());
+            edits
+                .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+                .unwrap();
+        }
+        if command == Command::CleanSaveAs {
+            assert!(edits.undo());
+        }
+        let opened = std::fs::read(&source).unwrap();
+        let bytes = match other {
+            Other::Replaced | Other::Rewritten => other_program_pdf(),
+            Other::Touched | Other::SameBytes => opened,
+        };
+        match other {
+            Other::Rewritten => std::fs::write(&source, &bytes).unwrap(),
+            Other::Touched => {
+                let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+                let file = File::options().write(true).open(&source).unwrap();
+                file.set_modified(later).unwrap();
+            }
+            Other::Replaced | Other::SameBytes => {
+                let replacement = dir.join("replacement.pdf");
+                std::fs::write(&replacement, &bytes).unwrap();
+                std::fs::rename(&replacement, &source).unwrap();
+            }
+        }
+        assert_ne!(engine::file_revision(&source).unwrap(), revision, "{case}");
+        let same = matches!(other, Other::Touched | Other::SameBytes);
+
+        match command {
+            Command::SaveAs | Command::CleanSaveAs => {}
+            Command::Ocr => {
+                let basis = edits.ocr_basis().unwrap();
+                let candidate = dir.join("candidate.pdf");
+                std::fs::copy(&basis.input, &candidate).unwrap();
+                let adopted =
+                    edits.adopt_ocr(&basis, &revision, &candidate, &Default::default(), &|| {
+                        false
+                    });
+                assert_eq!(adopted.is_ok(), same, "{case}: {:?}", adopted.err());
+                continue;
+            }
+            Command::SaveThenSaveAs => {
+                let saved = edits.save(None, &revision, &pages);
+                if same {
+                    saved.unwrap_or_else(|error| panic!("{case}: {error:?}"));
+                    assert_eq!(words(&source), (2, 0), "{case}");
+                    assert!(has_note(&source) && !edits.dirty(), "{case}");
+                    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "{case}");
+                    continue;
+                }
+                let code = saved.unwrap_err().code;
+                assert!(
+                    matches!(code.as_str(), "conflict" | "revision"),
+                    "{case}: {code}"
+                );
+                assert!(edits.dirty(), "{case}");
+            }
+            Command::PageThenSaveAs => {
+                let op = PageOp::Rotate {
+                    pages: vec![0],
+                    angle: 90,
+                };
+                let done = edits
+                    .begin_pages(op, &revision, pages.into())
+                    .unwrap()
+                    .run();
+                let turned = edits.finish_pages(done);
+                assert_eq!(
+                    turned.is_ok(),
+                    same || (other == Other::Replaced && checkpointed),
+                    "{case}"
+                );
+                if same {
+                    // The next plain Save still knows the file.
+                    edits
+                        .save(None, &revision, &pages)
+                        .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+                    assert_eq!(words(&source), (2, 0), "{case}");
+                    assert!(has_note(&source), "{case}");
+                    continue;
+                }
+            }
+        }
+        let target = dir.join("copy.pdf");
+        let saved = edits.save(Some(&target), &revision, &pages);
+        assert_eq!(std::fs::read(&source).unwrap(), bytes, "{case}");
+        if other == Other::Rewritten {
+            assert_eq!(saved.unwrap_err().code, "revision", "{case}");
+            assert!(!target.exists(), "{case}");
+            continue;
+        }
+        saved.unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        assert_eq!(words(&target), (2, 0), "{case}");
+        assert_eq!(has_note(&target), command != Command::CleanSaveAs, "{case}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The file was replaced after a crash. The start shows what is there now, and Save must not replace it.
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn a_save_after_recovery_keeps_a_file_replaced_meanwhile() {
+    let root = crate::store::testing::scratch("replaced-after-crash");
+    let source = root.join("open.pdf");
+    std::fs::copy("tests/fixtures/print/marked-two-page.pdf", &source).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let boxes = recovery::pages(&source);
+    let pages = [boxes(0).unwrap(), boxes(1).unwrap()];
+    let store = Store::open(&root.join("store")).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let mut note = NoteDraft::sticky(1, pages[1], [80., 700.], "#ffd400").unwrap();
+    note.text = "Mine".into();
+    edits.accept_sticky(note).unwrap();
+    let permit = Arc::new(());
+    edits
+        .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+        .unwrap();
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let replacement = root.join("replacement.pdf");
+    std::fs::write(&replacement, other_program_pdf()).unwrap();
+    std::fs::rename(&replacement, &source).unwrap();
+
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (mut edits, _) =
+        PilotEdit::recover(source.clone(), &store, directory, "tab", |_| Some(pages[1])).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    edits
+        .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+        .unwrap();
+    edits.remember_content(u64::MAX);
+    let error = edits.save(None, &revision, &pages).unwrap_err();
+    assert_eq!(error.code, "conflict");
+    assert_eq!(std::fs::read(&source).unwrap(), other_program_pdf());
+    std::fs::remove_dir_all(root).unwrap();
 }

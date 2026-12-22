@@ -108,6 +108,7 @@ impl Prepared {
     pub fn deliver(
         self,
         printer: Option<String>,
+        #[cfg(windows)] stop: Stop,
         #[cfg(target_os = "linux")] parent: String,
     ) -> Result<Value, Error> {
         print::deliver_prepared(
@@ -116,6 +117,8 @@ impl Prepared {
             printer,
             #[cfg(windows)]
             self.sheets,
+            #[cfg(windows)]
+            stop,
             #[cfg(target_os = "linux")]
             parent,
         )

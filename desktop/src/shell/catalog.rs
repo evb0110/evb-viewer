@@ -331,6 +331,62 @@ mod tests {
         }
     }
 
+    /// The literal keys `source` hands to `call`, first or after a `cx` argument.
+    fn literal_keys<'a>(source: &'a str, call: &str) -> impl Iterator<Item = &'a str> {
+        source.split(call).skip(1).filter_map(|rest| {
+            let rest = rest.trim_start();
+            let rest = rest
+                .strip_prefix("cx,")
+                .or_else(|| rest.strip_prefix("&cx,"))
+                .unwrap_or(rest);
+            let (key, _) = rest.trim_start().strip_prefix('"')?.split_once('"')?;
+            let is_key = key.contains('.')
+                && key.split('.').all(|part| {
+                    !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                });
+            is_key.then_some(key)
+        })
+    }
+
+    #[test]
+    fn every_literal_key_in_the_sources_is_in_the_english_catalogue() {
+        let strings = Strings::new(language("en"));
+        let mut folders = vec![std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src"
+        ))];
+        let mut missing = Vec::new();
+        let mut checked = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|extension| extension != "rs") {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                // A plural message has no plain text, so `text` needs a string.
+                for key in literal_keys(&source, "text(") {
+                    checked += 1;
+                    if !strings.entries.get(key).is_some_and(Value::is_string) {
+                        missing.push(format!("{}: text {key}", path.display()));
+                    }
+                }
+                for key in literal_keys(&source, "count(") {
+                    checked += 1;
+                    if !strings.entries.contains_key(key) {
+                        missing.push(format!("{}: count {key}", path.display()));
+                    }
+                }
+            }
+        }
+        assert!(checked > 400, "only {checked} keys found");
+        assert!(missing.is_empty(), "{missing:#?}");
+    }
+
     #[test]
     fn preserve_brazilian_portuguese_and_match_the_base_locale_otherwise() {
         assert_eq!(language("PT_br"), language("pt-BR"));

@@ -15,6 +15,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(any(windows, test))]
+mod raster;
+
 const USAGE: &str = "usage: evb-viewer-next --print FILE [--printer NAME] [--save-to PDF]";
 
 struct Request {
@@ -26,6 +29,8 @@ struct Request {
     dialog_parent: Option<String>,
     #[cfg(windows)]
     expected_sheets: Option<u32>,
+    #[cfg(windows)]
+    stop: crate::jobs::Stop,
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
@@ -74,6 +79,8 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
         dialog_parent: None,
         #[cfg(windows)]
         expected_sheets: None,
+        #[cfg(windows)]
+        stop: crate::jobs::Stop::default(),
     };
     while let Some(flag) = args.next() {
         let value = args.next()?;
@@ -95,18 +102,16 @@ fn print(request: &Request) -> Result<serde_json::Value, Error> {
     let prepared = engine::run(&[&request.file], &scratch, job)?;
     // Pages that need no appearance leave the source to print as it is.
     let path = prepared.output.unwrap_or_else(|| request.file.clone());
-    let delivered = handoff(&path, request, &scratch)?;
+    let delivered = handoff(&path, request)?;
     Ok(json!({ "prepared": path != request.file, "delivered": delivered }))
 }
 
-fn handoff(path: &Path, request: &Request, scratch: &Scratch) -> Result<serde_json::Value, Error> {
+fn handoff(path: &Path, request: &Request) -> Result<serde_json::Value, Error> {
     let title = request
         .file
         .file_name()
         .map_or_else(|| "document.pdf".into(), |name| name.to_string_lossy());
-    // The scratch, and with it the prepared copy, lives until the consumer
-    // has taken the job.
-    platform::deliver(path, &title, request, scratch)
+    platform::deliver(path, &title, request)
 }
 
 /// A viewer has already applied the selected pages, appearances and imposed layout.
@@ -116,6 +121,7 @@ pub(crate) fn deliver_prepared(
     title: PathBuf,
     printer: Option<String>,
     #[cfg(windows)] sheets: u32,
+    #[cfg(windows)] stop: crate::jobs::Stop,
     #[cfg(target_os = "linux")] parent: String,
 ) -> Result<serde_json::Value, Error> {
     let request = Request {
@@ -126,8 +132,10 @@ pub(crate) fn deliver_prepared(
         dialog_parent: Some(parent),
         #[cfg(windows)]
         expected_sheets: Some(sheets),
+        #[cfg(windows)]
+        stop,
     };
-    handoff(path, &request, &Scratch::create()?)
+    handoff(path, &request)
 }
 
 /// Give the portal the X11 toplevel that initiated Print. An unparented dialog
@@ -155,18 +163,13 @@ pub(crate) fn queues() -> Result<Vec<String>, Error> {
 #[cfg(target_os = "macos")]
 mod platform {
     use super::Request;
-    use crate::engine::{Error, Scratch};
+    use crate::engine::Error;
     use serde_json::{Value, json};
     use std::{env, path::Path, process::Command};
 
     /// The existing helper prints with PDFKit. With `--save-to` it writes the
     /// print job to that file instead of showing the panel.
-    pub fn deliver(
-        path: &Path,
-        _title: &str,
-        request: &Request,
-        _scratch: &Scratch,
-    ) -> Result<Value, Error> {
+    pub fn deliver(path: &Path, _title: &str, request: &Request) -> Result<Value, Error> {
         if request.printer.is_some() {
             return Err(Error::new("usage", "--printer is not used on macOS"));
         }
@@ -186,7 +189,7 @@ mod platform {
 #[cfg(target_os = "linux")]
 mod platform {
     use super::Request;
-    use crate::engine::{Error, Scratch};
+    use crate::engine::Error;
     use futures_lite::{StreamExt, future::block_on};
     use serde_json::{Value, json};
     use std::{collections::HashMap, fs::File, os::fd::AsFd, path::Path, process::Command};
@@ -198,12 +201,7 @@ mod platform {
     /// The print portal shows the dialog and spools. Without a portal the
     /// job goes to the default CUPS queue. `--printer` names a CUPS queue
     /// and skips the dialog.
-    pub fn deliver(
-        path: &Path,
-        title: &str,
-        request: &Request,
-        _scratch: &Scratch,
-    ) -> Result<Value, Error> {
+    pub fn deliver(path: &Path, title: &str, request: &Request) -> Result<Value, Error> {
         if request.save_to.is_some() {
             return Err(Error::new("usage", "--save-to is not used on Linux"));
         }
@@ -425,18 +423,10 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
-    use super::Request;
-    use crate::engine::{self, Error, Scratch};
-    use serde::Deserialize;
+    use super::{Request, raster};
+    use crate::engine::{self, Error};
     use serde_json::{Value, json};
-    use std::{
-        ffi::OsStr,
-        fs::File,
-        io::{Read, Seek, SeekFrom},
-        os::windows::ffi::OsStrExt,
-        path::Path,
-        ptr,
-    };
+    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::Path, ptr};
     use windows_sys::Win32::{
         Foundation::GlobalFree,
         Graphics::Gdi::{
@@ -452,73 +442,19 @@ mod platform {
         },
     };
 
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Raster {
-        files: Vec<Part>,
-        page_sizes: Vec<PageSize>,
-    }
-
-    #[derive(Deserialize)]
-    struct Part {
-        offset: u64,
-        length: u64,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PageSize {
-        width_pts: f64,
-        height_pts: f64,
-    }
-
-    /// Asks the engine for the print raster (its print policy bounds the DPI,
-    /// pages and pixels), then draws each page into the printer's context at
-    /// its physical size, shrunk to the printable area when larger.
-    pub fn deliver(
-        path: &Path,
-        title: &str,
-        request: &Request,
-        scratch: &Scratch,
-    ) -> Result<Value, Error> {
-        let job = json!({
-            "kind": "image-export",
-            "options": { "source": "pdf", "format": "png", "desktop": true, "print": true },
-        });
-        let outcome = engine::run(&[path], scratch, job)?;
-        let stream = outcome
-            .output
-            .ok_or_else(|| Error::new("protocol", "the print raster has no output"))?;
-        let raster: Raster = serde_json::from_value(outcome.report)
-            .map_err(|error| Error::new("protocol", error))?;
-        let mut file = File::open(&stream)?;
-        let length = file.metadata()?.len();
-        // The engine reply is a trust boundary (W2): parts tile the stream.
-        let mut end = 0u64;
-        for part in &raster.files {
-            if part.offset != end || part.length == 0 {
-                return Err(Error::new("protocol", "print raster parts do not tile"));
-            }
-            end = end
-                .checked_add(part.length)
-                .ok_or_else(|| Error::new("protocol", "print raster size overflow"))?;
-        }
-        if end != length
-            || raster.files.is_empty()
-            || raster.files.len() != raster.page_sizes.len()
+    /// Open the dialog before spending time on rasters. The prepared PDF
+    /// already has the user's page selection and imposition applied.
+    pub fn deliver(path: &Path, title: &str, request: &Request) -> Result<Value, Error> {
+        let printer = Printer::open(request.printer.as_deref())?;
+        raster::check(&request.stop)?;
+        let sheets = engine::read_page_sizes(path)?.page_count;
+        if sheets == 0
             || request
                 .expected_sheets
-                .is_some_and(|sheets| raster.files.len() != sheets as usize)
-            || raster.page_sizes.iter().any(|s| {
-                ![s.width_pts, s.height_pts]
-                    .iter()
-                    .all(|v| v.is_finite() && *v > 0.)
-            })
+                .is_some_and(|expected| expected != sheets)
         {
-            return Err(Error::new("protocol", "print raster report disagrees"));
+            return Err(Error::new("protocol", "print sheet count disagrees"));
         }
-
-        let printer = Printer::open(request.printer.as_deref())?;
         let device = printer.device();
         let name = wide(title);
         let output = request.new_output()?.map(|path| wide(path.as_os_str()));
@@ -532,22 +468,17 @@ mod platform {
         if unsafe { StartDocW(printer.0, &info) } <= 0 {
             return Err(Error::new("printer", std::io::Error::last_os_error()));
         }
-        for (part, size) in raster.files.iter().zip(&raster.page_sizes) {
-            let mut draw = || {
-                let mut png = vec![0; part.length as usize];
-                file.seek(SeekFrom::Start(part.offset))?;
-                file.read_exact(&mut png)?;
-                printer.page(&png, size)
-            };
-            if let Err(error) = draw() {
-                unsafe { AbortDoc(printer.0) };
-                return Err(error);
-            }
-        }
-        if unsafe { EndDoc(printer.0) } <= 0 {
-            return Err(Error::new("printer", std::io::Error::last_os_error()));
-        }
-        Ok(json!({ "route": "gdi", "pages": raster.files.len(), "device": device }))
+        raster::draw(
+            sheets,
+            &request.stop,
+            |scratch, job| engine::run(&[path], scratch, job),
+            |png, size| printer.page(png, size),
+        )
+        .and_then(|()| printer.finish())
+        .inspect_err(|_| unsafe {
+            AbortDoc(printer.0);
+        })?;
+        Ok(json!({ "route": "gdi", "pages": sheets, "device": device }))
     }
 
     struct Printer(HDC);
@@ -581,10 +512,17 @@ mod platform {
             })
         }
 
-        fn page(&self, png: &[u8], size: &PageSize) -> Result<(), Error> {
+        fn finish(&self) -> Result<(), Error> {
+            if unsafe { EndDoc(self.0) } <= 0 {
+                return Err(Error::new("printer", std::io::Error::last_os_error()));
+            }
+            Ok(())
+        }
+
+        fn page(&self, png: &[u8], size: &raster::PageSize) -> Result<(), Error> {
             let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
                 .map_err(|error| Error::new("protocol", error))?
-                .to_rgba8();
+                .into_rgba8();
             let (width, height) = image.dimensions();
             let mut bgra = image.into_raw();
             for pixel in bgra.as_chunks_mut::<4>().0 {
