@@ -34,6 +34,7 @@ pub(super) fn copy_transcript_text(
     cx.refresh_windows();
 }
 
+#[cfg(test)]
 pub(super) fn render_markdown(
     owner: &DocumentTab,
     message_index: usize,
