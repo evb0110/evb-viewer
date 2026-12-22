@@ -11,16 +11,18 @@ use super::tooltip::TooltipExt as _;
 use crate::{
     shell::{settings::Settings, theme::Theme as Colors},
     ui::tokens::{
-        CONTROL_HEIGHT_MD, CONTROL_RADIUS, FONT_SIZE_SM, FONT_SIZE_XS, OPACITY_DISABLED, SPACE_3XL,
-        SPACE_9XL, SPACE_SM,
+        self, CONTROL_HEIGHT_MD, CONTROL_HEIGHT_XS, CONTROL_RADIUS, FONT_SIZE_SM, FONT_SIZE_XS,
+        ICON_SIZE_SM, OPACITY_DISABLED, OUTLINE_LOADING_ICON_HEIGHT, RADIUS_SM, RADIUS_XS,
+        SPACE_2XL, SPACE_3XL, SPACE_3XS, SPACE_4XL, SPACE_9XL, SPACE_LG, SPACE_SM,
+        TEXT_SIZE_BODY_SM, TEXT_SIZE_KICKER,
     },
 };
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Bounds, Context, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, Pixels, Point, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled as _, Subscription, Window, anchored, deferred, div, point,
-    prelude::FluentBuilder as _, px, svg,
+    Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, DismissEvent, Entity,
+    EventEmitter, FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement as _, PathBuilder, Pixels, Point, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window, anchored, canvas,
+    deferred, div, point, prelude::FluentBuilder as _, px, rgba, svg,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Side, Sizable as _, Size,
@@ -84,12 +86,109 @@ impl<T> MenuIconButton<T> {
     }
 }
 
+/// One colour swatch button inside [`MenuEntry::ColorSwatches`] or
+/// [`MenuEntry::BookmarkStyle`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuColorSwatch<T> {
+    pub value: T,
+    pub label: SharedString,
+    /// Hex colour (`"#rrggbb"` or `"#rgb"`), or `None` for the hollow default/no-colour
+    /// diagonal-slash swatch.
+    pub color: Option<&'static str>,
+    pub selected: bool,
+    pub disabled: bool,
+}
+
+impl<T> MenuColorSwatch<T> {
+    pub fn new(value: T, label: impl Into<SharedString>, color: Option<&'static str>) -> Self {
+        Self {
+            value,
+            label: label.into(),
+            color,
+            selected: false,
+            disabled: false,
+        }
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+/// Tri-state toggle matching Stable's `TBookmarkStyleFlagState` (`off`, `on`, `mixed`).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuStyleFlagState {
+    Off,
+    On,
+    Mixed,
+}
+
+/// One style toggle button inside [`MenuEntry::BookmarkStyle`] (Bold / Italic).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuStyleToggle<T> {
+    pub value: T,
+    pub label: SharedString,
+    /// A `ph:` icon name.
+    pub icon: &'static str,
+    pub state: MenuStyleFlagState,
+    pub disabled: bool,
+}
+
+impl<T> MenuStyleToggle<T> {
+    pub fn new(
+        value: T,
+        label: impl Into<SharedString>,
+        icon: &'static str,
+        state: MenuStyleFlagState,
+    ) -> Self {
+        Self {
+            value,
+            label: label.into(),
+            icon,
+            state,
+            disabled: false,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
 /// One row of a menu.
+#[derive(Clone)]
 pub enum MenuEntry<T> {
     Item(MenuItem<T>),
     Separator,
     /// A heading that cannot be chosen, such as the pages a page menu acts on.
     Label(SharedString),
+    /// A section heading with an optional leading colour dot (`PdfAnnotationContextMenu.vue`).
+    LabelWithDot {
+        label: SharedString,
+        color: Option<SharedString>,
+    },
+    /// A labelled inline grid of colour swatches (`PdfAnnotationContextMenu.vue`).
+    ColorSwatches {
+        label: SharedString,
+        swatches: Vec<MenuColorSwatch<T>>,
+    },
+    /// Bookmark inline style block: optional multi-selection scope caption,
+    /// Bold/Italic icon toggles, and circular colour swatches (`PdfOutlineContextMenu.vue`).
+    BookmarkStyle {
+        scope: Option<SharedString>,
+        toggles: Vec<MenuStyleToggle<T>>,
+        swatches: Vec<MenuColorSwatch<T>>,
+    },
     /// A heading row with a horizontal group of icon toggle buttons on the
     /// trailing edge (Stable's `PaneSplitMenu`: `Split view` + `[← → ↑ ↓]`).
     IconBar {
@@ -106,6 +205,7 @@ pub enum MenuEntry<T> {
 }
 
 /// A row that can be chosen.
+#[derive(Clone)]
 pub struct MenuItem<T> {
     pub value: T,
     pub label: SharedString,
@@ -221,6 +321,10 @@ enum OpenContent<T: 'static> {
     },
     Panel {
         panel: Entity<IconBarPanel<T>>,
+        focus: FocusHandle,
+    },
+    Rich {
+        panel: Entity<RichMenuPanel<T>>,
         focus: FocusHandle,
     },
 }
@@ -509,7 +613,11 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         });
                     body = body.child(row);
                 }
-                MenuEntry::IconBar { .. } | MenuEntry::Submenu { .. } => {}
+                MenuEntry::IconBar { .. }
+                | MenuEntry::Submenu { .. }
+                | MenuEntry::LabelWithDot { .. }
+                | MenuEntry::ColorSwatches { .. }
+                | MenuEntry::BookmarkStyle { .. } => {}
             }
         }
 
@@ -563,6 +671,827 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
             }))
             .child(header)
             .child(body)
+    }
+}
+
+struct OpenSubmenu {
+    index: usize,
+    popup: Entity<PopupMenu>,
+    anchor: Point<Pixels>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    _dismiss: Subscription,
+}
+
+fn parse_hex_rgb(hex: &str) -> Option<u32> {
+    let trimmed = hex.trim().strip_prefix('#')?;
+    match trimmed.len() {
+        3 => {
+            let mut value = 0_u32;
+            for ch in trimmed.chars() {
+                let nibble = ch.to_digit(16)?;
+                value = (value << 8) | (nibble << 4) | nibble;
+            }
+            Some(value)
+        }
+        6 => u32::from_str_radix(trimmed, 16).ok(),
+        _ => None,
+    }
+}
+
+fn swatch_ring_shadows(sidebar_bg: gpui::Hsla, text: gpui::Hsla, scale: f32) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: sidebar_bg,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.0 * scale),
+            inset: false,
+        },
+        BoxShadow {
+            color: text,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(2.5 * scale),
+            inset: false,
+        },
+    ]
+}
+
+fn diagonal_slash_canvas(color: gpui::Hsla, stroke: Pixels) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            if bounds.size.width <= px(2.) || bounds.size.height <= px(2.) {
+                return;
+            }
+            let inset = px(2.5);
+            let mut builder = PathBuilder::stroke(stroke);
+            builder.move_to(point(bounds.left() + inset, bounds.bottom() - inset));
+            builder.line_to(point(bounds.right() - inset, bounds.top() + inset));
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
+
+fn is_rich_entry<T>(entry: &MenuEntry<T>) -> bool {
+    matches!(
+        entry,
+        MenuEntry::LabelWithDot { .. }
+            | MenuEntry::ColorSwatches { .. }
+            | MenuEntry::BookmarkStyle { .. }
+    )
+}
+
+/// Anchored menu panel for context menus containing rich inline blocks (colour
+/// dots on section headings, inline annotation swatch grids, bookmark style
+/// toggles and circular swatches) alongside standard items and submenus.
+struct RichMenuPanel<T: 'static> {
+    label: SharedString,
+    entries: Vec<MenuEntry<T>>,
+    min_width: f32,
+    highlighted: Option<usize>,
+    focus: FocusHandle,
+    owner: gpui::WeakEntity<Menu<T>>,
+    submenu: Option<OpenSubmenu>,
+    submenu_bounds: Rc<std::cell::RefCell<std::collections::HashMap<usize, Bounds<Pixels>>>>,
+    _chosen: Subscription,
+}
+
+impl<T: Clone + 'static> RichMenuPanel<T> {
+    fn is_navigable(entry: &MenuEntry<T>) -> bool {
+        matches!(
+            entry,
+            MenuEntry::Item(MenuItem {
+                disabled: false,
+                ..
+            }) | MenuEntry::Submenu {
+                disabled: false,
+                ..
+            }
+        )
+    }
+
+    fn first_enabled_item(&self) -> Option<usize> {
+        self.entries.iter().position(Self::is_navigable)
+    }
+
+    fn step_item(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let enabled: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, e)| Self::is_navigable(e).then_some(ix))
+            .collect();
+        if enabled.is_empty() {
+            return;
+        }
+        let next = match self
+            .highlighted
+            .and_then(|cur| enabled.iter().position(|&ix| ix == cur))
+        {
+            Some(pos) => {
+                let len = enabled.len() as isize;
+                enabled[((pos as isize + delta).rem_euclid(len)) as usize]
+            }
+            None => {
+                if delta >= 0 {
+                    enabled[0]
+                } else {
+                    *enabled.last().unwrap()
+                }
+            }
+        };
+        if self.submenu.as_ref().is_some_and(|s| s.index != next) {
+            self.submenu = None;
+        }
+        self.highlighted = Some(next);
+        cx.notify();
+    }
+
+    fn choose_and_close(&self, value: T, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.owner.update(cx, |menu, cx| {
+            cx.emit(MenuChosen(value));
+            menu.close(window, cx);
+        });
+    }
+
+    fn open_submenu(
+        &mut self,
+        ix: usize,
+        focus_submenu: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.submenu.as_ref().is_some_and(|s| s.index == ix) {
+            if focus_submenu && let Some(sub) = &self.submenu {
+                sub.popup.focus_handle(cx).focus(window, cx);
+            }
+            return;
+        }
+        let Some(MenuEntry::Submenu {
+            label,
+            disabled: false,
+            entries,
+            ..
+        }) = self.entries.get(ix)
+        else {
+            return;
+        };
+        let label = label.clone();
+        let entries = entries.clone();
+        let owner = self.owner.clone();
+        let popup = PopupMenu::build(window, cx, move |sub, window, cx| {
+            fill(
+                sub.accessibility_label(label)
+                    .min_w(px(tokens::MENU_MIN_WIDTH))
+                    .check_side(Side::Right),
+                entries,
+                &owner,
+                window,
+                cx,
+            )
+        });
+        let panel_focus = self.focus.clone();
+        let dismiss = cx.subscribe_in(
+            &popup,
+            window,
+            move |this, popup, _: &DismissEvent, window, cx| {
+                if this.submenu.as_ref().is_some_and(|s| s.popup == *popup) {
+                    this.submenu = None;
+                    window.focus(&panel_focus, cx);
+                    cx.notify();
+                }
+            },
+        );
+        if focus_submenu {
+            popup.focus_handle(cx).focus(window, cx);
+        }
+        let anchor = self
+            .submenu_bounds
+            .borrow()
+            .get(&ix)
+            .map(|b| point(b.right() + px(2.), b.top()))
+            .unwrap_or_else(|| point(px(self.min_width), px(0.)));
+        self.submenu = Some(OpenSubmenu {
+            index: ix,
+            popup,
+            anchor,
+            bounds: Rc::new(Cell::new(Bounds::default())),
+            _dismiss: dismiss,
+        });
+        cx.notify();
+    }
+
+    fn activate_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.entries.get(ix) {
+            Some(MenuEntry::Item(item)) if !item.disabled => {
+                let value = item.value.clone();
+                self.choose_and_close(value, window, cx);
+            }
+            Some(MenuEntry::Submenu {
+                disabled: false, ..
+            }) => {
+                self.open_submenu(ix, true, window, cx);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl<T: Clone + 'static> Render for RichMenuPanel<T> {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (dark, scale) = cx
+            .try_global::<Settings>()
+            .map_or((false, 1.0), |settings| {
+                (settings.active.dark, settings.active.scale())
+            });
+        let colors = Colors::new(dark);
+        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let s = |v: f32| px(v * scale);
+        let owner_dismiss = self.owner.clone();
+        let sidebar_bg: gpui::Hsla = rgba(palette.sidebar_bg).into();
+        let swatch_border: gpui::Hsla = {
+            let mut c: gpui::Hsla = rgba(palette.pdf_color_swatch_border).into();
+            c.a = 0.45;
+            c
+        };
+        let dot_border: gpui::Hsla = rgba(palette.pdf_context_menu_swatch_border).into();
+        let active_border: gpui::Hsla = rgba(palette.control_active_border).into();
+        let active_bg: gpui::Hsla = rgba(palette.control_active_bg).into();
+        let highlighted_text: gpui::Hsla = rgba(palette.text_highlighted).into();
+        let base_bg: gpui::Hsla = rgba(palette.bg).into();
+
+        // Preserve consistent icon column alignment within each section.
+        let iconic = self.entries.iter().any(|entry| match entry {
+            MenuEntry::Item(item) => item.icon.is_some(),
+            MenuEntry::Submenu { icon, .. } => icon.is_some(),
+            _ => false,
+        });
+
+        let mut body = div().flex().flex_col().p(s(SPACE_SM)).gap(px(1.));
+
+        for (ix, entry) in self.entries.iter().enumerate() {
+            match entry {
+                MenuEntry::Separator => {
+                    body = body.child(div().h(px(1.)).my(s(SPACE_SM)).bg(colors.border));
+                }
+                MenuEntry::Label(text) => {
+                    body = body.child(
+                        div()
+                            .px(s(SPACE_3XL))
+                            .py(s(SPACE_SM))
+                            .text_size(s(FONT_SIZE_XS))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors.muted)
+                            .child(text.clone()),
+                    );
+                }
+                MenuEntry::LabelWithDot { label, color } => {
+                    let dot = color.as_deref().and_then(parse_hex_rgb).map(|rgb| {
+                        div()
+                            .debug_selector(|| "menu-heading-color-dot".into())
+                            .flex_none()
+                            .size(s(SPACE_4XL))
+                            .rounded(s(SPACE_3XS))
+                            .border_1()
+                            .border_color(dot_border)
+                            .bg(gpui::rgb(rgb))
+                    });
+                    body = body.child(
+                        div()
+                            .id(("menu-heading-dot-row", ix))
+                            .flex()
+                            .items_center()
+                            .gap(s(SPACE_LG))
+                            .px(s(SPACE_3XL))
+                            .py(s(SPACE_SM))
+                            .text_size(s(FONT_SIZE_XS))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors.muted)
+                            .children(dot)
+                            .child(div().min_w_0().truncate().child(label.clone())),
+                    );
+                }
+                MenuEntry::ColorSwatches { label, swatches } => {
+                    // Stable `PdfAnnotationContextMenu.vue`: 9-swatch inline row
+                    // with permanent 1 px borders and shadow selection ring (no shift).
+                    let swatch_size = s(22.0);
+                    let mut grid = div()
+                        .id(("menu-color-swatches", ix))
+                        .debug_selector(|| "menu-color-swatches".into())
+                        .role(Role::Group)
+                        .aria_label(label.clone())
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(s(SPACE_SM));
+                    for (sw_ix, swatch) in swatches.iter().enumerate() {
+                        let value = swatch.value.clone();
+                        let sw_label = swatch.label.clone();
+                        let selected = swatch.selected;
+                        let disabled = swatch.disabled;
+                        let rgb = swatch.color.and_then(parse_hex_rgb);
+                        let fill_el = match rgb {
+                            Some(rgb) => div()
+                                .size_full()
+                                .rounded(s(RADIUS_XS))
+                                .bg(gpui::rgb(rgb))
+                                .into_any_element(),
+                            None => diagonal_slash_canvas(colors.muted, px(1.25 * scale)),
+                        };
+                        let sw_btn = div()
+                            .id(("menu-swatch", ix * 64 + sw_ix))
+                            .debug_selector(move || format!("menu-swatch-{sw_ix}"))
+                            .role(Role::Button)
+                            .aria_label(sw_label.clone())
+                            .aria_toggled(if selected {
+                                accesskit::Toggled::True
+                            } else {
+                                accesskit::Toggled::False
+                            })
+                            .app_tooltip(sw_label, "")
+                            .flex_none()
+                            .size(swatch_size)
+                            .rounded(s(RADIUS_XS))
+                            .border_1()
+                            .border_color(if selected { sidebar_bg } else { swatch_border })
+                            .bg(base_bg)
+                            .overflow_hidden()
+                            .when(selected, |el| {
+                                el.shadow(swatch_ring_shadows(sidebar_bg, colors.text, scale))
+                            })
+                            .when(disabled, |el| {
+                                el.opacity(OPACITY_DISABLED)
+                                    .a11y_synthetic_children(|t| t.parent_node().set_disabled())
+                            })
+                            .when(!disabled, |el| el.cursor_pointer())
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .when(!disabled, |el| {
+                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.choose_and_close(value.clone(), window, cx);
+                                }))
+                            })
+                            .child(fill_el);
+                        grid = grid.child(sw_btn);
+                    }
+                    body = body.child(
+                        div()
+                            .id(("menu-color-row", ix))
+                            .flex()
+                            .flex_col()
+                            .gap(s(SPACE_2XL))
+                            .my(s(SPACE_SM))
+                            .px(s(SPACE_3XL))
+                            .py(s(SPACE_4XL))
+                            .border_t_1()
+                            .border_b_1()
+                            .border_color(colors.border)
+                            .child(
+                                div()
+                                    .text_size(s(TEXT_SIZE_BODY_SM))
+                                    .text_color(colors.text)
+                                    .child(label.clone()),
+                            )
+                            .child(grid),
+                    );
+                }
+                MenuEntry::BookmarkStyle {
+                    scope,
+                    toggles,
+                    swatches,
+                } => {
+                    // Stable `PdfOutlineContextMenu.vue`: Bold/Italic icon toggles
+                    // + circular default/preset colour swatches.
+                    let mut toggle_row = div()
+                        .id(("menu-bookmark-toggles", ix))
+                        .debug_selector(|| "menu-bookmark-toggles".into())
+                        .flex()
+                        .items_center()
+                        .gap(s(SPACE_LG));
+                    for (t_ix, toggle) in toggles.iter().enumerate() {
+                        let value = toggle.value.clone();
+                        let t_label = toggle.label.clone();
+                        let state = toggle.state;
+                        let disabled = toggle.disabled;
+                        let toggled = match state {
+                            MenuStyleFlagState::On => accesskit::Toggled::True,
+                            MenuStyleFlagState::Off => accesskit::Toggled::False,
+                            MenuStyleFlagState::Mixed => accesskit::Toggled::Mixed,
+                        };
+                        let border_color = match state {
+                            MenuStyleFlagState::On | MenuStyleFlagState::Mixed => active_border,
+                            MenuStyleFlagState::Off => colors.border,
+                        };
+                        let bg_color = match state {
+                            MenuStyleFlagState::On => active_bg,
+                            MenuStyleFlagState::Mixed => colors.hover,
+                            MenuStyleFlagState::Off => base_bg,
+                        };
+                        let fg_color = match state {
+                            MenuStyleFlagState::On => highlighted_text,
+                            MenuStyleFlagState::Mixed => colors.text,
+                            MenuStyleFlagState::Off => colors.muted,
+                        };
+                        let btn = div()
+                            .id(("menu-bookmark-toggle", ix * 16 + t_ix))
+                            .debug_selector(move || format!("menu-bookmark-toggle-{t_ix}"))
+                            .role(Role::Button)
+                            .aria_label(t_label.clone())
+                            .aria_toggled(toggled)
+                            .app_tooltip(t_label, "")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(s(CONTROL_HEIGHT_XS))
+                            .rounded(s(RADIUS_SM))
+                            .border_1()
+                            .border_color(border_color)
+                            .bg(bg_color)
+                            .when(disabled, |el| {
+                                el.opacity(OPACITY_DISABLED)
+                                    .a11y_synthetic_children(|t| t.parent_node().set_disabled())
+                            })
+                            .when(!disabled, |el| {
+                                let hover_bg = if state == MenuStyleFlagState::On {
+                                    active_bg
+                                } else {
+                                    colors.hover
+                                };
+                                el.cursor_pointer().hover(move |st| st.bg(hover_bg))
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .when(!disabled, |el| {
+                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.choose_and_close(value.clone(), window, cx);
+                                }))
+                            })
+                            .child(
+                                svg()
+                                    .path(toggle.icon)
+                                    .size(s(ICON_SIZE_SM))
+                                    .flex_none()
+                                    .text_color(fg_color),
+                            );
+                        toggle_row = toggle_row.child(btn);
+                    }
+
+                    let circle_size = s(OUTLINE_LOADING_ICON_HEIGHT);
+                    let mut color_row = div()
+                        .id(("menu-bookmark-colors", ix))
+                        .debug_selector(|| "menu-bookmark-colors".into())
+                        .flex()
+                        .items_center()
+                        .gap(s(SPACE_LG));
+                    for (sw_ix, swatch) in swatches.iter().enumerate() {
+                        let value = swatch.value.clone();
+                        let sw_label = swatch.label.clone();
+                        let selected = swatch.selected;
+                        let disabled = swatch.disabled;
+                        let rgb = swatch.color.and_then(parse_hex_rgb);
+                        let sw_btn = div()
+                            .id(("menu-bookmark-swatch", ix * 32 + sw_ix))
+                            .debug_selector(move || format!("menu-bookmark-swatch-{sw_ix}"))
+                            .role(Role::Button)
+                            .aria_label(sw_label.clone())
+                            .aria_toggled(if selected {
+                                accesskit::Toggled::True
+                            } else {
+                                accesskit::Toggled::False
+                            })
+                            .app_tooltip(sw_label, "")
+                            .flex_none()
+                            .size(circle_size)
+                            .rounded_full()
+                            .border_1()
+                            .border_color(if selected {
+                                sidebar_bg
+                            } else if rgb.is_some() {
+                                swatch_border
+                            } else {
+                                dot_border
+                            })
+                            .bg(rgb.map(gpui::rgb).map(gpui::Hsla::from).unwrap_or(base_bg))
+                            .overflow_hidden()
+                            .when(selected, |el| {
+                                el.shadow(swatch_ring_shadows(sidebar_bg, colors.text, scale))
+                            })
+                            .when(disabled, |el| {
+                                el.opacity(OPACITY_DISABLED)
+                                    .a11y_synthetic_children(|t| t.parent_node().set_disabled())
+                            })
+                            .when(!disabled, |el| el.cursor_pointer())
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .when(!disabled, |el| {
+                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.choose_and_close(value.clone(), window, cx);
+                                }))
+                            })
+                            .when(rgb.is_none(), |el| {
+                                el.child(diagonal_slash_canvas(colors.muted, px(1.25 * scale)))
+                            });
+                        color_row = color_row.child(sw_btn);
+                    }
+
+                    let mut block = div()
+                        .id(("menu-bookmark-style-block", ix))
+                        .flex()
+                        .flex_col()
+                        .gap(s(SPACE_LG))
+                        .px(s(SPACE_3XL))
+                        .py(s(SPACE_SM));
+                    if let Some(scope_text) = scope {
+                        block = block.child(
+                            div()
+                                .text_size(s(TEXT_SIZE_KICKER))
+                                .text_color(colors.muted)
+                                .child(scope_text.clone()),
+                        );
+                    }
+                    body = body.child(block.child(toggle_row).child(color_row));
+                }
+                MenuEntry::Item(item) => {
+                    let highlighted = self.highlighted == Some(ix);
+                    let disabled = item.disabled;
+                    let text_color = if item.danger && !disabled {
+                        colors.error
+                    } else {
+                        colors.text
+                    };
+                    let icon_color = menu_icon_color(dark, item.danger, disabled);
+                    let mut row = div()
+                        .id(("menu-rich-item", ix))
+                        .role(Role::MenuItem)
+                        .aria_label(item.label.clone())
+                        .flex()
+                        .items_center()
+                        .gap(s(SPACE_3XL))
+                        .h(s(ROW_HEIGHT))
+                        .px(s(SPACE_3XL))
+                        .rounded(s(CONTROL_RADIUS - 1.))
+                        .text_size(s(FONT_SIZE_SM))
+                        .text_color(text_color)
+                        .when(highlighted && !disabled, |el| el.bg(colors.hover))
+                        .when(disabled, |el| {
+                            el.opacity(OPACITY_DISABLED)
+                                .a11y_synthetic_children(|t| t.parent_node().set_disabled())
+                        })
+                        .when(!disabled, |el| {
+                            let hover_bg = colors.hover;
+                            el.cursor_pointer().hover(move |st| st.bg(hover_bg))
+                        })
+                        .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
+                            if *entered && !disabled {
+                                if this.submenu.is_some() {
+                                    this.submenu = None;
+                                }
+                                if this.highlighted != Some(ix) {
+                                    this.highlighted = Some(ix);
+                                    cx.notify();
+                                }
+                            }
+                        }))
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .when(!disabled, |el| {
+                            el.on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.activate_row(ix, window, cx);
+                            }))
+                        });
+                    if let Some(icon) = item.icon {
+                        row = row.child(
+                            svg()
+                                .path(icon)
+                                .size(s(ICON_SIZE))
+                                .flex_none()
+                                .text_color(icon_color),
+                        );
+                    } else if iconic {
+                        row = row.child(div().size(s(ICON_SIZE)).flex_none());
+                    }
+                    row = row
+                        .when_some(item.checked, |r, c| {
+                            r.role(Role::MenuItemCheckBox).aria_toggled(if c {
+                                accesskit::Toggled::True
+                            } else {
+                                accesskit::Toggled::False
+                            })
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(item.label.clone()),
+                        )
+                        .when(!item.shortcut.is_empty(), |r| {
+                            r.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(s(FONT_SIZE_XS))
+                                    .text_color(colors.muted)
+                                    .child(item.shortcut.clone()),
+                            )
+                        })
+                        .when(item.checked == Some(true), |r| {
+                            r.child(
+                                svg()
+                                    .path("ph:check")
+                                    .size(s(ICON_SIZE))
+                                    .flex_none()
+                                    .text_color(icon_color),
+                            )
+                        });
+                    body = body.child(row);
+                }
+                MenuEntry::Submenu {
+                    label,
+                    icon,
+                    disabled,
+                    ..
+                } => {
+                    let highlighted = self.highlighted == Some(ix)
+                        || self.submenu.as_ref().is_some_and(|s| s.index == ix);
+                    let disabled = *disabled;
+                    let icon_color = menu_icon_color(dark, false, disabled);
+                    let bounds_map = self.submenu_bounds.clone();
+                    let mut row = div()
+                        .id(("menu-rich-submenu", ix))
+                        .role(Role::MenuItem)
+                        .aria_label(label.clone())
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(s(SPACE_3XL))
+                        .h(s(ROW_HEIGHT))
+                        .px(s(SPACE_3XL))
+                        .rounded(s(CONTROL_RADIUS - 1.))
+                        .text_size(s(FONT_SIZE_SM))
+                        .text_color(colors.text)
+                        .when(highlighted && !disabled, |el| el.bg(colors.hover))
+                        .when(disabled, |el| {
+                            el.opacity(OPACITY_DISABLED)
+                                .a11y_synthetic_children(|t| t.parent_node().set_disabled())
+                        })
+                        .when(!disabled, |el| {
+                            let hover_bg = colors.hover;
+                            el.cursor_pointer().hover(move |st| st.bg(hover_bg))
+                        })
+                        .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
+                            if *entered && !disabled {
+                                this.highlighted = Some(ix);
+                                this.open_submenu(ix, false, window, cx);
+                            }
+                        }))
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .when(!disabled, |el| {
+                            el.on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_submenu(ix, true, window, cx);
+                            }))
+                        });
+                    if let Some(icon) = *icon {
+                        row = row.child(
+                            svg()
+                                .path(icon)
+                                .size(s(ICON_SIZE))
+                                .flex_none()
+                                .text_color(icon_color),
+                        );
+                    } else if iconic {
+                        row = row.child(div().size(s(ICON_SIZE)).flex_none());
+                    }
+                    row = row
+                        .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                        .child(
+                            svg()
+                                .path("ph:caret-right")
+                                .size(s(ICON_SIZE_SM))
+                                .flex_none()
+                                .text_color(colors.muted),
+                        )
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    bounds_map.borrow_mut().insert(ix, bounds);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        );
+                    body = body.child(row);
+                }
+                MenuEntry::IconBar { .. } => {}
+            }
+        }
+
+        let submenu_layer = self.submenu.as_ref().map(|sub| {
+            let bounds_cell = sub.bounds.clone();
+            deferred(
+                anchored()
+                    .position(sub.anchor)
+                    .anchor(Anchor::TopLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        div().relative().child(sub.popup.clone()).child(
+                            canvas(move |bounds, _, _| bounds_cell.set(bounds), |_, _, _, _| {})
+                                .absolute()
+                                .inset_0(),
+                        ),
+                    ),
+            )
+            .with_priority(MENU_PRIORITY + 1)
+            .into_any_element()
+        });
+
+        div()
+            .id("menu-rich-panel")
+            .role(Role::Menu)
+            .aria_label(self.label.clone())
+            .track_focus(&self.focus)
+            .occlude()
+            .flex()
+            .flex_col()
+            .min_w(px(self.min_width * scale))
+            .rounded(s(CONTROL_RADIUS + 2.))
+            .bg(colors.overlay)
+            .border_1()
+            .border_color(colors.border)
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(
+                move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    if this
+                        .submenu
+                        .as_ref()
+                        .is_some_and(|s| s.bounds.get().contains(&event.position))
+                    {
+                        return;
+                    }
+                    let _ = owner_dismiss.update(cx, |menu, cx| menu.close(window, cx));
+                },
+            ))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "down" => {
+                        cx.stop_propagation();
+                        this.step_item(1, cx);
+                    }
+                    "up" => {
+                        cx.stop_propagation();
+                        this.step_item(-1, cx);
+                    }
+                    "right" => {
+                        if let Some(ix) = this.highlighted
+                            && matches!(
+                                this.entries.get(ix),
+                                Some(MenuEntry::Submenu {
+                                    disabled: false,
+                                    ..
+                                })
+                            )
+                        {
+                            cx.stop_propagation();
+                            this.open_submenu(ix, true, window, cx);
+                        }
+                    }
+                    "enter" | "space" => {
+                        cx.stop_propagation();
+                        if let Some(ix) = this.highlighted.or_else(|| this.first_enabled_item()) {
+                            this.activate_row(ix, window, cx);
+                        }
+                    }
+                    "escape" => {
+                        cx.stop_propagation();
+                        let _ = this.owner.update(cx, |menu, cx| menu.close(window, cx));
+                    }
+                    _ => {}
+                }
+            }))
+            .child(body)
+            .children(submenu_layer)
     }
 }
 
@@ -639,6 +1568,44 @@ impl<T: Clone + 'static> Menu<T> {
             return;
         }
 
+        if entries.iter().any(is_rich_entry) {
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            let panel_focus = focus.clone();
+            let owner_entity = cx.entity();
+            let panel = cx.new(|cx| {
+                let chosen = cx.subscribe_in(
+                    &owner_entity,
+                    window,
+                    |this: &mut RichMenuPanel<T>, menu, _: &MenuChosen<T>, window, cx| {
+                        this.submenu = None;
+                        menu.update(cx, |m, cx| m.close(window, cx));
+                    },
+                );
+                RichMenuPanel {
+                    label,
+                    entries,
+                    min_width,
+                    highlighted: None,
+                    focus: panel_focus,
+                    owner: this,
+                    submenu: None,
+                    submenu_bounds: Rc::new(std::cell::RefCell::new(
+                        std::collections::HashMap::new(),
+                    )),
+                    _chosen: chosen,
+                }
+            });
+            self.open = Some(Open {
+                _shown: Shown::new(cx),
+                content: OpenContent::Rich { panel, focus },
+                anchor,
+                previous,
+            });
+            cx.notify();
+            return;
+        }
+
         let popup = PopupMenu::build(window, cx, |menu, window, cx| {
             let menu = menu
                 .accessibility_label(label)
@@ -682,6 +1649,14 @@ impl<T: Clone + 'static> Menu<T> {
         let was_focused = match &open.content {
             OpenContent::Popup { popup, .. } => popup.focus_handle(cx).contains_focused(window, cx),
             OpenContent::Panel { focus, .. } => focus.contains_focused(window, cx),
+            OpenContent::Rich { panel, focus } => {
+                focus.contains_focused(window, cx)
+                    || panel
+                        .read(cx)
+                        .submenu
+                        .as_ref()
+                        .is_some_and(|sub| sub.popup.focus_handle(cx).contains_focused(window, cx))
+            }
         };
         if was_focused && let Some(previous) = &open.previous {
             window.focus(previous, cx);
@@ -700,6 +1675,27 @@ pub fn collect<T: Clone>(entries: &[MenuEntry<T>], values: &mut Vec<T>) {
                 for btn in buttons {
                     if !btn.disabled {
                         values.push(btn.value.clone());
+                    }
+                }
+            }
+            MenuEntry::ColorSwatches { swatches, .. } => {
+                for sw in swatches {
+                    if !sw.disabled {
+                        values.push(sw.value.clone());
+                    }
+                }
+            }
+            MenuEntry::BookmarkStyle {
+                toggles, swatches, ..
+            } => {
+                for toggle in toggles {
+                    if !toggle.disabled {
+                        values.push(toggle.value.clone());
+                    }
+                }
+                for sw in swatches {
+                    if !sw.disabled {
+                        values.push(sw.value.clone());
                     }
                 }
             }
@@ -745,7 +1741,11 @@ pub fn validate_section_icons<T>(entries: &[MenuEntry<T>]) -> Result<(), String>
                     &mut section_with_icon,
                 )?;
             }
-            MenuEntry::Label(_) | MenuEntry::IconBar { .. } => {}
+            MenuEntry::Label(_)
+            | MenuEntry::LabelWithDot { .. }
+            | MenuEntry::ColorSwatches { .. }
+            | MenuEntry::BookmarkStyle { .. }
+            | MenuEntry::IconBar { .. } => {}
             MenuEntry::Item(item) => {
                 if item.icon.is_some() {
                     section_has_icon = true;
@@ -788,7 +1788,12 @@ fn fill<T: Clone + 'static>(
     let iconic = entries.iter().any(|entry| match entry {
         MenuEntry::Item(item) => item.icon.is_some(),
         MenuEntry::Submenu { icon, .. } => icon.is_some(),
-        MenuEntry::Separator | MenuEntry::Label(_) | MenuEntry::IconBar { .. } => false,
+        MenuEntry::Separator
+        | MenuEntry::Label(_)
+        | MenuEntry::LabelWithDot { .. }
+        | MenuEntry::ColorSwatches { .. }
+        | MenuEntry::BookmarkStyle { .. }
+        | MenuEntry::IconBar { .. } => false,
     });
     let dark = cx
         .try_global::<crate::shell::settings::Settings>()
@@ -806,8 +1811,11 @@ fn fill<T: Clone + 'static>(
     for entry in entries {
         menu = match entry {
             MenuEntry::Separator => menu.separator(),
-            MenuEntry::Label(label) => menu.label(label),
-            MenuEntry::IconBar { label, .. } => menu.label(label),
+            MenuEntry::Label(label)
+            | MenuEntry::LabelWithDot { label, .. }
+            | MenuEntry::ColorSwatches { label, .. }
+            | MenuEntry::IconBar { label, .. } => menu.label(label),
+            MenuEntry::BookmarkStyle { .. } => menu,
             MenuEntry::Submenu {
                 label,
                 icon: name,
@@ -913,6 +1921,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
     let child: AnyElement = match &open.content {
         OpenContent::Popup { popup, .. } => popup.clone().into_any_element(),
         OpenContent::Panel { panel, .. } => panel.clone().into_any_element(),
+        OpenContent::Rich { panel, .. } => panel.clone().into_any_element(),
     };
     Some(
         deferred(
@@ -1378,5 +2387,141 @@ mod tests {
         cx.simulate_click(point(px(100.), px(80.)), gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(seen.borrow().as_slice(), &["chosen another-view", "closed"]);
+    }
+
+    #[gpui::test]
+    fn rich_menu_renders_color_dot_swatches_bookmark_toggles_and_submenus(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        let menu = cx.read(|cx| host.read(cx).menu.clone());
+        let anchor = MenuAnchor::Point(point(px(16.), px(16.)));
+
+        // 1. Annotation-style menu with colour dot heading, inline swatches, and submenu.
+        cx.update(|window, cx| {
+            menu.update(cx, |menu, cx| {
+                menu.open(
+                    "Annotation menu",
+                    vec![
+                        MenuEntry::LabelWithDot {
+                            label: "Highlight".into(),
+                            color: Some("#ef4444".into()),
+                        },
+                        MenuEntry::ColorSwatches {
+                            label: "Color".into(),
+                            swatches: vec![
+                                MenuColorSwatch::new("c-red", "#ef4444", Some("#ef4444"))
+                                    .selected(true),
+                                MenuColorSwatch::new("c-blue", "#3b82f6", Some("#3b82f6")),
+                            ],
+                        },
+                        MenuEntry::Submenu {
+                            label: "Page".into(),
+                            icon: Some("ph:file"),
+                            disabled: false,
+                            entries: vec![
+                                MenuItem::new("rotate", "Rotate")
+                                    .icon("ph:arrow-clockwise")
+                                    .into(),
+                            ],
+                        },
+                    ],
+                    anchor,
+                    220.,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(cx.debug_bounds("menu-heading-color-dot").is_some());
+        let blue_bounds = cx
+            .debug_bounds("menu-swatch-1")
+            .expect("inline swatch must render");
+        assert_eq!(
+            cx.read(|cx| menu.read(cx).values().to_vec()),
+            vec!["c-red", "c-blue", "rotate"]
+        );
+
+        cx.simulate_click(blue_bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(seen.borrow().as_slice(), &["chosen c-blue", "closed"]);
+        assert!(!cx.read(|cx| menu.read(cx).is_open()));
+
+        // 2. Bookmark-style menu with Bold/Italic toggles and hollow default + circular swatches.
+        seen.borrow_mut().clear();
+        cx.update(|window, cx| {
+            menu.update(cx, |menu, cx| {
+                menu.open(
+                    "Outline menu",
+                    vec![
+                        MenuItem::new("edit", "Edit")
+                            .icon("ph:pencil-simple")
+                            .into(),
+                        MenuEntry::Separator,
+                        MenuEntry::BookmarkStyle {
+                            scope: None,
+                            toggles: vec![
+                                MenuStyleToggle::new(
+                                    "bold",
+                                    "Enable bold",
+                                    "ph:text-b",
+                                    MenuStyleFlagState::On,
+                                ),
+                                MenuStyleToggle::new(
+                                    "italic",
+                                    "Enable italic",
+                                    "ph:text-italic",
+                                    MenuStyleFlagState::Mixed,
+                                ),
+                            ],
+                            swatches: vec![
+                                MenuColorSwatch::new("color-default", "Default color", None)
+                                    .selected(true),
+                                MenuColorSwatch::new(
+                                    "color-blue",
+                                    "Set color #1d4ed8",
+                                    Some("#1d4ed8"),
+                                ),
+                            ],
+                        },
+                        MenuEntry::Separator,
+                        MenuItem::new("remove", "Remove")
+                            .icon("ph:trash")
+                            .danger()
+                            .into(),
+                    ],
+                    anchor,
+                    220.,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let italic_bounds = cx
+            .debug_bounds("menu-bookmark-toggle-1")
+            .expect("bookmark italic toggle");
+        let default_swatch = cx
+            .debug_bounds("menu-bookmark-swatch-0")
+            .expect("bookmark default swatch");
+        assert!(default_swatch.size.width > px(10.));
+        assert_eq!(
+            cx.read(|cx| menu.read(cx).values().to_vec()),
+            vec![
+                "edit",
+                "bold",
+                "italic",
+                "color-default",
+                "color-blue",
+                "remove"
+            ]
+        );
+
+        cx.simulate_click(italic_bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(seen.borrow().as_slice(), &["chosen italic", "closed"]);
     }
 }

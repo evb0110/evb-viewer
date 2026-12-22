@@ -304,9 +304,10 @@ impl Viewer {
                 .cloned()
         {
             push_separator(&mut entries);
-            entries.push(ui::MenuEntry::Label(
-                strings.text(annotation_kind_key(&entity)).to_owned().into(),
-            ));
+            entries.push(ui::MenuEntry::LabelWithDot {
+                label: strings.text(annotation_kind_key(&entity)).to_owned().into(),
+                color: annotation_color(&entity).map(Into::into),
+            });
             let is_image = entity.kind == Kind::PlacedImage;
             let read_only = entity.fields.get("readOnly") == Some(&Value::Bool(true));
             if !is_image && NoteDraft::editing(&entity).is_some() {
@@ -341,25 +342,21 @@ impl Viewer {
                 let swatches = ANNOTATION_COLOR_SWATCHES
                     .iter()
                     .map(|&hex| {
-                        let mut item = ui::MenuItem::new(
+                        ui::MenuColorSwatch::new(
                             Choice::Canvas(CanvasChoice::SetAnnotationColor {
                                 id: annot_id.clone(),
                                 color: hex,
                                 generation,
                             }),
                             hex,
-                        );
-                        if current.as_deref() == Some(hex) {
-                            item = item.checked(true);
-                        }
-                        item.into()
+                            Some(hex),
+                        )
+                        .selected(current.as_deref() == Some(hex))
                     })
                     .collect();
-                entries.push(ui::MenuEntry::Submenu {
+                entries.push(ui::MenuEntry::ColorSwatches {
                     label: strings.text("annotationProperties.color").to_owned().into(),
-                    icon: Some("ph:palette"),
-                    disabled: false,
-                    entries: swatches,
+                    swatches,
                 });
             }
             if read_only {
@@ -670,29 +667,58 @@ impl Viewer {
         };
         let item_choice = |choice| Choice::Bookmark(target.clone(), choice);
         let strings = cx.global::<Settings>().active.strings.clone();
-        let color_entries: Vec<ui::MenuEntry<Choice>> = std::iter::once({
-            let mut item = ui::MenuItem::new(
+        let toggles = vec![
+            ui::MenuStyleToggle::new(
+                item_choice(BookmarkChoice::ToggleBold),
+                strings.text(if bold {
+                    "bookmarks.disableBold"
+                } else {
+                    "bookmarks.enableBold"
+                }),
+                "ph:text-b",
+                if bold {
+                    ui::MenuStyleFlagState::On
+                } else {
+                    ui::MenuStyleFlagState::Off
+                },
+            ),
+            ui::MenuStyleToggle::new(
+                item_choice(BookmarkChoice::ToggleItalic),
+                strings.text(if italic {
+                    "bookmarks.disableItalic"
+                } else {
+                    "bookmarks.enableItalic"
+                }),
+                "ph:text-italic",
+                if italic {
+                    ui::MenuStyleFlagState::On
+                } else {
+                    ui::MenuStyleFlagState::Off
+                },
+            ),
+        ];
+        let swatches: Vec<ui::MenuColorSwatch<Choice>> = std::iter::once(
+            ui::MenuColorSwatch::new(
                 item_choice(BookmarkChoice::SetColor(None)),
                 strings.text("bookmarks.defaultColor"),
-            );
-            if color.is_none() {
-                item = item.checked(true);
-            }
-            item.into()
-        })
+                None,
+            )
+            .selected(color.is_none()),
+        )
         .chain(BOOKMARK_COLOR_PRESETS.iter().map(|&preset| {
             let label = strings
                 .text("bookmarks.setColor")
                 .replace("{color}", preset);
-            let mut item =
-                ui::MenuItem::new(item_choice(BookmarkChoice::SetColor(Some(preset))), label);
-            if color
-                .as_deref()
-                .is_some_and(|c| c.eq_ignore_ascii_case(preset))
-            {
-                item = item.checked(true);
-            }
-            item.into()
+            ui::MenuColorSwatch::new(
+                item_choice(BookmarkChoice::SetColor(Some(preset))),
+                label,
+                Some(preset),
+            )
+            .selected(
+                color
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(preset)),
+            )
         }))
         .collect();
 
@@ -722,33 +748,10 @@ impl Viewer {
             .icon("ph:plus")
             .into(),
             ui::MenuEntry::Separator,
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::ToggleBold),
-                strings.text(if bold {
-                    "bookmarks.disableBold"
-                } else {
-                    "bookmarks.enableBold"
-                }),
-            )
-            .icon("ph:text-b")
-            .checked(bold)
-            .into(),
-            ui::MenuItem::new(
-                item_choice(BookmarkChoice::ToggleItalic),
-                strings.text(if italic {
-                    "bookmarks.disableItalic"
-                } else {
-                    "bookmarks.enableItalic"
-                }),
-            )
-            .icon("ph:text-italic")
-            .checked(italic)
-            .into(),
-            ui::MenuEntry::Submenu {
-                label: strings.text("annotationProperties.color").to_owned().into(),
-                icon: Some("ph:palette"),
-                disabled: false,
-                entries: color_entries,
+            ui::MenuEntry::BookmarkStyle {
+                scope: None,
+                toggles,
+                swatches,
             },
             ui::MenuEntry::Separator,
             ui::MenuItem::new(

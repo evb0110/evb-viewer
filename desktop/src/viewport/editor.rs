@@ -184,6 +184,9 @@ pub(super) const SWATCHES: [&str; 9] = [
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) sliders: Vec<super::styles::ToolSlider>,
+    pub(super) style_numbers: Vec<super::styles::StyleNumberField>,
+    pub(super) color_popover: Option<gpui::Entity<crate::ui::Popover>>,
+    pub(super) fill_popover: Option<gpui::Entity<crate::ui::Popover>>,
     pub(super) style_entry: Option<super::styles::StyleEntry>,
     /// A worker shapes FreeText previews the history lacks.
     shaping: bool,
