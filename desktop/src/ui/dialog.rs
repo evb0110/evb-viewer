@@ -1225,9 +1225,11 @@ mod tests {
         let btn_100 = cx.debug_bounds("dialog-button-1").unwrap();
 
         cx.update(|window, cx| {
-            cx.global_mut::<crate::shell::settings::Settings>()
-                .active
-                .interface_size = crate::shell::settings::InterfaceSize::Large;
+            crate::shell::settings::Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::UiScale(4),
+                cx,
+            );
+            window.refresh();
             window.draw(cx).clear(cx);
         });
         let btn_125 = cx.debug_bounds("dialog-button-1").unwrap();
@@ -1235,5 +1237,11 @@ mod tests {
             btn_125.size.height > btn_100.size.height + px(4.),
             "dialog button height must scale at 125% ({btn_100:?} -> {btn_125:?})"
         );
+        cx.update(|_, cx| {
+            crate::shell::settings::Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::UiScale(2),
+                cx,
+            );
+        });
     }
 }

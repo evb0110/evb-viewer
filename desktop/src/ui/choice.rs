@@ -1323,6 +1323,9 @@ mod tests {
 
     #[gpui::test]
     fn spaced_radio_card_table_matches_stable_height_and_scales_at_125(cx: &mut TestAppContext) {
+        use super::{Badge, BadgeSize, RadioCard, RadioCardGroup, RadioCardVariant};
+        use crate::shell::settings::PreferenceEdit;
+        use crate::ui::tokens;
         use gpui::VisualTestContext;
 
         struct SpacedHost;
@@ -1374,8 +1377,8 @@ mod tests {
         );
 
         cx.update(|window, cx| {
-            cx.global_mut::<Settings>().active.interface_size =
-                crate::shell::settings::InterfaceSize::Large;
+            Settings::set_preference(PreferenceEdit::UiScale(4), cx);
+            window.refresh();
             window.draw(cx).clear(cx);
         });
         let first_125 = cx.debug_bounds("djvu-0").unwrap();
@@ -1383,5 +1386,8 @@ mod tests {
             first_125.size.height > first_100.size.height + px(8.),
             "RadioCardGroup must scale at 125% ({first_100:?} -> {first_125:?})"
         );
+        cx.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::UiScale(2), cx);
+        });
     }
 }
