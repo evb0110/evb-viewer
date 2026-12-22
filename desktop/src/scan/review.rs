@@ -8,9 +8,9 @@
 //! dropped, and its records are never shown or used. Detection never writes a choice, so a crop, a
 //! cut or a turn the reader set stays as set whatever detection finishes later (SC06).
 //!
-//! The review's undo is its own while the workspace is open, as the text review's is (D28: Electron
-//! records these edits in the document's ledger as the `scan-cleanup` source and resets them when the
-//! workspace closes; nobody reaches an annotation's undo from the cleanup workspace).
+//! The review's undo belongs to the open document so leaving and reopening the Scan Cleanup screen
+//! while the file stays open in its tab keeps both hand changes and Undo; closing the document
+//! drops them. Nobody reaches an annotation's undo from the cleanup workspace.
 use super::{
     job::{Basis, Records, Summary},
     preferences,
@@ -209,8 +209,6 @@ pub struct Review {
     pub options: Options,
     undo: Vec<EditDelta>,
     redo: Vec<EditDelta>,
-    /// Open scan-cleanup views attached to this document; history clears only when the last closes.
-    open_views: BTreeSet<gpui::EntityId>,
     /// The last finished detection. Read it through `current`.
     records: Option<Arc<Records>>,
     pub detecting: Option<Detecting>,
@@ -231,10 +229,6 @@ pub struct Review {
     pub made: Option<Summary>,
     /// Whether the saved choices have been read (or failed to read).
     pub load_state: LoadState,
-    /// The key of this document's saved choices: the SHA-256 of the bytes they were read for.
-    pub sha256: Option<String>,
-    /// Saved page numbers to working page numbers, until the document is published.
-    pub pending_page_map: Option<PageMap>,
     /// Bumped by each edit; only the newest schedules a debounced write of the saved choices.
     pub saves: u64,
     /// Monotonic edit generation awaiting persistence; compared with `prefs_saved`.
@@ -297,24 +291,7 @@ impl Review {
         true
     }
 
-    /// Records a view opening scan cleanup on this shared document.
-    pub fn attach_view(&mut self, view: gpui::EntityId) {
-        self.open_views.insert(view);
-    }
-
-    /// Records a view closing scan cleanup; clears undo/redo only when no other view still has
-    /// scan cleanup open on this document.
-    pub fn detach_view(&mut self, view: gpui::EntityId) -> bool {
-        self.open_views.remove(&view);
-        if self.open_views.is_empty() {
-            self.forget_history();
-            true
-        } else {
-            false
-        }
-    }
-
-    /// The workspace closed: its edits stay, their undo goes.
+    /// Clears in-memory undo/redo history while keeping the current choices.
     pub fn forget_history(&mut self) {
         self.undo.clear();
         self.redo.clear();
@@ -324,11 +301,6 @@ impl Review {
         Self::remap_options(&mut self.options, map);
         self.forget_history();
         self.acknowledged_size_pages.clear();
-        let composed = match self.pending_page_map.take() {
-            Some(previous) => previous.then(map),
-            None => map.clone(),
-        };
-        self.pending_page_map = (!composed.is_identity()).then_some(composed);
     }
 
     fn remap_options(options: &mut Options, map: &PageMap) {
@@ -342,12 +314,10 @@ impl Review {
             .collect();
     }
 
-    /// Merges the stored choices that finished loading with any edits made meanwhile, and rebases
-    /// the in-memory undo/redo deltas so Undo returns to the loaded choices instead of defaults.
-    pub fn apply_loaded(&mut self, mut loaded: Options) {
-        if let Some(map) = &self.pending_page_map {
-            Self::remap_options(&mut loaded, map);
-        }
+    /// Merges the stored preferences that finished loading with any edits made meanwhile, and
+    /// rebases the in-memory undo/redo deltas so Undo returns to the loaded choices instead of
+    /// defaults.
+    pub fn apply_loaded(&mut self, loaded: Options) {
         self.options = preferences::merge_edits(&loaded, &self.options);
         for delta in &mut self.undo {
             delta.rebase_on_loaded(&loaded);
@@ -359,9 +329,7 @@ impl Review {
 
     /// Whether there are edits that have not reached disk yet and the store loaded cleanly.
     pub fn has_pending_prefs(&self) -> bool {
-        self.pending_page_map.is_none()
-            && self.load_state == LoadState::Loaded
-            && self.prefs_dirty > self.prefs_saved
+        self.load_state == LoadState::Loaded && self.prefs_dirty > self.prefs_saved
     }
 
     pub fn settle_prefs_flushes(&mut self, written: bool) {
@@ -691,24 +659,5 @@ mod tests {
         assert!(review.edit(|o| o.crop = !o.crop));
         assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
         assert_eq!(review.page_run_state(4, false), PageRunState::Idle);
-    }
-
-    #[test]
-    fn closing_one_linked_view_preserves_undo_until_last_view_closes() {
-        let mut review = Review::default();
-        let view_a = gpui::EntityId::from(1u64);
-        let view_b = gpui::EntityId::from(2u64);
-        review.attach_view(view_a);
-        review.attach_view(view_b);
-        assert!(review.edit(|o| o.crop = !o.crop));
-        assert!(review.can_undo());
-
-        // Closing view A while view B still shows scan cleanup keeps Undo intact.
-        assert!(!review.detach_view(view_a));
-        assert!(review.can_undo());
-
-        // Closing the last open view clears the workspace history.
-        assert!(review.detach_view(view_b));
-        assert!(!review.can_undo());
     }
 }

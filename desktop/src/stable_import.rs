@@ -1887,7 +1887,7 @@ mod tests {
             loaded_scan.preferences.reading_order,
             crate::scan::settings::ReadingOrder::Rtl
         );
-        assert!(loaded_scan.documents.is_empty());
+        assert!(loaded_scan.preferences.page_overrides.is_empty());
 
         let crate::assistant::providers::Load::Ok(loaded_providers) =
             crate::assistant::providers::load(&next)
