@@ -3226,6 +3226,149 @@ fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::Tes
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::update::{Command as UpdateCommand, StateSummary, test_support};
+
+    let root = crate::store::testing::scratch("rehearsal-settings-updates");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("sample.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        crate::field::install(cx);
+        crate::shell::commands::bind_keys(cx);
+        test_support::install_mock(StateSummary::Idle, cx);
+        let seed = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)));
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    let settings_key = if cfg!(target_os = "macos") {
+        "cmd-,"
+    } else {
+        "ctrl-,"
+    };
+    let select_all_key = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+
+    let run_sequence = |view: &mut gpui::VisualTestContext| {
+        view.simulate_keystrokes(settings_key);
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.simulate_keystrokes(select_all_key);
+        view.run_until_parked();
+        view.simulate_input("updates");
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.simulate_keystrokes("tab");
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let keystroke = view.update(|_, cx| {
+            gpui::Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap()
+        });
+        view.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        view.simulate_event(gpui::KeyUpEvent { keystroke });
+        view.run_until_parked();
+    };
+
+    // 1. Idle -> Check
+    run_sequence(&mut view);
+    assert_eq!(
+        view.read(test_support::performed),
+        vec![UpdateCommand::Check],
+        "Idle: SETTINGS_UPDATES_ACTION must trigger Check"
+    );
+
+    // 2. Available (Settings tab ALREADY open!) -> Download
+    view.update(|_, cx| {
+        test_support::set_state(
+            StateSummary::Available {
+                version: "0.0.1-nightly.20261222.3".into(),
+            },
+            cx,
+        );
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    run_sequence(&mut view);
+    assert_eq!(
+        view.read(test_support::performed),
+        vec![UpdateCommand::Check, UpdateCommand::Download],
+        "Available (Settings tab open): SETTINGS_UPDATES_ACTION must trigger Download"
+    );
+
+    // 3. Ready (switch back to PDF tab first, Settings tab exists in background!) -> Install
+    let pdf_tab = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].0.clone())
+        .unwrap();
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&pdf_tab, window, cx);
+        })
+        .unwrap();
+    view.update(|_, cx| {
+        test_support::set_state(
+            StateSummary::Ready {
+                version: "0.0.1-nightly.20261222.3".into(),
+            },
+            cx,
+        );
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    run_sequence(&mut view);
+    assert_eq!(
+        view.read(test_support::performed),
+        vec![
+            UpdateCommand::Check,
+            UpdateCommand::Download,
+            UpdateCommand::Install
+        ],
+        "Ready (Settings tab backgrounded): SETTINGS_UPDATES_ACTION must focus search and trigger Install"
+    );
+
+    // 4. Held (update::accepting(cx) == false!) -> Cancel
+    view.update(|_, cx| {
+        test_support::set_state(
+            StateSummary::Held {
+                version: "0.0.1-nightly.20261222.3".into(),
+            },
+            cx,
+        );
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    run_sequence(&mut view);
+    assert_eq!(
+        view.read(test_support::performed),
+        vec![
+            UpdateCommand::Check,
+            UpdateCommand::Download,
+            UpdateCommand::Install,
+            UpdateCommand::Cancel
+        ],
+        "Held (!update::accepting): SETTINGS_UPDATES_ACTION must trigger Cancel"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Flow 8: closing a tab, closing a window, or quitting across two windows with
 /// a half-typed note draft must never silently cancel or lose the user's text:
 /// - Cancel keeps the window/tab open and preserves the open draft text.
