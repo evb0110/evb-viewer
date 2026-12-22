@@ -492,7 +492,7 @@ mod linux {
 mod windows {
     use super::{MemoryMetric, PidReading};
     use std::{
-        collections::HashMap,
+        collections::{HashMap, HashSet, VecDeque},
         mem::{size_of, zeroed},
         sync::OnceLock,
     };
@@ -574,7 +574,7 @@ mod windows {
         (ok != 0).then(|| filetime_to_u64(creation))
     }
 
-    pub(super) fn discover_children(_roots: &[u32]) -> HashMap<u32, Vec<u32>> {
+    pub(super) fn discover_children(roots: &[u32]) -> HashMap<u32, Vec<u32>> {
         // SAFETY: `TH32CS_SNAPPROCESS` with pid 0 snapshots all processes.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
@@ -585,7 +585,7 @@ mod windows {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
-        let mut pairs = Vec::new();
+        let mut raw: HashMap<u32, Vec<u32>> = HashMap::new();
         // SAFETY: `entry.dwSize` is initialized as required by Win32.
         if unsafe { Process32FirstW(snapshot, &raw mut entry) } != 0 {
             loop {
@@ -593,29 +593,52 @@ mod windows {
                     && entry.th32ParentProcessID != 0
                     && entry.th32ProcessID != entry.th32ParentProcessID
                 {
-                    pairs.push((entry.th32ParentProcessID, entry.th32ProcessID));
+                    raw.entry(entry.th32ParentProcessID)
+                        .or_default()
+                        .push(entry.th32ProcessID);
                 }
                 if unsafe { Process32NextW(snapshot, &raw mut entry) } == 0 {
                     break;
                 }
             }
         }
+        // Only verify creation times along subtrees rooted at `roots`, avoiding opening
+        // hundreds of unrelated system processes on every 1-second tick.
         let mut created: HashMap<u32, Option<u64>> = HashMap::new();
         let mut map: HashMap<u32, Vec<u32>> = HashMap::new();
-        for (ppid, pid) in pairs {
-            // Guard against Windows PID reuse: a true child cannot predate its parent.
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::new();
+        for &root in roots {
+            if root != 0 && seen.insert(root) {
+                queue.push_back(root);
+            }
+        }
+        while let Some(ppid) = queue.pop_front() {
+            let Some(children) = raw.get(&ppid) else {
+                continue;
+            };
             let parent_t = *created
                 .entry(ppid)
                 .or_insert_with(|| process_creation_time(ppid));
-            let child_t = *created
-                .entry(pid)
-                .or_insert_with(|| process_creation_time(pid));
-            if let (Some(pt), Some(ct)) = (parent_t, child_t)
-                && ct < pt
-            {
-                continue;
+            let mut verified = Vec::new();
+            for &pid in children {
+                // Guard against Windows PID reuse: a true child cannot predate its parent.
+                let child_t = *created
+                    .entry(pid)
+                    .or_insert_with(|| process_creation_time(pid));
+                if let (Some(pt), Some(ct)) = (parent_t, child_t)
+                    && ct < pt
+                {
+                    continue;
+                }
+                verified.push(pid);
+                if seen.insert(pid) {
+                    queue.push_back(pid);
+                }
             }
-            map.entry(ppid).or_default().push(pid);
+            if !verified.is_empty() {
+                map.insert(ppid, verified);
+            }
         }
         map
     }
