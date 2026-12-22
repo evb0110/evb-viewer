@@ -5,7 +5,7 @@ use crate::application::update;
 use crate::engine::XfaForm;
 use crate::shell::{
     commands::Focus,
-    icons, reveal, status,
+    icons, reveal,
     theme::{KeyboardControl, Theme},
 };
 use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens};
@@ -16,23 +16,6 @@ use gpui::{
     svg,
 };
 use unicode_segmentation::UnicodeSegmentation;
-
-fn update_message(id: &'static str, theme: Theme, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
-    let status = update::panel_status(cx)?;
-    let row = match status.percent {
-        Some(value) => status::progress(id, status.text.clone(), Some((value.into(), 100.))),
-        None => status::outcome(id, status.text.clone(), status.error),
-    };
-    Some(
-        row.text_color(if status.error {
-            theme.warning
-        } else {
-            theme.text
-        })
-        .whitespace_normal()
-        .child(status.text),
-    )
-}
 
 fn diagnostic_id(action: Action) -> &'static str {
     match action {
@@ -256,8 +239,8 @@ struct ToolbarLayout {
 }
 
 impl ToolbarLayout {
-    fn for_width(width: f32) -> Self {
-        let em = tokens::TOOLBAR_CONTROL_SIZE;
+    fn for_width(width: f32, scale: f32) -> Self {
+        let em = tokens::TOOLBAR_CONTROL_SIZE * scale;
         Self {
             // `PdfPageDropdown.vue`: `@container (max-width: 520px)` hides First/Last carets.
             page_edges: width > 520.0,
@@ -275,6 +258,25 @@ impl ToolbarLayout {
             nav_history: width >= 38.0 * em,
         }
     }
+}
+
+// Stable's reader content box excludes its start padding and the More tools
+// cell at the other edge, including that cell's end padding.
+fn reader_toolbar_inner_width(row_width: f32, scale: f32) -> f32 {
+    row_width - (2.0 * tokens::SPACE_7XL + tokens::TOOLBAR_CONTROL_SIZE) * scale
+}
+
+fn toolbar_button_focus(
+    id: &'static str,
+    enabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::FocusHandle {
+    window
+        .use_keyed_state((id, 0usize), cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone()
+        .tab_stop(enabled)
 }
 
 fn toolbar_separator(theme: Theme, scale: f32) -> gpui::Div {
@@ -296,6 +298,7 @@ fn toolbar_icon_color(selected: bool, theme: Theme) -> gpui::Hsla {
 fn track_button(el: impl IntoElement, id: &'static str, cx: &Context<Viewer>) -> AnyElement {
     let entity = cx.entity();
     div()
+        .debug_selector(move || id.to_owned())
         .flex_none()
         .on_children_prepainted(move |bounds, _, cx| {
             if let Some(&rect) = bounds.first() {
@@ -320,6 +323,7 @@ impl Viewer {
         icon_override: Option<&'static str>,
         segmented: bool,
         focus: Focus,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = action.state(focus);
@@ -355,6 +359,7 @@ impl Viewer {
         }
         .shortcut(shortcut)
         .selected(selected)
+        .focus_handle(toolbar_button_focus(id, state.enabled, window, cx))
         .disabled(!state.enabled)
         .width(px(control_w))
         .height(px(control_h))
@@ -386,11 +391,22 @@ impl Viewer {
         track_button(button, diagnostic_id(action), cx)
     }
 
-    fn control(&self, action: Action, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
-        self.icon_control(action, None, false, focus, cx)
+    fn control(
+        &self,
+        action: Action,
+        focus: Focus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.icon_control(action, None, false, focus, window, cx)
     }
 
-    fn save_split_control(&self, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
+    fn save_split_control(
+        &self,
+        focus: Focus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
@@ -426,6 +442,7 @@ impl Viewer {
         let primary = track_button(
             crate::ui::IconButton::new("save", icon_name, save_label)
                 .shortcut(save_shortcut)
+                .focus_handle(toolbar_button_focus("save", primary_enabled, window, cx))
                 .disabled(!primary_enabled)
                 .width(px(primary_w))
                 .height(px(control_h))
@@ -444,12 +461,18 @@ impl Viewer {
         );
 
         let trigger = crate::ui::IconButton::new("save-options", "ph:caret-down", options_label)
+            .focus_handle(toolbar_button_focus(
+                "save-options",
+                trigger_enabled,
+                window,
+                cx,
+            ))
             .disabled(!trigger_enabled)
             .width(px(trigger_w))
             .height(px(control_h))
             .icon_size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
             .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
-            .round_sides(!primary_enabled, true)
+            .round_sides(!primary_enabled && trigger_enabled, true)
             .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                 viewer.open_command_menu(
                     &[
@@ -473,7 +496,13 @@ impl Viewer {
             .into_any_element()
     }
 
-    fn edge_page_button(&self, last: bool, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
+    fn edge_page_button(
+        &self,
+        last: bool,
+        focus: Focus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let count = self.pages().len();
@@ -500,6 +529,7 @@ impl Viewer {
         let label = text(cx, key);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         crate::ui::IconButton::new(id, icon, label)
+            .focus_handle(toolbar_button_focus(id, enabled, window, cx))
             .disabled(!enabled)
             .width(px((control_h * 0.85).round()))
             .height(px(control_h))
@@ -518,6 +548,7 @@ impl Viewer {
         &self,
         show_edges: bool,
         focus: Focus,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
@@ -703,13 +734,27 @@ impl Viewer {
             .items_center()
             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
             .when(show_edges, |group| {
-                group.child(self.edge_page_button(false, focus, cx))
+                group.child(self.edge_page_button(false, focus, window, cx))
             })
-            .child(self.icon_control(Action::PreviousPage, Some("ph:caret-left"), true, focus, cx))
+            .child(self.icon_control(
+                Action::PreviousPage,
+                Some("ph:caret-left"),
+                true,
+                focus,
+                window,
+                cx,
+            ))
             .child(display)
-            .child(self.icon_control(Action::NextPage, Some("ph:caret-right"), true, focus, cx))
+            .child(self.icon_control(
+                Action::NextPage,
+                Some("ph:caret-right"),
+                true,
+                focus,
+                window,
+                cx,
+            ))
             .when(show_edges, |group| {
-                group.child(self.edge_page_button(true, focus, cx))
+                group.child(self.edge_page_button(true, focus, window, cx))
             })
             .into_any_element()
     }
@@ -718,6 +763,7 @@ impl Viewer {
         &self,
         show_steps: bool,
         focus: Focus,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
@@ -768,7 +814,14 @@ impl Viewer {
             .items_center()
             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
             .when(show_steps, |group| {
-                group.child(self.icon_control(Action::ZoomOut, Some("ph:minus"), true, focus, cx))
+                group.child(self.icon_control(
+                    Action::ZoomOut,
+                    Some("ph:minus"),
+                    true,
+                    focus,
+                    window,
+                    cx,
+                ))
             })
             .child(display)
             .when(show_steps, |group| {
@@ -777,6 +830,7 @@ impl Viewer {
                     Some("ph:plus"),
                     true,
                     focus,
+                    window,
                     cx,
                 ))
             })
@@ -790,7 +844,8 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let field = self.controls.zoom_popover_field()?.clone();
+        let popover = self.controls.zoom_popover.as_ref()?;
+        let field = popover.field.clone();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
@@ -820,6 +875,8 @@ impl Viewer {
                 .id(SharedString::from(format!("zoom-preset-{label}")))
                 .role(Role::Button)
                 .aria_label(label)
+                .aria_toggled(gpui::Toggled::from(is_active))
+                .keyboard_control(theme)
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -938,6 +995,8 @@ impl Viewer {
                 .id(id)
                 .role(Role::Button)
                 .aria_label(aria_name)
+                .aria_toggled(gpui::Toggled::from(is_active))
+                .keyboard_control(theme)
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -992,6 +1051,7 @@ impl Viewer {
         let content = div()
             .id("zoom-popover")
             .role(Role::Dialog)
+            .track_focus(&popover.focus)
             .aria_label(text(cx, "zoom.actualSize"))
             .w(px(popover_w))
             .p(px(8.0 * scale))
@@ -1010,8 +1070,9 @@ impl Viewer {
                     }
                     let return_focus = if viewer
                         .controls
-                        .zoom_popover_field()
-                        .is_some_and(|field| field.focus_handle(cx).is_focused(window))
+                        .zoom_popover
+                        .as_ref()
+                        .is_some_and(|popover| popover.focus.contains_focused(window, cx))
                     {
                         super::FocusReturn::Page
                     } else {
@@ -1160,7 +1221,11 @@ impl Viewer {
             .id(trigger.id)
             .role(Role::Button)
             .aria_label(label.clone())
-            .aria_selected(active_state)
+            .aria_toggled(if active_state {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
             .flex_none()
             .flex()
             .items_center()
@@ -1223,21 +1288,19 @@ impl Viewer {
 
     pub(in crate::viewport) fn header(
         &self,
+        toolbar_width: gpui::Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use Action::*;
         use Command::*;
-        const SCAN_OCR_MENU: &[Action] =
-            &[Reader(ScanCleanup), Reader(Ocr), Reader(ToggleTextReview)];
 
         let focus = self.visual_focus_state(window, cx);
-        let pane_width = window.use_state(cx, |window, _| window.viewport_size().width);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let width = f32::from(*pane_width.read(cx)) / scale;
-        let layout = ToolbarLayout::for_width(width);
+        let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
+        let layout = ToolbarLayout::for_width(width, scale);
         let has_document = focus.document.is_some();
 
         let bar = div()
@@ -1251,7 +1314,7 @@ impl Viewer {
             .items_center()
             .justify_between()
             .gap(px(tokens::TOOLBAR_SECTION_GAP * scale))
-            .px(px(10.0 * scale))
+            .px(px(tokens::SPACE_7XL * scale))
             .bg(theme.chrome)
             .border_b_1()
             .border_color(theme.border)
@@ -1282,10 +1345,17 @@ impl Viewer {
                     .items_center()
                     .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
                     .when(focus.assistant_enabled, |row| {
-                        row.child(self.control(ToggleAssistant, focus, cx))
+                        row.child(self.control(ToggleAssistant, focus, window, cx))
                     })
-                    .child(self.control(Reader(Settings), focus, cx))
-                    .child(self.icon_control(Menu, Some("ph:dots-three"), false, focus, cx)),
+                    .child(self.control(Reader(Settings), focus, window, cx))
+                    .child(self.icon_control(
+                        Menu,
+                        Some("ph:dots-three"),
+                        false,
+                        focus,
+                        window,
+                        cx,
+                    )),
             )
         } else {
             let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
@@ -1302,8 +1372,8 @@ impl Viewer {
                         .flex()
                         .items_center()
                         .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                        .child(self.control(Reader(ToggleSidebar), focus, cx))
-                        .child(self.control(Find, focus, cx)),
+                        .child(self.control(Reader(ToggleSidebar), focus, window, cx))
+                        .child(self.control(Find, focus, window, cx)),
                 );
             }
             if layout.file {
@@ -1313,16 +1383,15 @@ impl Viewer {
                         .flex()
                         .items_center()
                         .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                        .when(Reader(Save).state(focus).visible, |cluster| {
-                            cluster.child(self.save_split_control(focus, cx))
-                        })
-                        .child(self.control(Reader(Print), focus, cx)),
+                        .child(self.save_split_control(focus, window, cx))
+                        .child(self.control(Reader(Print), focus, window, cx)),
                 );
             }
             // Keep Undo/Redo mounted as long as edit history exists so a
-            // temporary block (Save, dialog, label commit) never shifts controls.
-            if layout.history && Reader(Undo).state(focus).visible {
-                let has_edit_history = focus.undo || focus.redo;
+            // temporary block (Save, dialog, label commit) or DjVu view never shifts controls.
+            if layout.history {
+                let has_edit_history =
+                    Reader(Undo).state(focus).visible && (focus.undo || focus.redo);
                 if has_edit_history {
                     left = left.child(
                         div()
@@ -1330,8 +1399,8 @@ impl Viewer {
                             .flex()
                             .items_center()
                             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                            .child(self.control(Reader(Undo), focus, cx))
-                            .child(self.control(Reader(Redo), focus, cx)),
+                            .child(self.control(Reader(Undo), focus, window, cx))
+                            .child(self.control(Reader(Redo), focus, window, cx)),
                     );
                 } else {
                     left = left.child(
@@ -1360,12 +1429,20 @@ impl Viewer {
                             .flex()
                             .items_center()
                             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                            .child(self.icon_control(Reader(NavigateBack), None, true, focus, cx))
+                            .child(self.icon_control(
+                                Reader(NavigateBack),
+                                None,
+                                true,
+                                focus,
+                                window,
+                                cx,
+                            ))
                             .child(self.icon_control(
                                 Reader(NavigateForward),
                                 None,
                                 true,
                                 focus,
+                                window,
                                 cx,
                             )),
                     );
@@ -1381,8 +1458,8 @@ impl Viewer {
             }
 
             center = center
-                .child(self.page_control_group(layout.page_edges, focus, cx))
-                .child(self.zoom_control_group(layout.zoom_steps, focus, cx));
+                .child(self.page_control_group(layout.page_edges, focus, window, cx))
+                .child(self.zoom_control_group(layout.zoom_steps, focus, window, cx));
 
             if layout.fit {
                 center = center.child(
@@ -1391,10 +1468,10 @@ impl Viewer {
                         .flex()
                         .items_center()
                         .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                        .child(self.control(Reader(FitWidth), focus, cx))
-                        .child(self.control(Reader(FitHeight), focus, cx))
+                        .child(self.control(Reader(FitWidth), focus, window, cx))
+                        .child(self.control(Reader(FitHeight), focus, window, cx))
                         .when(layout.continuous_scroll, |group| {
-                            group.child(self.control(Reader(ContinuousScroll), focus, cx))
+                            group.child(self.control(Reader(ContinuousScroll), focus, window, cx))
                         }),
                 );
             }
@@ -1413,23 +1490,23 @@ impl Viewer {
                             .flex()
                             .items_center()
                             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                            .child(self.control(Reader(DragMode), focus, cx))
+                            .child(self.control(Reader(DragMode), focus, window, cx))
                             .child(self.icon_control(
                                 Reader(TextSelect),
                                 Some("ph:cursor-text"),
                                 false,
                                 focus,
+                                window,
                                 cx,
                             ))
-                            .when(focus.pdf, |cluster| {
-                                cluster.child(self.icon_control(
-                                    Reader(QuickNote),
-                                    None,
-                                    false,
-                                    focus,
-                                    cx,
-                                ))
-                            }),
+                            .child(self.icon_control(
+                                Reader(QuickNote),
+                                None,
+                                false,
+                                focus,
+                                window,
+                                cx,
+                            )),
                     )
                     .child(toolbar_separator(theme, scale));
             }
@@ -1442,38 +1519,30 @@ impl Viewer {
                             .flex()
                             .items_center()
                             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                            .when(focus.pdf, |cluster| {
-                                cluster.child(self.task_menu_trigger(
-                                    TaskTrigger {
-                                        id: "toolbar-annotate",
-                                        label_key: "mobile.annotate",
-                                        icon: Some("ph:pen-nib"),
-                                        actions: super::ANNOTATE_MENU,
-                                    },
-                                    focus.tool.is_some_and(|tool| {
-                                        tool != Reader(QuickNote) || !layout.interaction
-                                    }),
-                                    focus.editable && Draw.state(focus).enabled,
-                                    cx,
-                                ))
-                            })
-                            .when(focus.pdf, |cluster| {
-                                cluster.child(
-                                    self.task_menu_trigger(
-                                        TaskTrigger {
-                                            id: "toolbar-scan-ocr",
-                                            label_key: "toolbar.scanAndOcr",
-                                            icon: None,
-                                            actions: SCAN_OCR_MENU,
-                                        },
-                                        focus.scan || focus.review,
-                                        SCAN_OCR_MENU
-                                            .iter()
-                                            .any(|action| action.state(focus).enabled),
-                                        cx,
-                                    ),
-                                )
-                            }),
+                            .child(self.task_menu_trigger(
+                                TaskTrigger {
+                                    id: "toolbar-annotate",
+                                    label_key: "mobile.annotate",
+                                    icon: Some("ph:pen-nib"),
+                                    actions: super::ANNOTATE_MENU,
+                                },
+                                focus.tool.is_some_and(|tool| {
+                                    tool != Reader(QuickNote) || !layout.interaction
+                                }),
+                                focus.document.is_some(),
+                                cx,
+                            ))
+                            .child(self.task_menu_trigger(
+                                TaskTrigger {
+                                    id: "toolbar-scan-ocr",
+                                    label_key: "toolbar.scanAndOcr",
+                                    icon: None,
+                                    actions: super::SCAN_OCR_MENU,
+                                },
+                                focus.scan || focus.review,
+                                focus.document.is_some(),
+                                cx,
+                            )),
                     )
                     .child(toolbar_separator(theme, scale));
             }
@@ -1490,13 +1559,27 @@ impl Viewer {
                 .gap(px(tokens::TOOLBAR_GROUP_GAP * scale));
             if layout.edges {
                 edges = edges
-                    .child(self.icon_control(Reader(Fullscreen), fullscreen_icon, false, focus, cx))
+                    .child(self.icon_control(
+                        Reader(Fullscreen),
+                        fullscreen_icon,
+                        false,
+                        focus,
+                        window,
+                        cx,
+                    ))
                     .when(focus.assistant_enabled, |cluster| {
-                        cluster.child(self.control(ToggleAssistant, focus, cx))
+                        cluster.child(self.control(ToggleAssistant, focus, window, cx))
                     })
-                    .child(self.control(Reader(Settings), focus, cx));
+                    .child(self.control(Reader(Settings), focus, window, cx));
             }
-            edges = edges.child(self.icon_control(Menu, Some("ph:dots-three"), false, focus, cx));
+            edges = edges.child(self.icon_control(
+                Menu,
+                Some("ph:dots-three"),
+                false,
+                focus,
+                window,
+                cx,
+            ));
             right = right.child(edges);
 
             bar.child(left).child(center).child(right)
@@ -1507,12 +1590,7 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_none()
-            .on_children_prepainted(move |bounds, window, cx| {
-                if let Some(bar) = bounds.first()
-                    && bar.size.width != *pane_width.read(cx)
-                {
-                    pane_width.write(cx, bar.size.width);
-                }
+            .on_children_prepainted(move |_, window, cx| {
                 let viewer_entity = viewer_entity.clone();
                 window.defer(cx, move |window, cx| {
                     let page_focus = viewer_entity.update(cx, |viewer, cx| {
@@ -2757,42 +2835,232 @@ impl Viewer {
         if matches!(dialog.panel, Panel::MoreTools(_)) {
             return Some(self.more_tools_overlay(dialog, window, cx));
         }
-        let (title, rows) = match &dialog.panel {
-            Panel::Updates => {
-                let mut rows = update::Command::ALL
-                    .into_iter()
-                    .map(|command| (text(cx, command.label(cx)), command.value(cx)))
-                    .collect::<Vec<_>>();
-                rows.push((text(cx, "common.close"), "Esc".to_owned()));
-                ("settings.updates", rows)
+        let entity = cx.entity();
+        let dismiss = {
+            let entity = entity.clone();
+            move |window: &mut Window, cx: &mut App| {
+                entity.update(cx, |viewer, cx| viewer.dismiss(window, cx))
             }
-            Panel::ClearRecent => (
-                "emptyState.clearHistoryConfirmTitle",
-                vec![
-                    (text(cx, "common.cancel"), "Esc".to_owned()),
-                    (
-                        text(cx, "emptyState.clearHistoryConfirmAction"),
-                        String::new(),
-                    ),
-                ],
-            ),
-            Panel::PrintConfirm { queues, .. } => {
-                let mut rows = vec![(text(cx, "common.cancel"), "Esc".to_owned())];
-                if queues.is_empty() {
-                    rows.push((text(cx, "print.action"), String::new()));
-                } else {
-                    rows.extend(queues.iter().map(|queue| (queue.clone(), String::new())));
+        };
+        let track_bounds = {
+            let entity = entity.clone();
+            // The diagnostic log names the open dialog's bounds (M24 fit checks).
+            move |bounds, cx: &mut App| {
+                entity.update(cx, |viewer, _| {
+                    viewer.sidebar_bounds.insert("reader-dialog", bounds);
+                })
+            }
+        };
+        match &dialog.panel {
+            Panel::Updates { selected } => {
+                let presentation = update::dialog_presentation(cx);
+                let selected_index = (*selected).and_then(|action| {
+                    presentation
+                        .actions
+                        .iter()
+                        .position(|item| item.action == action && !item.disabled)
+                });
+                let mut body = div()
+                    .id("update-dialog-body")
+                    .debug_selector(|| "update-dialog-body".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens::SPACE_9XL * scale))
+                    // Reserve space for two lines of text plus the progress bar so phase
+                    // transitions never shift dialog geometry.
+                    .min_h(px(56. * scale))
+                    .child(
+                        div()
+                            .id("update-dialog-status")
+                            .debug_selector(|| "update-dialog-status".into())
+                            .role(if presentation.error {
+                                Role::Alert
+                            } else {
+                                Role::Status
+                            })
+                            .aria_label(SharedString::from(presentation.description.clone()))
+                            .text_size(px(tokens::FONT_SIZE_SM * scale))
+                            .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
+                            .text_color(if presentation.error {
+                                theme.warning
+                            } else {
+                                theme.muted
+                            })
+                            .whitespace_normal()
+                            .child(presentation.description.clone()),
+                    );
+                if let Some(progress) = presentation.progress {
+                    let fraction = progress.map(|p| f32::from(p) / 100.0);
+                    body = body.child(
+                        crate::ui::ProgressBar::new(
+                            "update-dialog-progress",
+                            presentation.title.clone(),
+                        )
+                        .value(fraction),
+                    );
                 }
-                ("print.title", rows)
+                let mut modal = crate::ui::Dialog::new(&dialog.focus, presentation.title)
+                    .keyboard(false)
+                    .selected(selected_index)
+                    .on_dismiss(text(cx, "common.close"), dismiss)
+                    .on_bounds(track_bounds)
+                    .child(body);
+                for item in presentation.actions {
+                    let action = item.action;
+                    let on_press = {
+                        let entity = entity.clone();
+                        move |window: &mut Window, cx: &mut App| {
+                            entity.update(cx, |viewer, cx| {
+                                viewer.perform_updates_action(action, window, cx)
+                            });
+                        }
+                    };
+                    let button = match item.role {
+                        update::DialogButtonRole::Primary => {
+                            crate::ui::DialogButton::primary(item.label, on_press)
+                        }
+                        update::DialogButtonRole::Secondary => {
+                            crate::ui::DialogButton::secondary(item.label, on_press)
+                        }
+                        update::DialogButtonRole::Ghost => {
+                            crate::ui::DialogButton::ghost(item.label, on_press)
+                        }
+                    }
+                    .disabled(item.disabled);
+                    modal = modal.button(button);
+                }
+                Some(modal.into_any_element())
             }
-            Panel::ConfirmClose { .. } => (
-                "tabs.confirmCloseWindowDirtyTitle",
-                vec![
-                    (text(cx, "common.cancel"), "Esc".to_owned()),
-                    (text(cx, "status.saveChanges"), String::new()),
-                    (text(cx, "tabs.discardChanges"), String::new()),
-                ],
-            ),
+            Panel::PrintConfirm {
+                prepared,
+                queues,
+                chosen,
+                footer_selected,
+            } => {
+                let dismiss_footer = dismiss.clone();
+                let submit_print = {
+                    let entity = entity.clone();
+                    move |window: &mut Window, cx: &mut App| {
+                        entity.update(cx, |viewer, cx| viewer.submit_print_confirm(window, cx))
+                    }
+                };
+                let mut modal = crate::ui::Dialog::new(&dialog.focus, text(cx, "print.title"))
+                    .keyboard(false)
+                    .close_ring(queues.is_empty())
+                    .selected(*footer_selected)
+                    .on_dismiss(text(cx, "common.close"), dismiss)
+                    .on_bounds(track_bounds);
+                if prepared.omitted > 0 || !prepared.warnings.is_empty() {
+                    let (title_text, warning) =
+                        super::super::export::print_warning_copy(prepared, cx);
+                    modal = modal.child(
+                        div()
+                            .id("print-warning")
+                            .debug_selector(|| "print-warning".into())
+                            .role(Role::Alert)
+                            .aria_label(SharedString::from(format!("{title_text}: {warning}")))
+                            .flex()
+                            .flex_none()
+                            .flex_col()
+                            .gap(px(tokens::SPACE_SM * scale))
+                            .p(px(tokens::SPACE_6XL * scale))
+                            .rounded(px(tokens::CONTROL_RADIUS * scale))
+                            .border_1()
+                            .border_color(theme.warning.opacity(0.4))
+                            .bg(theme.warning.opacity(0.08))
+                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
+                            .text_color(theme.warning)
+                            .whitespace_normal()
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(title_text),
+                            )
+                            .child(warning),
+                    );
+                }
+                if !queues.is_empty() {
+                    let chosen = (*chosen).min(queues.len() - 1);
+                    let active = footer_selected.is_none().then_some(chosen);
+                    let mut group = crate::ui::RadioGroup::new(
+                        "print-queue-group",
+                        text(cx, "print.printerLabel"),
+                        active,
+                    );
+                    for (index, queue) in queues.iter().enumerate() {
+                        let entity = entity.clone();
+                        group = group.option(crate::ui::ChoiceRow::new(
+                            ("print-queue", index),
+                            queue.clone(),
+                            index == chosen,
+                            move |_, cx| {
+                                entity.update(cx, |viewer, cx| viewer.select_print_queue(index, cx))
+                            },
+                        ));
+                    }
+                    modal = modal.child(group);
+                }
+                modal = modal
+                    .button(crate::ui::DialogButton::ghost(
+                        text(cx, "common.cancel"),
+                        dismiss_footer,
+                    ))
+                    .button(
+                        crate::ui::DialogButton::primary(text(cx, "print.title"), submit_print)
+                            .icon("ph:printer"),
+                    );
+                Some(modal.into_any_element())
+            }
+            Panel::ConfirmClose { .. } | Panel::ClearRecent => {
+                let clear = matches!(dialog.panel, Panel::ClearRecent);
+                let (title, description, rows) = match &dialog.panel {
+                    Panel::ConfirmClose { scope, .. } => {
+                        let (t, d) = self.confirm_close_copy(*scope, cx);
+                        (
+                            t,
+                            d,
+                            vec![
+                                text(cx, "common.cancel"),
+                                text(cx, "status.saveChanges"),
+                                text(cx, "tabs.discardChanges"),
+                            ],
+                        )
+                    }
+                    Panel::ClearRecent => (
+                        text(cx, "emptyState.clearHistoryConfirmTitle"),
+                        text(cx, "emptyState.clearHistoryConfirmDescription"),
+                        vec![
+                            text(cx, "common.cancel"),
+                            text(cx, "emptyState.clearHistoryConfirmAction"),
+                        ],
+                    ),
+                    _ => unreachable!(),
+                };
+                let row = |index: usize| {
+                    let entity = entity.clone();
+                    move |window: &mut Window, cx: &mut App| {
+                        entity.update(cx, |viewer, cx| viewer.activate_row(index, 1, window, cx))
+                    }
+                };
+                let mut modal = crate::ui::Dialog::new(&dialog.focus, title)
+                    .keyboard(false)
+                    .description(description)
+                    .selected(Some(dialog.selected))
+                    .on_dismiss(text(cx, "common.close"), dismiss)
+                    .on_bounds(track_bounds);
+                for (index, label) in rows.into_iter().enumerate() {
+                    let button = match (clear, index) {
+                        (_, 0) => crate::ui::DialogButton::secondary(label, row(index)),
+                        (true, _) | (false, 2) => {
+                            crate::ui::DialogButton::danger(label, row(index))
+                        }
+                        _ => crate::ui::DialogButton::primary(label, row(index)),
+                    };
+                    modal = modal.button(button);
+                }
+                Some(modal.into_any_element())
+            }
             Panel::Ocr(_)
             | Panel::Crop(_)
             | Panel::Equalize(_)
@@ -2803,187 +3071,7 @@ impl Viewer {
             | Panel::MoreTools(_) => {
                 unreachable!("rendered above")
             }
-        };
-        let (title, description_override) = match &dialog.panel {
-            Panel::ConfirmClose { scope, .. } => {
-                let (t, d) = self.confirm_close_copy(*scope, cx);
-                (t, Some(d))
-            }
-            _ => (text(cx, title), None),
-        };
-        let entity = cx.entity();
-        let dismiss = {
-            let entity = entity.clone();
-            move |window: &mut Window, cx: &mut App| {
-                entity.update(cx, |viewer, cx| viewer.dismiss(window, cx))
-            }
-        };
-        let row = |index: usize| {
-            let entity = entity.clone();
-            move |window: &mut Window, cx: &mut App| {
-                entity.update(cx, |viewer, cx| viewer.activate_row(index, 1, window, cx))
-            }
-        };
-        // The view's keys drive the selection (`shell_key`), so the Close question keeps E018's
-        // deferred Undo and Redo.
-        let mut modal = crate::ui::Dialog::new(&dialog.focus, title)
-            .when(
-                matches!(dialog.panel, Panel::PrintConfirm { .. }),
-                |modal| modal.panel_layout(),
-            )
-            .keyboard(false)
-            .on_dismiss(text(cx, "common.close"), dismiss)
-            .on_bounds({
-                let entity = entity.clone();
-                // The diagnostic log names the open dialog's bounds (M24 fit checks).
-                move |bounds, cx| {
-                    entity.update(cx, |viewer, _| {
-                        viewer.sidebar_bounds.insert("reader-dialog", bounds);
-                    })
-                }
-            });
-        match &dialog.panel {
-            // A question: Stable's AppModal with its description and footer buttons.
-            Panel::ConfirmClose { .. } | Panel::ClearRecent => {
-                let clear = matches!(dialog.panel, Panel::ClearRecent);
-                modal =
-                    modal
-                        .description(description_override.unwrap_or_else(|| {
-                            text(cx, "emptyState.clearHistoryConfirmDescription")
-                        }))
-                        .selected(Some(dialog.selected));
-                for (index, (label, _)) in rows.into_iter().enumerate() {
-                    let button = match (clear, index) {
-                        (_, 0) => crate::ui::DialogButton::secondary(label, row(index)),
-                        (true, _) | (false, 2) => {
-                            crate::ui::DialogButton::danger(label, row(index))
-                        }
-                        _ => crate::ui::DialogButton::primary(label, row(index)),
-                    };
-                    modal = modal.button(button);
-                }
-                return Some(modal.into_any_element());
-            }
-            _ => {}
         }
-        if let Panel::PrintConfirm { prepared, .. } = &dialog.panel
-            && (prepared.omitted > 0 || !prepared.warnings.is_empty())
-        {
-            let (title_text, warning) = super::super::export::print_warning_copy(prepared, cx);
-            modal = modal.child(
-                div()
-                    .id("print-warning")
-                    .role(Role::Alert)
-                    .aria_label(SharedString::from(format!("{title_text}: {warning}")))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .text_color(theme.warning)
-                    .whitespace_normal()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title_text),
-                    )
-                    .child(warning),
-            );
-        }
-        if matches!(dialog.panel, Panel::Updates) {
-            // Reserve two lines so a check result does not move its own button.
-            let mut status_box = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .min_h(px(48. * scale))
-                .children(update_message("update-dialog-status", theme, cx));
-            if let Some(percent) = update::progress(cx) {
-                let fill = match percent {
-                    Some(p) => gpui::relative((f32::from(p) / 100.0).clamp(0.0, 1.0)),
-                    None => gpui::relative(0.35),
-                };
-                status_box = status_box.child(
-                    div()
-                        .id("update-dialog-progress")
-                        .role(Role::Status)
-                        .aria_label(text(cx, "settings.updates"))
-                        .w_full()
-                        .h(px(6. * scale))
-                        .rounded_full()
-                        .bg(theme.border)
-                        .overflow_hidden()
-                        .child(div().h_full().w(fill).bg(theme.primary)),
-                );
-            }
-            modal = modal.child(status_box);
-        }
-        // A list of choices (Updates, the print queues): rows the keys walk, inside the dialog.
-        let mut list = div()
-            .id("commands")
-            .role(Role::Group)
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .track_scroll(&dialog.scroll);
-        for (index, (label, value)) in rows.into_iter().enumerate() {
-            let selected = index == dialog.selected;
-            let disabled = matches!(dialog.panel, Panel::Updates)
-                && update::Command::ALL
-                    .get(index)
-                    .is_some_and(|command| !command.enabled(cx));
-            let row = div()
-                .id(("choice", index))
-                .role(Role::Button)
-                .aria_label(SharedString::from(format!("{label} {value}")))
-                .aria_selected(selected)
-                .when(disabled, |s| {
-                    s.opacity(tokens::OPACITY_DISABLED)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                        .aria_description(text(cx, "scanCleanup.settingsBadges.values.disabled"))
-                })
-                .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
-                .flex()
-                .flex_none()
-                .justify_between()
-                .items_center()
-                .rounded_md()
-                .px_2()
-                .py_2()
-                .gap_3()
-                .when(!disabled, |s| {
-                    s.cursor_pointer().hover(move |s| s.bg(theme.selected))
-                })
-                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                    window.prevent_default()
-                })
-                .child(div().min_w_0().whitespace_normal().child(label))
-                .child(
-                    div()
-                        .text_color(theme.primary)
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(value),
-                )
-                .when(!disabled, |s| {
-                    s.on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        viewer.activate_row(index, 1, window, cx)
-                    }))
-                })
-                .when(!disabled && window.is_a11y_active(), |s| {
-                    // GPUI's default Click hits the centre of the row,
-                    // which may be outside this scrollable dialog.
-                    let focus = dialog.focus.clone();
-                    let activate = cx.listener(move |viewer, _: &(), window, cx| {
-                        if focus.is_focused(window) {
-                            viewer.activate_row(index, 1, window, cx);
-                        }
-                    });
-                    s.on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
-                        activate(&(), window, cx)
-                    })
-                });
-            list = list.child(row);
-        }
-        Some(modal.child(list).into_any_element())
     }
     pub(super) fn confirm_close_copy(
         &self,
@@ -3043,6 +3131,183 @@ fn recent_reveal_presentation(
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn djvu_task_menus_open_with_no_actions_available(cx: &mut gpui::TestAppContext) {
+        use crate::engine::{DjvuDocument, DjvuPageSize};
+
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("djvu-task-menus", cx);
+        cx.update(|window, cx| {
+            let size = DjvuPageSize {
+                width: 600,
+                height: 800,
+                dpi: 96,
+                rotation: 0,
+            };
+            let (source, pages) = crate::viewport_djvu::Djvu::new(DjvuDocument {
+                epoch: 1,
+                page_count: 4,
+                doc_type: "single".into(),
+                pages: vec![Some(size); 4],
+            })
+            .unwrap();
+            view.update(cx, |viewer, cx| {
+                let document = viewer.document.as_mut().unwrap();
+                document.source = crate::viewport::Source::Djvu(source);
+                document.pages = pages;
+                cx.notify();
+            });
+            window.resize(gpui::size(px(1440.), px(900.)));
+        });
+        cx.run_until_parked();
+        for id in ["toolbar-annotate", "toolbar-scan-ocr"] {
+            let position = cx.read(|cx| {
+                view.read(cx)
+                    .buttons
+                    .iter()
+                    .find(|(key, _)| *key == id)
+                    .unwrap()
+                    .1
+                    .center()
+            });
+            cx.simulate_click(position, gpui::Modifiers::none());
+            assert!(
+                cx.read(|cx| view.read(cx).menu_open(cx)),
+                "{id} should open"
+            );
+            cx.simulate_keystrokes("down enter");
+            assert!(
+                cx.read(|cx| view.read(cx).menu_open(cx)),
+                "{id} should have no keyboard choice"
+            );
+            cx.simulate_keystrokes("escape");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn fit_buttons_use_the_inner_reader_width(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("fit-width-breakpoint", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        for sidebar_open in [false, true] {
+            if sidebar_open {
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
+                });
+            }
+            for (width, inline) in [(1280., false), (1282., true)] {
+                cx.simulate_window_resize(handle, gpui::size(px(width), px(820.)));
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                for id in ["fit-width", "fit-page"] {
+                    assert_eq!(
+                        cx.debug_bounds(id).is_some(),
+                        inline,
+                        "{id} at {width}px, sidebar open={sidebar_open}",
+                    );
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn zoom_popover_buttons_work_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("zoom-keyboard", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            let trigger = view.read(cx).controls.zoom_button_focus.clone();
+            window.focus(&trigger, cx);
+            window.draw(cx).clear(cx);
+        });
+        let press = |cx: &mut gpui::VisualTestContext, key| {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        };
+        press(cx, "enter");
+        assert!(cx.read(|cx| view.read(cx).controls.zoom_popover_field().is_some()));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focus_prev(cx);
+            window.draw(cx).clear(cx);
+        });
+        press(cx, "enter");
+        assert!(cx.read(|cx| matches!(view.read(cx).zoom, super::super::Zoom::Manual(3.0))));
+
+        cx.update(|window, cx| {
+            let trigger = view.read(cx).controls.zoom_button_focus.clone();
+            window.focus(&trigger, cx);
+        });
+        press(cx, "space");
+        assert!(cx.read(|cx| view.read(cx).controls.zoom_popover_field().is_some()));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+        });
+        press(cx, "escape");
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.controls.zoom_popover_field().is_none());
+            assert!(viewer.controls.zoom_button_focus.is_focused(window));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn toolbar_icon_tooltip_paints_on_tab_focus(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("toolbar-focus-tip", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_resize(handle, gpui::size(px(1000.), px(820.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            let trigger = view.read(cx).controls.zoom_button_focus.clone();
+            window.focus(&trigger, cx);
+            window.draw(cx).clear(cx);
+        });
+        let tooltip_is_painted = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let zoom_out = view
+                    .read(cx)
+                    .buttons
+                    .iter()
+                    .find(|(id, _)| *id == "zoom-out")
+                    .unwrap()
+                    .1
+                    .scale(window.scale_factor());
+                window.painted_quads().iter().any(|quad| {
+                    quad.bounds.top() >= zoom_out.bottom()
+                        && quad.bounds.top() < zoom_out.bottom() + zoom_out.size.height
+                        && quad.bounds.left() <= zoom_out.right()
+                        && quad.bounds.right() > zoom_out.left()
+                        && quad.background
+                            == gpui::solid_background(
+                                Theme::new(cx.global::<Settings>().active.dark).overlay,
+                            )
+                })
+            })
+        };
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("shift-tab").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.update(|window, cx| window.focus_prev(cx));
+        assert!(
+            tooltip_is_painted(cx),
+            "Zoom Out should show its tooltip on Tab"
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(!tooltip_is_painted(cx), "Escape should dismiss the tooltip");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_long_recent_name_keeps_its_ending_apart() {
         let long = format!("{}revision-A-approved.pdf", "Engineering_Review_".repeat(3));
@@ -3068,7 +3333,7 @@ mod tests {
 
     #[test]
     fn toolbar_clusters_collapse_cleanly_from_1920_to_minimum_width() {
-        let wide = ToolbarLayout::for_width(1920.0);
+        let wide = ToolbarLayout::for_width(1920.0, 1.0);
         assert!(wide.edges && wide.file && wide.history && wide.nav_history);
         assert!(
             wide.tasks
@@ -3079,18 +3344,18 @@ mod tests {
                 && wide.zoom_steps
         );
 
-        let w1440 = ToolbarLayout::for_width(1440.0);
+        let w1440 = ToolbarLayout::for_width(1440.0, 1.0);
         assert!(w1440.nav_history && w1440.continuous_scroll && w1440.fit);
 
         // Continuous Scroll (36em = 1296 px) folds away before Fit Width / Fit Height (34em = 1224 px).
-        let w1280 = ToolbarLayout::for_width(1280.0);
+        let w1280 = ToolbarLayout::for_width(1280.0, 1.0);
         assert!(w1280.edges && w1280.file && w1280.history && w1280.tasks);
         assert!(w1280.interaction && w1280.fit && w1280.page_edges && w1280.zoom_steps);
         assert!(!w1280.continuous_scroll && !w1280.nav_history);
 
         // At 1024 px (C10 macOS parity reference), Stable keeps First/Last («/») inline (> 520 px)
         // and folds Annotate & Scan & OCR (28.5em = 1026 px) into More tools.
-        let w1024 = ToolbarLayout::for_width(1024.0);
+        let w1024 = ToolbarLayout::for_width(1024.0, 1.0);
         assert!(w1024.page_edges && w1024.edges && w1024.zoom_steps && w1024.file && w1024.history);
         assert!(
             !w1024.tasks
@@ -3101,7 +3366,7 @@ mod tests {
         );
 
         // At minimum width (~480 px), secondary clusters collapse while Page, Zoom display and More stay.
-        let min = ToolbarLayout::for_width(480.0);
+        let min = ToolbarLayout::for_width(480.0, 1.0);
         assert!(!min.page_edges && !min.edges && !min.zoom_steps && !min.file);
         assert!(
             !min.history
@@ -3114,11 +3379,11 @@ mod tests {
 
         // Collapse order: nav_history (1368) -> continuous_scroll (1296) -> fit (1224) -> interaction (1116)
         // -> tasks (1026) -> history (792) -> file (720) -> zoom_steps (612) -> edges (540) -> page_edges (520).
-        let w1180 = ToolbarLayout::for_width(1180.0);
+        let w1180 = ToolbarLayout::for_width(1180.0, 1.0);
         assert!(!w1180.continuous_scroll && !w1180.fit && w1180.interaction && w1180.tasks);
-        let w1060 = ToolbarLayout::for_width(1060.0);
+        let w1060 = ToolbarLayout::for_width(1060.0, 1.0);
         assert!(!w1060.interaction && w1060.tasks && w1060.history);
-        let w840 = ToolbarLayout::for_width(840.0);
+        let w840 = ToolbarLayout::for_width(840.0, 1.0);
         assert!(!w840.tasks && w840.history && w840.file);
 
         // Ensure toolbar dropdown labels resolve in the English catalog (never literal keys).
@@ -3163,17 +3428,6 @@ mod tests {
                 "relative/sample.pdf".to_owned(),
                 unavailable.to_owned()
             )
-        );
-    }
-
-    #[test]
-    fn start_page_insets_clear_toolbar_and_status_bar() {
-        let (top, bottom) = super::super::status_bar::settings_page_vertical_insets(1.0);
-        assert_eq!(top, tokens::TOOLBAR_ROW_HEIGHT.round());
-        assert_eq!(bottom, tokens::STATUSBAR_HEIGHT.round());
-        assert!(
-            bottom >= 30.0,
-            "Start page must leave bottom clearance for the status bar"
         );
     }
 
@@ -4081,7 +4335,7 @@ mod tests {
                             "toolbar overflows viewport at locale={loc} scale={scale_factor} w={w}: rightmost={rightmost:.1}"
                         );
 
-                        let eff = w / scale_factor;
+                        let eff = reader_toolbar_inner_width(w, scale_factor) / scale_factor;
                         let pos = |id: &str| btns.iter().find(|(k, _)| *k == id).map(|(_, b)| *b);
                         if eff >= 36.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
                             let fit_h = pos("fit-page").expect("fit-page present");
@@ -4321,6 +4575,262 @@ mod tests {
                     "successful markup must clear error toast"
                 );
             });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn updates_dialog_uses_progress_bar_footer_buttons_and_preserves_geometry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::update::{Command as UpdateCommand, StateSummary, test_support};
+        use gpui::Modifiers;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("updates-modal", cx);
+        cx.update(|window, cx| {
+            test_support::install_mock(StateSummary::Checking, cx);
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.open_updates_dialog(window, cx));
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // 1. Checking: ProgressBar present, reader-dialog bounds tracked, Cancel + Close buttons.
+        let checking_body = cx
+            .debug_bounds("update-dialog-body")
+            .expect("body rendered");
+        let checking_bar = cx
+            .debug_bounds("update-dialog-progress")
+            .expect("indeterminate progress bar rendered");
+        assert_eq!(checking_bar.size.height, px(tokens::RANGE_TRACK_HEIGHT));
+        assert!(cx.debug_bounds("dialog-button-0").is_some()); // Cancel
+        assert!(cx.debug_bounds("dialog-button-1").is_some()); // Close
+        assert!(cx.debug_bounds("dialog-button-2").is_none());
+        cx.read(|cx| {
+            assert!(
+                view.read(cx).sidebar_bounds.contains_key("reader-dialog"),
+                "reader-dialog bounds must be tracked"
+            );
+        });
+
+        // Clicking Close during Checking closes the dialog WITHOUT cancelling the check.
+        let close_btn = cx.debug_bounds("dialog-button-1").unwrap();
+        cx.simulate_click(close_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(!view.read(cx).updates_dialog_open());
+            assert_eq!(test_support::summary(cx), StateSummary::Checking);
+            assert!(test_support::performed(cx).is_empty());
+        });
+
+        // 2. Reopen during Downloading: indeterminate -> determinate keeps body height constant.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Downloading {
+                    version: "0.1.638".into(),
+                    percent: 0,
+                },
+                cx,
+            );
+            test_support::set_download_progress_seen(false, cx);
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.open_updates_dialog(window, cx));
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let dl_prep_body = cx.debug_bounds("update-dialog-body").unwrap();
+        assert_eq!(
+            dl_prep_body.size.height, checking_body.size.height,
+            "switching from Checking to Downloading (preparing) must not shift dialog height"
+        );
+        assert!(cx.debug_bounds("update-dialog-progress").is_some());
+
+        cx.update(|_, cx| {
+            test_support::set_download_progress_seen(true, cx);
+            test_support::set_state(
+                StateSummary::Downloading {
+                    version: "0.1.638".into(),
+                    percent: 50,
+                },
+                cx,
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let dl_half_body = cx.debug_bounds("update-dialog-body").unwrap();
+        let dl_bar = cx.debug_bounds("update-dialog-progress").unwrap();
+        let dl_fill = cx.debug_bounds("update-dialog-progress-fill").unwrap();
+        assert_eq!(
+            dl_half_body.size.height, dl_prep_body.size.height,
+            "switching from indeterminate to determinate must not shift dialog height"
+        );
+        assert!(
+            (f32::from(dl_fill.size.width) - f32::from(dl_bar.size.width) * 0.5).abs() < 1.0,
+            "determinate fill must reflect 50%"
+        );
+
+        // Clicking Cancel during Downloading invokes Command::Cancel.
+        let cancel_btn = cx.debug_bounds("dialog-button-0").unwrap();
+        cx.simulate_click(cancel_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(test_support::performed(cx), vec![UpdateCommand::Cancel]);
+            assert_eq!(test_support::summary(cx), StateSummary::Idle);
+        });
+
+        // 3. Available: 3 footer buttons (Defer, Skip, Download), no progress bar; Tab+Enter works.
+        cx.update(|_, cx| {
+            test_support::set_state(
+                StateSummary::Available {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("update-dialog-progress").is_none());
+        assert!(cx.debug_bounds("dialog-button-0").is_some());
+        assert!(cx.debug_bounds("dialog-button-1").is_some());
+        assert!(cx.debug_bounds("dialog-button-2").is_some());
+        assert!(cx.debug_bounds("dialog-button-3").is_none());
+        // Tab selects button 0 (Defer), Enter invokes Defer and closes dialog.
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                test_support::performed(cx),
+                vec![UpdateCommand::Cancel, UpdateCommand::Defer]
+            );
+            assert!(!view.read(cx).updates_dialog_open());
+        });
+
+        // 4. Ready: Enter directly triggers primary Install button.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.1.638".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.open_updates_dialog(window, cx));
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                test_support::performed(cx),
+                vec![
+                    UpdateCommand::Cancel,
+                    UpdateCommand::Defer,
+                    UpdateCommand::Install
+                ]
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn print_confirm_selects_radio_queues_with_pointer_and_keys_before_submitting(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Modifiers;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-confirm-ui", cx);
+        let queues = vec![
+            "Office Laser".to_owned(),
+            "PDF Printer".to_owned(),
+            "Color Inkjet".to_owned(),
+        ];
+
+        // Open PrintConfirm with a warning and 3 CUPS queues.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let prepared = crate::output::Prepared::for_test(
+                    1,
+                    vec![crate::output::Warning {
+                        page: 1,
+                        code: "annotation-appearance-omitted".into(),
+                        reason: None,
+                    }],
+                );
+                viewer.confirm_print(prepared, queues.clone(), window, cx);
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Warning alert renders above the radio queue list, footer has Cancel + Print.
+        let warning_bounds = cx.debug_bounds("print-warning").expect("warning rendered");
+        let q0_before = cx.debug_bounds("print-queue-0").expect("queue 0 rendered");
+        let q1_before = cx.debug_bounds("print-queue-1").expect("queue 1 rendered");
+        let q2_before = cx.debug_bounds("print-queue-2").expect("queue 2 rendered");
+        assert!(
+            warning_bounds.bottom() <= q0_before.top(),
+            "warning must sit above the queue list"
+        );
+        let cancel_btn = cx.debug_bounds("dialog-button-0").expect("Cancel button");
+        let print_btn = cx.debug_bounds("dialog-button-1").expect("Print button");
+        assert!(cx.debug_bounds("dialog-button-2").is_none());
+        assert!(q2_before.bottom() <= print_btn.top());
+
+        // Single-clicking queue 1 selects it WITHOUT closing or printing, and without layout shift.
+        cx.simulate_click(q1_before.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            assert!(
+                view.read(cx).controls.dialog_kind().is_some(),
+                "clicking a printer radio must not immediately print or close the dialog"
+            );
+            assert!(view.read(cx).controls.submitted_print_queue.is_none());
+        });
+        assert_eq!(cx.debug_bounds("print-queue-0").unwrap(), q0_before);
+        assert_eq!(cx.debug_bounds("print-queue-1").unwrap(), q1_before);
+        assert_eq!(cx.debug_bounds("print-queue-2").unwrap(), q2_before);
+
+        // Arrow Down moves chosen from 1 -> 2 without layout shift; Enter submits queue 2.
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("print-queue-0").unwrap(), q0_before);
+        assert_eq!(cx.debug_bounds("print-queue-1").unwrap(), q1_before);
+        assert_eq!(cx.debug_bounds("print-queue-2").unwrap(), q2_before);
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(view.read(cx).controls.dialog_kind().is_none());
+            assert_eq!(
+                view.read(cx).controls.submitted_print_queue.as_ref(),
+                Some(&Some("Color Inkjet".to_owned()))
+            );
+        });
+
+        // Reopen, select queue 1, click Cancel -> cancels print without submitting.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.controls.submitted_print_queue = None;
+                let prepared = crate::output::Prepared::for_test(0, Vec::new());
+                viewer.confirm_print(prepared, queues.clone(), window, cx);
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("print-warning").is_none());
+        let cancel_btn = cx.debug_bounds("dialog-button-0").unwrap_or(cancel_btn);
+        cx.simulate_click(cancel_btn.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(view.read(cx).controls.dialog_kind().is_none());
+            assert!(view.read(cx).controls.submitted_print_queue.is_none());
+            let toast = view
+                .read(cx)
+                .export_toast("tab-1", &view, cx)
+                .expect("cancelled print toast");
+            assert_eq!(toast.title.as_ref(), text(cx, "print.cancelled"));
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -4612,6 +5122,8 @@ mod tests {
     ) {
         use gpui::EntityInputHandler as _;
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("toolbar-focus-return", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_resize(handle, gpui::size(px(1440.), px(820.)));
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);

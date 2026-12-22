@@ -2275,10 +2275,12 @@ pub(super) mod tests {
         });
         install(cx, None, None);
         cx.update(crate::field::install);
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (host, cx) = cx.add_window_view(|window, cx| {
             let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), edits, cx));
-            test_tab("editing", shared, &grant, window, cx)
+            let viewer = cx.new(|cx| test_tab("editing", shared, &grant, window, cx));
+            crate::viewport::chrome::ChromeViewerHost::new(viewer, window, cx)
         });
+        let view = cx.update(|_, cx| host.read(cx).viewer());
         cx.refresh().unwrap();
         cx.run_until_parked();
         (dir, view, cx)

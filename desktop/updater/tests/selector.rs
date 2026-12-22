@@ -14,7 +14,7 @@ use evb_updater::{
 use serde_json::{Value, json};
 use server::{Response, Server};
 use sha2::{Digest, Sha256, Sha512};
-use std::{fs, path::Path};
+use std::{fs, ops::ControlFlow, path::Path};
 
 const LATEST: &str = "/landing/api/releases/latest";
 const NEXT: &str = "/landing/api/releases/next";
@@ -254,7 +254,9 @@ fn authenticated_download_and_locked_handoff_for_each_direct_target() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         let stage = updater
-            .stage(&request, &candidate, dir, &Signer(signer), |_| {})
+            .stage(&request, &candidate, dir, &Signer(signer), |_| {
+                ControlFlow::Continue(())
+            })
             .unwrap();
         assert_eq!(stage.tag(), &tag(TAG));
         assert_eq!(stage.sha256_hex(), digest_hex(BYTES));
@@ -273,7 +275,9 @@ fn authenticated_download_and_locked_handoff_for_each_direct_target() {
             Err(Refusal::Busy)
         ));
         assert!(matches!(
-            updater.stage(&request, &candidate, dir, &Signer(signer), |_| {}),
+            updater.stage(&request, &candidate, dir, &Signer(signer), |_| {
+                ControlFlow::Continue(())
+            }),
             Err(Refusal::Busy)
         ));
         #[cfg(unix)]
@@ -438,7 +442,9 @@ fn refuses_authenticated_wrong_arch_size_or_sha512_and_changed_downloads() {
     ));
     let candidate = available(&updater, &request);
     assert!(matches!(
-        updater.stage(&request, &candidate, dir, &Signer(""), |_| {}),
+        updater.stage(&request, &candidate, dir, &Signer(""), |_| {
+            ControlFlow::Continue(())
+        }),
         Err(Refusal::Integrity(_))
     ));
     release.replace_feed(original);
@@ -446,7 +452,9 @@ fn refuses_authenticated_wrong_arch_size_or_sha512_and_changed_downloads() {
     release.publish();
     let candidate = available(&updater, &request);
     assert!(matches!(
-        updater.stage(&request, &candidate, dir, &Signer(""), |_| {}),
+        updater.stage(&request, &candidate, dir, &Signer(""), |_| {
+            ControlFlow::Continue(())
+        }),
         Err(Refusal::Integrity(_))
     ));
     assert!(!dir.join("stage.json").exists());
@@ -515,7 +523,9 @@ fn next_never_falls_back_to_electron_mirrors_or_follows_foreign_redirects() {
     server.redirect(&release.download(&release.artifact), 302, "/forbidden");
     assert!(
         updater
-            .stage(&request, &candidate, root.path(), &Signer(""), |_| {})
+            .stage(&request, &candidate, root.path(), &Signer(""), |_| {
+                ControlFlow::Continue(())
+            })
             .is_err()
     );
     server.set(
@@ -523,7 +533,9 @@ fn next_never_falls_back_to_electron_mirrors_or_follows_foreign_redirects() {
         Response::ok(vec![0; BYTES.len()]),
     );
     assert!(matches!(
-        updater.stage(&request, &candidate, root.path(), &Signer(""), |_| {}),
+        updater.stage(&request, &candidate, root.path(), &Signer(""), |_| {
+            ControlFlow::Continue(())
+        }),
         Err(Refusal::Integrity(_))
     ));
     for (path, target) in [
@@ -554,7 +566,11 @@ fn stage_and_handoff_repeat_eligibility_authentication_and_publisher_checks() {
     let candidate = available(&updater, &request);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
-    let stage = || updater.stage(&request, &candidate, dir, &Signer("Example"), |_| {});
+    let stage = || {
+        updater.stage(&request, &candidate, dir, &Signer("Example"), |_| {
+            ControlFlow::Continue(())
+        })
+    };
     let handoff = || updater.recheck(&request, dir, &Signer("Example"));
     let receipt = dir.join("stage.json");
     let artifact = dir.join(&release.artifact);
@@ -566,7 +582,9 @@ fn stage_and_handoff_repeat_eligibility_authentication_and_publisher_checks() {
     gone();
     landing(server, NEXT, &format!("next-{TAG}"));
     assert!(matches!(
-        updater.stage(&request, &candidate, dir, &Signer("Other"), |_| {}),
+        updater.stage(&request, &candidate, dir, &Signer("Other"), |_| {
+            ControlFlow::Continue(())
+        }),
         Err(Refusal::Publisher(_))
     ));
     gone();
@@ -645,7 +663,12 @@ fn interrupted_or_oversized_downloads_leave_no_handoff_and_can_retry() {
     release.server.set(&download, truncated);
     assert!(
         updater
-            .stage(&request, &candidate, dir, &Signer(""), |p| progress.push(p))
+            .stage(&request, &candidate, dir, &Signer(""), |p| {
+                if let Some(p) = p {
+                    progress.push(p);
+                }
+                ControlFlow::Continue(())
+            })
             .is_err()
     );
     assert!(!partial.exists() && !dir.join("stage.json").exists());
@@ -653,7 +676,9 @@ fn interrupted_or_oversized_downloads_leave_no_handoff_and_can_retry() {
     for len in [BYTES.len() - 1, BYTES.len() + 1] {
         release.server.set(&download, Response::ok(vec![0; len]));
         assert!(matches!(
-            updater.stage(&request, &candidate, dir, &Signer(""), |_| {}),
+            updater.stage(&request, &candidate, dir, &Signer(""), |_| {
+                ControlFlow::Continue(())
+            }),
             Err(Refusal::Integrity(_))
         ));
         assert!(
@@ -665,15 +690,77 @@ fn interrupted_or_oversized_downloads_leave_no_handoff_and_can_retry() {
     release.server.set(&download, Response::ok(BYTES));
     drop(
         updater
-            .stage(&request, &candidate, dir, &Signer(""), |_| {})
+            .stage(&request, &candidate, dir, &Signer(""), |_| {
+                ControlFlow::Continue(())
+            })
             .unwrap(),
     );
     release.server.set(&download, Response::status(500));
     drop(
         updater
-            .stage(&request, &candidate, dir, &Signer(""), |_| {})
+            .stage(&request, &candidate, dir, &Signer(""), |_| {
+                ControlFlow::Continue(())
+            })
             .unwrap(),
     );
+}
+
+#[test]
+fn cancelling_mid_download_aborts_transfer_and_removes_partial() {
+    let mut release = Release::new(WIN, TAG);
+    // Large enough (2 MiB) that a single TLS read chunk is < 1%, proving
+    // cancellation is checked on every read chunk even before a percent tick.
+    let payload = vec![0x5a_u8; 2 * 1024 * 1024];
+    let digest512 = STANDARD.encode(Sha512::digest(&payload));
+    let version = &TAG[1..];
+    let feed = format!(
+        "version: {version}\nfiles:\n  - url: {}\n    sha512: {digest512}\n    size: {}\npath: {}\nsha512: {digest512}\nreleaseDate: '2026-12-20T00:00:00.000Z'\n",
+        release.artifact,
+        payload.len(),
+        release.artifact,
+    );
+    release.replace_feed(feed);
+    release.record["assets"][1]["size"] = json!(payload.len());
+    release.record["assets"][1]["digest"] = json!(format!("sha256:{}", digest_hex(&payload)));
+    release.publish();
+    let asset_path = format!("/assets/{TAG}/{}?signed=1", release.artifact);
+    release.server.set(&asset_path, Response::ok(payload));
+
+    let updater = release.updater(WIN, UNSIGNED);
+    let running = tag(STABLE);
+    let request = check(&running);
+    let candidate = available(&updater, &request);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let partial = dir.join(format!("{}.partial", release.artifact));
+
+    let mut calls = 0_usize;
+    let mut percents = Vec::new();
+    let result = updater.stage(&request, &candidate, dir, &Signer(""), |tick| {
+        calls += 1;
+        if let Some(p) = tick {
+            percents.push(p);
+        }
+        // Let the download start and read at least one chunk, then cancel before
+        // reading the remaining megabytes.
+        if calls >= 5 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    assert_eq!(
+        result.err(),
+        Some(Refusal::Cancelled),
+        "expected Refusal::Cancelled"
+    );
+    assert!(
+        percents.last().copied().unwrap_or(0) < 100,
+        "cancelled transfer must stop well before 100%: {percents:?}"
+    );
+    assert!(!partial.exists(), ".partial file must be removed on cancel");
+    assert!(!dir.join("stage.json").exists());
+    assert!(!dir.join(&release.artifact).exists());
 }
 
 #[cfg(unix)]
