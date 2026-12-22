@@ -2570,11 +2570,15 @@ impl Viewer {
                 if delta == 0
                     && let Some(shared) = self.shared().cloned()
                 {
-                    let total = self.scan_page_count();
+                    let page_boxes = self.pages().into();
+                    let shown = self.shown_generation();
                     let pages = (act == Act::CleanUpPage).then(|| self.scan_selected_pages());
                     let source = cx.weak_entity();
                     let started = shared.update(cx, |document, cx| {
-                        document.start_scan_run(pages.clone(), total, source, cx)
+                        document
+                            .current(shown)
+                            .map_err(|_| "scanCleanup.documentChangedBeforeRun")?;
+                        document.start_scan_run(pages.clone(), page_boxes, source, cx)
                     });
                     self.record(json!({"event": "scan-run", "pages": pages,
                         "refused": started.err()}));

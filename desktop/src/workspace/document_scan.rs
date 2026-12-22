@@ -56,13 +56,14 @@ impl SharedDocument {
     pub fn start_scan_run(
         &mut self,
         pages: Option<Vec<u32>>,
-        total_pages: u32,
+        page_boxes: std::sync::Arc<[crate::layout::PageBox]>,
         source: gpui::WeakEntity<crate::viewport::Viewer>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         if self.scan.run.is_some() || self.scan.has_queued_run() {
             return Err("scanCleanup.errors.alreadyRunning");
         }
+        let total_pages = page_boxes.len() as u32;
         let (basis, lease) = self.scan_basis().ok_or("scanCleanup.noDocument")?;
         let edits = self.edits.clone().ok_or("scanCleanup.noDocument")?;
         let supervisor = jobs::app().map_err(|_| "scanCleanup.errors.toolsUnavailable")?;
@@ -76,7 +77,7 @@ impl SharedDocument {
                 source,
                 generation: self.generation,
                 detection: self.scan.options.detection_signature(),
-                total_pages,
+                page_boxes,
             });
             self.ensure_scan_detection(total_pages, cx);
             if self.scan.detecting.is_none() {
@@ -91,6 +92,7 @@ impl SharedDocument {
             cx.notify();
             return Ok(());
         };
+        let output_edits = edits.output_edits(page_boxes);
         let options = self.scan.options.clone();
         let page_count = records.pages.len() as u32;
         let run_pages: Vec<u32> = match &pages {
@@ -121,6 +123,7 @@ impl SharedDocument {
                 owner,
                 job::Cleanup {
                     basis: &basis,
+                    output_edits: Some(&output_edits),
                     options: &options,
                     records: &records,
                     pages: pages.as_deref(),
@@ -313,7 +316,7 @@ impl SharedDocument {
                                         DetectionOutcome::Ready => {
                                             if let Err(key) = document.start_scan_run(
                                                 queued.pages,
-                                                queued.total_pages,
+                                                queued.page_boxes,
                                                 queued.source,
                                                 cx,
                                             ) {
@@ -896,12 +899,12 @@ mod tests {
                     source: weak.clone(),
                     generation: doc.generation,
                     detection: doc.scan.options.detection_signature(),
-                    total_pages: 4,
+                    page_boxes: [].into(),
                 });
                 assert!(doc.scan.has_queued_run());
                 // A second start while queued must be refused as already running.
                 assert_eq!(
-                    doc.start_scan_run(None, 4, weak.clone(), cx),
+                    doc.start_scan_run(None, [].into(), weak.clone(), cx),
                     Err("scanCleanup.errors.alreadyRunning")
                 );
                 // Stopping cancels the queued run cleanly and records RunEnd::Stopped.

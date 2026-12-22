@@ -960,6 +960,7 @@ pub fn convert_job(options: &Options, records: &Records, pages: Option<&[u32]>) 
 /// (every page when none).
 pub struct Cleanup<'a> {
     pub basis: &'a Basis,
+    pub output_edits: Option<&'a crate::pilot_edit::OutputEdits>,
     pub options: &'a Options,
     pub records: &'a Records,
     pub pages: Option<&'a [u32]>,
@@ -976,6 +977,7 @@ pub fn convert(
 ) -> Result<Cleaned, Option<engine::Error>> {
     let Cleanup {
         basis,
+        output_edits,
         options,
         records,
         pages,
@@ -992,11 +994,18 @@ pub fn convert(
             "the detection no longer fits",
         )));
     }
+    if stop.stopped() {
+        return Err(None);
+    }
+    let (_scratch, input) = match output_edits {
+        Some(edits) => edits.apply(&basis.input).map_err(Some)?,
+        None => (None, basis.input.clone()),
+    };
     let (output, report) = supervisor.run(
         Spec {
             owner,
             job: convert_job(options, records, pages),
-            inputs: vec![basis.input.clone(), records.path().to_path_buf()],
+            inputs: vec![input, records.path().to_path_buf()],
             resumable: true,
         },
         stop,

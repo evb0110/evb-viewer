@@ -79,7 +79,7 @@ pub struct QueuedRun {
     pub source: gpui::WeakEntity<crate::viewport::Viewer>,
     pub generation: u64,
     pub detection: String,
-    pub total_pages: u32,
+    pub page_boxes: Arc<[crate::layout::PageBox]>,
 }
 
 /// Sparse diff recorded for one undoable edit (PR-S06): replaying it touches only the document
