@@ -145,16 +145,13 @@ impl RenderOnce for Disclosure {
         let click_focus = handle.clone();
         let hover_fg = theme.strong;
 
-        let caret_icon = if open {
-            "ph:caret-down"
-        } else {
-            "ph:caret-right"
-        };
-        let caret = svg()
-            .path(caret_icon)
-            .size(s(ICON_SIZE_XS))
-            .flex_none()
-            .text_color(theme.dimmed);
+        let caret = super::motion::caret(
+            svg()
+                .size(s(ICON_SIZE_XS))
+                .flex_none()
+                .text_color(theme.dimmed),
+            open,
+        );
 
         let mut label_row = div()
             .flex()

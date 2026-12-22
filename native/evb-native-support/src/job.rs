@@ -24,6 +24,16 @@ pub trait Host {
     fn remove(&self, name: &str) -> io::Result<()>;
     /// Returns Interrupted when the job is cancelled.
     fn progress(&self, completed: u32, total: u32) -> io::Result<()>;
+    /// Reports progress with an optional phase name and finished 1-based page number.
+    fn progress_detail(
+        &self,
+        completed: u32,
+        total: u32,
+        _phase: Option<&'static str>,
+        _page: Option<u32>,
+    ) -> io::Result<()> {
+        self.progress(completed, total)
+    }
     fn workers(&self) -> usize;
 
     fn input(&self, index: usize) -> io::Result<Vec<u8>> {

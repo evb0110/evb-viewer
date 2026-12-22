@@ -26,7 +26,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Role, ScrollHandle,
     SharedString, Window, div, prelude::*, px, relative, svg,
 };
-use gpui_component::{Icon, Sizable as _, Size, scroll::ScrollableElement as _, spinner::Spinner};
+use gpui_component::scroll::ScrollableElement as _;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -1391,12 +1391,11 @@ impl Viewer {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(primary_fg)
                 .when(running, |b| {
-                    b.child(
-                        Spinner::new()
-                            .icon(Icon::empty().path("ph:circle-notch"))
-                            .color(primary_fg)
-                            .with_size(Size::Size(px(15.0 * scale))),
-                    )
+                    b.child(ui::motion::icon(
+                        "ph:circle-notch",
+                        px(15.0 * scale),
+                        primary_fg,
+                    ))
                 })
                 .when(!running, |b| {
                     b.children(icon_svg("ph:stack-plus", 15.0 * scale, primary_fg))

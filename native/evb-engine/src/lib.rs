@@ -51,7 +51,7 @@ impl Control {
 struct Context<'a> {
     files: Files<'a>,
     control: &'a Control,
-    notify: &'a dyn Fn(u32, u32),
+    notify: &'a dyn Fn(u32, u32, Option<&'static str>, Option<u32>),
     workers: usize,
 }
 
@@ -89,10 +89,20 @@ impl Host for Context<'_> {
     }
 
     fn progress(&self, completed: u32, total: u32) -> io::Result<()> {
+        self.progress_detail(completed, total, None, None)
+    }
+
+    fn progress_detail(
+        &self,
+        completed: u32,
+        total: u32,
+        phase: Option<&'static str>,
+        page: Option<u32>,
+    ) -> io::Result<()> {
         if self.control.cancelled.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        (self.notify)(completed, total);
+        (self.notify)(completed, total, phase, page);
         Ok(())
     }
 
@@ -151,7 +161,11 @@ fn hex(hash: Sha256) -> Result<String> {
     Ok(hex)
 }
 
-fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> Result<JobResult> {
+fn execute(
+    request: &Request,
+    control: &Control,
+    notify: &dyn Fn(u32, u32, Option<&'static str>, Option<u32>),
+) -> Result<JobResult> {
     if control.cancelled.load(Ordering::Relaxed) {
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
@@ -284,6 +298,16 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
 }
 
 pub fn run(json: &[u8], control: &Control, notify: &dyn Fn(u32, u32)) -> Event {
+    run_with_progress(json, control, &|completed, total, _, _| {
+        notify(completed, total);
+    })
+}
+
+pub fn run_with_progress(
+    json: &[u8],
+    control: &Control,
+    notify: &dyn Fn(u32, u32, Option<&'static str>, Option<u32>),
+) -> Event {
     let request = match serde_json::from_slice(json) {
         Ok(value) => value,
         Err(error) => {

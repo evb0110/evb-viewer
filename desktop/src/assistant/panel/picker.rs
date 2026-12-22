@@ -1523,12 +1523,11 @@ fn render_picker_content(
                         .p(px(tokens::SPACE_3XL))
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM))
                         .text_color(theme.muted)
-                        .child(
-                            svg()
-                                .path("ph:circle-notch")
-                                .size(px(tokens::ICON_SIZE_XS))
-                                .text_color(theme.muted),
-                        )
+                        .child(crate::ui::motion::icon(
+                            "ph:circle-notch",
+                            px(tokens::ICON_SIZE_XS),
+                            theme.muted,
+                        ))
                         .child(text(cx, "assistant.statusChecking")),
                 );
             }

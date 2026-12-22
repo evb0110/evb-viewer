@@ -220,9 +220,20 @@ pub(crate) fn rebind_retained_destinations_in<S: ByteSource>(
     }
     drop(remap);
     let accessibility_tags_removed = source.document.catalog()?.has(b"StructTreeRoot");
+    let previous_info = incremental
+        .get_prev_documents()
+        .trailer
+        .get(b"Info")
+        .ok()
+        .and_then(|info| incremental.get_prev_documents().dereference(info).ok())
+        .and_then(|(_, info)| info.as_dict().ok());
+    let missing_info: Vec<(&'static [u8], Object)> = descriptive_source_info(&source.document)
+        .into_iter()
+        .filter(|(key, _)| previous_info.is_none_or(|info| !info.has(key)))
+        .collect();
     let restored = restore_source_catalog(incremental, source, instructions)?;
     let stamp = instructions.provenance_stamp_hex.as_deref();
-    if rebound.is_empty() && !restored && stamp.is_none() {
+    if rebound.is_empty() && !restored && stamp.is_none() && missing_info.is_empty() {
         return Ok(RetainedDestinationRebind {
             appends_revision: false,
             accessibility_tags_removed,
@@ -241,8 +252,8 @@ pub(crate) fn rebind_retained_destinations_in<S: ByteSource>(
                 .set_object(annotation_id, annotation);
         }
     }
-    if let Some(stamp) = stamp {
-        stamp_document_provenance(incremental, stamp);
+    if stamp.is_some() || !missing_info.is_empty() {
+        update_document_info(incremental, &missing_info, stamp);
     }
     incremental.new_document.version = incremental.get_prev_documents().version.clone();
     Ok(RetainedDestinationRebind {
@@ -251,10 +262,34 @@ pub(crate) fn rebind_retained_destinations_in<S: ByteSource>(
     })
 }
 
-/// Records the run's stamp in this revision's Info, keeping the other Info
-/// entries the document already had: an Info object is revised in place, as
-/// every other object this revision changes.
-fn stamp_document_provenance(incremental: &mut IncrementalDocument, stamp: &str) {
+const DESCRIPTIVE_INFO_KEYS: [&[u8]; 2] = [b"Title", b"Author"];
+
+fn descriptive_source_info(source: &Document) -> Vec<(&'static [u8], Object)> {
+    let Some(info) = source
+        .trailer
+        .get(b"Info")
+        .ok()
+        .and_then(|info| deref_local(source, info))
+        .and_then(|info| info.as_dict().ok())
+    else {
+        return Vec::new();
+    };
+    DESCRIPTIVE_INFO_KEYS
+        .into_iter()
+        .filter_map(|key| {
+            let value = info.get(key).ok().and_then(|v| deref_local(source, v))?;
+            matches!(value, Object::String(_, _)).then(|| (key, value.clone()))
+        })
+        .collect()
+}
+
+/// Copies missing descriptive source Info strings and records the run's stamp
+/// in this revision's Info, keeping existing Info entries intact.
+fn update_document_info(
+    incremental: &mut IncrementalDocument,
+    missing_info: &[(&'static [u8], Object)],
+    stamp: Option<&str>,
+) {
     let previous = incremental.get_prev_documents();
     let info_reference = previous
         .trailer
@@ -268,10 +303,17 @@ fn stamp_document_provenance(incremental: &mut IncrementalDocument, stamp: &str)
         .and_then(|info| previous.dereference(info).ok())
         .and_then(|(_, info)| info.as_dict().ok().cloned())
         .unwrap_or_default();
-    info.set(
-        "EVBScanCleanup",
-        Object::string_literal(stamp.as_bytes().to_vec()),
-    );
+    for (key, value) in missing_info {
+        if !info.has(key) {
+            info.set(*key, value.clone());
+        }
+    }
+    if let Some(stamp) = stamp {
+        info.set(
+            "EVBScanCleanup",
+            Object::string_literal(stamp.as_bytes().to_vec()),
+        );
+    }
     match info_reference {
         Some(info_id) => incremental.new_document.set_object(info_id, info),
         None => {
@@ -503,16 +545,51 @@ pub(crate) fn remap_split_catalog(
             }
         }
     }
-    if let Some(action) = catalog.remove(b"OpenAction") {
-        if let Some(remapped) =
-            remap_open_action(source, &action, &mut |dest| remap(dest), &mut |value| {
-                Ok(value.clone())
-            })?
-        {
-            catalog.set("OpenAction", remapped);
+    match kind {
+        SplitCatalog::Source => {
+            if let Some(action) = catalog.remove(b"OpenAction") {
+                if let Some(remapped) =
+                    remap_open_action(source, &action, &mut |dest| remap(dest), &mut |value| {
+                        Ok(value.clone())
+                    })?
+                {
+                    catalog.set("OpenAction", remapped);
+                }
+            }
+        }
+        SplitCatalog::Assembly => {
+            if let Ok(action) = source_catalog.get(b"OpenAction") {
+                if let Some(remapped) = remap_assembly_open_action(source, action, &remap)? {
+                    catalog.set("OpenAction", remapped);
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// Keeps only a local destination (or local `/GoTo` destination) for an
+/// assembled catalog's `/OpenAction`, never copying arbitrary catalog actions.
+fn remap_assembly_open_action(
+    source: &Document,
+    action: &Object,
+    remap: &impl Fn(&Object) -> Result<Option<Object>>,
+) -> Result<Option<Object>> {
+    let Some(resolved) = deref_local(source, action) else {
+        return Ok(None);
+    };
+    if resolved.is_null() {
+        return Ok(None);
+    }
+    match resolved {
+        Object::Dictionary(dict) => {
+            let Some(destination) = goto_destination(source, dict) else {
+                return Ok(None);
+            };
+            remap(destination)
+        }
+        _ => remap(action),
+    }
 }
 
 /// A split chooses the first surviving output containing a destination, so

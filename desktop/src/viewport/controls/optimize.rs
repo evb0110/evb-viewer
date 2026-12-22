@@ -3232,13 +3232,11 @@ impl Viewer {
                         .gap(s(tokens::SPACE_MD))
                         .text_size(s(tokens::TEXT_SIZE_BODY_SM))
                         .text_color(theme.muted)
-                        .child(
-                            svg()
-                                .path("ph:circle-notch")
-                                .size(s(tokens::ICON_SIZE_SM))
-                                .flex_none()
-                                .text_color(theme.dimmed),
-                        )
+                        .child(crate::ui::motion::icon(
+                            "ph:circle-notch",
+                            s(tokens::ICON_SIZE_SM),
+                            theme.dimmed,
+                        ))
                         .child(strings.text("optimizePdf.preview.loading").to_owned()),
                 );
             }
@@ -3342,13 +3340,11 @@ fn render_summary_header(
                 .text_size(s(tokens::TEXT_SIZE_KICKER))
                 .line_height(relative(tokens::LINE_HEIGHT_BODY))
                 .text_color(theme.muted)
-                .child(
-                    svg()
-                        .path("ph:circle-notch")
-                        .size(s(tokens::ICON_SIZE_XS))
-                        .flex_none()
-                        .text_color(theme.dimmed),
-                )
+                .child(crate::ui::motion::icon(
+                    "ph:circle-notch",
+                    s(tokens::ICON_SIZE_XS),
+                    theme.dimmed,
+                ))
                 .child(strings.text("optimizePdf.summary.inspecting").to_owned())
                 .into_any_element(),
         ),

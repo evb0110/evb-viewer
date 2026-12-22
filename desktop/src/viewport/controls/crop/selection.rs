@@ -562,7 +562,7 @@ impl Viewer {
                 )
             })
             .when(area.is_none(), |el| {
-                el.child(
+                el.child(crate::ui::motion::overlay_in(
                     div()
                         .id("crop-hint")
                         .debug_selector(|| "crop-hint".into())
@@ -605,7 +605,8 @@ impl Viewer {
                                     viewer.dismiss(window, cx)
                                 })),
                         ),
-                )
+                    "crop-hint-in",
+                ))
             })
             .into_any_element()
     }

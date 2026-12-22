@@ -1912,3 +1912,444 @@ fn open_detection_preview_does_not_size_canvas_from_unclassified_spreads(
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn excluded_sheet_with_incomplete_inventory_does_not_refuse_whole_auto_job(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Page 1: plain vector page (complete inventory).
+    // Page 2: valid OCMD with /VE visibility expression (incomplete inventory).
+    let p1_stream = b"BT /F1 12 Tf 20 80 Td (Page one) Tj ET";
+    let p2_stream = b"/OC /MC0 BDC 0 0 0 rg 10 10 40 40 re f EMC";
+    let pdf = write_pdf_objects(
+        &[
+            (
+                1,
+                b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [7 0 R] /D << /BaseState /ON >> >> >>".to_vec(),
+            ),
+            (2, b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 140] /Resources << /Font << /F1 9 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            ),
+            (
+                4,
+                format!(
+                    "<< /Length {} >>\nstream\n{}\nendstream",
+                    p1_stream.len(),
+                    std::str::from_utf8(p1_stream)?
+                )
+                .into_bytes(),
+            ),
+            (
+                5,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 140] /Resources << /Properties << /MC0 8 0 R >> >> /Contents 6 0 R >>".to_vec(),
+            ),
+            (
+                6,
+                format!(
+                    "<< /Length {} >>\nstream\n{}\nendstream",
+                    p2_stream.len(),
+                    std::str::from_utf8(p2_stream)?
+                )
+                .into_bytes(),
+            ),
+            (7, b"<< /Type /OCG /Name (LayerA) >>".to_vec()),
+            (8, b"<< /Type /OCMD /VE [/And 7 0 R] >>".to_vec()),
+            (
+                9,
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            ),
+        ],
+        1,
+    );
+
+    let dir = std::env::temp_dir().join(format!("scan-r42-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("ocmd.pdf");
+    fs::write(&src, pdf)?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+
+    // Included page 2 still fails the whole-document Auto inventory check.
+    let included_err = convert(
+        &host,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": "force-single",
+                "outputMode": "auto",
+                "crop": false,
+                "matchPageSize": false,
+                "pageOverrides": {}
+            }),
+            ..Default::default()
+        },
+    )
+    .expect_err("included page with incomplete inventory must fail whole-document auto");
+    assert!(
+        included_err
+            .to_string()
+            .contains("Page 2 has incomplete source raster inventory"),
+        "unexpected error: {included_err}"
+    );
+
+    // Excluding page 2 lets the whole-document Auto run publish page 1.
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": "force-single",
+                "outputMode": "auto",
+                "crop": false,
+                "matchPageSize": false,
+                "pageOverrides": { "2": { "excluded": true } }
+            }),
+            ..Default::default()
+        },
+    )?;
+    let summary = report.summary.unwrap();
+    assert_eq!(summary.input_pages, 2);
+    assert_eq!(summary.output_pages, 1);
+    assert_eq!(summary.excluded_pages, 1);
+    assert_eq!(report.output_mappings.len(), 2);
+    assert_eq!(report.output_mappings[1]["sourcePage"], 2);
+    assert_eq!(report.output_mappings[1]["excluded"], true);
+
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn page_resolution_stays_independent_and_preserves_vector_text_without_enlarging_scans(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let color_settings = |overrides: serde_json::Value| {
+        serde_json::json!({
+            "layoutMode": "force-single",
+            "outputMode": "color",
+            "crop": false,
+            "matchPageSize": false,
+            "normalizeIllumination": false,
+            "despeckle": false,
+            "skipBlankPages": false,
+            "marginsMm": { "leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0 },
+            "pageOverrides": overrides
+        })
+    };
+
+    let output_image_dims = |pdf: &[u8]| -> Result<Vec<(u64, u64)>, Box<dyn std::error::Error>> {
+        let mut src = evb_pdf_page_ops::ScanSource::open(pdf)?;
+        let count = src.page_count();
+        let info: serde_json::Value = serde_json::from_slice(&src.inspect(1, count)?)?;
+        Ok(info["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                let u = &p["rasterUses"][0];
+                (
+                    u["widthPx"].as_u64().unwrap(),
+                    u["heightPx"].as_u64().unwrap(),
+                )
+            })
+            .collect())
+    };
+
+    let gray_img_obj = |w: u32, h: u32| -> Vec<u8> {
+        let data = vec![180u8; (w * h) as usize];
+        let mut obj = format!(
+            "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
+            data.len()
+        )
+        .into_bytes();
+        obj.extend_from_slice(&data);
+        obj.extend_from_slice(b"\nendstream");
+        obj
+    };
+
+    let run_color = |label: &str,
+                     pdf: &[u8],
+                     overrides: serde_json::Value|
+     -> Result<Vec<(u64, u64)>, Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("scan-res-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir)?;
+        let src = dir.join("in.pdf");
+        fs::write(&src, pdf)?;
+        let host = Files {
+            dir: dir.clone(),
+            src,
+        };
+        let settings = color_settings(overrides);
+        let _ = convert(
+            &host,
+            &ConvertOptions {
+                settings,
+                ..Default::default()
+            },
+        )?;
+        let out = host.scratch("output")?.unwrap();
+        let dims = output_image_dims(&out)?;
+        fs::remove_dir_all(dir)?;
+        Ok(dims)
+    };
+
+    let font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec();
+
+    // 1. Partial 24-dpi illustration (2x2 in) + visible vector text on 4x5 in page -> 300 dpi (1200x1500).
+    let partial_stream = "q 144 0 0 144 72 200 cm /Im0 Do Q\nBT /F1 8 Tf 0 0 0 rg 36 120 Td (Sharp vector text 247) Tj ET";
+    let partial_pdf = write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 360] /Resources << /XObject << /Im0 4 0 R >> /Font << /F1 5 0 R >> >> /Contents 6 0 R >>".to_vec()),
+            (4, gray_img_obj(48, 48)),
+            (5, font.clone()),
+            (6, format!("<< /Length {} >>\nstream\n{partial_stream}\nendstream", partial_stream.len()).into_bytes()),
+        ],
+        1,
+    );
+    assert_eq!(
+        run_color("partial", &partial_pdf, serde_json::json!({}))?,
+        vec![(1200, 1500)],
+        "partial low-res illustration must not pull vector text below 300 dpi"
+    );
+
+    // 2. Large 92%-area 72-dpi image + visible vector text outside it in margin -> 300 dpi (1200x1500).
+    let margin_text_stream =
+        "q 288 0 0 332 0 28 cm /Im0 Do Q\nBT /F1 8 Tf 0 0 0 rg 36 10 Td (Margin caption 247) Tj ET";
+    let margin_text_pdf = write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 360] /Resources << /XObject << /Im0 4 0 R >> /Font << /F1 5 0 R >> >> /Contents 6 0 R >>".to_vec()),
+            (4, gray_img_obj(288, 332)),
+            (5, font.clone()),
+            (6, format!("<< /Length {} >>\nstream\n{margin_text_stream}\nendstream", margin_text_stream.len()).into_bytes()),
+        ],
+        1,
+    );
+    assert_eq!(
+        run_color("margin-text", &margin_text_pdf, serde_json::json!({}))?,
+        vec![(1200, 1500)],
+        "visible vector text outside a covering low-res image must keep 300 dpi"
+    );
+
+    // 3. Vector-only page 1 + full-page 24-dpi scan on page 2 (both excluded and included).
+    let vec_stream = "BT /F1 8 Tf 0 0 0 rg 36 120 Td (Vector only page 247) Tj ET";
+    let full_scan_stream = "q 288 0 0 360 0 0 cm /Im0 Do Q";
+    let two_page_pdf = write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec()),
+            (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 360] /Resources << /Font << /F1 8 0 R >> >> /Contents 4 0 R >>".to_vec()),
+            (4, format!("<< /Length {} >>\nstream\n{vec_stream}\nendstream", vec_stream.len()).into_bytes()),
+            (5, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 360] /Resources << /XObject << /Im0 7 0 R >> >> /Contents 6 0 R >>".to_vec()),
+            (6, format!("<< /Length {} >>\nstream\n{full_scan_stream}\nendstream", full_scan_stream.len()).into_bytes()),
+            (7, gray_img_obj(96, 120)),
+            (8, font.clone()),
+        ],
+        1,
+    );
+    assert_eq!(
+        run_color(
+            "sibling-excluded",
+            &two_page_pdf,
+            serde_json::json!({ "2": { "excluded": true } })
+        )?,
+        vec![(1200, 1500)],
+        "excluded low-res sibling must not lower vector page 1 below 300 dpi"
+    );
+    assert_eq!(
+        run_color("sibling-included", &two_page_pdf, serde_json::json!({}))?,
+        vec![(1200, 1500), (96, 120)],
+        "vector page 1 stays 300 dpi while real full-page 24-dpi scan on page 2 is not enlarged"
+    );
+
+    // 4. Real full-page 72-dpi scan with invisible OCR text (3 Tr) keeps exact 72 dpi (288x360).
+    let ocr_scan_stream =
+        "q 288 0 0 360 0 0 cm /Im0 Do Q\nBT /F1 10 Tf 3 Tr 36 120 Td (Invisible OCR) Tj ET";
+    let ocr_scan_pdf = write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 360] /Resources << /XObject << /Im0 4 0 R >> /Font << /F1 5 0 R >> >> /Contents 6 0 R >>".to_vec()),
+            (4, gray_img_obj(288, 360)),
+            (5, font),
+            (6, format!("<< /Length {} >>\nstream\n{ocr_scan_stream}\nendstream", ocr_scan_stream.len()).into_bytes()),
+        ],
+        1,
+    );
+    assert_eq!(
+        run_color("ocr-scan", &ocr_scan_pdf, serde_json::json!({}))?,
+        vec![(288, 360)],
+        "real scan with invisible OCR layer must keep its native 72 dpi"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn convert_progress_reports_distinct_phases_and_excludes_skipped_sheets(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::cell::RefCell;
+
+    type ProgressEvent = (u32, u32, Option<&'static str>, Option<u32>);
+
+    struct ProgressHost {
+        dir: PathBuf,
+        src: PathBuf,
+        events: RefCell<Vec<ProgressEvent>>,
+    }
+
+    impl Host for ProgressHost {
+        fn input_len(&self, _i: usize) -> io::Result<u64> {
+            Ok(fs::metadata(&self.src)?.len())
+        }
+        fn read_at(&self, _i: usize, o: u64, b: &mut [u8]) -> io::Result<()> {
+            let mut f = File::open(&self.src)?;
+            f.seek(SeekFrom::Start(o))?;
+            f.read_exact(b)
+        }
+        fn create(&self, n: &str) -> io::Result<Box<dyn Write + '_>> {
+            Ok(Box::new(File::create(self.dir.join(n))?))
+        }
+        fn scratch(&self, n: &str) -> io::Result<Option<Vec<u8>>> {
+            self.dir
+                .join(n)
+                .exists()
+                .then(|| fs::read(self.dir.join(n)))
+                .transpose()
+        }
+        fn rename(&self, a: &str, b: &str) -> io::Result<()> {
+            fs::rename(self.dir.join(a), self.dir.join(b))
+        }
+        fn remove(&self, n: &str) -> io::Result<()> {
+            fs::remove_file(self.dir.join(n))
+        }
+        fn progress(&self, c: u32, t: u32) -> io::Result<()> {
+            self.events.borrow_mut().push((c, t, None, None));
+            Ok(())
+        }
+        fn progress_detail(
+            &self,
+            c: u32,
+            t: u32,
+            phase: Option<&'static str>,
+            page: Option<u32>,
+        ) -> io::Result<()> {
+            self.events.borrow_mut().push((c, t, phase, page));
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            1
+        }
+    }
+
+    let pages: Vec<_> = (1..=4)
+        .map(|n| {
+            (
+                144.0,
+                180.0,
+                format!("BT /F1 12 Tf 20 80 Td (Sheet {n}) Tj ET"),
+            )
+        })
+        .collect();
+    let pdf = build_vector_pages_pdf(&pages);
+
+    // 1. Preserve Original Quality (4 pages, none excluded): analysis is its own phase,
+    //    converting reports each finished sheet once and names it.
+    let dir1 = std::env::temp_dir().join(format!("scan-prog-lossless-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir1);
+    fs::create_dir(&dir1)?;
+    let src1 = dir1.join("four.pdf");
+    fs::write(&src1, &pdf)?;
+    let host1 = ProgressHost {
+        dir: dir1.clone(),
+        src: src1,
+        events: RefCell::new(Vec::new()),
+    };
+    let _ = convert(
+        &host1,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": "force-single",
+                "outputMode": "color",
+                "preserveOriginalQuality": true,
+                "crop": false,
+                "matchPageSize": false,
+                "pageOverrides": {}
+            }),
+            ..Default::default()
+        },
+    )?;
+    let lossless_events = host1.events.borrow().clone();
+    let analyzing: Vec<_> = lossless_events
+        .iter()
+        .filter(|e| e.2 == Some("analyzing"))
+        .copied()
+        .collect();
+    let converting: Vec<_> = lossless_events
+        .iter()
+        .filter(|e| e.2 == Some("converting") && e.3.is_some())
+        .copied()
+        .collect();
+    assert!(
+        !analyzing.is_empty() && analyzing.iter().all(|e| e.3.is_none()),
+        "lossless analysis must be its own phase without finished page numbers: {lossless_events:?}"
+    );
+    assert_eq!(
+        converting,
+        vec![
+            (1, 4, Some("converting"), Some(1)),
+            (2, 4, Some("converting"), Some(2)),
+            (3, 4, Some("converting"), Some(3)),
+            (4, 4, Some("converting"), Some(4)),
+        ],
+        "converting must report each finished sheet once and name it: {lossless_events:?}"
+    );
+    fs::remove_dir_all(dir1)?;
+
+    // 2. Raster mode with page 1 excluded: total is 3, page 1 never counts, pages 2..=4 named once.
+    let dir2 = std::env::temp_dir().join(format!("scan-prog-excl-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir2);
+    fs::create_dir(&dir2)?;
+    let src2 = dir2.join("four.pdf");
+    fs::write(&src2, &pdf)?;
+    let host2 = ProgressHost {
+        dir: dir2.clone(),
+        src: src2,
+        events: RefCell::new(Vec::new()),
+    };
+    let report = convert(
+        &host2,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": "force-single",
+                "outputMode": "color",
+                "crop": false,
+                "matchPageSize": false,
+                "normalizeIllumination": false,
+                "pageOverrides": { "1": { "excluded": true } }
+            }),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(report.summary.as_ref().unwrap().excluded_pages, 1);
+    assert_eq!(report.summary.as_ref().unwrap().output_pages, 3);
+    let excl_events = host2.events.borrow().clone();
+    assert_eq!(
+        excl_events,
+        vec![
+            (0, 3, Some("converting"), None),
+            (1, 3, Some("converting"), Some(2)),
+            (2, 3, Some("converting"), Some(3)),
+            (3, 3, Some("converting"), Some(4)),
+            (3, 3, Some("converting"), None),
+        ],
+        "excluded sheet must never count for another sheet: {excl_events:?}"
+    );
+    fs::remove_dir_all(dir2)?;
+    Ok(())
+}
