@@ -241,6 +241,7 @@ pub fn select<T: Clone + PartialEq + 'static>(
         placeholder: None,
         disabled: false,
         compact: false,
+        fit_content: false,
         borderless: false,
     }
 }
@@ -254,6 +255,7 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
     placeholder: Option<SharedString>,
     disabled: bool,
     compact: bool,
+    fit_content: bool,
     borderless: bool,
 }
 
@@ -261,6 +263,11 @@ impl<T: Clone + PartialEq + 'static> SelectElement<T> {
     /// Stable's `size="xs"` trigger, for dense sidebar forms.
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    pub fn fit_content(mut self) -> Self {
+        self.fit_content = true;
         self
     }
 
@@ -362,15 +369,23 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                         })
                 },
                 |el| {
-                    el.w_full()
+                    el.when(!self.fit_content, |el| el.w_full())
                         .min_h(px(if self.compact {
                             CONTROL_HEIGHT_XS * scale
                         } else {
                             CONTROL_HEIGHT_SM * scale
                         }))
-                        .px(px(SPACE_6XL * scale))
+                        .px(px(if self.compact && self.fit_content {
+                            SPACE_3XL
+                        } else {
+                            SPACE_6XL
+                        } * scale))
                         .py(px(if self.compact { 0. } else { SPACE_SM * scale }))
-                        .gap(px(SPACE_3XL * scale))
+                        .gap(px(if self.compact && self.fit_content {
+                            SPACE_SM
+                        } else {
+                            SPACE_3XL
+                        } * scale))
                         .rounded(px(CONTROL_RADIUS))
                         .bg(theme.chrome)
                         .border_1()
@@ -429,7 +444,12 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                 .text_size(px(TEXT_SIZE_BODY * scale))
                         },
                         |el| {
-                            el.flex_1().truncate().text_size(px(if self.compact {
+                            el.when_else(
+                                self.fit_content,
+                                |el| el.whitespace_nowrap(),
+                                |el| el.flex_1().truncate(),
+                            )
+                            .text_size(px(if self.compact {
                                 FONT_SIZE_XS
                             } else {
                                 TEXT_SIZE_BODY_SM
@@ -469,7 +489,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
 
         let mut wrapper = div()
             .relative()
-            .when(!borderless, |el| el.w_full())
+            .when(!borderless && !self.fit_content, |el| el.w_full())
             .child(trigger);
 
         if is_open {
