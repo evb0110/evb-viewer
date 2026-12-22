@@ -1471,7 +1471,7 @@ impl Viewer {
             let primary_hover = theme.primary.opacity(0.90);
             div().flex().flex_none().items_center().child(
                 div()
-                    .id("scan-cleanup")
+                    .id("scan-run-button")
                     .debug_selector(|| "scan-cleanup".into())
                     .role(Role::Button)
                     .aria_label(SharedString::from(run_label.clone()))
@@ -2364,6 +2364,96 @@ mod tests {
                 );
             }
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn interactive_tabs_compare_zoom_and_advanced_disclosure_work_without_shift(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-ui-interactions", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // 1. Settings tab switching via click on SegmentedControl::tabs() without panel shift.
+        let settings_before = cx.debug_bounds("scan-settings").unwrap();
+        let page_tab = cx.debug_bounds("scan-settings-tabs-1").unwrap();
+        let doc_tab = cx.debug_bounds("scan-settings-tabs-0").unwrap();
+        cx.simulate_click(page_tab.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            view.read_with(cx, |v, _| v.scan.settings_tab),
+            SettingsTab::Page
+        );
+        assert!(cx.debug_bounds("scan-cleanuppage").is_some());
+        assert_eq!(cx.debug_bounds("scan-settings").unwrap(), settings_before);
+
+        cx.simulate_click(doc_tab.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            view.read_with(cx, |v, _| v.scan.settings_tab),
+            SettingsTab::Document
+        );
+
+        // 2. Preview compare toggle (Cleaned <-> Original) and zoom buttons without header shift.
+        let zoom_in = cx.debug_bounds("scan-zoomin").unwrap();
+        let zoom_reset = cx.debug_bounds("scan-zoomreset").unwrap();
+        let orig_seg = cx.debug_bounds("scan-preview-view-mode-1").unwrap();
+        cx.simulate_click(orig_seg.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            view.read_with(cx, |v, _| v.scan.preview_view_mode),
+            PreviewViewMode::Original
+        );
+
+        cx.simulate_click(zoom_in.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!((view.read_with(cx, |v, _| v.scan.zoom) - 1.25).abs() < 0.01);
+        assert_eq!(cx.debug_bounds("scan-zoomreset").unwrap(), zoom_reset);
+
+        cx.simulate_click(zoom_reset.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!((view.read_with(cx, |v, _| v.scan.zoom) - 1.0).abs() < 0.01);
+        assert_eq!(cx.debug_bounds("scan-zoomreset").unwrap(), zoom_reset);
+
+        // 3. Scroll the settings panel until Advanced is visible, then expand without shifting it.
+        for _ in 0..8 {
+            let adv = cx.debug_bounds("scan-doc-advanced-trigger").unwrap();
+            if adv.bottom() < px(780.) {
+                break;
+            }
+            cx.simulate_event(gpui::ScrollEvent {
+                position: settings_before.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
+                modifiers: Modifiers::none(),
+                touch_phase: gpui::TouchPhase::Moved,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let adv_trigger = cx.debug_bounds("scan-doc-advanced-trigger").unwrap();
+        assert!(
+            adv_trigger.bottom() < px(800.),
+            "Advanced trigger did not scroll into view: {adv_trigger:?}"
+        );
+        cx.simulate_click(adv_trigger.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view.read_with(cx, |v, _| v.scan.advanced_open));
+        assert_eq!(
+            cx.debug_bounds("scan-doc-advanced-trigger").unwrap(),
+            adv_trigger
+        );
+
         let _ = std::fs::remove_dir_all(dir);
     }
 
