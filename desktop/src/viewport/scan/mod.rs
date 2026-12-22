@@ -42,7 +42,7 @@ mod rail;
 use controls::NARROW_SETTINGS_HEIGHT;
 use overlays::nudge_alignment;
 use preview::{
-    NARROW_PREVIEW_HEIGHT, PREVIEW_CACHE_LIMIT, PREVIEW_ZOOM_MIN, PREVIEW_ZOOM_STEP,
+    NARROW_PREVIEW_HEIGHT, PREVIEW_CACHE_LIMIT, PREVIEW_ZOOM_FIT, PREVIEW_ZOOM_STEP,
     RAW_CACHE_LIMIT,
 };
 use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
@@ -459,7 +459,7 @@ impl Default for Workspace {
             preview_cache: LruCache::new(PREVIEW_CACHE_LIMIT),
             pending: None,
             failed: None,
-            zoom: PREVIEW_ZOOM_MIN,
+            zoom: PREVIEW_ZOOM_FIT,
             pan: (0.0, 0.0),
             detail_shown: None,
             detail_pending: None,
@@ -806,7 +806,7 @@ impl Viewer {
             return true;
         }
         if command && key == "0" {
-            self.scan_set_zoom(PREVIEW_ZOOM_MIN, cx);
+            self.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
             return true;
         }
         if m.control || m.platform || m.alt {
@@ -1877,8 +1877,9 @@ mod tests {
         controls::{ScopeValue, cycle, resolve_mixed, step_dewarp_depth, step_manual_skew},
         overlays::{MIN_BOX, alignment_from_normalized, clamp_split_x, zone_bounds_from_drag},
         preview::{
-            PREVIEW_ZOOM_MAX, clamp_preview_pan, clamp_preview_zoom, detail_area,
-            detail_tile_geometry, detail_viewports_needed, fit_with_shared_scale, image_of, placed,
+            PREVIEW_ZOOM_FIT, PREVIEW_ZOOM_MAX, PREVIEW_ZOOM_MIN, clamp_preview_pan,
+            clamp_preview_zoom, detail_area, detail_tile_geometry, detail_viewports_needed,
+            fit_with_shared_scale, image_of, placed, zoomed_bounds,
         },
         rail::{
             SCAN_RAIL_GAP, scan_rail_count_badge, scan_rail_displayed_pages,
@@ -2141,10 +2142,19 @@ mod tests {
 
     #[test]
     fn preview_zoom_clamps_pan_and_requests_detail_by_device_pixels() {
-        assert_eq!(clamp_preview_zoom(0.5), PREVIEW_ZOOM_MIN);
+        assert_eq!(clamp_preview_zoom(0.1), PREVIEW_ZOOM_MIN);
+        assert_eq!(clamp_preview_zoom(0.75), 0.75);
         assert_eq!(clamp_preview_zoom(9.0), PREVIEW_ZOOM_MAX);
+        assert_eq!(clamp_preview_pan(0.5, (1.0, -1.0)), (0.0, 0.0));
         assert_eq!(clamp_preview_pan(1.0, (1.0, -1.0)), (0.0, 0.0));
         assert_eq!(clamp_preview_pan(2.0, (2.0, -2.0)), (0.5, -0.5));
+
+        let fitted = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(600.)));
+        let half = zoomed_bounds(fitted, 0.5, (0.5, -0.5));
+        assert_eq!(
+            half,
+            Bounds::new(point(px(200.), px(200.)), size(px(200.), px(300.)))
+        );
 
         let shown = Shown {
             half: Half::Full,
@@ -3246,6 +3256,37 @@ mod tests {
                 assert!(viewer.scan.detail_shown.is_none());
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn minus_zooms_out_from_fit_down_to_25_percent_and_reset_returns_to_fit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-zoom-below-fit", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!((view.read_with(cx, |v, _| v.scan.zoom) - PREVIEW_ZOOM_FIT).abs() < 0.001);
+        let zoom_out = cx.debug_bounds("scan-zoomout").unwrap();
+        let zoom_reset = cx.debug_bounds("scan-zoomreset").unwrap();
+
+        for expected in [0.75_f32, 0.5, 0.25, 0.25] {
+            cx.simulate_click(zoom_out.center(), Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(
+                (view.read_with(cx, |v, _| v.scan.zoom) - expected).abs() < 0.001,
+                "expected zoom {expected}, got {}",
+                view.read_with(cx, |v, _| v.scan.zoom)
+            );
+        }
+        cx.simulate_click(zoom_reset.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!((view.read_with(cx, |v, _| v.scan.zoom) - PREVIEW_ZOOM_FIT).abs() < 0.001);
         let _ = std::fs::remove_dir_all(dir);
     }
 

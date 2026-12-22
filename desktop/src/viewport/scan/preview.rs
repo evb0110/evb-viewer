@@ -40,10 +40,12 @@ pub(super) const DETAIL_SETTLE: Duration = Duration::from_millis(250);
 /// Bounded preview cache capacities (PR-S13).
 pub(super) const RAW_CACHE_LIMIT: usize = 32;
 pub(super) const PREVIEW_CACHE_LIMIT: usize = 24;
-/// Preview zoom bounds and step (PR-S12: 1.0 = Fit, up to 4.0 = 400%).
-pub(super) const PREVIEW_ZOOM_MIN: f32 = 1.0;
+/// Preview zoom bounds and step (0.25 = 25%, 1.0 = Fit, 4.0 = 400%).
+pub(super) const PREVIEW_ZOOM_MIN: f32 = 0.25;
+pub(super) const PREVIEW_ZOOM_FIT: f32 = 1.0;
 pub(super) const PREVIEW_ZOOM_MAX: f32 = 4.0;
 pub(super) const PREVIEW_ZOOM_STEP: f32 = 0.25;
+const PREVIEW_ZOOM_EPSILON: f32 = 0.001;
 /// Double-click zoom target when toggling out of Fit.
 const PREVIEW_ZOOM_DOUBLE_CLICK: f32 = 2.0;
 /// Number of recent base-preview `MatchedSizeReview` entries kept per document generation.
@@ -120,15 +122,19 @@ fn next_picture_layer(layer: PictureZoneLayer) -> PictureZoneLayer {
     }
 }
 
+pub(super) fn is_fit_zoom(zoom: f32) -> bool {
+    (zoom - PREVIEW_ZOOM_FIT).abs() <= PREVIEW_ZOOM_EPSILON
+}
+
 pub(super) fn clamp_preview_zoom(zoom: f32) -> f32 {
     if !zoom.is_finite() {
-        return PREVIEW_ZOOM_MIN;
+        return PREVIEW_ZOOM_FIT;
     }
     ((zoom.clamp(PREVIEW_ZOOM_MIN, PREVIEW_ZOOM_MAX)) * 100.0).round() / 100.0
 }
 
 pub(super) fn preview_pan_limit(zoom: f32) -> f32 {
-    ((zoom - 1.0) / 2.0).max(0.0)
+    ((zoom - PREVIEW_ZOOM_FIT) / 2.0).max(0.0)
 }
 
 pub(super) fn clamp_preview_pan(zoom: f32, pan: (f32, f32)) -> (f32, f32) {
@@ -137,7 +143,7 @@ pub(super) fn clamp_preview_pan(zoom: f32, pan: (f32, f32)) -> (f32, f32) {
 }
 
 pub(super) fn zoomed_bounds(fitted: Bounds<Pixels>, zoom: f32, pan: (f32, f32)) -> Bounds<Pixels> {
-    if zoom <= 1.001 {
+    if is_fit_zoom(zoom) {
         return fitted;
     }
     let (fw, fh) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
@@ -512,17 +518,17 @@ impl Viewer {
 
     pub(super) fn scan_set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         let next = clamp_preview_zoom(zoom);
-        let next_pan = if next <= PREVIEW_ZOOM_MIN + 0.001 {
+        let next_pan = if next <= PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
             (0.0, 0.0)
         } else {
             clamp_preview_pan(next, self.scan.pan)
         };
-        if (next - self.scan.zoom).abs() < 0.001 && next_pan == self.scan.pan {
+        if (next - self.scan.zoom).abs() < PREVIEW_ZOOM_EPSILON && next_pan == self.scan.pan {
             return;
         }
         self.scan.zoom = next;
         self.scan.pan = next_pan;
-        if next <= PREVIEW_ZOOM_MIN + 0.001 {
+        if next <= PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
             self.scan.preview_ui.pan_drag = None;
         }
         self.record(json!({"event": "scan-zoom", "zoom": next}));
@@ -530,15 +536,15 @@ impl Viewer {
     }
 
     fn scan_toggle_zoom(&mut self, cx: &mut Context<Self>) {
-        if self.scan.zoom <= PREVIEW_ZOOM_MIN + 0.001 {
+        if is_fit_zoom(self.scan.zoom) {
             self.scan_set_zoom(PREVIEW_ZOOM_DOUBLE_CLICK, cx);
         } else {
-            self.scan_set_zoom(PREVIEW_ZOOM_MIN, cx);
+            self.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
         }
     }
 
     fn scan_start_pan(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.scan.zoom <= PREVIEW_ZOOM_MIN + 0.001 {
+        if self.scan.zoom <= PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
             return;
         }
         self.scan.preview_ui.pan_drag = Some(PanDrag {
@@ -594,7 +600,7 @@ impl Viewer {
             }
             return;
         }
-        if self.scan.zoom <= PREVIEW_ZOOM_MIN + 0.001 {
+        if self.scan.zoom <= PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
             return;
         }
         let scale = 1.0 / 320.0;
@@ -924,10 +930,10 @@ impl Viewer {
         let control_h = (tokens::CONTROL_HEIGHT_SM * scale).round();
         let inner_h = (control_h - 2.0).max(20.0);
         let icon_sm = (tokens::CONTROL_ICON_SM * scale).round();
-        let zoomed = self.scan.zoom > PREVIEW_ZOOM_MIN + 0.001;
-        let can_zoom_out = zoomed;
-        let can_zoom_in = self.scan.zoom < PREVIEW_ZOOM_MAX - 0.001;
-        let zoom_label = if !zoomed {
+        let at_fit = is_fit_zoom(self.scan.zoom);
+        let can_zoom_out = self.scan.zoom > PREVIEW_ZOOM_MIN + PREVIEW_ZOOM_EPSILON;
+        let can_zoom_in = self.scan.zoom < PREVIEW_ZOOM_MAX - PREVIEW_ZOOM_EPSILON;
+        let zoom_label = if at_fit {
             strings.text("scanCleanup.preview.zoomFit").to_owned()
         } else {
             fill(
@@ -1558,7 +1564,7 @@ impl Viewer {
         let showing_original = options.preserve_original_quality
             || self.scan.compare_original_held
             || self.scan.preview_view_mode == PreviewViewMode::Original;
-        let can_pan = self.scan.zoom > PREVIEW_ZOOM_MIN + 0.001;
+        let can_pan = self.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON;
         let is_panning = self.scan.preview_ui.pan_drag.is_some();
         let overlay_colors = OverlayColors {
             primary: theme.primary,
@@ -2022,7 +2028,7 @@ impl Viewer {
                             }
                             if event.click_count == 2 {
                                 viewer.scan_toggle_zoom(cx);
-                            } else if viewer.scan.zoom > PREVIEW_ZOOM_MIN + 0.001 {
+                            } else if viewer.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
                                 viewer.scan_start_pan(event.position, cx);
                             } else if let Some(half) = viewer.scan_cleaned_half_at(event.position) {
                                 viewer.scan_placement_press(half, event, cx);
