@@ -381,7 +381,7 @@ impl Viewer {
             || self.controls.picker
             || self.controls.closing.is_some()
             || self.editor.busy()
-            || self.editor.composing()
+            || self.has_unsaved_note(cx)
             || self.editor.image.is_some()
             || self.exporting()
             || self.converting()
@@ -686,7 +686,9 @@ impl Viewer {
                 let edits = shared.edits.as_ref()?;
                 (!survives && edits.dirty()).then_some((shared.key, edits.generation()))
             }),
-            note: self.note_draft(cx).map(|note| (self.tab.id.clone(), note)),
+            note: self
+                .unsaved_note_draft(cx)
+                .map(|note| (self.tab.id.clone(), note)),
         };
         if answers.covers(&changes) {
             return Decision::Ready;
@@ -696,11 +698,10 @@ impl Viewer {
         // `close_answers`, `Session.restarting`) alive while the save runs, so
         // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
-        if self.is_whiteboard()
-            && changes.document.is_some()
-            && changes.note.is_none()
-            && !self.editor.composing()
-        {
+        if self.is_whiteboard() && changes.document.is_some() && changes.note.is_none() {
+            if self.editor.composing() {
+                self.cancel_note(window, cx);
+            }
             self.controls.closing = Some((scope, changes));
             self.save_guarded(protected::Saving::Save, window, cx);
             return if self.controls.closing.is_some() {
