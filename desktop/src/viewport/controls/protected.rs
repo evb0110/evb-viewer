@@ -28,6 +28,7 @@ const CANCEL: usize = 1;
 const OPEN: usize = 2;
 const DONT_SHOW: usize = 0;
 const CONTINUE: usize = 2;
+const CLOSE: usize = 3;
 
 pub(in crate::viewport) struct PasswordDialog {
     path: PathBuf,
@@ -37,7 +38,7 @@ pub(in crate::viewport) struct PasswordDialog {
     /// The engine is trying the password: the field and Open take no input meanwhile,
     /// while Cancel and Escape remain active to abort the attempt (deliberate improvement
     /// over Stable).
-    checking: bool,
+    pub(super) checking: bool,
     _observe: Subscription,
     _on_focus: Subscription,
 }
@@ -144,7 +145,7 @@ impl Viewer {
         if store.is_none() {
             // Without a profile there is no store to hold the working copy.
             self.status = Status::Empty;
-            self.open_error("errors.file.open", Some(path.to_owned()), cx);
+            self.report_open_failure("errors.file.open", Some(path.to_owned()), cx);
             self.open_failed(cx);
         }
         store
@@ -307,8 +308,30 @@ impl Viewer {
 
     fn fail_prepared(&mut self, key: &'static str, path: PathBuf, cx: &mut Context<Self>) {
         self.status = Status::Empty;
-        self.open_error(key, Some(path), cx);
+        self.report_open_failure(key, Some(path), cx);
         self.open_failed(cx);
+    }
+
+    pub(crate) fn waiting_for_password(&self) -> bool {
+        matches!(&self.controls.dialog, Some(Dialog { panel: Panel::Password(password), .. }) if !password.checking)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn show_password_for_test(
+        &mut self,
+        path: PathBuf,
+        checking: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.unlocked(
+            self.next_document,
+            path,
+            Ok(Unlock::NeedsPassword),
+            window,
+            cx,
+        );
+        self.password_dialog().unwrap().checking = checking;
     }
 
     fn password_dialog(&mut self) -> Option<&mut PasswordDialog> {
@@ -530,7 +553,7 @@ impl Viewer {
         let asks = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
             shared.asks_before_save(cx)
-                && (matches!(saving, Saving::Repair) || shared.dirty() || shared.save_failed())
+                && (!matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed())
         });
         if !asks {
             return self.run_save(saving, cx);
@@ -541,9 +564,7 @@ impl Viewer {
             dont_show: false,
         };
         self.show_panel(Panel::Unprotected(dialog), window, cx);
-        if let Some(dialog) = &mut self.controls.dialog {
-            dialog.selected = CONTINUE;
-        }
+        self.controls.dialog.as_mut().unwrap().selected = CLOSE;
     }
 
     fn run_save(&mut self, saving: Saving, cx: &mut Context<Self>) {
@@ -566,6 +587,7 @@ impl Viewer {
             format!("dont-show:{}", dialog.dont_show),
             "cancel".into(),
             "continue".into(),
+            "close".into(),
         ]
     }
 
@@ -736,7 +758,7 @@ impl Viewer {
                         div().mt(pad(tokens::SPACE_SM)).child(
                             ui::text_field(&password.field, "password-input", "", cx)
                                 .disabled(password.checking)
-                                .invalid(password.incorrect || too_long),
+                                .invalid(too_long),
                         ),
                     )
                     .child(status_line),
@@ -825,9 +847,14 @@ impl Viewer {
             }
         };
         ui::Dialog::new(&dialog.focus, title)
-            .close_ring(true)
+            .close_ring(dialog.selected == CLOSE)
+            .autofocus_close()
             .keyboard(false)
-            .selected(dialog.selected.checked_sub(1))
+            .selected(match dialog.selected {
+                CANCEL => Some(0),
+                CONTINUE => Some(1),
+                _ => None,
+            })
             .on_dismiss(text(cx, "common.close"), dismiss)
             .child(
                 div()
@@ -856,9 +883,18 @@ fn open_refusals_keep_the_retry_path_and_select_the_localized_reason(
     cx: &mut gpui::TestAppContext,
 ) {
     let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("open-refusals", cx);
-    view.update(cx, |viewer, cx| {
+    let failures = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _events = cx.update(|_, cx| {
+        let failures = failures.clone();
+        cx.subscribe(&view, move |_, event: &TabEvent, _| {
+            if let TabEvent::FileOpenFailed { key, path } = event {
+                failures.borrow_mut().push((*key, path.clone()));
+            }
+        })
+    });
+    let expected = view.update(cx, |viewer, cx| {
         viewer.close(cx);
-        for (name, code, expected) in [
+        [
             ("missing.pdf", "not-found", "errors.file.openNotFound"),
             (
                 "locked.pdf",
@@ -892,7 +928,8 @@ fn open_refusals_keep_the_retry_path_and_select_the_localized_reason(
                 "errors.file.djvuRasterLimit",
             ),
             ("missing-engine.pdf", "io", "errors.file.open"),
-        ] {
+        ]
+        .map(|(name, code, key)| {
             let path = dir.join(name);
             viewer.options.file = Some(path.clone());
             viewer.opened(
@@ -900,13 +937,11 @@ fn open_refusals_keep_the_retry_path_and_select_the_localized_reason(
                 Err(Error::new(code, "raw engine detail")),
                 cx,
             );
-            assert_eq!(
-                viewer.controls.error,
-                Some((expected, Some(path))),
-                "{code}"
-            );
-        }
+            (key, path)
+        })
     });
+    cx.run_until_parked();
+    assert_eq!(failures.borrow().as_slice(), expected);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1149,6 +1184,39 @@ fn password_field_masks_edits_blocks_copy_cut_and_keeps_footer_height_stable(
 
 #[cfg(test)]
 #[gpui::test]
+fn clean_protected_save_as_requires_confirmation_before_the_picker(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{
+        catalog::Command,
+        commands::{Action, Origin},
+    };
+
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("protected-save-as", cx);
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.shared().unwrap().update(cx, |shared, _| {
+            shared.protected = true;
+        });
+        viewer.save_guarded(Saving::Save, window, cx);
+        assert!(viewer.unprotected_rows().is_empty());
+    });
+    for choice in [CANCEL, CONTINUE] {
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_action(Action::Reader(Command::SaveAs), Origin::Menu, window, cx);
+            assert_eq!(
+                viewer.unprotected_rows(),
+                ["dont-show:false", "cancel", "continue", "close"]
+            );
+            viewer.activate_row(choice, 1, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.did_prompt_for_new_path(), choice == CONTINUE);
+    }
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
 fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -1164,7 +1232,7 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
             cx,
         );
         if let Some(dialog) = &mut viewer.controls.dialog {
-            dialog.selected = CONTINUE;
+            dialog.selected = CLOSE;
         }
     });
     cx.run_until_parked();
@@ -1176,7 +1244,7 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
         .expect("unencrypted save dialog must render ui::Checkbox");
     assert_eq!(
         cx.update(|_, cx| view.read(cx).unprotected_rows()),
-        vec!["dont-show:false", "cancel", "continue"]
+        vec!["dont-show:false", "cancel", "continue", "close"]
     );
 
     // Clicking the checkbox toggles dont_show without closing the dialog.
@@ -1185,7 +1253,7 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
     assert!(cx.update(|_, cx| view.read(cx).controls.dialog.is_some()));
     assert_eq!(
         cx.update(|_, cx| view.read(cx).unprotected_rows()),
-        vec!["dont-show:true", "cancel", "continue"]
+        vec!["dont-show:true", "cancel", "continue", "close"]
     );
 
     // Dismissing on Cancel leaves the setting unsuppressed.
@@ -1198,6 +1266,22 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
         cx.update(|_, cx| !cx.global::<Settings>().suppresses_unencrypted_notice()),
         "Cancel must not suppress future unencrypted-save notices"
     );
+
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.show_panel(
+            Panel::Unprotected(UnprotectedDialog {
+                saving: Saving::Save,
+                dont_show: false,
+            }),
+            window,
+            cx,
+        );
+        viewer.controls.dialog.as_mut().unwrap().selected = CLOSE;
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| view.read(cx).controls.dialog.is_none()));
 
     std::fs::remove_dir_all(dir).unwrap();
 }

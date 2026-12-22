@@ -15,6 +15,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 fn root(name: &str) -> (PathBuf, Store) {
@@ -178,6 +179,8 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
         seen.push((done, total))
     })
     .unwrap();
+    assert!(!output.source_text_not_preserved);
+    let output = output.output;
     assert_eq!(
         texts(&output.path),
         ["Alpha 1", "Alpha 2", "", "Bravo 1", ""],
@@ -189,7 +192,9 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
         seen.last().is_some_and(|(done, total)| done == total),
         "{seen:?}"
     );
-    let plain = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_, _| {}).unwrap();
+    let plain = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_, _| {})
+        .unwrap()
+        .output;
     assert_ne!(
         widths(&plain.path)[2],
         595.276,
@@ -299,7 +304,9 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
             path
         })
         .collect();
-    let scan = combine::combine(&supervisor, 1, &pages, false, &stop, &mut |_, _| {}).unwrap();
+    let scan = combine::combine(&supervisor, 1, &pages, false, &stop, &mut |_, _| {})
+        .unwrap()
+        .output;
     let source = docs.join("scan.pdf");
     fs::copy(&scan.path, &source).unwrap();
     let original = fs::read(&source).unwrap();
@@ -441,8 +448,9 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
     pdf(&book, "Book", 2, "", &[]);
     let djvu = fixture("djvu/sources/indirect/index.djvu");
     let pages = |inputs: &[PathBuf]| {
-        let output =
-            combine::combine(&supervisor, 1, inputs, false, &stop, &mut |_, _| {}).unwrap();
+        let output = combine::combine(&supervisor, 1, inputs, false, &stop, &mut |_, _| {})
+            .unwrap()
+            .output;
         assert!(qpdf_check(&output.path), "{inputs:?}");
         engine::read_page_sizes(&output.path).unwrap().pages.len()
     };
@@ -472,7 +480,9 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
         .chain(singles.iter().map(|(input, _)| input.clone()))
         .chain(std::iter::once(djvu.clone()))
         .collect();
-    let output = combine::combine(&supervisor, 1, &mixed, true, &stop, &mut |_, _| {}).unwrap();
+    let output = combine::combine(&supervisor, 1, &mixed, true, &stop, &mut |_, _| {})
+        .unwrap()
+        .output;
     let total = 2 + singles.iter().map(|(_, n)| n).sum::<usize>() + djvu_pages;
     assert_eq!(
         engine::read_page_sizes(&output.path).unwrap().pages.len(),
@@ -648,4 +658,92 @@ fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
         original,
         "the source is never written"
     );
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR, qpdf and djvulibre"]
+fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
+    let (docs, _store) = root("combine-cancel");
+    let run = |command: &str, args: &[&str]| {
+        let status = Command::new(command)
+            .args(args)
+            .current_dir(&docs)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{command} {args:?}");
+    };
+    // One large photographic page, repeated: seconds of decoding per few pages.
+    let mut picture = b"P6 3000 4000 255\n".to_vec();
+    for (x, y) in (0..4000u32).flat_map(|y| (0..3000u32).map(move |x| (x, y))) {
+        let v = (x / 3).wrapping_mul(2_654_435_761) ^ (y / 3).wrapping_mul(2_246_822_519);
+        picture.extend_from_slice(&v.to_be_bytes()[..3]);
+    }
+    fs::write(docs.join("page.ppm"), picture).unwrap();
+    run("c44", &["page.ppm", "page.djvu"]);
+    let pages: Vec<String> = (0..80).map(|n| format!("p{n:03}.djvu")).collect();
+    for page in &pages {
+        fs::copy(docs.join("page.djvu"), docs.join(page)).unwrap();
+    }
+    let mut args = vec!["-c", "bundled.djvu"];
+    args.extend(pages.iter().map(String::as_str));
+    run("djvm", &args);
+    fs::create_dir_all(docs.join("indirect")).unwrap();
+    run("djvmcvt", &["-i", "bundled.djvu", "indirect", "index.djvu"]);
+    let book = docs.join("book.pdf");
+    pdf(&book, "Book", 2, "", &[]);
+
+    let supervisor = jobs::app().unwrap();
+    let scratch = || {
+        fs::read_dir(jobs::root())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(jobs::scratch::PREFIX)
+            })
+            .count()
+    };
+    let before = scratch();
+    for (name, inputs) in [
+        ("indirect", vec![docs.join("indirect/index.djvu")]),
+        ("mixed", vec![book, docs.join("bundled.djvu")]),
+    ] {
+        let stop = jobs::Stop::default();
+        let asked = std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                std::thread::sleep(Duration::from_secs(4));
+                let asked = Instant::now();
+                stop.stop();
+                asked
+            }
+        });
+        let ran = combine::combine(&supervisor, 1, &inputs, false, &stop, &mut |_, _| {});
+        let returned = Instant::now();
+        let waited = returned.saturating_duration_since(asked.join().unwrap());
+        println!("{name}: stopped in {waited:?}");
+        assert!(matches!(ran, Err(None)), "{name} ended before the stop");
+        assert!(waited < Duration::from_secs(1), "{name}: {waited:?}");
+        assert_eq!(scratch(), before, "{name} left scratch");
+
+        // Left alone, the same conversion ends on its own.
+        let started = Instant::now();
+        let output = combine::combine(
+            &supervisor,
+            1,
+            &inputs,
+            false,
+            &jobs::Stop::default(),
+            &mut |_, _| {},
+        )
+        .unwrap()
+        .output;
+        println!("{name}: completed in {:?}", started.elapsed());
+        assert!(engine::read_page_sizes(&output.path).unwrap().pages.len() >= 80);
+        drop(output);
+        assert_eq!(scratch(), before, "{name} left scratch after success");
+    }
 }

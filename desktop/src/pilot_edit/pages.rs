@@ -673,9 +673,9 @@ impl PageTicket {
         match directory.mutate(expected, mutation).map_err(store_error)? {
             MutationResult::Committed(committed) => {
                 kept.extend([before, committed.id]);
-                directory
-                    .retain(&kept.into_iter().collect::<Vec<_>>())
-                    .map_err(store_error)?;
+                if let Err(error) = directory.retain(&kept.into_iter().collect::<Vec<_>>()) {
+                    log::warn!("Could not prune page operation history: {error}");
+                }
                 Ok((
                     Some(Committed {
                         before,

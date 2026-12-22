@@ -1,36 +1,38 @@
 //! Assistant panel, provider manager, and External MCP sections of the Settings page,
 //! matching Stable's `SettingsAgentPanel.vue` and `SettingsAgentInstanceCard.vue`.
 //!
-//! Provider configurations come read-only from `assistant::runtime` (Track A owns
-//! `providers.json` writes and per-account home folders). Secret environment variables
-//! store and revoke through the existing `runtime::store_secret` / `runtime::revoke_secret`
-//! credential service APIs.
-use super::{can_edit_settings, matches_query, text};
+//! The provider manager's state and its changes are in `settings_providers.rs`.
+use super::{
+    can_edit_settings, matches_query,
+    settings_providers::{
+        AddForm, AssistantSettingsState, Detail, Kind, Modal, Setting, Split, args_configured,
+        instances,
+    },
+};
 use crate::{
     assistant::{
         self,
         codex_registration::{self, State as Registration},
         models::Model,
-        providers::{Driver, EnvEntry, Instance},
+        panel::provider_icon,
+        providers::{Driver, Instance, account::Auth},
         runtime::{self, Assistant, Catalog},
         secrets::Secret,
     },
-    field::Field,
+    field::{self, Field},
     shell::{
         catalog::Strings,
         settings::{PreferenceEdit, Settings},
         theme::{KeyboardControl, Theme},
     },
-    ui::{
-        self, Badge, BadgeSize, BadgeTone, BadgeVariant, CaretSide, Disclosure, IconButton, Switch,
-        SwitchSize, TooltipExt as _, mono_font, tokens,
-    },
+    ui::{self, IconButton, Switch, SwitchSize, mono_font, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    Role, ScrollHandle, SharedString, Subscription, Toggled, Window, div, point, prelude::*, px,
-    relative, rgba, svg,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent,
+    MouseButton, Role, SharedString, Toggled, Window, canvas, div, prelude::*, px, relative, rgba,
+    svg,
 };
+use std::{rc::Rc, time::Instant};
 
 /// Minimum main-column logical width for the side-by-side provider rail and detail pane.
 pub(super) const PROVIDER_SPLIT_MIN_WIDTH: f32 = 640.0;
@@ -55,98 +57,6 @@ pub(super) struct AssistantSectionLayout {
     pub(super) display_font: &'static str,
 }
 
-/// Bounded height for the side-by-side Providers split pane so the left provider
-/// rail stays pinned while the right detail pane scrolls Runtime/Environment/Models.
-const PROVIDER_SPLIT_HEIGHT: f32 = 580.0;
-
-/// Draft row created by clicking `+ Add variable` in a provider's Environment section.
-pub(super) struct EnvDraft {
-    pub(super) instance_id: String,
-    pub(super) name: Entity<Field>,
-    pub(super) value: Entity<Field>,
-    pub(super) secret: bool,
-}
-
-/// UI state owned by `SettingsPage` for the Assistant provider split-pane manager.
-pub(super) struct AssistantSettingsState {
-    pub(super) selected_instance_id: Option<String>,
-    pub(super) models_expanded: bool,
-    pub(super) model_filter: Entity<ui::SearchField>,
-    /// Last credential-store or env validation error shown in the reserved alert slot.
-    pub(super) secret_feedback: Option<(String, String)>,
-    /// Active `+ Add variable` inline draft row, if open for the selected instance.
-    pub(super) env_draft: Option<EnvDraft>,
-    pub(super) rail_scroll: ScrollHandle,
-    pub(super) detail_scroll: ScrollHandle,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl AssistantSettingsState {
-    pub(super) fn new(cx: &mut App) -> Entity<Self> {
-        let filter_label = text(cx, "assistant.filterModels");
-        let model_filter = ui::SearchField::new("", filter_label, cx);
-        cx.new(|cx| {
-            let sub = cx.subscribe(&model_filter, |_, _, _: &ui::SearchChanged, cx| {
-                cx.notify();
-            });
-            Self {
-                selected_instance_id: None,
-                models_expanded: true,
-                model_filter,
-                secret_feedback: None,
-                env_draft: None,
-                rail_scroll: ScrollHandle::new(),
-                detail_scroll: ScrollHandle::new(),
-                _subscriptions: vec![sub],
-            }
-        })
-    }
-
-    pub(super) fn select_instance(
-        &mut self,
-        id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.selected_instance_id.as_deref() == Some(id.as_str()) {
-            return;
-        }
-        self.selected_instance_id = Some(id.clone());
-        self.secret_feedback = None;
-        self.env_draft = None;
-        self.detail_scroll.set_offset(point(px(0.), px(0.)));
-        self.model_filter
-            .update(cx, |field, cx| field.set_text("", window, cx));
-        if cx.has_global::<Assistant>() {
-            let has_secrets = cx
-                .global::<Assistant>()
-                .instances
-                .as_ref()
-                .and_then(|list| list.iter().find(|inst| inst.id == id))
-                .is_some_and(|inst| inst.environment.iter().any(|entry| entry.secret));
-            if has_secrets {
-                runtime::refresh_secrets(&id, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    pub(super) fn begin_add_env(&mut self, instance_id: String, cx: &mut Context<Self>) {
-        let name_label = text(cx, "assistant.environmentName");
-        let value_label = text(cx, "assistant.environmentValue");
-        let name = cx.new(|cx| Field::inline_search("", name_label, cx));
-        let value = cx.new(|cx| Field::inline_search("", value_label, cx));
-        self.secret_feedback = None;
-        self.env_draft = Some(EnvDraft {
-            instance_id,
-            name,
-            value,
-            secret: false,
-        });
-        cx.notify();
-    }
-}
-
 /// Loads configured provider instances and External MCP status once when Settings opens.
 pub(super) fn prepare_on_open(cx: &mut App) {
     if !cx.has_global::<Assistant>() {
@@ -154,14 +64,17 @@ pub(super) fn prepare_on_open(cx: &mut App) {
     }
     runtime::load_instances(cx);
     runtime::refresh_guide(cx);
-    let first_with_secrets = cx
+    // Stable reads each provider's state when Settings opens.
+    if cx.global::<Settings>().active.assistant {
+        runtime::probe_enabled(cx);
+    }
+    let first = cx
         .global::<Assistant>()
         .instances
         .as_ref()
         .and_then(|list| list.first())
-        .filter(|inst| inst.environment.iter().any(|entry| entry.secret))
         .map(|inst| inst.id.clone());
-    if let Some(id) = first_with_secrets {
+    if let Some(id) = first {
         runtime::refresh_secrets(&id, cx);
     }
 }
@@ -182,18 +95,6 @@ pub(super) struct ProviderStatus {
     pub(super) message: Option<String>,
 }
 
-/// Pure presentation row for the Runtime section. Never includes per-account folder paths
-/// (`homePath`, `shadowHomePath`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct RuntimeRow {
-    pub(super) id: &'static str,
-    pub(super) label: String,
-    pub(super) hint: String,
-    pub(super) value: String,
-    pub(super) is_default: bool,
-    pub(super) is_secret: bool,
-}
-
 /// One model row rendered inside the Settings provider detail Models section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SettingsModelItem {
@@ -204,15 +105,6 @@ pub(super) struct SettingsModelItem {
     pub(super) is_favorite: bool,
 }
 
-fn instance_display_name(instance: &Instance) -> String {
-    let trimmed = instance.display_name.trim();
-    if trimmed.is_empty() {
-        instance.driver.label().to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
 fn driver_missing_message_key(driver: Driver) -> &'static str {
     match driver {
         Driver::Codex => "dialogs.agentAssistant.codexMissing",
@@ -221,29 +113,16 @@ fn driver_missing_message_key(driver: Driver) -> &'static str {
     }
 }
 
-fn driver_binary_hint_key(driver: Driver) -> &'static str {
-    match driver {
-        Driver::Codex => "assistant.codexBinaryPathHint",
-        Driver::Claude => "assistant.claudeBinaryPathHint",
-        Driver::Pi => "assistant.piBinaryPathHint",
-    }
-}
-
-fn driver_launch_args_hint_key(driver: Driver) -> &'static str {
-    match driver {
-        Driver::Codex => "assistant.codexLaunchArgsHint",
-        Driver::Claude => "assistant.claudeLaunchArgsHint",
-        Driver::Pi => "assistant.piLaunchArgsHint",
-    }
-}
-
 pub(super) fn provider_status(
     instance: &Instance,
-    catalog: Option<&Catalog>,
-    secrets: Option<&[(String, Secret)]>,
+    assistant: Option<&Assistant>,
     strings: &Strings,
 ) -> ProviderStatus {
-    let display_name = instance_display_name(instance);
+    let catalog = assistant.and_then(|a| a.catalogs.get(&instance.id));
+    let secrets = assistant.and_then(|a| a.secrets.get(&instance.id));
+    let arguments = assistant.and_then(|a| a.launch_args.get(&instance.id));
+    let checked = assistant.and_then(|a| a.statuses.get(&instance.id));
+    let display_name = instance.label();
     if !instance.enabled {
         return ProviderStatus {
             tone: ProviderTone::Disabled,
@@ -258,7 +137,12 @@ pub(super) fn provider_status(
             message: None,
         };
     }
-    if instance.launch_args_secret {
+    if instance.launch_args_secret
+        && matches!(
+            arguments,
+            Some(Secret::NotConfigured | Secret::NeedsReauthorization | Secret::Revoked)
+        )
+    {
         return ProviderStatus {
             tone: ProviderTone::Warning,
             headline: strings.text("assistant.statusNeedsAttention").to_owned(),
@@ -297,6 +181,13 @@ pub(super) fn provider_status(
             }
         }
     }
+    if let Some(checked) = checked.filter(|c| c.auth == Auth::SignedOut) {
+        return ProviderStatus {
+            tone: ProviderTone::Warning,
+            headline: strings.text("assistant.statusNotAuthenticated").to_owned(),
+            message: Some(sign_in_message(instance, checked.home.as_deref(), strings)),
+        };
+    }
     if let Some(Catalog::Failed(why)) = catalog {
         if why == "Missing" {
             return ProviderStatus {
@@ -322,74 +213,84 @@ pub(super) fn provider_status(
             message: Some(why.clone()),
         };
     }
+    let method = match checked.map(|c| &c.auth) {
+        Some(Auth::SignedIn(method)) => Some(method.as_deref()),
+        Some(Auth::Endpoint) => Some(Some(strings.text("assistant.authCustomEndpoint"))),
+        Some(Auth::Unknown | Auth::SignedOut) | None => None,
+    };
     ProviderStatus {
         tone: ProviderTone::Ready,
-        headline: strings.text("assistant.statusAvailable").to_owned(),
+        headline: match method {
+            Some(Some(method)) => strings
+                .text("assistant.statusAuthenticatedWith")
+                .replace("{method}", method),
+            Some(None) => strings.text("assistant.statusAuthenticated").to_owned(),
+            None => strings.text("assistant.statusAvailable").to_owned(),
+        },
         message: None,
     }
 }
 
-/// Builds the Runtime summary rows for a provider instance.
-///
-/// Per-account folder fields (`homePath`, `shadowHomePath`, `codexHomePath`,
-/// `claudeHomePath`, `piHomePath`) are intentionally excluded until Track A
-/// completes folder isolation support.
-pub(super) fn runtime_summary_rows(instance: &Instance, strings: &Strings) -> Vec<RuntimeRow> {
-    let binary_value = instance
-        .binary_path
-        .as_ref()
-        .map(|path| path.to_string_lossy().into_owned());
-    let binary_is_default = binary_value.is_none();
-    let binary_row = RuntimeRow {
-        id: "binary-path",
-        label: strings.text("assistant.binaryPath").to_owned(),
-        hint: strings
-            .text(driver_binary_hint_key(instance.driver))
-            .to_owned(),
-        value: binary_value.unwrap_or_else(|| instance.driver.id().to_owned()),
-        is_default: binary_is_default,
-        is_secret: false,
+/// How to sign in: with the CLI and the account directory this instance uses.
+fn sign_in_message(instance: &Instance, home: Option<&str>, strings: &Strings) -> String {
+    let key = match (instance.driver, home.is_some()) {
+        (Driver::Codex, false) => "dialogs.agentAssistant.codexSignIn",
+        (Driver::Codex, true) => "dialogs.agentAssistant.codexSignInHome",
+        (Driver::Claude, false) => "dialogs.agentAssistant.claudeSignIn",
+        (Driver::Claude, true) => "dialogs.agentAssistant.claudeSignInHome",
+        (Driver::Pi, false) => "dialogs.agentAssistant.piSignIn",
+        (Driver::Pi, true) => "dialogs.agentAssistant.piSignInHome",
     };
-
-    let (args_value, args_is_default, args_hint) = if instance.launch_args_secret {
-        (
-            strings.text("assistant.secretConfigured").to_owned(),
-            false,
-            strings.text("assistant.sensitiveStored").to_owned(),
-        )
-    } else if let Some(args) = instance
-        .launch_args
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        (
-            args.to_owned(),
-            false,
-            strings
-                .text(driver_launch_args_hint_key(instance.driver))
-                .to_owned(),
-        )
-    } else {
-        (
-            strings.text("assistant.effortDefault").to_owned(),
-            true,
-            strings
-                .text(driver_launch_args_hint_key(instance.driver))
-                .to_owned(),
-        )
+    let command = match &instance.binary_path {
+        None => instance.driver.id().to_owned(),
+        Some(path) if cfg!(windows) => {
+            format!("& '{}'", path.to_string_lossy().replace('\'', "''"))
+        }
+        Some(path) => format!("'{}'", path.to_string_lossy().replace('\'', r"'\''")),
     };
+    strings
+        .text(key)
+        .replace("{command}", &command)
+        .replace("{home}", &format!("{:?}", home.unwrap_or_default()))
+}
 
-    let args_row = RuntimeRow {
-        id: "launch-args",
-        label: strings.text("assistant.launchArgs").to_owned(),
-        hint: args_hint,
-        value: args_value,
-        is_default: args_is_default,
-        is_secret: instance.launch_args_secret,
+/// The version beside a provider's name (`formatSettingsAssistantVersion`).
+fn version_label(
+    instance: &Instance,
+    layout: AssistantSectionLayout,
+    cx: &App,
+) -> Option<gpui::Div> {
+    let status = cx.try_global::<Assistant>()?.statuses.get(&instance.id)?;
+    let version = status.version.as_ref()?;
+    Some(
+        div()
+            .flex_none()
+            .font_family(mono_font(cx))
+            .text_size(px(tokens::TEXT_SIZE_CAPTION * layout.scale))
+            .text_color(layout.theme.dimmed)
+            .child(format!("v{version}")),
+    )
+}
+
+/// The header's refresh button says when a provider was last checked.
+fn refresh_label(checking: bool, checked: Option<Instant>, strings: &Strings) -> String {
+    let Some(minutes) = checked
+        .map(|at| at.elapsed().as_secs() / 60)
+        .filter(|_| !checking)
+    else {
+        let key = if checking {
+            "assistant.refreshingProviders"
+        } else {
+            "assistant.refreshProviders"
+        };
+        return strings.text(key).to_owned();
     };
-
-    vec![binary_row, args_row]
+    let (key, count) = match minutes {
+        0 => return strings.text("assistant.checkedJustNow").to_owned(),
+        1..60 => ("assistant.checkedMinutesAgo", minutes),
+        _ => ("assistant.checkedHoursAgo", minutes / 60),
+    };
+    strings.text(key).replace("{count}", &count.to_string())
 }
 
 /// Merges reported, custom, and hidden models for Settings display (unlike the panel picker,
@@ -443,19 +344,6 @@ pub(super) fn settings_models(
         }
     }
 
-    for hidden_id in &instance.hidden_models {
-        if !items.iter().any(|item| &item.id == hidden_id) {
-            let is_favorite = favorites.iter().any(|fav| fav == hidden_id);
-            items.push(SettingsModelItem {
-                id: hidden_id.clone(),
-                label: hidden_id.clone(),
-                is_custom: false,
-                is_hidden: true,
-                is_favorite,
-            });
-        }
-    }
-
     items
 }
 
@@ -489,9 +377,7 @@ fn refresh_single_provider(instance: Instance, cx: &mut App) {
         return;
     }
     runtime::load_instances(cx);
-    if instance.environment.iter().any(|entry| entry.secret) {
-        runtime::refresh_secrets(&instance.id, cx);
-    }
+    runtime::refresh_secrets(&instance.id, cx);
     if instance.enabled {
         {
             let assistant = cx.global_mut::<Assistant>();
@@ -517,11 +403,7 @@ fn refresh_all_providers(selected_id: Option<String>, cx: &mut App) {
         .instances
         .clone()
         .unwrap_or_default();
-    if let Some(id) = selected_id.or_else(|| instances.first().map(|inst| inst.id.clone()))
-        && instances
-            .iter()
-            .any(|inst| inst.id == id && inst.environment.iter().any(|entry| entry.secret))
-    {
+    if let Some(id) = selected_id.or_else(|| instances.first().map(|inst| inst.id.clone())) {
         runtime::refresh_secrets(&id, cx);
     }
     for instance in instances {
@@ -684,7 +566,10 @@ fn matches_assistant_query(query: &str, cx: &App) -> bool {
         "settings.assistantPanelStatusEnabled",
         "settings.assistantPanelStatusDisabled",
         "assistant.providers",
+        "assistant.addProvider",
         "assistant.refreshProviders",
+        "assistant.displayName",
+        "assistant.accentColor",
         "assistant.runtime",
         "assistant.binaryPath",
         "assistant.launchArgs",
@@ -700,7 +585,7 @@ fn matches_assistant_query(query: &str, cx: &App) -> bool {
         .and_then(|a| a.instances.as_ref())
     {
         for instance in instances {
-            haystacks.push(instance_display_name(instance));
+            haystacks.push(instance.label());
             haystacks.push(instance.driver.label().to_owned());
         }
     }
@@ -749,7 +634,7 @@ fn action_button(
     spec: ActionButtonSpec,
     layout: AssistantSectionLayout,
     on_activate: impl Fn(&mut Window, &mut App) + Clone + 'static,
-) -> AnyElement {
+) -> gpui::Stateful<gpui::Div> {
     let theme = layout.theme;
     let scale = layout.scale;
     let palette = if spec.dark {
@@ -819,14 +704,21 @@ fn action_button(
                 }
             });
     }
-    btn.into_any_element()
+    btn
 }
 
-/// Renders a compact (xs) fixed-border outline button with a leading icon.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ButtonLook {
+    Outline,
+    Ghost,
+    Primary,
+}
+
+/// Stable's `size="xs"` button with a label. `id` is also its debug selector.
 fn compact_button(
-    id: impl Into<gpui::ElementId>,
-    debug_name: String,
-    icon: &'static str,
+    id: &'static str,
+    look: ButtonLook,
+    icon: Option<&'static str>,
     label: String,
     disabled: bool,
     layout: AssistantSectionLayout,
@@ -834,9 +726,29 @@ fn compact_button(
 ) -> AnyElement {
     let theme = layout.theme;
     let scale = layout.scale;
-    let mut btn = div()
+    let (bg, ink, border, hover) = match look {
+        ButtonLook::Outline => (
+            gpui::transparent_black(),
+            theme.text,
+            theme.strong_border,
+            theme.hover,
+        ),
+        ButtonLook::Ghost => (
+            gpui::transparent_black(),
+            theme.text,
+            gpui::transparent_black(),
+            theme.hover,
+        ),
+        ButtonLook::Primary => (
+            theme.primary,
+            theme.chrome,
+            theme.primary,
+            theme.primary.opacity(0.9),
+        ),
+    };
+    div()
         .id(id)
-        .debug_selector(move || debug_name.clone())
+        .debug_selector(move || id.into())
         .role(Role::Button)
         .aria_label(SharedString::from(label.clone()))
         .flex()
@@ -848,41 +760,31 @@ fn compact_button(
         .px(px(tokens::SPACE_3XL * scale))
         .rounded(px(tokens::CONTROL_RADIUS))
         .border_1()
-        .border_color(theme.border)
+        .border_color(border)
+        .bg(bg)
         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text)
-        .child(
+        .text_color(ink)
+        .children(icon.map(|icon| {
             svg()
                 .path(icon)
                 .size(px(tokens::ICON_SIZE_XS * scale))
                 .flex_none()
-                .text_color(theme.muted),
-        )
-        .child(div().whitespace_nowrap().child(label));
-
-    if disabled {
-        btn = btn
-            .opacity(tokens::OPACITY_DISABLED)
-            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
-    } else {
-        let key_act = on_activate.clone();
-        btn = btn
-            .keyboard_control(theme)
-            .cursor_pointer()
-            .hover(move |s| s.bg(theme.hover))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    && !event.keystroke.modifiers.modified()
-                {
-                    key_act(window, cx);
-                    cx.stop_propagation();
-                }
-            });
-    }
-    btn.into_any_element()
+                .text_color(ink)
+        }))
+        .child(div().whitespace_nowrap().child(label))
+        .when(disabled, |d| {
+            d.opacity(tokens::OPACITY_DISABLED)
+                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+        })
+        .when(!disabled, |d| {
+            d.keyboard_control(theme)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
+        })
+        .into_any_element()
 }
 
 /// Renders EVB Assistant (panel toggle + Providers split manager) and External MCP sections.
@@ -897,7 +799,7 @@ pub(super) fn render_sections(
         sections.push(render_assistant_band(state, layout, cx));
     }
     if matches_mcp_query(query, cx) {
-        sections.push(render_mcp_band(layout, cx));
+        sections.push(render_mcp_band(&state.read(cx).guide_focus, layout, cx));
     }
     sections
 }
@@ -908,7 +810,6 @@ fn render_assistant_band(
     cx: &App,
 ) -> AnyElement {
     let active = &cx.global::<Settings>().active;
-    let dark = active.dark;
     let strings = &active.strings;
     let theme = layout.theme;
     let scale = layout.scale;
@@ -981,15 +882,22 @@ fn render_assistant_band(
         );
 
     let assistant = cx.try_global::<Assistant>();
-    let instances: Vec<Instance> = assistant
-        .and_then(|a| a.instances.clone())
-        .unwrap_or_default();
-    let instances_error = assistant.and_then(|a| a.instances_error.clone());
+    let instances = instances(cx);
     let any_checking = assistant.is_some_and(|a| {
         a.catalogs
             .values()
             .any(|catalog| matches!(catalog, Catalog::Checking))
     });
+    let last_checked =
+        assistant.and_then(|a| a.statuses.values().map(|status| status.checked).max());
+    // A file this version cannot read is not changed either.
+    let editable = layout.editable && assistant.is_some_and(|a| a.instances_error.is_none());
+    let layout = AssistantSectionLayout { editable, ..layout };
+    let error = state
+        .read(cx)
+        .error
+        .clone()
+        .or_else(|| assistant.and_then(|a| a.instances_error.clone()));
 
     let selected_id = {
         let wanted = state.read(cx).selected_instance_id.as_deref();
@@ -999,6 +907,9 @@ fn render_assistant_band(
             .or_else(|| instances.first().map(|inst| inst.id.clone()))
     };
     let selected_for_refresh = selected_id.clone();
+    let add_label = strings.text("assistant.addProvider").to_owned();
+    let open_add = act(state, |s, window, cx| s.open_add(window, cx));
+    let open_add_header = open_add.clone();
 
     let providers_header = div()
         .id("settings-assistant-providers-header")
@@ -1011,36 +922,50 @@ fn render_assistant_band(
         .pt(px(tokens::SPACE_3XL * scale))
         .child(
             div()
-                .id("settings-assistant-providers-heading")
-                .role(Role::Heading)
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text)
-                .child(strings.text("assistant.providers").to_owned()),
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_SM * scale))
+                .child(
+                    div()
+                        .id("settings-assistant-providers-heading")
+                        .role(Role::Heading)
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(strings.text("assistant.providers").to_owned()),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "settings-providers-add".into())
+                        .child(
+                            ghost_icon(
+                                "settings-providers-add",
+                                "ph:plus",
+                                add_label.clone(),
+                                layout,
+                            )
+                            .on_click(move |_, window, cx| open_add_header(window, cx)),
+                        ),
+                ),
         )
         .child(compact_button(
             "settings-assistant-refresh-all",
-            "settings-assistant-refresh-all".into(),
-            if any_checking {
+            ButtonLook::Ghost,
+            Some(if any_checking {
                 "ph:circle-notch"
             } else {
                 "ph:arrows-clockwise"
-            },
-            strings
-                .text(if any_checking {
-                    "assistant.refreshingProviders"
-                } else {
-                    "assistant.refreshProviders"
-                })
-                .to_owned(),
+            }),
+            refresh_label(any_checking, last_checked, strings),
             any_checking,
             layout,
             move |_, cx| refresh_all_providers(selected_for_refresh.clone(), cx),
         ));
 
-    let error_banner = instances_error.map(|error| {
+    let error_banner = error.map(|error| {
         div()
             .id("settings-assistant-instances-error")
+            .debug_selector(|| "settings-assistant-instances-error".into())
             .role(Role::Alert)
             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
             .text_color(theme.error)
@@ -1056,166 +981,49 @@ fn render_assistant_band(
         .flex_col()
         .w_full()
         .min_w_0();
-
-    if instances.is_empty() {
-        rail_content = rail_content.child(
-            div()
-                .px(px(tokens::SPACE_9XL * scale))
-                .py(px(tokens::SPACE_9XL * scale))
-                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                .text_color(theme.muted)
-                .whitespace_normal()
-                .child(strings.text("assistant.instanceMissing").to_owned()),
-        );
-    } else {
-        for (idx, instance) in instances.iter().enumerate() {
-            let is_selected = selected_id.as_deref() == Some(instance.id.as_str());
-            let display_name = instance_display_name(instance);
-            let catalog = assistant.and_then(|a| a.catalogs.get(&instance.id));
-            let secrets = assistant
-                .and_then(|a| a.secrets.get(&instance.id))
-                .map(Vec::as_slice);
-            let status = provider_status(instance, catalog, secrets, strings);
-            let dot_color = tone_dot_color(status.tone, theme, dark);
-            let row_id = instance.id.clone();
-            let row_debug = format!("settings-provider-row-{}", instance.id);
-            let state_handle = state.clone();
-            let select_aria = strings
-                .text("assistant.selectProvider")
-                .replace("{name}", &display_name);
-            let enabled_badge = Badge::new(
-                strings
-                    .text(if instance.enabled {
-                        "assistant.stateReady"
-                    } else {
-                        "assistant.stateDisabled"
-                    })
-                    .to_owned(),
-            )
-            .tone(if instance.enabled {
-                BadgeTone::Success
-            } else {
-                BadgeTone::Neutral
-            })
-            .variant(if instance.enabled {
-                BadgeVariant::Soft
-            } else {
-                BadgeVariant::Outline
-            })
-            .size(BadgeSize::Xs);
-
-            let select_action = move |window: &mut Window, cx: &mut App| {
-                state_handle.update(cx, |s, cx| {
-                    s.select_instance(row_id.clone(), window, cx);
-                });
-            };
-            let key_select = select_action.clone();
-
-            rail_content = rail_content.child(
-                div()
-                    .id(("settings-provider-row", idx))
-                    .debug_selector(move || row_debug.clone())
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(select_aria))
-                    .aria_toggled(if is_selected {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
-                    .keyboard_control(theme)
-                    .flex()
-                    .items_center()
-                    .gap(px(tokens::SPACE_6XL * scale))
-                    .w_full()
-                    .min_w_0()
-                    .px(px(tokens::SPACE_9XL * scale))
-                    .py(px(tokens::SPACE_6XL * scale))
-                    .border_b_1()
-                    .border_color(theme.border.opacity(0.55))
-                    .bg(if is_selected {
-                        theme.selected
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .when(!is_selected, |d| d.hover(move |s| s.bg(theme.hover)))
-                    .when(!instance.enabled && !is_selected, |d| {
-                        d.opacity(tokens::OPACITY_MUTED)
-                    })
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(move |_: &ClickEvent, window, cx| select_action(window, cx))
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                            && !event.keystroke.modifiers.modified()
-                        {
-                            key_select(window, cx);
-                            cx.stop_propagation();
-                        }
-                    })
-                    .child(assistant::panel::provider_icon::render_provider_icon(
-                        instance.driver,
-                        &assistant::panel::provider_icon::instance_badge(instance, &instances),
-                        tokens::ICON_SIZE_MD * scale,
-                        theme,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(tokens::SPACE_3XS * scale))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(tokens::SPACE_SM * scale))
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .truncate()
-                                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text)
-                                            .child(display_name),
-                                    )
-                                    .child(
-                                        Badge::new(instance.driver.label())
-                                            .tone(BadgeTone::Neutral)
-                                            .variant(BadgeVariant::Soft)
-                                            .size(BadgeSize::Xs),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(tokens::SPACE_SM * scale))
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .size(px(tokens::SPACE_LG * scale))
-                                            .rounded_full()
-                                            .flex_none()
-                                            .bg(dot_color),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .truncate()
-                                            .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                                            .text_color(theme.muted)
-                                            .child(status.headline),
-                                    ),
-                            ),
-                    )
-                    .child(enabled_badge),
-            );
-        }
+    for (index, instance) in instances.iter().enumerate() {
+        rail_content = rail_content.child(render_rail_row(
+            state,
+            instance,
+            index,
+            selected_id.as_deref() == Some(instance.id.as_str()),
+            layout,
+            cx,
+        ));
     }
+    rail_content = rail_content.child(
+        div()
+            .id("settings-providers-add-row")
+            .debug_selector(|| "settings-providers-add-row".into())
+            .role(Role::Button)
+            .aria_label(add_label.clone())
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_6XL * scale))
+            .w_full()
+            .p(px(tokens::SPACE_9XL * scale))
+            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+            .text_color(theme.muted)
+            .child(
+                svg()
+                    .path("ph:plus")
+                    .size(px(tokens::ICON_SIZE_XS * scale))
+                    .flex_none()
+                    .text_color(theme.muted),
+            )
+            .child(add_label)
+            .when(!layout.editable, |d| {
+                d.opacity(tokens::OPACITY_DISABLED)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .when(layout.editable, |d| {
+                d.keyboard_control(theme)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |_, window, cx| open_add(window, cx))
+            }),
+    );
 
     let selected_instance = selected_id
         .as_deref()
@@ -1225,109 +1033,76 @@ fn render_assistant_band(
     } else {
         layout.main_width
     };
-    let detail_inner = render_provider_detail(
-        state,
-        selected_instance,
-        &instances,
-        detail_width,
-        layout,
-        cx,
-    );
+    let detail_inner = render_provider_detail(state, selected_instance, detail_width, layout, cx);
 
-    let (rail_scroll, detail_scroll) = {
-        let s = state.read(cx);
-        (s.rail_scroll.clone(), s.detail_scroll.clone())
-    };
-    let (rail, detail) = if split {
-        let rail_pane = ui::vertical_scrollbar(
-            div()
-                .debug_selector(|| "settings-assistant-rail".into())
-                .relative()
-                .w(px(tokens::ASSISTANT_PROVIDER_RAIL_WIDTH * scale))
-                .flex_none()
-                .h_full()
-                .min_h_0()
-                .overflow_hidden()
-                .border_r_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .id("settings-assistant-rail-scroll")
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .overflow_y_scroll()
-                        .track_scroll(&rail_scroll)
-                        .child(rail_content.flex_none().h_auto().min_h_full()),
-                ),
-            &rail_scroll,
-        )
-        .into_any_element();
-        let detail_pane = ui::vertical_scrollbar(
-            div()
-                .debug_selector(|| "settings-assistant-detail".into())
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .min_h_0()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .id("settings-assistant-detail-scroll")
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .overflow_y_scroll()
-                        .track_scroll(&detail_scroll)
-                        .child(
-                            div()
-                                .flex_none()
-                                .w_full()
-                                .min_w_0()
-                                .h_auto()
-                                .min_h_full()
-                                .child(detail_inner),
-                        ),
-                ),
-            &detail_scroll,
-        )
-        .into_any_element();
-        (rail_pane, detail_pane)
+    let read = state.read(cx);
+    let (cell, page) = (read.split.clone(), read.page_scroll.clone());
+    let sticky = if split {
+        cell.get().sticky(&page)
     } else {
-        let rail_pane = div()
-            .id("settings-assistant-rail")
-            .debug_selector(|| "settings-assistant-rail".into())
-            .w_full()
-            .min_w_0()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(rail_content)
-            .into_any_element();
-        let detail_pane = div()
-            .debug_selector(|| "settings-assistant-detail".into())
-            .flex_1()
-            .min_w_0()
-            .w_full()
-            .child(detail_inner)
-            .into_any_element();
-        (rail_pane, detail_pane)
+        px(0.)
     };
-
+    let rail_cell = cell.clone();
+    let rail = div()
+        .debug_selector(|| "settings-assistant-rail".into())
+        .min_w_0()
+        .when(split, |d| {
+            d.w(px(tokens::ASSISTANT_PROVIDER_RAIL_WIDTH * scale))
+                .flex_none()
+        })
+        .when(!split, |d| {
+            d.w_full().border_b_1().border_color(theme.border)
+        })
+        .child(
+            div()
+                .relative()
+                .top(sticky)
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            rail_cell.set(Split {
+                                rail: bounds.size.height,
+                                ..rail_cell.get()
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(rail_content),
+        );
+    let detail = div()
+        .debug_selector(|| "settings-assistant-detail".into())
+        .flex_1()
+        .min_w_0()
+        .when(split, |d| d.border_l_1().border_color(theme.border))
+        .when(!split, |d| d.w_full())
+        .child(detail_inner);
     let split_host = div()
         .id("settings-assistant-split")
+        .relative()
         .flex()
-        .when(split, |d| {
-            d.flex_row()
-                .items_stretch()
-                .h(px(PROVIDER_SPLIT_HEIGHT * scale))
-                .overflow_hidden()
-        })
+        .when(split, |d| d.flex_row().items_stretch())
         .when(!split, |d| d.flex_col())
         .w_full()
         .min_w_0()
         .border_y_1()
         .border_color(theme.border)
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    cell.set(Split {
+                        top: bounds.top() - page.bounds().top() - page.offset().y,
+                        height: bounds.size.height,
+                        ..cell.get()
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
         .child(rail)
         .child(detail);
 
@@ -1357,55 +1132,462 @@ fn render_assistant_band(
         .into_any_element()
 }
 
-fn render_provider_detail(
+/// One provider of the list: its name and state, and the switch beside them.
+fn render_rail_row(
     state: &Entity<AssistantSettingsState>,
-    instance: Option<&Instance>,
-    instances: &[Instance],
-    detail_width: f32,
+    instance: &Instance,
+    index: usize,
+    selected: bool,
     layout: AssistantSectionLayout,
     cx: &App,
 ) -> AnyElement {
     let theme = layout.theme;
     let scale = layout.scale;
     let active = &cx.global::<Settings>().active;
-    let dark = active.dark;
     let strings = &active.strings;
-    let mono = mono_font(cx);
+    let name = instance.label();
+    let status = provider_status(instance, cx.try_global::<Assistant>(), strings);
+    let named = |key| strings.text(key).replace("{name}", &name);
+    let row_debug = format!("settings-provider-row-{}", instance.id);
+    let switch_debug = format!("settings-provider-switch-{}", instance.id);
+    let select_id = instance.id.clone();
+    let select = act(state, move |s, window, cx| {
+        s.select(select_id.clone(), window, cx)
+    });
+    let toggle_id = instance.id.clone();
+    let toggle = state.clone();
+    div()
+        .id(("settings-provider-item", index))
+        .role(Role::ListItem)
+        .flex()
+        .items_center()
+        .gap(px(tokens::SPACE_SM * scale))
+        .w_full()
+        .min_w_0()
+        .min_h(px(tokens::ASSISTANT_PROVIDER_RAIL_ROW_MIN_HEIGHT * scale))
+        .pr(px(tokens::SPACE_9XL * scale))
+        .border_b_1()
+        .border_color(theme.border.opacity(0.55))
+        .when(selected, |d| d.bg(theme.selected))
+        .when(!selected, |d| d.hover(move |s| s.bg(theme.hover)))
+        .child(
+            div()
+                .id(("settings-provider-row", index))
+                .debug_selector(move || row_debug)
+                .role(Role::Button)
+                .aria_label(named("assistant.selectProvider"))
+                .aria_toggled(Toggled::from(selected))
+                .keyboard_control(theme)
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_6XL * scale))
+                .flex_1()
+                .self_stretch()
+                .min_w_0()
+                .pl(px(tokens::SPACE_9XL * scale))
+                .pr(px(tokens::SPACE_SM * scale))
+                .py(px(tokens::SPACE_6XL * scale))
+                .when(!instance.enabled && !selected, |d| {
+                    d.opacity(tokens::OPACITY_MUTED)
+                })
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_: &ClickEvent, window, cx| select(window, cx))
+                .child(settings_icon(instance, layout))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(tokens::SPACE_3XS * scale))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(px(tokens::SPACE_3XL * scale))
+                                .min_w_0()
+                                .child(row_title(name.clone(), layout).min_w_0().truncate())
+                                .children(version_label(instance, layout, cx)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(tokens::SPACE_SM * scale))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .size(px(tokens::SPACE_LG * scale))
+                                        .rounded_full()
+                                        .flex_none()
+                                        .bg(tone_dot_color(status.tone, theme, active.dark)),
+                                )
+                                .child(hint(status.headline, layout).min_w_0().flex_1().truncate()),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .debug_selector(move || switch_debug)
+                .flex_none()
+                .child(
+                    Switch::new(("settings-provider-switch", index), instance.enabled)
+                        .size(SwitchSize::Sm)
+                        .accessibility_label(named("assistant.enableProvider"))
+                        .disabled(!layout.editable)
+                        .on_change(move |enabled, window, cx| {
+                            toggle
+                                .update(cx, |s, cx| s.set_enabled(&toggle_id, enabled, window, cx));
+                        }),
+                ),
+        )
+        .into_any_element()
+}
 
-    let Some(instance) = instance else {
+/// A handler that changes the provider manager's state.
+fn act<F>(
+    state: &Entity<AssistantSettingsState>,
+    change: F,
+) -> impl Fn(&mut Window, &mut App) + Clone + 'static
+where
+    F: Fn(&mut AssistantSettingsState, &mut Window, &mut Context<AssistantSettingsState>)
+        + Clone
+        + 'static,
+{
+    let state = state.clone();
+    move |window, cx| state.update(cx, |state, cx| change(state, window, cx))
+}
+
+/// Enter commits and Escape stays inside a field of the provider manager,
+/// instead of clearing the page's own search.
+fn field_keys<E: gpui::InteractiveElement>(
+    element: E,
+    commit: impl Fn(&mut Window, &mut App) + 'static,
+    cancel: impl Fn(&mut Window, &mut App) + 'static,
+) -> E {
+    let (commit, cancel) = (Rc::new(commit), Rc::new(cancel));
+    let (commit_secret, cancel_secret) = (commit.clone(), cancel.clone());
+    element
+        .on_action(move |_: &field::CommitSearch, window, cx| {
+            commit(window, cx);
+            cx.stop_propagation();
+        })
+        .on_action(move |_: &field::CommitPassword, window, cx| {
+            commit_secret(window, cx);
+            cx.stop_propagation();
+        })
+        .on_action(move |_: &field::CancelSearch, window, cx| {
+            cancel(window, cx);
+            cx.stop_propagation();
+        })
+        .on_action(move |_: &field::CancelPassword, window, cx| {
+            cancel_secret(window, cx);
+            cx.stop_propagation();
+        })
+}
+
+/// An icon button without a frame, as Stable's `variant="ghost" size="xs"`.
+fn ghost_icon(
+    id: impl Into<gpui::ElementId>,
+    icon: &'static str,
+    label: impl Into<SharedString>,
+    layout: AssistantSectionLayout,
+) -> IconButton {
+    IconButton::new(id, icon, label)
+        .size(px(tokens::CONTROL_HEIGHT_XS * layout.scale))
+        .icon_size(px(tokens::ICON_SIZE_XS * layout.scale))
+        .icon_color(layout.theme.text)
+        .disabled(!layout.editable)
+}
+
+/// The lock of a value that can be kept as a secret.
+fn secret_toggle(
+    id: impl Into<gpui::ElementId>,
+    secret: bool,
+    configured: bool,
+    layout: AssistantSectionLayout,
+    strings: &Strings,
+) -> IconButton {
+    let state = strings.text(if secret {
+        "assistant.sensitiveStored"
+    } else {
+        "assistant.plainText"
+    });
+    ghost_icon(
+        id,
+        if secret { "ph:lock" } else { "ph:lock-open" },
+        strings.text("assistant.secret").to_owned(),
+        layout,
+    )
+    .tooltip_text(state.to_owned())
+    .pressed(secret)
+    .icon_color(layout.theme.text)
+    .bg(gpui::transparent_black())
+    .disabled(!layout.editable || configured)
+}
+
+/// `SettingsAgentAccentSwatches.vue`: `ACCENTS` as round buttons.
+const ACCENTS: [&str; 8] = [
+    "#2563eb", "#0891b2", "#059669", "#d97706", "#dc2626", "#7c3aed", "#db2777", "#475569",
+];
+
+fn swatches(
+    prefix: &'static str,
+    selected: Option<&str>,
+    layout: AssistantSectionLayout,
+    on_select: impl Fn(&'static str, &mut Window, &mut App) + Clone + 'static,
+) -> Vec<AnyElement> {
+    let theme = layout.theme;
+    ACCENTS
+        .iter()
+        .enumerate()
+        .map(|(index, color)| {
+            let fill = provider_icon::accent_colors(color).map_or(theme.muted, |c| c.0);
+            let on_select = on_select.clone();
+            let active = selected == Some(*color);
+            div()
+                .id((prefix, index))
+                .debug_selector(move || format!("{prefix}-{index}"))
+                .role(Role::Button)
+                .aria_label(*color)
+                .aria_toggled(Toggled::from(active))
+                .keyboard_control(theme)
+                .size(px(tokens::SPACE_15XL * layout.scale))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .rounded_full()
+                .border_2()
+                .border_color(if active {
+                    theme.text
+                } else {
+                    gpui::transparent_black()
+                })
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, window, cx| on_select(color, window, cx))
+                .child(
+                    div()
+                        .size(px((tokens::SPACE_15XL - 4.0) * layout.scale))
+                        .rounded_full()
+                        .bg(fill),
+                )
+                .into_any_element()
+        })
+        .collect()
+}
+
+fn hint(text: impl Into<SharedString>, layout: AssistantSectionLayout) -> gpui::Div {
+    div()
+        .text_size(px(tokens::TEXT_SIZE_KICKER * layout.scale))
+        .text_color(layout.theme.muted)
+        .whitespace_normal()
+        .child(text.into())
+}
+
+fn row_title(text: impl Into<SharedString>, layout: AssistantSectionLayout) -> gpui::Div {
+    div()
+        .text_size(px(tokens::TEXT_SIZE_BODY_SM * layout.scale))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(layout.theme.text)
+        .child(text.into())
+}
+
+fn section(
+    id: &'static str,
+    heading: Option<&str>,
+    layout: AssistantSectionLayout,
+) -> gpui::Stateful<gpui::Div> {
+    let scale = layout.scale;
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .when_some(heading, |d, heading| {
+            d.pt(px(tokens::SPACE_12XL * scale))
+                .border_t_1()
+                .border_color(layout.theme.border)
+                .child(
+                    row_title(heading.to_owned(), layout)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .pb(px(tokens::SPACE_3XL * scale)),
+                )
+        })
+}
+
+/// `.detail-row`: the name and hint of a setting beside its control, stacked
+/// in a narrow pane. `control` is the width it takes at most.
+#[allow(clippy::too_many_arguments)]
+fn detail_row(
+    id: &str,
+    label: &str,
+    hint_text: Option<&str>,
+    control: AnyElement,
+    width: f32,
+    first: bool,
+    two_col: bool,
+    layout: AssistantSectionLayout,
+) -> AnyElement {
+    let scale = layout.scale;
+    let copy = format!("settings-{id}-copy");
+    let value = format!("settings-{id}-value");
+    div()
+        .flex()
+        .w_full()
+        .min_w_0()
+        .py(px(tokens::SPACE_6XL * scale))
+        .when(first, |d| d.pt_0())
+        .when(!first, |d| {
+            d.border_t_1()
+                .border_color(layout.theme.border.opacity(0.6))
+        })
+        .when(two_col, |d| {
+            d.items_center()
+                .justify_between()
+                .gap(px(tokens::SPACE_9XL * scale))
+        })
+        .when(!two_col, |d| {
+            d.flex_col().gap(px(tokens::SPACE_3XL * scale))
+        })
+        .child(
+            div()
+                .debug_selector(move || copy)
+                .flex()
+                .flex_col()
+                .gap(px(tokens::SPACE_3XS * scale))
+                .min_w_0()
+                .when(two_col, |d| d.flex_1())
+                .child(row_title(label.to_owned(), layout))
+                .children(hint_text.map(|text| hint(text.to_owned(), layout))),
+        )
+        .child(
+            div()
+                .debug_selector(move || value)
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_SM * scale))
+                .min_w_0()
+                .when(two_col, |d| d.w(px(width * scale)).flex_none())
+                .when(!two_col, |d| d.w_full())
+                .child(control),
+        )
+        .into_any_element()
+}
+
+fn render_provider_detail(
+    state: &Entity<AssistantSettingsState>,
+    instance: Option<&Instance>,
+    detail_width: f32,
+    layout: AssistantSectionLayout,
+    cx: &App,
+) -> AnyElement {
+    let scale = layout.scale;
+    let active = &cx.global::<Settings>().active;
+    let strings = &active.strings;
+    let read = state.read(cx);
+    let detail = read
+        .detail
+        .as_ref()
+        .filter(|d| instance.is_some_and(|i| i.id == d.seen.id));
+    let (Some(instance), Some(detail)) = (instance, detail) else {
         return div()
             .id("settings-assistant-detail-empty")
             .flex_1()
             .min_w_0()
             .p(px(tokens::SPACE_12XL * scale))
-            .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-            .text_color(theme.muted)
-            .child(strings.text("assistant.instanceMissing").to_owned())
+            .child(hint(
+                strings.text("assistant.instanceMissing").to_owned(),
+                layout,
+            ))
             .into_any_element();
     };
-
-    let detail_two_col = detail_width >= DETAIL_TWO_COL_MIN_WIDTH * scale;
+    let two_col = detail_width >= DETAIL_TWO_COL_MIN_WIDTH * scale;
     let assistant = cx.try_global::<Assistant>();
     let catalog = assistant.and_then(|a| a.catalogs.get(&instance.id));
-    let secrets = assistant
-        .and_then(|a| a.secrets.get(&instance.id))
-        .map(Vec::as_slice);
-    let favorites = assistant
-        .and_then(|a| a.favorites.get(&instance.id))
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-
-    let display_name = instance_display_name(instance);
-    let status = provider_status(instance, catalog, secrets, strings);
-    let dot_color = tone_dot_color(status.tone, theme, dark);
-    let is_checking = matches!(catalog, Some(Catalog::Checking));
-
-    let header = div()
+    div()
+        .id("settings-assistant-detail-body")
         .flex()
-        .flex_wrap()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .gap(px(tokens::SPACE_12XL * scale))
+        .px(px(tokens::SPACE_12XL * scale))
+        .pb(px(tokens::SPACE_10XL * scale))
+        .child(render_detail_header(
+            state,
+            instance,
+            version_label(instance, layout, cx),
+            layout,
+            strings,
+        ))
+        .child(render_status_section(
+            state,
+            read,
+            instance,
+            detail,
+            two_col,
+            active.dark,
+            layout,
+            cx,
+        ))
+        .child(render_runtime_section(
+            state, instance, detail, two_col, layout, cx,
+        ))
+        .child(render_environment_section(state, read, detail, layout, cx))
+        .child(render_models_section(
+            state, read, instance, detail, catalog, two_col, layout, cx,
+        ))
+        .into_any_element()
+}
+
+fn render_detail_header(
+    state: &Entity<AssistantSettingsState>,
+    instance: &Instance,
+    version: Option<gpui::Div>,
+    layout: AssistantSectionLayout,
+    strings: &Strings,
+) -> AnyElement {
+    let theme = layout.theme;
+    let scale = layout.scale;
+    let confirm = act(state, |s, window, cx| s.confirm_remove(window, cx));
+    // A default slot always exists: it is reset, once it was changed.
+    let action = if !instance.is_default_slot() {
+        Some(
+            ghost_icon(
+                "settings-provider-delete",
+                "ph:trash",
+                strings.text("assistant.deleteInstance").to_owned(),
+                layout,
+            )
+            .icon_color(theme.error),
+        )
+    } else if instance.customized {
+        Some(
+            ghost_icon(
+                "settings-provider-reset",
+                "ph:arrow-counter-clockwise",
+                strings.text("assistant.resetProvider").to_owned(),
+                layout,
+            )
+            .tooltip_text(strings.text("assistant.resetProviderTooltip").to_owned()),
+        )
+    } else {
+        None
+    };
+    div()
+        .flex()
         .items_center()
         .justify_between()
         .gap(px(tokens::SPACE_6XL * scale))
+        .min_h(px((tokens::CONTROL_HEIGHT_XS
+            + tokens::SPACE_10XL
+            + tokens::SPACE_6XL)
+            * scale))
+        .pt(px(tokens::SPACE_10XL * scale))
         .pb(px(tokens::SPACE_6XL * scale))
         .border_b_1()
         .border_color(theme.border)
@@ -1415,746 +1597,716 @@ fn render_provider_detail(
                 .items_center()
                 .gap(px(tokens::SPACE_3XL * scale))
                 .min_w_0()
-                .child(assistant::panel::provider_icon::render_provider_icon(
-                    instance.driver,
-                    &assistant::panel::provider_icon::instance_badge(instance, instances),
-                    tokens::ICON_SIZE_MD * scale,
-                    theme,
-                ))
+                .child(settings_icon(instance, layout))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.strong)
-                        .child(display_name),
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.text)
+                        .child(instance.label()),
                 )
-                .child(
-                    Badge::new(instance.driver.label())
-                        .tone(BadgeTone::Neutral)
-                        .variant(BadgeVariant::Subtle)
-                        .size(BadgeSize::Xs),
-                ),
+                .children(version),
         )
-        .child(
-            Badge::new(
-                strings
-                    .text(if instance.enabled {
-                        "assistant.stateReady"
-                    } else {
-                        "assistant.stateDisabled"
-                    })
-                    .to_owned(),
-            )
-            .tone(if instance.enabled {
-                BadgeTone::Success
-            } else {
-                BadgeTone::Neutral
-            })
-            .variant(if instance.enabled {
-                BadgeVariant::Soft
-            } else {
-                BadgeVariant::Outline
-            })
-            .size(BadgeSize::Xs),
-        );
+        .children(action.map(|button| {
+            div()
+                .debug_selector(|| "settings-provider-remove".into())
+                .child(button.on_click(move |_, window, cx| confirm(window, cx)))
+        }))
+        .into_any_element()
+}
 
+/// The provider's mark, with initials once the instance has an accent colour.
+fn settings_icon(instance: &Instance, layout: AssistantSectionLayout) -> AnyElement {
+    let badge = match instance.accent_color {
+        Some(_) => provider_icon::instance_initials(&instance.label()),
+        None => String::new(),
+    };
+    provider_icon::render_provider_icon(
+        instance.driver,
+        &badge,
+        instance.accent_color.as_deref(),
+        tokens::ICON_SIZE_MD * layout.scale,
+        layout.theme,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_status_section(
+    state: &Entity<AssistantSettingsState>,
+    read: &AssistantSettingsState,
+    instance: &Instance,
+    detail: &Detail,
+    two_col: bool,
+    dark: bool,
+    layout: AssistantSectionLayout,
+    cx: &App,
+) -> AnyElement {
+    let theme = layout.theme;
+    let scale = layout.scale;
+    let strings = &cx.global::<Settings>().active.strings;
+    let status = provider_status(instance, cx.try_global::<Assistant>(), strings);
+    let checking = status.tone == ProviderTone::Checking;
+    let resolved: Vec<String> = [&instance.binary_path, &instance.home_path]
+        .into_iter()
+        .flatten()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
     let refresh_instance = instance.clone();
-    let status_section = div()
+    let refresh = compact_button(
+        "settings-provider-refresh",
+        ButtonLook::Outline,
+        Some(if checking {
+            "ph:circle-notch"
+        } else {
+            "ph:arrows-clockwise"
+        }),
+        strings.text("assistant.refresh").to_owned(),
+        checking,
+        layout,
+        move |_, cx| refresh_single_provider(refresh_instance.clone(), cx),
+    );
+
+    let color = instance.accent_color.as_deref();
+    let accent_label = strings.text("assistant.accentColor").to_owned();
+    let popover = read.accent_popover.clone();
+    let trigger = div()
+        .id("settings-provider-accent")
+        .debug_selector(|| "settings-provider-accent".into())
+        .role(Role::Button)
+        .aria_label(accent_label.clone())
+        .aria_expanded(popover.read(cx).is_open())
+        .keyboard_control(theme)
         .flex()
-        .flex_col()
-        .gap(px(tokens::SPACE_3XL * scale))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(tokens::CONTROL_HEIGHT_SM * scale))
+        .rounded(px(tokens::RADIUS_MD))
+        .border_1()
+        .border_color(theme.border)
+        .cursor_pointer()
+        .map(|d| match color.and_then(provider_icon::accent_colors) {
+            Some((fill, _)) => d.bg(fill),
+            None => d.hover(move |s| s.bg(theme.hover)).child(
+                svg()
+                    .path("ph:plus")
+                    .size(px(tokens::ICON_SIZE_SM * scale))
+                    .text_color(theme.muted),
+            ),
+        })
+        .when(layout.editable, |d| {
+            let popover = popover.clone();
+            d.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, window, cx| {
+                    popover.update(cx, |popover, cx| popover.toggle(window, cx));
+                })
+        });
+    let pick_state = state.clone();
+    let colors = swatches(
+        "settings-accent-swatch",
+        color,
+        layout,
+        move |color, window, cx| {
+            pick_state.update(cx, |s, cx| s.set_accent(Some(color.into()), window, cx));
+        },
+    );
+    let mut swatch_rows = colors.into_iter();
+    let close = read.accent_popover.clone();
+    let content = field_keys(
+        div(),
+        act(state, |s, window, cx| s.commit_accent(window, cx)),
+        move |window, cx| close.update(cx, |popover, cx| popover.close(true, window, cx)),
+    )
+    .flex()
+    .flex_col()
+    .gap(px(tokens::SPACE_3XL * scale))
+    .p(px(tokens::SPACE_6XL * scale))
+    .w(px(tokens::ASSISTANT_ACCENT_POPOVER_WIDTH * scale))
+    .font_family(ui::FONT)
+    .children((0..2).map(|_| {
+        div()
+            .flex()
+            .justify_around()
+            .children(swatch_rows.by_ref().take(4).collect::<Vec<_>>())
+    }))
+    .child(
+        ui::text_field(
+            &detail.accent,
+            "settings-provider-accent-hex",
+            "#2563eb",
+            cx,
+        )
+        .compact(),
+    )
+    .children(color.map(|_| {
+        div().flex().child(compact_button(
+            "settings-provider-accent-clear",
+            ButtonLook::Ghost,
+            Some("ph:x"),
+            strings.text("assistant.clearAccentColor").to_owned(),
+            false,
+            layout,
+            act(state, |s, window, cx| s.set_accent(None, window, cx)),
+        ))
+    }));
+    let accent = ui::popover(
+        &read.accent_popover,
+        "settings-provider-accent-popover",
+        accent_label,
+        trigger,
+        content,
+        cx,
+    )
+    .align(ui::PopoverAlign::End)
+    .offset(px(6.0 * scale));
+
+    section("settings-provider-status", None, layout)
         .child(
             div()
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .child(strings.text("assistant.status").to_owned()),
+                .flex()
+                .flex_col()
+                .gap(px(tokens::SPACE_3XL * scale))
+                .pb(px(tokens::SPACE_6XL * scale))
+                .child(row_title(
+                    strings.text("assistant.status").to_owned(),
+                    layout,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(tokens::SPACE_3XL * scale))
+                        .child(
+                            div()
+                                .size(px(tokens::SPACE_3XL * scale))
+                                .rounded_full()
+                                .flex_none()
+                                .bg(tone_dot_color(status.tone, theme, dark)),
+                        )
+                        .child(row_title(status.headline, layout).font_weight(FontWeight::NORMAL)),
+                )
+                .children(status.message.map(|message| hint(message, layout)))
+                .when(!resolved.is_empty(), |d| {
+                    d.child(hint(resolved.join(" · "), layout).font_family(mono_font(cx)))
+                })
+                .child(div().flex().pt(px(tokens::SPACE_SM * scale)).child(refresh)),
         )
-        .child(
+        .child(detail_row(
+            "display-name",
+            strings.text("assistant.displayName"),
+            None,
             div()
                 .flex()
                 .items_center()
-                .gap(px(tokens::SPACE_3XL * scale))
-                .child(
-                    div()
-                        .size(px(tokens::SPACE_3XL * scale))
-                        .rounded_full()
-                        .flex_none()
-                        .bg(dot_color),
-                )
-                .child(
-                    div()
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                        .text_color(theme.text)
-                        .child(status.headline),
-                ),
-        )
-        .children(status.message.map(|message| {
-            div()
-                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                .text_color(theme.muted)
-                .whitespace_normal()
-                .child(message)
-        }))
-        .child(
-            div()
-                .flex()
-                .pt(px(tokens::SPACE_SM * scale))
-                .child(compact_button(
-                    "settings-provider-refresh",
-                    "settings-provider-refresh".into(),
-                    if is_checking {
-                        "ph:circle-notch"
-                    } else {
-                        "ph:arrows-clockwise"
-                    },
-                    strings
-                        .text(if is_checking {
-                            "assistant.refreshingProviders"
-                        } else {
-                            "assistant.refresh"
-                        })
-                        .to_owned(),
-                    is_checking,
-                    layout,
-                    move |_, cx| refresh_single_provider(refresh_instance.clone(), cx),
-                )),
-        );
-
-    // Runtime section: binary path and launch arguments only (NO homePath / shadowHomePath).
-    let runtime_rows = runtime_summary_rows(instance, strings);
-    let mut runtime_section = div()
-        .id("settings-provider-runtime")
-        .flex()
-        .flex_col()
-        .gap(px(tokens::SPACE_6XL * scale))
-        .pt(px(tokens::SPACE_10XL * scale))
-        .border_t_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text)
-                .child(strings.text("assistant.runtime").to_owned()),
-        );
-    for (idx, row) in runtime_rows.into_iter().enumerate() {
-        let row_id = row.id;
-        let tooltip_value = (!row.is_default && !row.is_secret).then(|| row.value.clone());
-        let mut value_box = div()
-            .id(SharedString::from(format!(
-                "settings-runtime-{row_id}-value"
-            )))
-            .debug_selector(move || format!("settings-runtime-{row_id}-value"))
-            .flex_1()
-            .min_w_0()
-            .px(px(tokens::SPACE_3XL * scale))
-            .py(px(tokens::SPACE_XS * scale))
-            .rounded(px(tokens::RADIUS_XS))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.elevated)
-            .font_family(mono)
-            .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-            .text_color(if row.is_default {
-                theme.muted
-            } else {
-                theme.text
-            })
-            .truncate()
-            .child(row.value);
-        if let Some(full_value) = tooltip_value {
-            value_box = value_box.app_tooltip(full_value, "");
-        }
-
-        let value_el = div()
-            .flex()
-            .items_center()
-            .gap(px(tokens::SPACE_SM * scale))
-            .min_w_0()
-            .when(detail_two_col, |d| {
-                // Match Stable's `.detail-row-control` (`flex: 0 1 16rem` / `18rem` for secret).
-                let control_w = if row.is_secret { 288.0 } else { 256.0 };
-                d.w(px(control_w * scale)).flex_none()
-            })
-            .when(!detail_two_col, |d| d.w_full())
-            .when(row.is_secret, |d| {
-                d.child(
-                    Badge::new(strings.text("assistant.secret").to_owned())
-                        .tone(BadgeTone::Warning)
-                        .variant(BadgeVariant::Soft)
-                        .size(BadgeSize::Xs),
-                )
-            })
-            .child(value_box);
-
-        runtime_section = runtime_section.child(
-            div()
-                .id(SharedString::from(format!("settings-runtime-{row_id}")))
+                .gap(px(tokens::SPACE_SM * scale))
                 .w_full()
                 .min_w_0()
-                .flex()
-                .when(detail_two_col, |d| {
-                    d.flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(tokens::SPACE_9XL * scale))
-                })
-                .when(!detail_two_col, |d| {
-                    d.flex_col().gap(px(tokens::SPACE_SM * scale))
-                })
-                .when(idx > 0, |d| {
-                    d.pt(px(tokens::SPACE_6XL * scale))
-                        .border_t_1()
-                        .border_color(theme.border.opacity(0.55))
-                })
-                .child(
-                    div()
-                        .debug_selector(move || format!("settings-runtime-{row_id}-copy"))
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(px(160.0 * scale))
-                        .gap(px(tokens::SPACE_3XS * scale))
-                        .child(
-                            div()
-                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .child(row.label),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                                .text_color(theme.muted)
-                                .whitespace_normal()
-                                .child(row.hint),
-                        ),
-                )
-                .child(value_el),
-        );
-    }
-
-    // Environment & Secrets section (+ Add variable + interactive list).
-    let feedback_text = state
-        .read(cx)
-        .secret_feedback
-        .as_ref()
-        .filter(|(id, _)| id == &instance.id)
-        .map(|(_, msg)| msg.clone())
-        .unwrap_or_default();
-    let add_env_state = state.clone();
-    let add_env_instance = instance.id.clone();
-    let mut env_section = div()
-        .id("settings-provider-environment")
-        .flex()
-        .flex_col()
-        .gap(px(tokens::SPACE_3XL * scale))
-        .pt(px(tokens::SPACE_10XL * scale))
-        .border_t_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text)
-                .child(strings.text("assistant.environment").to_owned()),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_start()
-                .justify_between()
-                .gap(px(tokens::SPACE_6XL * scale))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(tokens::SPACE_3XS * scale))
-                        .child(
-                            div()
-                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .child(strings.text("assistant.environmentVariables").to_owned()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                                .text_color(theme.muted)
-                                .whitespace_normal()
-                                .child(strings.text("assistant.environmentDescription").to_owned()),
-                        ),
-                )
-                .child(compact_button(
-                    "settings-env-add",
-                    "settings-env-add".into(),
-                    "ph:plus",
-                    strings.text("assistant.addEnvironment").to_owned(),
-                    !layout.editable,
+                .child(accent)
+                .child(setting_field(
+                    state,
+                    detail,
+                    instance.driver,
+                    Setting::DisplayName,
+                    "",
                     layout,
-                    move |_, cx| {
-                        add_env_state.update(cx, |s, cx| {
-                            s.begin_add_env(add_env_instance.clone(), cx);
-                        });
-                    },
-                )),
+                    cx,
+                ))
+                .into_any_element(),
+            288.0,
+            false,
+            two_col,
+            layout,
+        ))
+        .into_any_element()
+}
+
+/// The input of one plain setting; Enter commits it.
+fn setting_field(
+    state: &Entity<AssistantSettingsState>,
+    detail: &Detail,
+    driver: Driver,
+    setting: Setting,
+    placeholder: &str,
+    layout: AssistantSectionLayout,
+    cx: &App,
+) -> AnyElement {
+    let placeholder = if placeholder.is_empty() {
+        setting.placeholder(driver)
+    } else {
+        placeholder
+    };
+    field_keys(
+        div(),
+        act(state, move |s, _, cx| s.commit(setting, cx)),
+        |_, _| {},
+    )
+    .flex_1()
+    .min_w_0()
+    .when(setting != Setting::DisplayName, |d| {
+        d.font_family(mono_font(cx))
+    })
+    .child(
+        ui::text_field(
+            detail.field(setting),
+            setting.id(),
+            placeholder.to_owned(),
+            cx,
         )
-        // Reserved line height so credential/validation feedback never shifts rows below it.
-        .child(
-            div()
-                .id("settings-provider-secret-feedback")
-                .role(Role::Alert)
-                .min_h(px(tokens::TEXT_SIZE_KICKER
-                    * tokens::LINE_HEIGHT_TEXT
-                    * scale))
-                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                .text_color(theme.error)
-                .whitespace_normal()
-                .child(feedback_text),
-        );
+        .small()
+        .disabled(!layout.editable),
+    )
+    .into_any_element()
+}
 
-    for (idx, entry) in instance.environment.iter().enumerate() {
-        let remove_instance_obj = instance.clone();
-        let remove_entry_name = entry.name.clone();
-        let remove_entry_secret = entry.secret;
-        let remove_state = state.clone();
-        let remove_aria = format!(
-            "{} {}",
-            strings.text("assistant.removeEnvironment"),
-            entry.name
+fn render_runtime_section(
+    state: &Entity<AssistantSettingsState>,
+    instance: &Instance,
+    detail: &Detail,
+    two_col: bool,
+    layout: AssistantSectionLayout,
+    cx: &App,
+) -> AnyElement {
+    let strings = &cx.global::<Settings>().active.strings;
+    let driver = instance.driver;
+    let configured = args_configured(instance, cx);
+    let stored = strings.text("assistant.secretConfigured");
+    let mut rows = section(
+        "settings-provider-runtime",
+        Some(strings.text("assistant.runtime")),
+        layout,
+    );
+    let settings = Setting::ALL
+        .into_iter()
+        .filter(|s| *s != Setting::DisplayName && s.applies(driver));
+    for (index, setting) in settings.enumerate() {
+        let secret = setting == Setting::LaunchArgs;
+        let kept = secret && configured;
+        let input = setting_field(
+            state,
+            detail,
+            driver,
+            setting,
+            if kept { stored } else { "" },
+            layout,
+            cx,
         );
-
-        let remove_btn = IconButton::new(("settings-env-remove", idx), "ph:x", remove_aria)
-            .size(px(tokens::CONTROL_HEIGHT_XS * scale))
-            .icon_size(px(tokens::ICON_SIZE_XS * scale))
-            .icon_color(theme.error)
-            .border_color(theme.border)
-            .disabled(!layout.editable)
-            .on_click(move |_, _, cx| {
-                if !cx.has_global::<Assistant>() {
-                    return;
-                }
-                if remove_entry_secret {
-                    let _ = runtime::revoke_secret(&remove_instance_obj.id, &remove_entry_name, cx);
-                }
-                let remaining: Vec<EnvEntry> = remove_instance_obj
-                    .environment
-                    .iter()
-                    .filter(|e| e.name != remove_entry_name)
-                    .cloned()
-                    .collect();
-                match runtime::save_instance_environment(&remove_instance_obj, remaining, cx) {
-                    Ok(()) => remove_state.update(cx, |s, cx| {
-                        s.secret_feedback = None;
-                        cx.notify();
-                    }),
-                    Err(err) => remove_state.update(cx, |s, cx| {
-                        s.secret_feedback = Some((remove_instance_obj.id.clone(), err));
-                        cx.notify();
-                    }),
-                }
+        let control = div()
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_SM * layout.scale))
+            .w_full()
+            .min_w_0()
+            .child(input)
+            .when(secret, |d| {
+                let toggle = act(state, |s, _, cx| s.toggle_secret_args(cx));
+                d.child(
+                    secret_toggle(
+                        "settings-args-secret",
+                        detail.secret_args,
+                        kept,
+                        layout,
+                        strings,
+                    )
+                    .on_click(move |_, window, cx| toggle(window, cx)),
+                )
+            })
+            .when(kept, |d| {
+                let clear = act(state, |s, _, cx| s.clear_args(cx));
+                d.child(
+                    ghost_icon(
+                        "settings-args-clear",
+                        "ph:x",
+                        strings.text("assistant.clearLaunchArgs").to_owned(),
+                        layout,
+                    )
+                    .icon_color(layout.theme.error)
+                    .on_click(move |_, window, cx| clear(window, cx)),
+                )
             });
-
-        let row_body = if entry.secret {
-            let secret_state = secrets
-                .and_then(|list| list.iter().find(|(name, _)| name == &entry.name))
-                .map(|(_, secret)| secret.clone())
-                .unwrap_or(if entry.legacy_blob {
-                    Secret::NeedsReauthorization
-                } else {
-                    Secret::NotConfigured
-                });
-            let (badge_label, badge_tone) = match secret_state {
-                Secret::Value(_) => (strings.text("assistant.stateReady"), BadgeTone::Success),
-                Secret::Unavailable(_) => (
-                    strings.text("assistant.statusUnavailable"),
-                    BadgeTone::Error,
-                ),
-                Secret::NeedsReauthorization | Secret::Revoked => (
-                    strings.text("assistant.statusNeedsAttention"),
-                    BadgeTone::Warning,
-                ),
-                Secret::NotConfigured => {
-                    (strings.text("assistant.stateMissing"), BadgeTone::Neutral)
-                }
-            };
-            let paste_instance = instance.id.clone();
-            let paste_name = entry.name.clone();
-            let paste_state = state.clone();
-
+        let control = if let Some(error) = detail.args_error.as_ref().filter(|_| secret) {
             div()
                 .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(tokens::SPACE_SM * scale))
+                .flex_col()
+                .w_full()
+                .child(control)
                 .child(
-                    Badge::new(badge_label.to_owned())
-                        .tone(badge_tone)
-                        .variant(BadgeVariant::Soft)
-                        .size(BadgeSize::Xs),
+                    hint(error.render(strings), layout)
+                        .id("settings-launch-args-error")
+                        .debug_selector(|| "settings-launch-args-error".into())
+                        .role(Role::Alert)
+                        .text_color(layout.theme.error),
                 )
-                .child(
-                    div()
-                        .id(("settings-secret-paste-wrap", idx))
-                        .app_tooltip(strings.text("assistant.sensitiveStored").to_owned(), "")
-                        .child(compact_button(
-                            ("settings-secret-paste", idx),
-                            format!("settings-secret-paste-{idx}"),
-                            "ph:clipboard-text",
-                            strings.text("menu.paste").to_owned(),
-                            !layout.editable,
-                            layout,
-                            move |_, cx| {
-                                if !cx.has_global::<Assistant>() {
-                                    return;
-                                }
-                                let value = cx
-                                    .read_from_clipboard()
-                                    .and_then(|item| item.text())
-                                    .map(|text| text.trim().to_owned())
-                                    .unwrap_or_default();
-                                if value.is_empty() {
-                                    return;
-                                }
-                                match runtime::store_secret(
-                                    &paste_instance,
-                                    &paste_name,
-                                    &value,
-                                    cx,
-                                ) {
-                                    Ok(()) => paste_state.update(cx, |s, cx| {
-                                        s.secret_feedback = None;
-                                        cx.notify();
-                                    }),
-                                    Err(failure) => paste_state.update(cx, |s, cx| {
-                                        s.secret_feedback =
-                                            Some((paste_instance.clone(), failure.to_string()));
-                                        cx.notify();
-                                    }),
-                                }
-                                cx.refresh_windows();
-                            },
-                        )),
-                )
-                .child(remove_btn)
                 .into_any_element()
         } else {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(tokens::SPACE_SM * scale))
-                .min_w_0()
-                .child(
-                    Badge::new(strings.text("assistant.plainText").to_owned())
-                        .tone(BadgeTone::Neutral)
-                        .variant(BadgeVariant::Outline)
-                        .size(BadgeSize::Xs),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .font_family(mono)
-                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                        .text_color(theme.muted)
-                        .whitespace_normal()
-                        .child(entry.value.clone().unwrap_or_default()),
-                )
-                .child(remove_btn)
-                .into_any_element()
+            control.into_any_element()
         };
+        let hint = if kept {
+            Some(stored)
+        } else {
+            setting.hint(driver).map(|key| strings.text(key))
+        };
+        rows = rows.child(detail_row(
+            setting.id().trim_start_matches("settings-"),
+            strings.text(setting.label(driver)),
+            hint,
+            control,
+            if secret { 288.0 } else { 256.0 },
+            index == 0,
+            two_col,
+            layout,
+        ));
+    }
+    rows.into_any_element()
+}
 
-        env_section = env_section.child(
-            div()
-                .id(("settings-env-row", idx))
-                .debug_selector(move || format!("settings-env-row-{idx}"))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(tokens::SPACE_6XL * scale))
-                .py(px(tokens::SPACE_SM * scale))
-                .when(idx > 0, |d| {
-                    d.border_t_1().border_color(theme.border.opacity(0.55))
-                })
-                .child(
-                    div()
-                        .font_family(mono)
-                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(entry.name.clone()),
-                )
-                .child(row_body),
+fn render_environment_section(
+    state: &Entity<AssistantSettingsState>,
+    read: &AssistantSettingsState,
+    detail: &Detail,
+    layout: AssistantSectionLayout,
+    cx: &App,
+) -> AnyElement {
+    let theme = layout.theme;
+    let scale = layout.scale;
+    let strings = &cx.global::<Settings>().active.strings;
+    let mut rows = section(
+        "settings-provider-environment",
+        Some(strings.text("assistant.environment")),
+        layout,
+    )
+    .child(
+        div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(tokens::SPACE_6XL * scale))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(tokens::SPACE_3XS * scale))
+                    .child(row_title(
+                        strings.text("assistant.environmentVariables").to_owned(),
+                        layout,
+                    ))
+                    .child(hint(
+                        strings.text("assistant.environmentDescription").to_owned(),
+                        layout,
+                    )),
+            )
+            .child(compact_button(
+                "settings-env-add",
+                ButtonLook::Outline,
+                Some("ph:plus"),
+                strings.text("assistant.addEnvironment").to_owned(),
+                !layout.editable,
+                layout,
+                act(state, |s, window, cx| s.add_variable(window, cx)),
+            )),
+    )
+    // Always laid out, so a message never moves the rows below it.
+    .child(
+        hint(read.environment_error.clone().unwrap_or_default(), layout)
+            .id("settings-provider-environment-error")
+            .debug_selector(|| "settings-provider-environment-error".into())
+            .role(Role::Alert)
+            .my(px(tokens::SPACE_3XL * scale))
+            .min_h(px(tokens::TEXT_SIZE_KICKER
+                * tokens::LINE_HEIGHT_TEXT
+                * scale))
+            .text_color(theme.error),
+    );
+    for (index, row) in detail.rows.iter().enumerate() {
+        let id = row.id;
+        let input =
+            |field: &Entity<Field>, name: String, placeholder: String, grow: f32, basis: f32| {
+                div()
+                    .flex_grow(grow)
+                    .flex_shrink(1.0)
+                    .flex_basis(px(basis * scale))
+                    .min_w_0()
+                    .font_family(mono_font(cx))
+                    .child(
+                        ui::text_field(field, name, placeholder, cx)
+                            .small()
+                            .disabled(!layout.editable || field.read(cx).is_disabled()),
+                    )
+            };
+        let toggle = act(state, move |s, window, cx| {
+            s.toggle_variable(id, window, cx)
+        });
+        let remove = act(state, move |s, window, cx| {
+            s.remove_variable(id, window, cx)
+        });
+        let value = strings.text(if row.configured {
+            "assistant.secretConfigured"
+        } else {
+            "assistant.environmentValue"
+        });
+        rows = rows.child(
+            field_keys(
+                div(),
+                act(state, |s, window, cx| s.commit_environment(window, cx)),
+                |_, _| {},
+            )
+            .id(("settings-env-row", id))
+            .debug_selector(move || format!("settings-env-row-{index}"))
+            .flex()
+            // Inputs share the width by these bases, never by their text.
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens::SPACE_SM * scale))
+            .py(px(tokens::SPACE_XS * scale))
+            .when(index > 0, |d| {
+                d.mt(px(tokens::SPACE_6XL * scale))
+                    .pt(px(tokens::SPACE_6XL * scale))
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.55))
+            })
+            .child(input(
+                &row.name,
+                format!("settings-env-name-{index}"),
+                "VARIABLE_NAME".into(),
+                1.0,
+                144.0,
+            ))
+            .child(input(
+                &row.value,
+                format!("settings-env-value-{index}"),
+                value.into(),
+                1.4,
+                176.0,
+            ))
+            .child(
+                div()
+                    .debug_selector(move || format!("settings-env-secret-{index}"))
+                    .child(
+                        secret_toggle(
+                            ("settings-env-secret", id),
+                            row.secret,
+                            row.configured,
+                            layout,
+                            strings,
+                        )
+                        .on_click(move |_, window, cx| toggle(window, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("settings-env-remove-{index}"))
+                    .child(
+                        ghost_icon(
+                            ("settings-env-remove", id),
+                            "ph:x",
+                            strings.text("assistant.removeEnvironment").to_owned(),
+                            layout,
+                        )
+                        .icon_color(theme.error)
+                        .on_click(move |_, window, cx| remove(window, cx)),
+                    ),
+            ),
         );
     }
+    rows.into_any_element()
+}
 
-    // Inline `+ Add variable` draft row matching `SettingsAgentInstanceCard.vue`.
-    if let Some(draft) = state
-        .read(cx)
-        .env_draft
-        .as_ref()
-        .filter(|d| d.instance_id == instance.id)
-    {
-        let name_field = draft.name.clone();
-        let value_field = draft.value.clone();
-        let is_secret = draft.secret;
-        let toggle_state = state.clone();
-        let cancel_state = state.clone();
-        let save_state = state.clone();
-        let save_instance = instance.clone();
-        let save_name_field = name_field.clone();
-        let save_value_field = value_field.clone();
-
-        env_section = env_section.child(
-            div()
-                .id("settings-env-draft-row")
-                .debug_selector(|| "settings-env-draft-row".into())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(tokens::SPACE_SM * scale))
-                .pt(px(tokens::SPACE_3XL * scale))
-                .when(!instance.environment.is_empty(), |d| {
-                    d.border_t_1().border_color(theme.border.opacity(0.55))
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(144.0 * scale))
-                        .child(ui::text_field(
-                            &name_field,
-                            "settings-env-draft-name",
-                            "VARIABLE_NAME",
-                            cx,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(176.0 * scale))
-                        .child(ui::text_field(
-                            &value_field,
-                            "settings-env-draft-value",
-                            strings.text("assistant.environmentValue").to_owned(),
-                            cx,
-                        )),
-                )
-                .child(
-                    IconButton::new(
-                        "settings-env-draft-secret",
-                        if is_secret { "ph:lock" } else { "ph:lock-open" },
-                        strings.text(if is_secret {
-                            "assistant.sensitiveStored"
-                        } else {
-                            "assistant.plainText"
-                        }),
-                    )
-                    .size(px(tokens::CONTROL_HEIGHT_XS * scale))
-                    .icon_size(px(tokens::ICON_SIZE_XS * scale))
-                    .icon_color(if is_secret {
-                        theme.primary
-                    } else {
-                        theme.muted
-                    })
-                    .border_color(theme.border)
-                    .on_click(move |_, _, cx| {
-                        toggle_state.update(cx, |s, cx| {
-                            if let Some(d) = s.env_draft.as_mut() {
-                                d.secret = !d.secret;
-                                cx.notify();
-                            }
-                        });
-                    }),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .debug_selector(|| "settings-env-draft-save".into())
-                        .child(
-                            IconButton::new(
-                                "settings-env-draft-save",
-                                "ph:check",
-                                strings.text("assistant.addEnvironment").to_owned(),
-                            )
-                            .size(px(tokens::CONTROL_HEIGHT_XS * scale))
-                            .icon_size(px(tokens::ICON_SIZE_XS * scale))
-                            .icon_color(theme.success)
-                            .border_color(theme.border)
-                            .on_click(move |_, _, cx| {
-                                if !cx.has_global::<Assistant>() {
-                                    return;
-                                }
-                                let raw_name = save_name_field.read(cx).text().trim().to_owned();
-                                let raw_value = save_value_field.read(cx).text().trim().to_owned();
-                                if raw_name.is_empty()
-                                    || raw_name.contains(char::is_whitespace)
-                                    || raw_name.contains('=')
-                                {
-                                    save_state.update(cx, |s, cx| {
-                                        s.secret_feedback = Some((
-                                            save_instance.id.clone(),
-                                            text(cx, "assistant.environmentName"),
-                                        ));
-                                        cx.notify();
-                                    });
-                                    return;
-                                }
-                                if save_instance
-                                    .environment
-                                    .iter()
-                                    .any(|e| e.name.eq_ignore_ascii_case(&raw_name))
-                                {
-                                    save_state.update(cx, |s, cx| {
-                                        s.secret_feedback = Some((
-                                            save_instance.id.clone(),
-                                            format!("{raw_name}: duplicate"),
-                                        ));
-                                        cx.notify();
-                                    });
-                                    return;
-                                }
-                                let mut next = save_instance.environment.clone();
-                                next.push(EnvEntry {
-                                    name: raw_name.clone(),
-                                    secret: is_secret,
-                                    value: (!is_secret).then_some(raw_value.clone()),
-                                    legacy_blob: false,
-                                });
-                                if let Err(err) =
-                                    runtime::save_instance_environment(&save_instance, next, cx)
-                                {
-                                    save_state.update(cx, |s, cx| {
-                                        s.secret_feedback = Some((save_instance.id.clone(), err));
-                                        cx.notify();
-                                    });
-                                    return;
-                                }
-                                if is_secret
-                                    && !raw_value.is_empty()
-                                    && let Err(failure) = runtime::store_secret(
-                                        &save_instance.id,
-                                        &raw_name,
-                                        &raw_value,
-                                        cx,
-                                    )
-                                {
-                                    save_state.update(cx, |s, cx| {
-                                        s.secret_feedback =
-                                            Some((save_instance.id.clone(), failure.to_string()));
-                                        cx.notify();
-                                    });
-                                    return;
-                                }
-                                save_state.update(cx, |s, cx| {
-                                    s.secret_feedback = None;
-                                    s.env_draft = None;
-                                    cx.notify();
-                                });
-                            }),
-                        ),
-                )
-                .child(
-                    IconButton::new(
-                        "settings-env-draft-cancel",
-                        "ph:x",
-                        strings.text("common.cancel").to_owned(),
-                    )
-                    .size(px(tokens::CONTROL_HEIGHT_XS * scale))
-                    .icon_size(px(tokens::ICON_SIZE_XS * scale))
-                    .icon_color(theme.error)
-                    .border_color(theme.border)
-                    .on_click(move |_, _, cx| {
-                        cancel_state.update(cx, |s, cx| {
-                            s.env_draft = None;
-                            s.secret_feedback = None;
-                            cx.notify();
-                        });
-                    }),
-                ),
-        );
-    }
-
-    // Models section (collapsible Disclosure + filterable list + custom/hidden badges).
-    // The total model count sits once in the Disclosure header badge; extra summary
-    // text renders only when favorites or hidden models add detail beyond the total.
-    let reported: &[Model] = match catalog {
+#[allow(clippy::too_many_arguments)]
+fn render_models_section(
+    state: &Entity<AssistantSettingsState>,
+    read: &AssistantSettingsState,
+    instance: &Instance,
+    detail: &Detail,
+    catalog: Option<&Catalog>,
+    two_col: bool,
+    layout: AssistantSectionLayout,
+    cx: &App,
+) -> AnyElement {
+    let theme = layout.theme;
+    let scale = layout.scale;
+    let strings = &cx.global::<Settings>().active.strings;
+    let favorites = cx
+        .try_global::<Assistant>()
+        .and_then(|a| a.favorites.get(&instance.id))
+        .map_or(&[][..], Vec::as_slice);
+    let reported = match catalog {
         Some(Catalog::Ready(models)) => models.as_slice(),
         _ => &[],
     };
-    let all_models = settings_models(instance, reported, favorites);
-    let total_models = all_models.len();
-    let favorite_count = all_models.iter().filter(|m| m.is_favorite).count();
-    let hidden_count = all_models.iter().filter(|m| m.is_hidden).count();
-    let mut extra_summary_parts = Vec::new();
-    if favorite_count > 0 {
-        extra_summary_parts.push(strings.count("assistant.favoriteCount", favorite_count));
+    let models = settings_models(instance, reported, favorites);
+    let query = read.model_filter.read(cx).text(cx).to_owned();
+    let count = |shown: fn(&SettingsModelItem) -> bool| models.iter().filter(|m| shown(m)).count();
+    let hidden_count = count(|m| m.is_hidden);
+    let mut summary = vec![strings.count("assistant.modelCount", models.len())];
+    match count(|m| m.is_favorite) {
+        0 => {}
+        n => summary.push(strings.count("assistant.favoriteCount", n)),
     }
     if hidden_count > 0 {
-        extra_summary_parts.push(
+        summary.push(
             strings
                 .text("assistant.hiddenCount")
                 .replace("{count}", &hidden_count.to_string()),
         );
     }
-
-    let models_expanded = state.read(cx).models_expanded;
-    let model_filter = state.read(cx).model_filter.clone();
-    let filter_query = model_filter.read(cx).text(cx).to_owned();
-    let filtered_models = filter_models(&all_models, &filter_query);
-
-    let mut models_body: Vec<AnyElement> = Vec::new();
-    if !extra_summary_parts.is_empty() {
-        models_body.push(
+    let reported_ids: Vec<String> = models
+        .iter()
+        .filter(|m| !m.is_custom)
+        .map(|m| m.id.clone())
+        .collect();
+    let all_hidden = hidden_count == reported_ids.len();
+    let toggle_all = (!reported_ids.is_empty()).then(|| {
+        let next = if all_hidden { Vec::new() } else { reported_ids };
+        compact_button(
+            "settings-models-toggle-all",
+            ButtonLook::Ghost,
+            None,
+            strings
+                .text(if all_hidden {
+                    "assistant.enableAllModels"
+                } else {
+                    "assistant.disableAllModels"
+                })
+                .to_owned(),
+            !layout.editable,
+            layout,
+            act(state, move |s, _, cx| s.set_hidden(next.clone(), cx)),
+        )
+    });
+    let toolbar = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(tokens::SPACE_3XL * scale))
+        .when(models.len() > 8 || !query.is_empty(), |d| {
+            d.child(
+                field_keys(div(), |_, _| {}, |_, _| {}).child(
+                    ui::text_field(
+                        read.model_filter.read(cx).field(),
+                        "settings-assistant-models-filter",
+                        strings.text("assistant.filterModels").to_owned(),
+                        cx,
+                    )
+                    .compact()
+                    .width(px(tokens::ASSISTANT_MODELS_FILTER_WIDTH * scale)),
+                ),
+            )
+        })
+        .child(
             div()
-                .debug_selector(|| "settings-models-extra-summary".into())
-                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                .text_color(theme.muted)
-                .child(extra_summary_parts.join(" · "))
-                .into_any_element(),
-        );
-    }
-
-    if total_models > 8 || !filter_query.trim().is_empty() {
-        models_body.push(
-            div()
-                .w_full()
-                .max_w(px(tokens::CONTENT_WIDTH_XS * scale))
-                .child(ui::search_field(
-                    &model_filter,
-                    "settings-assistant-models-filter",
-                    strings.text("assistant.filterModels").to_owned(),
-                    strings.text("search.clearSearchLabel").to_owned(),
-                    cx,
-                ))
-                .into_any_element(),
-        );
-    }
-
-    if filtered_models.is_empty() {
-        models_body.push(
-            div()
-                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                .text_color(theme.muted)
-                .whitespace_normal()
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_SM * scale))
+                .children(toggle_all)
                 .child(
-                    strings
-                        .text(if filter_query.trim().is_empty() {
-                            "assistant.noReportedModels"
-                        } else {
-                            "assistant.noModelsFound"
-                        })
-                        .to_owned(),
-                )
-                .into_any_element(),
-        );
+                    hint(summary.join(" · "), layout)
+                        .debug_selector(|| "settings-models-summary".into()),
+                ),
+        )
+        .when(!read.adding_model, |d| {
+            d.child(div().ml_auto().child(compact_button(
+                "settings-models-add",
+                ButtonLook::Ghost,
+                Some("ph:plus"),
+                strings.text("assistant.addCustomModel").to_owned(),
+                !layout.editable,
+                layout,
+                act(state, |s, window, cx| s.open_model_form(window, cx)),
+            )))
+        });
+
+    let listed: Vec<String> = models.iter().map(|m| m.id.clone()).collect();
+    let add = act(state, move |s, _, cx| s.add_model(&listed, cx));
+    let cancel = act(state, |s, _, cx| s.cancel_model(cx));
+    let form = read.adding_model.then(|| {
+        let slug = match instance.driver {
+            Driver::Codex => "gpt-6-custom",
+            Driver::Claude => "claude-custom",
+            Driver::Pi => "anthropic/claude-sonnet-4-5",
+        };
+        let input = |field: &Entity<Field>, id: &'static str, placeholder: String| {
+            div()
+                .min_w_0()
+                .when(two_col, |d| d.flex_1())
+                .child(ui::text_field(field, id, placeholder, cx).small())
+        };
+        field_keys(div(), add.clone(), cancel.clone())
+            .flex()
+            .when(two_col, |d| d.items_center())
+            .when(!two_col, |d| d.flex_col())
+            .gap(px(tokens::SPACE_SM * scale))
+            .child(
+                input(&detail.slug, "settings-model-slug", slug.into()).font_family(mono_font(cx)),
+            )
+            .child(input(
+                &detail.name,
+                "settings-model-name",
+                strings.text("assistant.customModelName").to_owned(),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(tokens::SPACE_SM * scale))
+                    .child(compact_button(
+                        "settings-model-add",
+                        ButtonLook::Primary,
+                        None,
+                        strings.text("assistant.addModelAction").to_owned(),
+                        !layout.editable,
+                        layout,
+                        add,
+                    ))
+                    .child(compact_button(
+                        "settings-model-cancel",
+                        ButtonLook::Ghost,
+                        None,
+                        strings.text("common.cancel").to_owned(),
+                        false,
+                        layout,
+                        cancel,
+                    )),
+            )
+    });
+    let form_error = read.model_error.map(|key| {
+        hint(strings.text(key).to_owned(), layout)
+            .id("settings-model-error")
+            .role(Role::Alert)
+            .text_color(theme.error)
+    });
+
+    let (mut starred, mut shown, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
+    for model in filter_models(&models, &query) {
+        if model.is_favorite {
+            starred.push(model);
+        } else if model.is_hidden {
+            hidden.push(model);
+        } else {
+            shown.push(model);
+        }
+    }
+    let list = if starred.is_empty() && shown.is_empty() && hidden.is_empty() {
+        hint(
+            strings
+                .text(if query.trim().is_empty() {
+                    "assistant.noReportedModels"
+                } else {
+                    "assistant.noModelsFound"
+                })
+                .to_owned(),
+            layout,
+        )
+        .into_any_element()
     } else {
+        let all_label = (!starred.is_empty()).then_some("assistant.allModels");
+        let groups = [
+            (Some("assistant.favorites"), starred),
+            (all_label, shown),
+            (Some("assistant.hiddenModels"), hidden),
+        ];
         let mut list = div()
             .id("settings-assistant-models-list")
             .flex()
@@ -2163,118 +2315,544 @@ fn render_provider_detail(
             .min_w_0()
             .border_t_1()
             .border_color(theme.border);
-        for (idx, model) in filtered_models.into_iter().enumerate() {
-            let show_slug = model.label != model.id;
-            list = list.child(
-                div()
-                    .id(("settings-model-row", idx))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(tokens::SPACE_3XL * scale))
-                    .py(px(tokens::SPACE_SM * scale))
-                    .when(idx > 0, |d| {
-                        d.border_t_1().border_color(theme.border.opacity(0.45))
-                    })
-                    .when(model.is_hidden, |d| d.opacity(tokens::OPACITY_MUTED))
-                    .child(
+        let mut first = true;
+        for (label, models) in groups.into_iter().filter(|(_, models)| !models.is_empty()) {
+            if let Some(label) = label {
+                list = list.child(
+                    hint(strings.text(label).to_owned(), layout)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .pt(px(tokens::SPACE_6XL * scale))
+                        .pb(px(tokens::SPACE_XS * scale)),
+                );
+                first = false;
+            }
+            for model in models {
+                let row = render_model_row(state, instance, model, layout, cx);
+                list = list.child(row.when(!first, |d| {
+                    d.border_t_1().border_color(theme.border.opacity(0.45))
+                }));
+                first = false;
+            }
+        }
+        list.into_any_element()
+    };
+    section(
+        "settings-provider-models",
+        Some(strings.text("assistant.modelsSection")),
+        layout,
+    )
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(tokens::SPACE_3XL * scale))
+            .w_full()
+            .child(toolbar)
+            .children(form)
+            .children(form_error)
+            .child(list),
+    )
+    .into_any_element()
+}
+
+fn render_model_row(
+    state: &Entity<AssistantSettingsState>,
+    instance: &Instance,
+    model: SettingsModelItem,
+    layout: AssistantSectionLayout,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let theme = layout.theme;
+    let scale = layout.scale;
+    let active = &cx.global::<Settings>().active;
+    let strings = &active.strings;
+    let named = |key| format!("{}: {}", strings.text(key), model.label);
+    let element =
+        |action: &str| SharedString::from(format!("settings-model-{action}-{}", model.id));
+    let (instance_id, model_id) = (instance.id.clone(), model.id.clone());
+    let palette = if active.dark {
+        tokens::DARK
+    } else {
+        tokens::LIGHT
+    };
+    let star = ghost_icon(
+        element("favorite"),
+        if model.is_favorite {
+            "ph:star-fill"
+        } else {
+            "ph:star"
+        },
+        named(if model.is_favorite {
+            "assistant.removeFavorite"
+        } else {
+            "assistant.addFavorite"
+        }),
+        layout,
+    )
+    .pressed(model.is_favorite)
+    .bg(gpui::transparent_black())
+    .icon_color(if model.is_favorite {
+        rgba(palette.warning).into()
+    } else {
+        theme.text
+    })
+    .on_click(move |_, _, cx| runtime::toggle_favorite(&instance_id, &model_id, cx));
+    let id = model.id.clone();
+    let action = if model.is_custom {
+        let remove = act(state, move |s, _, cx| s.remove_model(&id, cx));
+        ghost_icon(
+            element("remove"),
+            "ph:x",
+            named("assistant.removeCustomModel"),
+            layout,
+        )
+        .icon_color(theme.error)
+        .on_click(move |_, window, cx| remove(window, cx))
+    } else {
+        let mut hidden = instance.hidden_models.clone();
+        if model.is_hidden {
+            hidden.retain(|known| *known != id);
+        } else {
+            hidden.push(id);
+        }
+        let toggle = act(state, move |s, _, cx| s.set_hidden(hidden.clone(), cx));
+        ghost_icon(
+            element("hide"),
+            if model.is_hidden {
+                "ph:eye-slash"
+            } else {
+                "ph:eye"
+            },
+            named(if model.is_hidden {
+                "assistant.showModel"
+            } else {
+                "assistant.hideModel"
+            }),
+            layout,
+        )
+        .pressed(model.is_hidden)
+        .bg(gpui::transparent_black())
+        .icon_color(theme.text)
+        .on_click(move |_, window, cx| toggle(window, cx))
+    };
+    let show_slug = model.label != model.id;
+    div()
+        .id(element("row"))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(tokens::SPACE_3XL * scale))
+        .py(px(tokens::SPACE_SM * scale))
+        .when(model.is_hidden, |d| d.opacity(tokens::OPACITY_MUTED))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .flex_1()
+                .min_w_0()
+                .gap(px(tokens::SPACE_SM * scale))
+                .child(row_title(model.label, layout).font_weight(FontWeight::NORMAL))
+                .when(show_slug, |d| {
+                    d.child(
                         div()
-                            .flex()
-                            .flex_wrap()
-                            .items_baseline()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(tokens::SPACE_SM * scale))
-                            .child(
-                                div()
-                                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                                    .text_color(theme.text)
-                                    .child(model.label),
-                            )
-                            .when(show_slug, |d| {
-                                d.child(
-                                    div()
-                                        .font_family(mono)
-                                        .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
-                                        .text_color(theme.dimmed)
-                                        .child(model.id),
-                                )
-                            }),
+                            .font_family(mono_font(cx))
+                            .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
+                            .text_color(theme.dimmed)
+                            .child(model.id),
                     )
+                })
+                .when(model.is_custom, |d| {
+                    d.child(
+                        div()
+                            .px(px(tokens::SPACE_SM * scale))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_size(px(tokens::TEXT_SIZE_MICRO * scale))
+                            .text_color(theme.muted)
+                            .child(strings.text("assistant.customModelTag").to_owned()),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(tokens::SPACE_3XS * scale))
+                .child(star)
+                .child(action),
+        )
+}
+
+/// The dialog the provider manager has open, over the whole page.
+pub(super) fn render_modal(
+    state: &Entity<AssistantSettingsState>,
+    layout: AssistantSectionLayout,
+    cx: &App,
+) -> Option<AnyElement> {
+    let modal = state.read(cx).modal.as_ref()?;
+    let strings = &cx.global::<Settings>().active.strings;
+    let close = act(state, |s, window, cx| s.close_modal(window, cx));
+    let close_label = strings.text("common.close").to_owned();
+    let cancel = ui::DialogButton::secondary(strings.text("common.cancel").to_owned(), {
+        let close = close.clone();
+        move |window, cx| close(window, cx)
+    });
+    let form = match &modal.kind {
+        Kind::Add(form) => form,
+        Kind::Remove {
+            name,
+            reset,
+            selected,
+            ..
+        } => {
+            let (title, body, action, kind) = if *reset {
+                (
+                    "assistant.resetProviderTitle",
+                    "assistant.resetProviderConfirm",
+                    "assistant.resetProvider",
+                    ui::dialog::ButtonKind::Primary,
+                )
+            } else {
+                (
+                    "assistant.deleteProviderTitle",
+                    "assistant.deleteProviderConfirm",
+                    "assistant.deleteInstance",
+                    ui::dialog::ButtonKind::Danger,
+                )
+            };
+            let remove = act(state, |s, window, cx| s.remove(window, cx));
+            let select = state.clone();
+            return Some(
+                ui::Dialog::new(&modal.focus, strings.text(title).to_owned())
+                    .selected(*selected)
+                    .on_select(move |index, _, cx| {
+                        select.update(cx, |s, cx| {
+                            if let Some(Modal {
+                                kind: Kind::Remove { selected, .. },
+                                ..
+                            }) = &mut s.modal
+                            {
+                                *selected = Some(index);
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_dismiss(close_label, close)
+                    .button(cancel)
+                    .button(ui::DialogButton::new(
+                        kind,
+                        strings.text(action).to_owned(),
+                        remove,
+                    ))
                     .child(
                         div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(tokens::SPACE_SM * scale))
-                            .when(model.is_custom, |d| {
-                                d.child(
-                                    Badge::new(strings.text("assistant.customModelTag").to_owned())
-                                        .tone(BadgeTone::Primary)
-                                        .variant(BadgeVariant::Subtle)
-                                        .size(BadgeSize::Xs),
-                                )
-                            })
-                            .when(model.is_hidden, |d| {
-                                d.child(
-                                    Badge::new(strings.text("assistant.hiddenModels").to_owned())
-                                        .tone(BadgeTone::Neutral)
-                                        .variant(BadgeVariant::Outline)
-                                        .size(BadgeSize::Xs),
-                                )
-                            }),
-                    ),
+                            .whitespace_normal()
+                            .child(strings.text(body).replace("{name}", name)),
+                    )
+                    .into_any_element(),
             );
         }
-        models_body.push(list.into_any_element());
+    };
+    let submit = act(state, |s, window, cx| s.submit_add(window, cx));
+    let dialog = ui::Dialog::new(
+        &modal.focus,
+        strings.text("assistant.addProvider").to_owned(),
+    )
+    .keyboard(false)
+    .on_dismiss(close_label, close.clone())
+    .button(cancel)
+    .button(ui::DialogButton::primary(
+        strings.text("assistant.addProvider").to_owned(),
+        submit.clone(),
+    ))
+    .child(render_add_form(state, form, layout, cx))
+    .children(
+        state
+            .read(cx)
+            .error
+            .clone()
+            .filter(|_| form.attempted)
+            .map(|error| {
+                hint(error, layout)
+                    .debug_selector(|| "settings-add-error".into())
+                    .id("settings-add-error")
+                    .role(Role::Alert)
+                    .text_color(layout.theme.error)
+            }),
+    );
+    let (focus, escape) = (modal.focus.clone(), close.clone());
+    Some(
+        field_keys(div(), submit, close)
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                let m = event.keystroke.modifiers;
+                match event.keystroke.key.as_str() {
+                    "escape" if !m.modified() => escape(window, cx),
+                    "tab" if !m.control && !m.alt && !m.platform => {
+                        // The page behind the dialog keeps its tab stops: skip them.
+                        for _ in 0..256 {
+                            if m.shift {
+                                window.focus_prev(cx);
+                            } else {
+                                window.focus_next(cx);
+                            }
+                            if focus.contains_focused(window, cx) {
+                                break;
+                            }
+                        }
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            })
+            .absolute()
+            .inset_0()
+            .child(dialog)
+            .into_any_element(),
+    )
+}
+
+fn render_add_form(
+    state: &Entity<AssistantSettingsState>,
+    form: &AddForm,
+    layout: AssistantSectionLayout,
+    cx: &App,
+) -> AnyElement {
+    let theme = layout.theme;
+    let scale = layout.scale;
+    let active = &cx.global::<Settings>().active;
+    let strings = &active.strings;
+    let palette = if active.dark {
+        tokens::DARK
+    } else {
+        tokens::LIGHT
+    };
+    let label = |text: &str| {
+        row_title(text.to_owned(), layout).text_size(px(tokens::TEXT_SIZE_BODY * scale))
+    };
+    let group = || {
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(tokens::SPACE_6XL * scale))
+    };
+
+    let mut drivers = div()
+        .id("settings-add-driver")
+        .role(Role::RadioGroup)
+        .aria_label(strings.text("assistant.driver").to_owned())
+        .flex()
+        .gap(px(tokens::SPACE_3XL * scale));
+    for (index, driver) in Driver::ALL.into_iter().enumerate() {
+        let selected = driver == form.driver;
+        let choose = act(state, move |s, window, cx| s.set_driver(driver, window, cx));
+        let step = state.clone();
+        drivers = drivers.child(
+            div()
+                .id(("settings-add-driver", index))
+                .debug_selector(move || format!("settings-add-driver-{}", driver.id()))
+                .role(Role::RadioButton)
+                .aria_label(driver.label())
+                .aria_toggled(Toggled::from(selected))
+                .track_focus(&form.drivers[index].clone().tab_stop(selected))
+                .focus_visible(move |s| s.border_color(theme.primary))
+                .flex()
+                .flex_1()
+                .items_center()
+                .gap(px(tokens::SPACE_3XL * scale))
+                .px(px(tokens::SPACE_9XL * scale))
+                .py(px(tokens::SPACE_6XL * scale))
+                .rounded(px(tokens::RADIUS_2XL))
+                .border_1()
+                .border_color(if selected {
+                    theme.primary
+                } else {
+                    theme.border
+                })
+                .bg(if selected {
+                    rgba(palette.choice_selected_bg).into()
+                } else {
+                    theme.chrome
+                })
+                .when(!selected, |d| d.hover(move |s| s.bg(theme.elevated)))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| choose(window, cx))
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    let count = Driver::ALL.len();
+                    let next = match event.keystroke.key.as_str() {
+                        "right" | "down" => (index + 1) % count,
+                        "left" | "up" => (index + count - 1) % count,
+                        "home" => 0,
+                        "end" => count - 1,
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    step.update(cx, |s, cx| s.set_driver(Driver::ALL[next], window, cx));
+                })
+                .child(provider_icon::render_provider_icon(
+                    driver,
+                    "",
+                    None,
+                    tokens::TEXT_SIZE_TITLE_MD * scale,
+                    theme,
+                ))
+                .child(label(driver.label())),
+        );
     }
 
-    let toggle_state = state.clone();
-    let models_section = div()
-        .id("settings-provider-models")
-        .pt(px(tokens::SPACE_10XL * scale))
-        .border_t_1()
-        .border_color(theme.border)
+    let input = |setting: Setting| {
+        ui::text_field(
+            form.field(setting),
+            format!(
+                "settings-add-{}",
+                setting.id().trim_start_matches("settings-")
+            ),
+            setting.placeholder(form.driver),
+            cx,
+        )
+    };
+    let pick = state.clone();
+    let colors = swatches(
+        "settings-add-accent",
+        form.accent.as_deref(),
+        layout,
+        move |color, _, cx| {
+            pick.update(cx, |s, cx| {
+                if let Some(form) = s.add_form() {
+                    let same = form.accent.as_deref() == Some(color);
+                    form.accent = (!same).then(|| color.to_owned());
+                    cx.notify();
+                }
+            });
+        },
+    );
+    let invalid = form.attempted && !AssistantSettingsState::new_id_is_valid(form, cx);
+    let id_error = if invalid {
+        strings.text("assistant.invalidInstanceId")
+    } else {
+        ""
+    };
+    let identity = group()
         .child(
-            Disclosure::new(
-                "settings-assistant-models-disclosure",
-                strings.text("assistant.modelsSection").to_owned(),
-                models_expanded,
-                move |next, _, cx| {
-                    toggle_state.update(cx, |s, cx| {
-                        s.models_expanded = next;
-                        cx.notify();
-                    });
-                },
-            )
-            .caret_side(CaretSide::Trailing)
-            .badge(
-                Badge::new(strings.count("assistant.modelCount", total_models))
-                    .tone(BadgeTone::Neutral)
-                    .variant(BadgeVariant::Soft)
-                    .size(BadgeSize::Xs),
-            )
-            .children(models_body),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(tokens::SPACE_SM * scale))
+                .child(label(strings.text("assistant.displayName")))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(tokens::SPACE_SM * scale))
+                        .pb(px(tokens::SPACE_SM * scale))
+                        .children(colors),
+                )
+                .child(input(Setting::DisplayName)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(tokens::SPACE_SM * scale))
+                .child(label(strings.text("assistant.instanceId")))
+                .child(
+                    ui::text_field(&form.id, "settings-add-id", form.driver.id(), cx)
+                        .invalid(invalid),
+                )
+                // Always laid out, so the message never moves the form.
+                .child(
+                    hint(id_error.to_owned(), layout)
+                        .id("settings-add-id-error")
+                        .role(Role::Alert)
+                        .text_color(theme.error)
+                        .min_h(px(tokens::TEXT_SIZE_KICKER
+                            * tokens::LINE_HEIGHT_TEXT
+                            * scale)),
+                ),
         );
 
+    let mut runtime =
+        group().child(label(strings.text("assistant.runtime")).font_weight(FontWeight::NORMAL));
+    for setting in Setting::ALL {
+        let Some(hint_key) = setting
+            .hint(form.driver)
+            .filter(|_| setting.applies(form.driver))
+        else {
+            continue;
+        };
+        let mut control = div()
+            .flex()
+            .items_center()
+            .gap(px(tokens::SPACE_XS * scale))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(mono_font(cx))
+                    .child(input(setting)),
+            );
+        if setting == Setting::LaunchArgs {
+            let toggle = act(state, |s, _, cx| s.toggle_new_secret_args(cx));
+            control = control.child(
+                secret_toggle(
+                    "settings-add-args-secret",
+                    form.secret_args,
+                    false,
+                    layout,
+                    strings,
+                )
+                .on_click(move |_, window, cx| toggle(window, cx)),
+            );
+        }
+        runtime = runtime.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(tokens::SPACE_SM * scale))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(tokens::SPACE_9XL * scale))
+                        .child(label(strings.text(setting.label(form.driver))).flex_none())
+                        .child(
+                            hint(strings.text(hint_key).to_owned(), layout)
+                                .min_w_0()
+                                .text_size(px(tokens::TEXT_SIZE_BODY * scale)),
+                        ),
+                )
+                .child(control),
+        );
+    }
+
     div()
-        .id("settings-assistant-detail-body")
         .flex()
         .flex_col()
         .w_full()
-        .min_w_0()
         .gap(px(tokens::SPACE_10XL * scale))
-        .p(px(tokens::SPACE_12XL * scale))
-        .child(header)
-        .child(status_section)
-        .child(runtime_section)
-        .child(env_section)
-        .child(models_section)
+        .child(hint(
+            strings.text("assistant.addProviderDescription").to_owned(),
+            layout,
+        ))
+        .child(
+            group()
+                .child(label(strings.text("assistant.driver")))
+                .child(drivers),
+        )
+        .child(identity)
+        .child(runtime)
         .into_any_element()
 }
 
-fn render_mcp_band(layout: AssistantSectionLayout, cx: &App) -> AnyElement {
+fn render_mcp_band(
+    guide_focus: &FocusHandle,
+    layout: AssistantSectionLayout,
+    cx: &App,
+) -> AnyElement {
     let active = &cx.global::<Settings>().active;
     let dark = active.dark;
     let strings = &active.strings;
@@ -2332,6 +2910,7 @@ fn render_mcp_band(layout: AssistantSectionLayout, cx: &App) -> AnyElement {
         },
     );
 
+    let opener = guide_focus.clone();
     let guide_btn = action_button(
         "settings-mcp-guide",
         ActionButtonSpec {
@@ -2345,10 +2924,12 @@ fn render_mcp_band(layout: AssistantSectionLayout, cx: &App) -> AnyElement {
         layout,
         move |window, cx| {
             if cx.has_global::<Assistant>() {
+                window.focus(&opener, cx);
                 assistant::panel::open_guide(window, cx);
             }
         },
-    );
+    )
+    .track_focus(guide_focus);
 
     let refresh_btn = IconButton::new(
         "settings-mcp-refresh",
@@ -2569,7 +3150,7 @@ mod tests {
         assistant::providers::EnvEntry,
         shell::catalog::{LANGUAGES, Strings},
     };
-    use gpui::{Modifiers, Render, TestAppContext, VisualTestContext, size};
+    use gpui::{Modifiers, Render, ScrollHandle, TestAppContext, VisualTestContext, size};
     use std::path::PathBuf;
 
     fn sample_instance(driver: Driver, id: &str, enabled: bool) -> Instance {
@@ -2577,6 +3158,7 @@ mod tests {
             id: id.into(),
             driver,
             display_name: format!("{} Test", driver.label()),
+            accent_color: None,
             enabled,
             binary_path: Some(PathBuf::from(format!("/usr/local/bin/{}", driver.id()))),
             home_path: Some(PathBuf::from("/tmp/forbidden-account-folder")),
@@ -2600,6 +3182,7 @@ mod tests {
             ],
             custom_models: vec![("custom/preview".into(), Some("Custom Preview".into()))],
             hidden_models: vec!["gpt-legacy".into()],
+            customized: true,
         }
     }
 
@@ -2614,90 +3197,62 @@ mod tests {
         assert!(assistant_split_layout(800.0, 1.25));
     }
 
-    #[test]
-    fn runtime_rows_never_expose_folder_or_home_path_fields() {
+    #[gpui::test]
+    fn provider_status_maps_all_tones_accurately(cx: &mut TestAppContext) {
         let strings = Strings::default();
-        let forbidden = [
-            "/tmp/forbidden-account-folder",
-            "homePath",
-            "shadowHomePath",
-            "CODEX_HOME",
-            "CLAUDE_CONFIG_DIR",
-            "PI_CODING_AGENT_DIR",
-            strings.text("assistant.codexHomePath"),
-            strings.text("assistant.claudeHomePath"),
-            strings.text("assistant.piHomePath"),
-            strings.text("assistant.shadowHomePath"),
-        ];
-        for driver in Driver::ALL {
-            let instance = sample_instance(driver, driver.id(), true);
-            let rows = runtime_summary_rows(&instance, &strings);
-            let ids: Vec<&str> = rows.iter().map(|row| row.id).collect();
-            assert_eq!(ids, ["binary-path", "launch-args"]);
-            for row in &rows {
-                for term in forbidden {
-                    assert!(
-                        !row.label.contains(term)
-                            && !row.hint.contains(term)
-                            && !row.value.contains(term),
-                        "{driver:?} row {} leaked forbidden folder term {term:?}: {row:?}",
-                        row.id
-                    );
-                }
-            }
-            let status = provider_status(&instance, None, None, &strings);
-            for term in forbidden {
-                assert!(
-                    !status.headline.contains(term)
-                        && !status
-                            .message
-                            .as_deref()
-                            .is_some_and(|msg| msg.contains(term)),
-                    "{driver:?} status leaked forbidden folder term {term:?}: {status:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn provider_status_maps_all_tones_accurately() {
-        let strings = Strings::default();
-        let disabled = sample_instance(Driver::Claude, "claude", false);
-        assert_eq!(
-            provider_status(&disabled, None, None, &strings).tone,
-            ProviderTone::Disabled
-        );
-
-        let enabled = sample_instance(Driver::Codex, "codex", true);
-        assert_eq!(
-            provider_status(&enabled, Some(&Catalog::Checking), None, &strings).tone,
-            ProviderTone::Checking
-        );
-        assert_eq!(
-            provider_status(&enabled, Some(&Catalog::Ready(Vec::new())), None, &strings).tone,
-            ProviderTone::Ready
-        );
-        let missing = provider_status(
-            &enabled,
-            Some(&Catalog::Failed("Missing".into())),
-            None,
-            &strings,
-        );
-        assert_eq!(missing.tone, ProviderTone::Error);
-        assert_eq!(missing.headline, strings.text("assistant.statusNotFound"));
-
-        let mut secret_args = enabled.clone();
-        secret_args.launch_args_secret = true;
-        assert_eq!(
-            provider_status(&secret_args, None, None, &strings).tone,
-            ProviderTone::Warning
-        );
-
-        let needs_reauth = vec![("OPENAI_API_KEY".to_owned(), Secret::NeedsReauthorization)];
-        assert_eq!(
-            provider_status(&enabled, None, Some(&needs_reauth), &strings).tone,
-            ProviderTone::Warning
-        );
+        let (_rig, mut cx) = setup_host(cx);
+        cx.update(|_, cx| {
+            let assistant = cx.global_mut::<Assistant>();
+            let disabled = sample_instance(Driver::Claude, "claude", false);
+            let mut codex = sample_instance(Driver::Codex, "codex", true);
+            let tone = |instance: &Instance, assistant: &Assistant| {
+                provider_status(instance, Some(assistant), &strings).tone
+            };
+            assert_eq!(tone(&disabled, assistant), ProviderTone::Disabled);
+            assert_eq!(tone(&codex, assistant), ProviderTone::Ready);
+            let missing = Catalog::Failed("Missing".into());
+            assistant.catalogs.insert("codex".into(), missing);
+            assert_eq!(tone(&codex, assistant), ProviderTone::Error);
+            assistant.catalogs.insert("codex".into(), Catalog::Checking);
+            assert_eq!(tone(&codex, assistant), ProviderTone::Checking);
+            assistant.catalogs.remove("codex");
+            let headline =
+                |assistant: &Assistant| provider_status(&codex, Some(assistant), &strings).headline;
+            let mut signed = crate::assistant::providers::account::Status {
+                version: Some("1.2.3".into()),
+                auth: Auth::SignedIn(Some("ChatGPT".into())),
+                home: Some("/work".into()),
+                checked: Instant::now(),
+            };
+            assistant.statuses.insert("codex".into(), signed.clone());
+            assert_eq!(headline(assistant), "Authenticated \u{b7} ChatGPT");
+            signed.auth = Auth::SignedOut;
+            assistant.statuses.insert("codex".into(), signed);
+            assert_eq!(tone(&codex, assistant), ProviderTone::Warning);
+            let status = provider_status(&codex, Some(assistant), &strings);
+            assert!(
+                status
+                    .message
+                    .unwrap()
+                    .contains("CODEX_HOME set to \"/work\"")
+            );
+            assistant.statuses.clear();
+            assert_eq!(refresh_label(false, None, &strings), "Refresh status");
+            let now = Some(Instant::now());
+            assert_eq!(refresh_label(false, now, &strings), "Checked just now");
+            codex.launch_args_secret = true;
+            let stored = Secret::Value("--flag".into());
+            assistant.launch_args.insert("codex".into(), stored);
+            assert_eq!(tone(&codex, assistant), ProviderTone::Ready);
+            assistant
+                .launch_args
+                .insert("codex".into(), Secret::Revoked);
+            assert_eq!(tone(&codex, assistant), ProviderTone::Warning);
+            codex.launch_args_secret = false;
+            let secret = ("KEY".into(), Secret::NeedsReauthorization);
+            assistant.secrets.insert("codex".into(), vec![secret]);
+            assert_eq!(tone(&codex, assistant), ProviderTone::Warning);
+        });
     }
 
     #[test]
@@ -2805,10 +3360,72 @@ mod tests {
             "assistant.noModelsFound",
             "assistant.noReportedModels",
             "assistant.effortDefault",
+            "assistant.statusNotAuthenticated",
+            "assistant.statusAuthenticated",
+            "assistant.statusAuthenticatedWith",
+            "assistant.authCustomEndpoint",
+            "assistant.checkedJustNow",
+            "assistant.checkedMinutesAgo",
+            "assistant.checkedHoursAgo",
+            "dialogs.agentAssistant.codexSignIn",
+            "dialogs.agentAssistant.codexSignInHome",
+            "dialogs.agentAssistant.claudeSignIn",
+            "dialogs.agentAssistant.claudeSignInHome",
+            "dialogs.agentAssistant.piSignIn",
+            "dialogs.agentAssistant.piSignInHome",
+            "assistant.addProvider",
+            "assistant.addProviderDescription",
+            "assistant.driver",
+            "assistant.displayName",
+            "assistant.instanceId",
+            "assistant.invalidInstanceId",
+            "assistant.enableProvider",
+            "assistant.resetProvider",
+            "assistant.resetProviderTooltip",
+            "assistant.resetProviderTitle",
+            "assistant.resetProviderConfirm",
+            "assistant.deleteInstance",
+            "assistant.deleteProviderTitle",
+            "assistant.deleteProviderConfirm",
+            "assistant.accentColor",
+            "assistant.clearAccentColor",
+            "assistant.codexHomePath",
+            "assistant.codexHomePathHint",
+            "assistant.claudeHomePath",
+            "assistant.claudeHomePathHint",
+            "assistant.piHomePath",
+            "assistant.piHomePathHint",
+            "assistant.shadowHomePath",
+            "assistant.shadowHomePathHint",
+            "assistant.clearLaunchArgs",
+            "assistant.invalidEnvironmentName",
+            "assistant.duplicateEnvironmentName",
+            "assistant.enableAllModels",
+            "assistant.disableAllModels",
+            "assistant.addCustomModel",
+            "assistant.customModelSlug",
+            "assistant.customModelName",
+            "assistant.addModelAction",
+            "assistant.customModelRequired",
+            "assistant.customModelTooLong",
+            "assistant.customModelDuplicate",
+            "assistant.removeCustomModel",
+            "assistant.showModel",
+            "assistant.hideModel",
+            "assistant.allModels",
+            "assistant.favorites",
+            "assistant.addFavorite",
+            "assistant.removeFavorite",
+            "common.close",
+            "dialogs.agentAssistant.unmatchedQuote",
+            "dialogs.agentAssistant.shadowCodexOnly",
+            "dialogs.agentAssistant.instanceNotConfigured",
+            "dialogs.agentAssistant.storeUnsupported",
             "dialogs.agentAssistant.codexMissing",
             "dialogs.agentAssistant.claudeMissing",
             "dialogs.agentAssistant.piMissing",
             "dialogs.agentAssistant.secureStorageUnavailable",
+            "dialogs.agentAssistant.secretNotRemoved",
             "dialogs.agentAssistant.secretUnreadable",
             "dialogs.agentAssistant.argsUnreadable",
         ];
@@ -2854,52 +3471,186 @@ mod tests {
                 display_font: ui::display_font(cx),
             };
             let sections = render_sections(&self.state, "", layout, cx);
-            div()
+            let modal = render_modal(&self.state, layout, cx);
+            let page = div()
+                .id("page")
                 .size_full()
-                .bg(theme.chrome)
                 .flex()
                 .flex_col()
-                .children(sections)
+                .overflow_y_scroll()
+                .track_scroll(&self.state.read(cx).page_scroll)
+                .children(sections);
+            div()
+                .relative()
+                .size_full()
+                .bg(theme.chrome)
+                .child(page)
+                .children(modal)
+                .children(assistant::panel::guide_dialog(window, cx))
         }
     }
 
-    fn setup_host(cx: &mut TestAppContext) -> (Entity<AssistantSettingsHost>, VisualTestContext) {
+    #[gpui::test]
+    fn external_mcp_guide_opens_from_settings_and_restores_focus(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        cx.simulate_resize(size(px(900.), px(1600.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        let page = rig
+            .state(&cx)
+            .read_with(&cx, |state, _| state.page_scroll.clone());
+        page.scroll_to_bottom();
+        draw(&mut cx);
+        let trigger = cx.debug_bounds("settings-mcp-guide").unwrap();
+        cx.simulate_click(trigger.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("mcp-guide-copy-codex").is_some());
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("mcp-guide-copy-codex").is_none());
+
+        // Enter can reopen the guide only when focus returns to Setup guide.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("mcp-guide-copy-codex").is_some());
+
+        cx.simulate_click(gpui::point(px(5.), px(5.)), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("mcp-guide-copy-codex").is_none());
+    }
+
+    const FILE: &str = r#"{
+      "version": 1,
+      "instances": [
+        {"id": "codex", "driver": "codex", "displayName": "Codex", "enabled": true,
+         "binaryPath": "/nonexistent/a/long/folder/name/for/the/codex/binary/of/this/instance/codex",
+         "environment": [{"name": "OPENAI_BASE_URL", "secret": false,
+                          "value": "https://a.long.host.name.example.test/with/a/long/path/that/does/not/fit/v1"}],
+         "future": {"kept": true}},
+        {"id": "claude", "driver": "claude", "displayName": "Claude", "enabled": false}
+      ]
+    }"#;
+
+    struct Rig {
+        host: Entity<AssistantSettingsHost>,
+        profile: tempfile::TempDir,
+    }
+
+    impl Rig {
+        fn state(&self, cx: &VisualTestContext) -> Entity<AssistantSettingsState> {
+            self.host.read_with(cx, |host, _| host.state.clone())
+        }
+
+        fn saved(&self) -> serde_json::Value {
+            let path = crate::assistant::providers::store_path(self.profile.path());
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        }
+
+        fn record(&self, id: &str) -> serde_json::Value {
+            let file = self.saved();
+            let list = file["instances"].as_array().unwrap();
+            list.iter()
+                .find(|i| i["id"] == id)
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    fn setup_host(cx: &mut TestAppContext) -> (Rig, VisualTestContext) {
+        let profile = tempfile::tempdir().unwrap();
+        let path = crate::assistant::providers::store_path(profile.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, FILE).unwrap();
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
+            crate::field::install(cx);
             crate::ui::install(cx);
-            runtime::install_with(None, false, Vec::new(), cx);
+            runtime::install_with(Some(profile.path().to_owned()), false, Vec::new(), cx);
+            runtime::load_instances(cx);
             let assistant = cx.global_mut::<Assistant>();
-            assistant.instances = Some(vec![
-                sample_instance(Driver::Codex, "codex", true),
-                sample_instance(Driver::Claude, "claude", false),
-            ]);
+            let model = |id: &str, label: &str| Model {
+                id: id.into(),
+                label: label.into(),
+                ..Model::default()
+            };
             assistant.catalogs.insert(
                 "codex".into(),
                 Catalog::Ready(vec![
-                    Model {
-                        id: "gpt-5".into(),
-                        label: "GPT-5".into(),
-                        ..Model::default()
-                    },
-                    Model {
-                        id: "gpt-legacy".into(),
-                        label: "GPT Legacy".into(),
-                        ..Model::default()
-                    },
+                    model("gpt-5", "GPT-5"),
+                    model("gpt-legacy", "GPT Legacy"),
                 ]),
             );
             assistant.guide.server = "evb_viewer".into();
             assistant.guide.url = "http://127.0.0.1:38671".into();
         });
-        let handle = cx.open_window(size(px(900.), px(1200.)), |_, cx| {
-            let state = AssistantSettingsState::new(cx);
-            AssistantSettingsHost { state }
+        let handle = cx.open_window(size(px(900.), px(900.)), |window, cx| {
+            AssistantSettingsHost {
+                state: AssistantSettingsState::new(ScrollHandle::new(), window, cx),
+            }
         });
         let host = handle.entity(cx).unwrap();
         let mut visual = VisualTestContext::from_window(handle.into(), cx);
-        visual.refresh().unwrap();
-        visual.run_until_parked();
-        (host, visual)
+        visual.simulate_accessibility_activation();
+        visual.update(|window, _| window.activate_window());
+        draw(&mut visual);
+        (Rig { host, profile }, visual)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        draw(cx);
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no {selector}"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        draw(cx);
+    }
+
+    fn scroll_to_end(rig: &Rig, cx: &mut VisualTestContext) {
+        let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
+        page.scroll_to_bottom();
+        draw(cx);
+        draw(cx);
+    }
+
+    /// The accessible names of the drawn controls with a role.
+    fn names(role: &str, cx: &mut VisualTestContext) -> Vec<String> {
+        draw(cx);
+        cx.update(|window, _| {
+            crate::ui::a11y_nodes(window)
+                .values()
+                .filter(|node| node["aria"]["role"] == role)
+                .filter_map(|node| node["aria"]["label"].as_str().map(str::to_owned))
+                .collect()
+        })
+    }
+
+    fn has(role: &str, name: &str, cx: &mut VisualTestContext) -> bool {
+        names(role, cx).iter().any(|known| known == name)
+    }
+
+    /// Replaces the text of a clicked field and presses Enter.
+    fn enter(selector: &'static str, value: &str, cx: &mut VisualTestContext) {
+        click(selector, cx);
+        let all = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+        cx.simulate_keystrokes(all);
+        cx.simulate_input(value);
+        cx.simulate_keystrokes("enter");
+        draw(cx);
     }
 
     #[gpui::test]
@@ -2932,7 +3683,9 @@ mod tests {
         cx.simulate_click(claude_row.center(), Modifiers::none());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let selected = host.read_with(&cx, |h, cx| h.state.read(cx).selected_instance_id.clone());
+        let selected = host
+            .state(&cx)
+            .read_with(&cx, |s, _| s.selected_instance_id.clone());
         assert_eq!(selected.as_deref(), Some("claude"));
 
         // Narrow layout (< 640px): rail stacks above detail pane.
@@ -2948,149 +3701,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn runtime_long_binary_path_does_not_crush_label_column(cx: &mut TestAppContext) {
-        let (_host, mut cx) = setup_host(cx);
-        cx.update(|_, cx| {
-            let assistant = cx.global_mut::<Assistant>();
-            if let Some(instances) = assistant.instances.as_mut()
-                && let Some(first) = instances.first_mut()
-            {
-                first.binary_path = Some(PathBuf::from(
-                    "/home/example/.local/share/assistant-providers/openai/codex/versions/2026-12-22/linux-x64/release/bin/codex-cli.mjs",
-                ));
-            }
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        let detail = cx.debug_bounds("settings-assistant-detail").unwrap();
-        let copy = cx
-            .debug_bounds("settings-runtime-binary-path-copy")
-            .unwrap();
-        let value = cx
-            .debug_bounds("settings-runtime-binary-path-value")
-            .unwrap();
-        assert!(
-            f32::from(copy.size.width) >= 160.0,
-            "runtime label column must not collapse beside a long binary path: copy={copy:?} value={value:?} detail={detail:?}"
-        );
-        assert!(
-            f32::from(copy.size.height) < 80.0,
-            "runtime label column must not wrap letter-by-letter: copy={copy:?}"
-        );
-        assert!(
-            f32::from(value.right()) <= f32::from(detail.right()) + 1.0,
-            "runtime value box must stay inside detail pane: value={value:?} detail={detail:?}"
-        );
-    }
-
-    #[gpui::test]
-    fn add_variable_draft_saves_new_env_row_and_avoids_duplicate_models_count(
-        cx: &mut TestAppContext,
-    ) {
-        let (host, mut cx) = setup_host(cx);
-        // Clear hidden models so only total model count applies: no duplicate summary line below header.
-        cx.update(|_, cx| {
-            let assistant = cx.global_mut::<Assistant>();
-            if let Some(instances) = assistant.instances.as_mut()
-                && let Some(first) = instances.first_mut()
-            {
-                first.hidden_models.clear();
-            }
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            cx.debug_bounds("settings-models-extra-summary").is_none(),
-            "Models section must not duplicate the model count when no favorites/hidden exist"
-        );
-
-        // Scroll the detail pane down to Environment & Models: the left Providers rail
-        // must stay pinned at identical bounds while the detail pane scrolls independently.
-        let rail_before = cx.debug_bounds("settings-assistant-rail").unwrap();
-        let codex_row_before = cx.debug_bounds("settings-provider-row-codex").unwrap();
-        cx.update(|window, cx| {
-            host.read(cx)
-                .state
-                .read(cx)
-                .detail_scroll
-                .scroll_to_bottom();
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-        assert_eq!(
-            cx.debug_bounds("settings-assistant-rail").unwrap(),
-            rail_before,
-            "sticky Providers rail container must stay pinned while detail pane scrolls"
-        );
-        assert_eq!(
-            cx.debug_bounds("settings-provider-row-codex").unwrap(),
-            codex_row_before,
-            "sticky Providers rail rows must stay visible while detail pane scrolls"
-        );
-
-        // Clicking + Add variable opens the draft row; saving appends the new entry to the instance.
-        let add_btn = cx
-            .debug_bounds("settings-env-add")
-            .expect("+ Add variable button should render");
-        cx.simulate_click(add_btn.center(), Modifiers::none());
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            host.read(cx)
-                .state
-                .read(cx)
-                .detail_scroll
-                .scroll_to_bottom();
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-        assert!(
-            cx.debug_bounds("settings-env-draft-row").is_some(),
-            "draft row should mount after clicking + Add variable"
-        );
-
-        cx.update(|window, cx| {
-            let state = host.read(cx).state.clone();
-            let draft = state.read(cx).env_draft.as_ref().unwrap();
-            let name_field = draft.name.clone();
-            let value_field = draft.value.clone();
-            name_field.update(cx, |f, cx| f.set_text("CUSTOM_API_HOST", window, cx));
-            value_field.update(cx, |f, cx| f.set_text("https://local.test", window, cx));
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            host.read(cx)
-                .state
-                .read(cx)
-                .detail_scroll
-                .scroll_to_bottom();
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-
-        let save_btn = cx
-            .debug_bounds("settings-env-draft-save")
-            .expect("draft save button should render");
-        cx.simulate_click(save_btn.center(), Modifiers::none());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        let saved_names: Vec<String> = cx.update(|_, cx| {
-            cx.global::<Assistant>().instances.as_ref().unwrap()[0]
-                .environment
-                .iter()
-                .map(|e| e.name.clone())
-                .collect()
-        });
-        assert!(
-            saved_names.iter().any(|n| n == "CUSTOM_API_HOST"),
-            "saved env list should include CUSTOM_API_HOST: {saved_names:?}"
-        );
-    }
-
-    #[gpui::test]
     fn assistant_settings_focus_ring_does_not_shift_control_bounds(cx: &mut TestAppContext) {
-        let (_host, mut cx) = setup_host(cx);
+        let (_rig, mut cx) = setup_host(cx);
         let selectors = [
             "settings-assistant-refresh-all",
             "settings-provider-row-codex",
@@ -3126,5 +3738,453 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    fn the_provider_manager_offers_stables_controls_by_name(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let buttons = names("Button", cx);
+        for name in [
+            "Select Codex",
+            "Select Claude",
+            "Reset",
+            "Accent color",
+            "Secret",
+        ] {
+            assert!(buttons.iter().any(|b| b == name), "{name}: {buttons:?}");
+        }
+        assert_eq!(buttons.iter().filter(|b| *b == "Add provider").count(), 2);
+        assert!(
+            !buttons.iter().any(|b| b == "Delete"),
+            "a default slot stays"
+        );
+        let switches = names("Switch", cx);
+        for name in ["Enable Codex", "Enable Claude"] {
+            assert!(switches.iter().any(|s| s == name), "{name}: {switches:?}");
+        }
+        let inputs = names("TextInput", cx);
+        for name in [
+            "Display name",
+            "Binary path",
+            "CODEX_HOME path",
+            "Shadow home directory",
+            "Launch arguments",
+        ] {
+            assert!(inputs.iter().any(|i| i == name), "{name}: {inputs:?}");
+        }
+        click("settings-provider-row-claude", cx);
+        let inputs = names("TextInput", cx);
+        assert!(inputs.iter().any(|i| i == "CLAUDE_CONFIG_DIR path"));
+        assert!(!inputs.iter().any(|i| i == "Shadow home directory"));
+        drop(rig);
+    }
+
+    #[gpui::test]
+    fn edits_reach_the_file_and_keep_what_it_also_holds(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        enter("settings-display-name", "Work", cx);
+        assert_eq!(rig.record("codex")["displayName"], "Work");
+        assert_eq!(rig.record("codex")["future"]["kept"], true);
+        assert!(has("Button", "Select Work", cx));
+
+        // A draft is saved when another provider is chosen.
+        click("settings-binary-path", cx);
+        cx.simulate_input("X");
+        click("settings-provider-row-claude", cx);
+        let binary = rig.record("codex")["binaryPath"].clone();
+        assert!(binary.as_str().unwrap().contains('X'), "{binary}");
+
+        click("settings-provider-switch-claude", cx);
+        assert_eq!(rig.record("claude")["enabled"], true);
+        click("settings-provider-row-codex", cx);
+
+        click("settings-provider-accent", cx);
+        click("settings-accent-swatch-5", cx);
+        assert_eq!(rig.record("codex")["accentColor"], "#7c3aed");
+        click("settings-provider-accent", cx);
+        click("settings-provider-accent-clear", cx);
+        assert!(rig.record("codex")["accentColor"].is_null());
+    }
+
+    #[gpui::test]
+    fn a_provider_is_added_renamed_and_deleted_and_a_default_one_reset(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        click("settings-providers-add-row", cx);
+        assert!(has("Dialog", "Add provider", cx));
+        assert!(names("RadioButton", cx).len() == 3);
+        click("settings-add-driver-pi", cx);
+        click("settings-add-display-name", cx);
+        cx.simulate_input("Work Account");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert_eq!(rig.record("pi_work_account")["displayName"], "Work Account");
+        assert!(has("Button", "Select Work Account", cx));
+        assert!(has("TextInput", "PI_CODING_AGENT_DIR path", cx));
+
+        click("settings-provider-remove", cx);
+        assert!(has("Dialog", "Delete provider", cx));
+        click("dialog-button-0", cx);
+        assert!(!rig.record("pi_work_account").is_null(), "Cancel keeps it");
+        click("settings-provider-remove", cx);
+        click("dialog-button-1", cx);
+        assert!(rig.record("pi_work_account").is_null());
+
+        click("settings-provider-row-codex", cx);
+        click("settings-provider-remove", cx);
+        assert!(has("Dialog", "Reset provider", cx));
+        click("dialog-button-1", cx);
+        assert!(rig.record("codex").is_null());
+        assert!(
+            has("Button", "Select Codex", cx),
+            "the default slot is back"
+        );
+        assert!(!has("Button", "Reset", cx));
+        assert!(!rig.record("claude").is_null());
+    }
+
+    #[gpui::test]
+    fn a_taken_or_malformed_id_is_refused_in_the_dialog(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let before = rig.saved();
+        for id in ["codex", "Not an id"] {
+            click("settings-providers-add", cx);
+            enter("settings-add-id", id, cx);
+            assert!(has("Dialog", "Add provider", cx), "{id}");
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            assert!(!has("Dialog", "Add provider", cx));
+        }
+        assert_eq!(rig.saved(), before);
+    }
+
+    #[gpui::test]
+    fn a_provider_that_was_not_added_keeps_its_form(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let before = rig.saved();
+        let state = rig.state(cx);
+        click("settings-providers-add", cx);
+        click("settings-add-display-name", cx);
+        cx.simulate_input("Work Account");
+        // The credential service of the tests refuses the secret arguments.
+        state.update(cx, |s, cx| {
+            s.toggle_new_secret_args(cx);
+            let form = s.add_form().unwrap();
+            let field = form.field(Setting::LaunchArgs).clone();
+            field.update(cx, |f, cx| f.sync_text("--synthetic", false, None, cx));
+        });
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert_eq!(rig.saved(), before);
+        assert!(has("Dialog", "Add provider", cx));
+        assert!(cx.debug_bounds("settings-add-error").is_some());
+        // Without the secret the same form is saved.
+        state.update(cx, |s, cx| s.toggle_new_secret_args(cx));
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert!(!has("Dialog", "Add provider", cx));
+        assert_eq!(
+            rig.record("codex_work_account")["displayName"],
+            "Work Account"
+        );
+    }
+
+    #[gpui::test]
+    fn models_are_hidden_shown_added_and_removed(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        // The catalog of a provider that is not installed is not read again.
+        scroll_to_end(&rig, cx);
+        click("settings-models-toggle-all", cx);
+        assert_eq!(
+            rig.record("codex")["hiddenModels"],
+            serde_json::json!(["gpt-5", "gpt-legacy"])
+        );
+        assert!(has("Button", "Show in picker: GPT-5", cx));
+        scroll_to_end(&rig, cx);
+        click("settings-models-toggle-all", cx);
+        assert!(rig.record("codex")["hiddenModels"].is_null());
+        assert!(has("Button", "Hide from picker: GPT-5", cx));
+
+        scroll_to_end(&rig, cx);
+        click("settings-models-add", cx);
+        scroll_to_end(&rig, cx);
+        enter("settings-model-slug", "gpt-5", cx);
+        let error = rig.state(cx).read_with(cx, |s, _| s.model_error);
+        assert_eq!(error, Some("assistant.customModelDuplicate"));
+        assert!(rig.record("codex")["customModels"].is_null());
+        scroll_to_end(&rig, cx);
+        enter("settings-model-slug", "gpt-6-custom", cx);
+        assert_eq!(
+            rig.record("codex")["customModels"],
+            serde_json::json!([{"slug": "gpt-6-custom"}])
+        );
+        assert!(has("Button", "Remove custom model: gpt-6-custom", cx));
+        let state = rig.state(cx);
+        state.update(cx, |s, cx| s.remove_model("gpt-6-custom", cx));
+        assert!(rig.record("codex")["customModels"].is_null());
+    }
+
+    #[gpui::test]
+    fn the_list_stays_in_view_beside_a_long_form(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let before = cx.debug_bounds("settings-provider-row-codex").unwrap();
+        let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
+        page.set_offset(gpui::point(px(0.), px(-500.)));
+        draw(cx);
+        let after = cx.debug_bounds("settings-provider-row-codex").unwrap();
+        let detail = cx.debug_bounds("settings-assistant-detail").unwrap();
+        assert!(before.top() > px(100.) && detail.top() < px(-100.));
+        assert!(after.top() >= px(0.) && after.top() < px(4.), "{after:?}");
+        // Another provider is shown from its first field.
+        click("settings-provider-row-claude", cx);
+        let detail = cx.debug_bounds("settings-assistant-detail").unwrap();
+        assert!(detail.top().abs() < px(4.), "{detail:?}");
+    }
+
+    #[gpui::test]
+    fn a_variable_row_keeps_its_buttons_beside_a_long_value(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let copy = cx.debug_bounds("settings-binary-path-copy").unwrap();
+        assert!(f32::from(copy.size.width) >= 160.0, "{copy:?}");
+        scroll_to_end(&rig, cx);
+        let pane = cx.debug_bounds("settings-assistant-detail").unwrap();
+        let value = cx.debug_bounds("settings-env-value-0").unwrap();
+        for button in ["settings-env-secret-0", "settings-env-remove-0"] {
+            let bounds = cx.debug_bounds(button).unwrap();
+            assert!(
+                bounds.left() >= value.right() && bounds.right() <= pane.right(),
+                "{button}: {bounds:?} {value:?} {pane:?}"
+            );
+            assert!((bounds.center().y - value.center().y).abs() < px(2.));
+        }
+
+        click("settings-env-add", cx);
+        scroll_to_end(&rig, cx);
+        enter("settings-env-name-1", "1BAD", cx);
+        let error = rig
+            .state(cx)
+            .read_with(cx, |s, _| s.environment_error.clone());
+        assert!(error.is_some_and(|e| e.contains("1BAD")));
+        assert_eq!(
+            rig.record("codex")["environment"].as_array().unwrap().len(),
+            1
+        );
+        enter("settings-env-name-1", "SECOND", cx);
+        assert_eq!(rig.record("codex")["environment"][1]["name"], "SECOND");
+        scroll_to_end(&rig, cx);
+        click("settings-env-remove-0", cx);
+        assert_eq!(rig.record("codex")["environment"][0]["name"], "SECOND");
+    }
+
+    /// Two open Settings pages: each saves its own changes to the variables and
+    /// keeps what the other saved meanwhile.
+    #[gpui::test]
+    fn two_settings_pages_keep_each_others_variables(cx: &mut TestAppContext) {
+        use crate::assistant::{
+            providers::store,
+            secrets::{Store, double::Memory},
+        };
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let first = rig.state(cx);
+        let second =
+            cx.update(|window, cx| AssistantSettingsState::new(ScrollHandle::new(), window, cx));
+        // Edits the variable of that name, or the new row.
+        let write = |page: &Entity<AssistantSettingsState>,
+                     name: &str,
+                     value: &str,
+                     cx: &mut VisualTestContext| {
+            page.update(cx, |s, cx| {
+                let rows = &s.detail.as_ref().unwrap().rows;
+                let known = rows.iter().find(|r| r.name.read(cx).text() == name);
+                let row = known.or(rows.last()).unwrap();
+                for (field, text) in [(&row.name, name), (&row.value, value)] {
+                    field.update(cx, |f, cx| f.sync_text(text, false, None, cx));
+                }
+            });
+        };
+        let commit = |page: &Entity<AssistantSettingsState>, cx: &mut VisualTestContext| {
+            page.update_in(cx, |s, window, cx| s.commit_environment(window, cx));
+            draw(cx);
+        };
+        let value = |rig: &Rig, name: &str| -> Option<String> {
+            let record = rig.record("codex");
+            let list = record["environment"].as_array().unwrap();
+            let entry = list.iter().find(|e| e["name"] == name)?;
+            Some(entry["value"].as_str().unwrap_or("(secret)").to_owned())
+        };
+
+        // The second page has an empty new row when the first one saves a secret.
+        second.update_in(cx, |s, window, cx| s.add_variable(window, cx));
+        let secrets = Store::open(rig.profile.path(), Box::new(Memory::new()));
+        let secret = vec![(store::env_field("KEY"), "synthetic".to_owned())];
+        store::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
+            i.environment.push(EnvEntry {
+                name: "KEY".into(),
+                secret: true,
+                value: None,
+                legacy_blob: false,
+            });
+        })
+        .unwrap();
+        cx.update(|_, cx| runtime::load_instances(cx));
+        draw(cx);
+        let kept = |rig: &Rig| {
+            assert_eq!(value(rig, "KEY").as_deref(), Some("(secret)"));
+            let secret = secrets.get("codex", &store::env_field("KEY"), false);
+            assert!(matches!(secret, Secret::Value(_)), "the secret is gone");
+        };
+        commit(&second, cx);
+        kept(&rig);
+        // Its own row is then saved beside the secret.
+        write(&second, "SECOND", "2", cx);
+        commit(&second, cx);
+        kept(&rig);
+        assert_eq!(value(&rig, "SECOND").as_deref(), Some("2"));
+
+        // Different variables: both changes stay. The same one: the last wins.
+        second.update_in(cx, |s, window, cx| s.add_variable(window, cx));
+        write(&second, "OPENAI_BASE_URL", "from second", cx);
+        write(&first, "SECOND", "from first", cx);
+        commit(&first, cx);
+        commit(&second, cx);
+        kept(&rig);
+        assert_eq!(
+            value(&rig, "OPENAI_BASE_URL").as_deref(),
+            Some("from second")
+        );
+        assert_eq!(value(&rig, "SECOND").as_deref(), Some("from first"));
+        write(&second, "SECOND", "last", cx);
+        commit(&second, cx);
+        assert_eq!(value(&rig, "SECOND").as_deref(), Some("last"));
+
+        // A variable removed on one page does not come back from the other.
+        second.update_in(cx, |s, window, cx| s.add_variable(window, cx));
+        first.update_in(cx, |s, window, cx| {
+            let rows = &s.detail.as_ref().unwrap().rows;
+            let row = rows.iter().find(|r| r.name.read(cx).text() == "SECOND");
+            let id = row.unwrap().id;
+            s.remove_variable(id, window, cx);
+        });
+        draw(cx);
+        write(&second, "THIRD", "3", cx);
+        commit(&second, cx);
+        kept(&rig);
+        assert_eq!(value(&rig, "SECOND"), None);
+        assert_eq!(value(&rig, "THIRD").as_deref(), Some("3"));
+    }
+
+    /// The lock of a provider that is off, so that nothing but Settings reads its secrets.
+    #[gpui::test]
+    fn the_lock_keeps_secret_launch_arguments_it_does_not_know(cx: &mut TestAppContext) {
+        use crate::assistant::{
+            providers::store,
+            secrets::{Store, double::Memory},
+        };
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let secrets = Store::open(rig.profile.path(), Box::new(Memory::new()));
+        let secret = vec![(store::LAUNCH_ARGS.to_owned(), "--synthetic".to_owned())];
+        store::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
+            i.enabled = false;
+            i.launch_args_secret = true;
+        })
+        .unwrap();
+        cx.update(|_, cx| runtime::load_instances(cx));
+        draw(cx);
+        let state = rig.state(cx);
+        let toggle = |cx: &mut VisualTestContext| {
+            state.update(cx, |s, cx| s.toggle_secret_args(cx));
+            draw(cx);
+        };
+        let shown =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| args_configured(&instances(cx)[0], cx));
+        let forget = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let assistant = cx.global_mut::<Assistant>();
+                assistant.launch_args.clear();
+                // As after a start with every provider off: the panel reads none.
+                assistant.selected = None;
+            });
+        };
+        let kept = |rig: &Rig| {
+            assert_eq!(rig.record("codex")["launchArgsSecret"], true);
+            let secret = secrets.get("codex", store::LAUNCH_ARGS, false);
+            assert!(matches!(secret, Secret::Value(_)), "the secret is gone");
+        };
+        forget(cx);
+        assert!(!shown(cx), "not read yet");
+        toggle(cx);
+        kept(&rig);
+
+        let codex = cx.update(|_, cx| instances(cx)[0].clone());
+        let reads: [&dyn Fn(&mut App); 3] = [
+            &prepare_on_open,
+            &|cx| refresh_single_provider(codex.clone(), cx),
+            &|cx| refresh_all_providers(None, cx),
+        ];
+        for (case, read) in reads.into_iter().enumerate() {
+            forget(cx);
+            cx.update(|_, cx| read(cx));
+            assert!(shown(cx), "case {case}");
+            toggle(cx);
+            kept(&rig);
+        }
+
+        // Known to have no value: the lock opens it.
+        secrets.revoke("codex", store::LAUNCH_ARGS).unwrap();
+        cx.update(|_, cx| prepare_on_open(cx));
+        draw(cx);
+        toggle(cx);
+        assert!(rig.record("codex")["launchArgsSecret"].is_null());
+    }
+
+    #[gpui::test]
+    fn refused_secret_launch_arguments_show_an_error_at_the_field(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let before = rig.saved();
+        let field = cx.debug_bounds("settings-launch-args").unwrap();
+        let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
+        page.set_offset(gpui::point(px(0.), px(400.) - field.top()));
+        draw(cx);
+        let value = cx.debug_bounds("settings-launch-args-value").unwrap();
+        cx.simulate_click(
+            gpui::point(value.right() - px(12.), value.center().y),
+            Modifiers::none(),
+        );
+        enter("settings-launch-args", "--model example", cx);
+
+        let field = cx.debug_bounds("settings-launch-args").unwrap();
+        let error = cx.debug_bounds("settings-launch-args-error").unwrap();
+        assert_eq!(error.left(), field.left());
+        assert!(error.top() >= field.bottom() && error.top() - field.bottom() < px(12.));
+        assert!(
+            cx.debug_bounds("settings-assistant-instances-error")
+                .is_none()
+        );
+        assert_eq!(rig.saved(), before);
+    }
+
+    #[gpui::test]
+    fn a_newer_file_is_shown_as_an_error_and_not_changed(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let path = crate::assistant::providers::store_path(rig.profile.path());
+        std::fs::write(&path, r#"{"version": 2, "instances": []}"#).unwrap();
+        enter("settings-display-name", "Work", cx);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"version": 2, "instances": []}"#
+        );
+        let state = rig.state(cx);
+        assert!(state.read_with(cx, |s, _| s.error.is_some()));
     }
 }

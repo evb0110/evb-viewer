@@ -12,10 +12,12 @@ use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as 
 use crate::workspace::{recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Edges, Focusable, IntoElement, MouseButton,
-    MouseDownEvent, Role, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
-    svg,
+    MouseDownEvent, Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*,
+    px, svg,
 };
 use unicode_segmentation::UnicodeSegmentation;
+
+const RECENT_TABLE_INSET: f32 = 15.0;
 
 fn diagnostic_id(action: Action) -> &'static str {
     match action {
@@ -229,6 +231,8 @@ struct ToolbarLayout {
     page_edges: bool,
     edges: bool,
     zoom_steps: bool,
+    page_field_width: u16,
+    zoom_field_width: u16,
     file: bool,
     history: bool,
     tasks: bool,
@@ -241,12 +245,29 @@ struct ToolbarLayout {
 impl ToolbarLayout {
     fn for_width(width: f32, scale: f32) -> Self {
         let em = tokens::TOOLBAR_CONTROL_SIZE * scale;
+        let page_edges = width > 520.0;
+        let zoom_steps = width >= 17.0 * em;
+        let wide = width >= 38.0 * em;
         Self {
             // `PdfPageDropdown.vue`: `@container (max-width: 520px)` hides First/Last carets.
-            page_edges: width > 520.0,
+            page_edges,
             // `PdfToolbar.vue` desktop `@container` breakpoints in `em` (= 36 px at 1x scale).
             edges: width >= 15.0 * em,
-            zoom_steps: width >= 17.0 * em,
+            zoom_steps,
+            page_field_width: if !page_edges {
+                72
+            } else if wide {
+                128
+            } else {
+                92
+            },
+            zoom_field_width: if !zoom_steps {
+                72
+            } else if wide {
+                104
+            } else {
+                84
+            },
             file: width >= 20.0 * em,
             history: width >= 22.0 * em,
             tasks: width >= 28.5 * em,
@@ -255,7 +276,7 @@ impl ToolbarLayout {
             // Owner request for N7: Continuous Scroll stays inline right after Fit Height and
             // folds away before Fit Width / Fit Height on narrow windows.
             continuous_scroll: width >= 36.0 * em,
-            nav_history: width >= 38.0 * em,
+            nav_history: wide,
         }
     }
 }
@@ -295,7 +316,7 @@ fn toolbar_icon_color(selected: bool, theme: Theme) -> gpui::Hsla {
     }
 }
 
-fn track_button(el: impl IntoElement, id: &'static str, cx: &Context<Viewer>) -> AnyElement {
+fn track_button(el: impl IntoElement, id: &'static str, cx: &Context<Viewer>) -> gpui::Div {
     let entity = cx.entity();
     div()
         .debug_selector(move || id.to_owned())
@@ -306,7 +327,6 @@ fn track_button(el: impl IntoElement, id: &'static str, cx: &Context<Viewer>) ->
             }
         })
         .child(el)
-        .into_any_element()
 }
 
 struct TaskTrigger {
@@ -388,7 +408,7 @@ impl Viewer {
             };
             button = button.aria_description(hint.clone()).tooltip_text(hint);
         }
-        track_button(button, diagnostic_id(action), cx)
+        track_button(button, diagnostic_id(action), cx).into_any_element()
     }
 
     fn control(
@@ -546,7 +566,7 @@ impl Viewer {
 
     fn page_control_group(
         &self,
-        show_edges: bool,
+        layout: ToolbarLayout,
         focus: Focus,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -570,15 +590,33 @@ impl Viewer {
             String::new()
         };
         let value = format!("{page}{ordinal} / {count}");
+        let show_edges = layout.page_edges;
         let digits = count.to_string().len() as f32;
-        let field_width = if !show_edges {
-            (22.0 + 10.0 * digits).max(40.0)
-        } else if self.document.as_ref().is_some_and(|d| d.labels.present()) {
-            128.0
+        let widest_label = self
+            .document
+            .as_ref()
+            .map_or(0, |doc| doc.labels.widest_label());
+        let current_digits = if show_edges && widest_label > 0 {
+            widest_label as f32 + digits + 3.0
         } else {
-            (38.0 + 18.0 * digits).max(66.0)
+            digits
         };
-        let total_w = (digits * 8.5 * scale).max(14.0 * scale);
+        let ch = 8.5 * scale;
+        let current_w = (current_digits.max(3.0) + 0.5) * ch;
+        let total_w = digits.max(3.0) * ch;
+        let separator_w = 2.0 * ch;
+        let padding = 6.0 * scale;
+        let fixed_w = 2.0
+            + 2.0 * padding
+            + if show_edges {
+                total_w + separator_w
+            } else {
+                0.0
+            };
+        let ordinal_w = (digits.max(3.0) + 0.5) * ch;
+        let minimum = px(f32::from(layout.page_field_width) * scale).max(px(ordinal_w + fixed_w));
+        let preferred = px(current_w + fixed_w).max(minimum);
+        let mono = crate::ui::mono_font(cx);
         let label = text(cx, page_action.descriptor().1);
         let shortcut = page_action.hint();
         let tip = if shortcut.is_empty() {
@@ -595,12 +633,13 @@ impl Viewer {
                 .items_center()
                 .justify_center()
                 .h(px(control_h))
-                .w(px(field_width * scale))
-                .px(px(6.0 * scale))
+                .w_full()
+                .px(px(padding))
                 .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
                 .border_1()
                 .border_color(theme.primary)
-                .font_family(tokens::FONT_MONO[0])
+                .font_family(mono)
+                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                 .text_color(theme.text)
                 .cursor_text()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -625,6 +664,7 @@ impl Viewer {
                     div()
                         .flex_1()
                         .min_w_0()
+                        .when(show_edges, |input| input.max_w(px(current_w)))
                         .h_full()
                         .flex()
                         .items_center()
@@ -634,14 +674,15 @@ impl Viewer {
                     row.child(
                         div()
                             .flex_none()
-                            .px(px(3.0 * scale))
+                            .w(px(separator_w))
+                            .text_center()
                             .text_color(theme.dimmed)
                             .child("/"),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .min_w(px(total_w))
+                            .w(px(total_w))
                             .text_color(theme.dimmed)
                             .child(count.to_string()),
                     )
@@ -660,12 +701,13 @@ impl Viewer {
                 .items_center()
                 .justify_center()
                 .h(px(control_h))
-                .w(px(field_width * scale))
-                .px(px(6.0 * scale))
+                .w_full()
+                .px(px(padding))
                 .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .font_family(tokens::FONT_MONO[0])
+                .font_family(mono)
+                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                 .text_color(theme.text)
                 .when(!page_state.enabled, |item| {
                     item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
@@ -676,27 +718,40 @@ impl Viewer {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .max_w(px(current_w))
                             .flex()
                             .items_baseline()
                             .justify_end()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .child(div().text_color(theme.text).child(page.clone()))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_color(theme.text)
+                                    .child(page.clone()),
+                            )
                             .when(!ordinal.is_empty(), |row| {
-                                row.child(div().text_color(theme.dimmed).child(ordinal.clone()))
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(theme.dimmed)
+                                        .child(ordinal.clone()),
+                                )
                             }),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .px(px(3.0 * scale))
+                            .w(px(separator_w))
+                            .text_center()
                             .text_color(theme.dimmed)
                             .child("/"),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .min_w(px(total_w))
+                            .w(px(total_w))
                             .text_color(theme.dimmed)
                             .child(count.to_string()),
                     )
@@ -725,11 +780,11 @@ impl Viewer {
                         );
                     }));
             }
-            track_button(display.app_tooltip(tip.clone(), ""), "page-navigation", cx)
+            track_button(display.app_tooltip(tip, ""), "page-navigation", cx)
         };
 
         div()
-            .flex_none()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
@@ -744,7 +799,7 @@ impl Viewer {
                 window,
                 cx,
             ))
-            .child(display)
+            .child(display.flex_shrink_1().min_w(minimum).w(preferred))
             .child(self.icon_control(
                 Action::NextPage,
                 Some("ph:caret-right"),
@@ -761,7 +816,7 @@ impl Viewer {
 
     fn zoom_control_group(
         &self,
-        show_steps: bool,
+        layout: ToolbarLayout,
         focus: Focus,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -785,11 +840,12 @@ impl Viewer {
             .flex()
             .items_center()
             .justify_center()
-            .min_w(px(56.0 * scale))
+            .w(px(f32::from(layout.zoom_field_width) * scale))
             .h(px(control_h))
             .px(px(6.0 * scale))
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-            .font_family(tokens::FONT_MONO[0])
+            .font_family(crate::ui::mono_font(cx))
+            .text_size(px(tokens::TEXT_SIZE_BODY * scale))
             .text_color(ink)
             .child(self.zoom_label())
             .when(!enabled, |item| {
@@ -806,14 +862,14 @@ impl Viewer {
                     viewer.toggle_zoom_popover(window, cx);
                 }));
         }
-        let display = track_button(display.app_tooltip(tip.clone(), ""), "actual-size", cx);
+        let display = track_button(display.app_tooltip(tip, ""), "actual-size", cx);
 
         div()
             .flex_none()
             .flex()
             .items_center()
             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-            .when(show_steps, |group| {
+            .when(layout.zoom_steps, |group| {
                 group.child(self.icon_control(
                     Action::ZoomOut,
                     Some("ph:minus"),
@@ -824,7 +880,7 @@ impl Viewer {
                 ))
             })
             .child(display)
-            .when(show_steps, |group| {
+            .when(layout.zoom_steps, |group| {
                 group.child(self.icon_control(
                     Action::Reader(Command::Zoom),
                     Some("ph:plus"),
@@ -885,13 +941,9 @@ impl Viewer {
                 .h(px(chip_h))
                 .rounded(px(tokens::RADIUS_MD))
                 .border_1()
-                .border_color(if is_active {
-                    theme.border
-                } else {
-                    gpui::transparent_black()
-                })
+                .border_color(gpui::transparent_black())
                 .bg(if is_active {
-                    theme.hover
+                    theme.selected
                 } else {
                     gpui::transparent_black()
                 })
@@ -899,9 +951,12 @@ impl Viewer {
                 .text_color(if is_active { theme.text } else { theme.muted })
                 .cursor_pointer()
                 .hover(move |s| {
-                    s.bg(theme.hover)
-                        .border_color(theme.border)
-                        .text_color(theme.text)
+                    if is_active {
+                        s.bg(theme.selected)
+                    } else {
+                        s.bg(theme.hover).border_color(theme.border)
+                    }
+                    .text_color(theme.text)
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -1007,13 +1062,9 @@ impl Viewer {
                 .px(px(8.0 * scale))
                 .rounded(px(tokens::RADIUS_MD))
                 .border_1()
-                .border_color(if is_active {
-                    theme.border
-                } else {
-                    gpui::transparent_black()
-                })
+                .border_color(gpui::transparent_black())
                 .bg(if is_active {
-                    theme.hover
+                    theme.selected
                 } else {
                     gpui::transparent_black()
                 })
@@ -1021,9 +1072,12 @@ impl Viewer {
                 .text_color(if is_active { theme.text } else { theme.muted })
                 .cursor_pointer()
                 .hover(move |s| {
-                    s.bg(theme.hover)
-                        .border_color(theme.border)
-                        .text_color(theme.text)
+                    if is_active {
+                        s.bg(theme.selected)
+                    } else {
+                        s.bg(theme.hover).border_color(theme.border)
+                    }
+                    .text_color(theme.text)
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -1234,6 +1288,7 @@ impl Viewer {
             .px(px(8.0 * scale))
             .rounded(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .text_color(ink)
+            .font_weight(gpui::FontWeight::MEDIUM)
             .when(active_state, |item| item.bg(theme.selected))
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
@@ -1275,7 +1330,7 @@ impl Viewer {
                     viewer.open_command_menu(actions, id, key, window, cx);
                 }));
         }
-        track_button(btn.app_tooltip(label.clone(), ""), trigger.id, cx)
+        track_button(btn.app_tooltip(label, ""), trigger.id, cx).into_any_element()
     }
 
     fn set_button_bounds(&mut self, id: &'static str, rect: gpui::Bounds<gpui::Pixels>) {
@@ -1458,8 +1513,8 @@ impl Viewer {
             }
 
             center = center
-                .child(self.page_control_group(layout.page_edges, focus, window, cx))
-                .child(self.zoom_control_group(layout.zoom_steps, focus, window, cx));
+                .child(self.page_control_group(layout, focus, window, cx))
+                .child(self.zoom_control_group(layout, focus, window, cx));
 
             if layout.fit {
                 center = center.child(
@@ -2183,6 +2238,7 @@ impl Viewer {
         theme: Theme,
         scale: f32,
         main_width: f32,
+        page_scrolls: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let dark = cx.global::<Settings>().active.dark;
@@ -2194,7 +2250,11 @@ impl Viewer {
             .recent_search
             .get_or_insert_with(|| {
                 let entity = crate::ui::SearchField::new("", search_label.clone(), cx);
-                let sub = cx.subscribe(&entity, |_, _, _: &crate::ui::SearchChanged, cx| {
+                let sub = cx.subscribe(&entity, |viewer, _, _: &crate::ui::SearchChanged, cx| {
+                    viewer
+                        .controls
+                        .recent_scroll
+                        .set_offset(gpui::point(px(0.), px(0.)));
                     cx.notify();
                 });
                 (entity, sub)
@@ -2219,7 +2279,8 @@ impl Viewer {
             search_placeholder,
             clear_label,
             cx,
-        );
+        )
+        .neutral_small();
         if !narrow_controls {
             search_box = search_box.width(px(tokens::START_SEARCH_WIDTH * scale));
         }
@@ -2230,7 +2291,7 @@ impl Viewer {
             .items_center()
             .justify_between()
             .gap(px(tokens::START_RECENT_HEADER_GAP * scale))
-            .pb(px(tokens::SPACE_9XL * scale))
+            .pb(px(tokens::SPACE_MD * scale))
             .child(
                 div()
                     .id("recent-title")
@@ -2279,7 +2340,7 @@ impl Viewer {
                                 .child(
                                     svg()
                                         .path("ph:trash")
-                                        .size(px(14. * scale))
+                                        .size(px(tokens::CONTROL_ICON_MD * scale))
                                         .flex_none()
                                         .text_color(theme.muted),
                                 )
@@ -2335,10 +2396,10 @@ impl Viewer {
                 )
                 .into_any_element()
         } else if filtered.is_empty() {
-            let empty_key = if entries.is_empty() {
-                "emptyState.noRecentFiles"
+            let (icon, empty_key) = if entries.is_empty() {
+                ("ph:folder-open", "emptyState.noRecentFiles")
             } else {
-                "emptyState.noSearchResults"
+                ("ph:magnifying-glass", "emptyState.noSearchResults")
             };
             div()
                 .id("recent-empty")
@@ -2348,49 +2409,63 @@ impl Viewer {
                 .items_center()
                 .justify_center()
                 .flex_1()
-                .gap_2()
+                .gap(px(10.4 * scale))
                 .p_4()
                 .border_t_1()
-                .border_color(theme.border)
-                .text_sm()
+                .border_color(theme.border.opacity(0.6))
+                .text_size(px(14.0 * scale))
                 .text_color(theme.muted)
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(px(36.0 * scale))
+                        .text_color(theme.dimmed.opacity(0.7)),
+                )
                 .child(text(cx, empty_key))
                 .into_any_element()
         } else {
             let loc_width = (main_width * 0.28).clamp(112.0 * scale, 260.0 * scale);
             let time_width = tokens::START_TABLE_TIME_WIDTH * scale;
             let actions_width = (tokens::ACTION_SIZE_SM + tokens::SPACE_8XL) * scale;
-            let row_pl = tokens::SPACE_13XL * scale;
+            let table_inset = RECENT_TABLE_INSET * scale;
+            let row_pl = table_inset + tokens::SPACE_13XL * scale;
             let col_gap = tokens::SPACE_12XL * scale;
 
+            let divider = theme.border.opacity(0.6);
+            let scroll = &self.controls.recent_scroll;
             let mut list = div()
                 .id("recent-files")
                 .flex()
                 .flex_col()
-                .flex_1()
-                .min_h_0()
-                .border_t_1()
-                .border_color(theme.border)
-                .overflow_y_scroll();
+                .when(page_scrolls, |d| d.flex_none())
+                .when(!page_scrolls, |d| {
+                    d.flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                });
 
             if !compact_table {
                 let col_head = div()
                     .id("recent-table-head")
+                    .debug_selector(|| "recent-table-head".into())
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(px(col_gap))
                     .pl(px(row_pl))
+                    .pr(px(table_inset))
                     .py(px(tokens::SPACE_2XL * scale))
-                    .bg(theme.overlay)
+                    .bg(theme.elevated)
                     .border_b_1()
-                    .border_color(theme.border)
+                    .border_color(divider)
                     .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.dimmed)
                     .child(
                         div()
                             .id("recent-col-head-name")
+                            .debug_selector(|| "recent-col-head-name".into())
                             .flex_1()
                             .min_w(px(140. * scale))
                             .whitespace_nowrap()
@@ -2424,7 +2499,7 @@ impl Viewer {
             let reveal_label = text(cx, "status.showInFolder");
             let unavailable_label = text(cx, "emptyState.fileUnavailable");
 
-            for entry in &filtered {
+            for (index, entry) in filtered.iter().enumerate() {
                 let location = entry.location(entries);
                 let name = recent_name(entry, cx);
                 let opened = crate::workspace::recent::format_relative_time(
@@ -2495,6 +2570,7 @@ impl Viewer {
                 }
 
                 let name_cell = div()
+                    .debug_selector(|| format!("recent-name-{index}"))
                     .flex()
                     .items_center()
                     .gap(px(tokens::START_RECENT_HEADER_GAP * scale))
@@ -2536,6 +2612,7 @@ impl Viewer {
 
                 let mut row = div()
                     .id(SharedString::from(format!("recent-file:{tip}")))
+                    .debug_selector(|| format!("recent-row-{index}"))
                     .role(Role::Button)
                     .keyboard_control(theme)
                     .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
@@ -2550,9 +2627,14 @@ impl Viewer {
                         col_gap
                     }))
                     .pl(px(row_pl))
+                    .pr(px(table_inset))
                     .py(px(tokens::SPACE_8XL * scale))
                     .border_b_1()
-                    .border_color(theme.border)
+                    .border_color(if index + 1 == filtered.len() {
+                        gpui::transparent_black()
+                    } else {
+                        divider
+                    })
                     .cursor_pointer()
                     .hover(move |s| s.bg(theme.hover))
                     .child(name_cell);
@@ -2582,7 +2664,7 @@ impl Viewer {
                             .text_color(theme.muted)
                             .child(
                                 svg()
-                                    .path("ph:folder-open")
+                                    .path("ph:folder")
                                     .size(px(tokens::ICON_SIZE_MD * scale))
                                     .flex_none()
                                     .text_color(theme.muted),
@@ -2650,9 +2732,25 @@ impl Viewer {
             div()
                 .flex()
                 .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(list)
+                .when(page_scrolls, |d| d.flex_none())
+                .when(!page_scrolls, |d| d.flex_1().min_h_0())
+                .child({
+                    let frame = div()
+                        .debug_selector(|| "recent-table-frame".into())
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .when(page_scrolls, |d| d.flex_none())
+                        .when(!page_scrolls, |d| d.flex_1().min_h_0().overflow_hidden())
+                        .border_t_1()
+                        .border_color(divider)
+                        .child(list);
+                    if page_scrolls {
+                        frame.into_any_element()
+                    } else {
+                        crate::ui::vertical_scrollbar(frame, scroll).into_any_element()
+                    }
+                })
                 .when(!compact_table, |d| {
                     d.child(
                         div()
@@ -2676,7 +2774,8 @@ impl Viewer {
             .id("start-recent-card")
             .flex()
             .flex_col()
-            .flex_1()
+            .when(page_scrolls, |d| d.flex_none())
+            .when(!page_scrolls, |d| d.flex_1())
             .w_full()
             .min_h_0()
             .overflow_hidden()
@@ -2718,10 +2817,15 @@ impl Viewer {
             let open_label = text(cx, "emptyState.openFileEllipsis");
             let open_aria = text(cx, action.descriptor().1);
             let subtitle = text(cx, "emptyState.openSubtitle");
-            let whiteboard_label = text(cx, "menu.newWhiteboard");
             let pane_width = self.effective_pane_width(window);
             let start_layout = super::settings_page::start_layout(pane_width, scale);
-            let recent = self.start_recent(theme, scale, start_layout.main_width, cx);
+            let recent = self.start_recent(
+                theme,
+                scale,
+                start_layout.main_width,
+                !start_layout.side_rail,
+                cx,
+            );
             let open_panel = div()
                 .id("start-open-panel")
                 .flex()
@@ -2765,34 +2869,6 @@ impl Viewer {
                 )
                 .child(
                     div()
-                        .id("start-whiteboard")
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(whiteboard_label.clone())
-                        .flex_none()
-                        .rounded(px(tokens::CONTROL_RADIUS))
-                        .px(px(tokens::SPACE_9XL * scale))
-                        .py(px(tokens::SPACE_3XL * scale))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.overlay)
-                        .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                        .text_color(theme.text)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(theme.hover))
-                        .child(whiteboard_label)
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                            viewer.dispatch(
-                                Action::NewWhiteboard,
-                                Origin::Toolbar,
-                                None,
-                                window,
-                                cx,
-                            )
-                        })),
-                )
-                .child(
-                    div()
                         .flex_1()
                         .min_w(px(180.0 * scale))
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
@@ -2801,12 +2877,25 @@ impl Viewer {
                         .child(subtitle),
                 );
             let start_main = div()
+                .relative()
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        |bounds, (), _, cx| {
+                            if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+                                update::empty_start_painted(cx);
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .gap(px(tokens::START_MAIN_GAP * scale))
+                .gap(px(tokens::SPACE_9XL * scale))
                 .child(open_panel)
                 .child(recent)
                 .into_any_element();
@@ -2827,7 +2916,7 @@ impl Viewer {
             return Some(self.crop_overlay(dialog, window, cx));
         }
         if matches!(dialog.panel, Panel::Equalize(_)) {
-            return Some(self.equalize_overlay(window, cx));
+            return Some(self.equalize_overlay(cx));
         }
         if matches!(dialog.panel, Panel::Password(_) | Panel::Unprotected(_)) {
             return Some(self.protected_overlay(dialog, window, cx));
@@ -3048,16 +3137,27 @@ impl Viewer {
                 };
                 let mut modal = crate::ui::Dialog::new(&dialog.focus, title)
                     .keyboard(false)
-                    .description(description)
-                    .selected(Some(dialog.selected))
+                    .selected(
+                        (clear || window.last_input_was_keyboard()).then_some(dialog.selected),
+                    )
                     .on_dismiss(text(cx, "common.close"), dismiss)
                     .on_bounds(track_bounds);
+                modal = if clear {
+                    modal.description(description)
+                } else {
+                    modal.body_description(description).close_ring(false)
+                };
                 for (index, label) in rows.into_iter().enumerate() {
                     let button = match (clear, index) {
-                        (_, 0) => crate::ui::DialogButton::secondary(label, row(index)),
-                        (true, _) | (false, 2) => {
-                            crate::ui::DialogButton::danger(label, row(index))
-                        }
+                        (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
+                        (true, _) => crate::ui::DialogButton::danger(label, row(index)),
+                        (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
+                        (false, 2) => crate::ui::DialogButton::new(
+                            crate::ui::dialog::ButtonKind::DangerGhost,
+                            label,
+                            row(index),
+                        )
+                        .leading(),
                         _ => crate::ui::DialogButton::primary(label, row(index)),
                     };
                     modal = modal.button(button);
@@ -3133,6 +3233,52 @@ fn recent_reveal_presentation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn recent_rows_span_the_divider_and_keep_the_name_inset(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
+        use crate::workspace::recent::Recent;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.pdf");
+        std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+        let mut recent = Recent::load(None, false).unwrap();
+        assert!(recent.opened(&file).unwrap());
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+            application::install_test_workspace(cx);
+            session::install(None, None, recent, test_options(), (1280., 800.), cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let viewer = cx.new(|cx| Viewer::new(test_options(), "start".into(), window, cx));
+            ChromeViewerHost::new(viewer, window, cx)
+        });
+        let handle = cx.update(|window, _| window.window_handle());
+        let scale = cx.read(|cx| cx.global::<Settings>().active.scale());
+        for (width, compact) in [(1920., false), (1280., false), (900., false), (600., true)] {
+            cx.simulate_window_resize(handle, gpui::size(px(width), px(800.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let frame = cx.debug_bounds("recent-table-frame").unwrap();
+            let row = cx.debug_bounds("recent-row-0").unwrap();
+            let name_left = (frame.left() + px((15. + tokens::SPACE_13XL) * scale)).round();
+            assert_eq!((row.left(), row.right()), (frame.left(), frame.right()));
+            assert_eq!(cx.debug_bounds("recent-name-0").unwrap().left(), name_left);
+            let header = cx.debug_bounds("recent-table-head");
+            assert_eq!(header.is_none(), compact);
+            if let Some(header) = header {
+                assert_eq!(
+                    (header.left(), header.right()),
+                    (frame.left(), frame.right())
+                );
+                assert_eq!(
+                    cx.debug_bounds("recent-col-head-name").unwrap().left(),
+                    name_left
+                );
+            }
+        }
+    }
 
     #[gpui::test]
     fn djvu_task_menus_open_with_no_actions_available(cx: &mut gpui::TestAppContext) {
@@ -3332,6 +3478,8 @@ mod tests {
         let split_large = super::super::settings_page::start_layout(500.0, 1.125);
         assert!(!split_large.side_rail);
         assert!(recent_table_is_compact(split_large.main_width, 1.125));
+        let top_row = super::super::settings_page::start_layout(900.0, 1.0);
+        assert!(!recent_table_is_compact(top_row.main_width, 1.0));
         let wide = super::super::settings_page::start_layout(1440.0, 1.0);
         assert!(wide.side_rail);
         assert!(!recent_table_is_compact(wide.main_width, 1.0));
@@ -3803,6 +3951,66 @@ mod tests {
     }
 
     #[gpui::test]
+    fn confirm_close_places_discard_first_visually_but_cancel_has_initial_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("confirm-close-actions", cx);
+        let answer = std::rc::Rc::new(std::cell::Cell::new(None));
+        let _subscription = cx.update(|_, cx| {
+            let answer = answer.clone();
+            cx.subscribe(
+                &view,
+                move |_, event: &crate::viewport::TabEvent, _| match event {
+                    crate::viewport::TabEvent::Cancelled(scope) => {
+                        answer.set(Some((*scope, false)))
+                    }
+                    crate::viewport::TabEvent::Discarded { scope, .. } => {
+                        answer.set(Some((*scope, true)))
+                    }
+                    _ => {}
+                },
+            )
+        });
+        for scope in [
+            crate::workspace::close::Scope::Tab,
+            crate::workspace::close::Scope::Window,
+        ] {
+            let open = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.show_panel(
+                            Panel::ConfirmClose {
+                                target: viewer.next_document,
+                                scope,
+                                changes: Default::default(),
+                            },
+                            window,
+                            cx,
+                        );
+                    });
+                    window.draw(cx).clear(cx);
+                });
+            };
+            open(cx);
+            let cancel = cx.debug_bounds("dialog-button-0").unwrap();
+            let save = cx.debug_bounds("dialog-button-1").unwrap();
+            let discard = cx.debug_bounds("dialog-button-2").unwrap();
+            assert!(discard.right() < cancel.left() && cancel.right() < save.left());
+            assert!(cx.debug_bounds("dialog-body").is_some());
+            cx.simulate_keystrokes("enter");
+            assert!(cx.read(|cx| view.read(cx).controls.dialog.is_none()));
+
+            assert_eq!(answer.get(), Some((scope, false)));
+
+            open(cx);
+            cx.simulate_keystrokes("shift-tab enter");
+            assert_eq!(answer.get(), Some((scope, true)));
+            assert!(cx.read(|cx| view.read(cx).controls.dialog.is_none()));
+        }
+    }
+
+    #[gpui::test]
     fn confirm_close_names_the_document_across_tab_window_and_quit_scopes(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3913,7 +4121,7 @@ mod tests {
             assert_eq!(offer.lifetime, ToastLifetime::Persistent);
             assert_eq!(offer.actions.len(), 1);
             assert_eq!(offer.actions[0].id.as_ref(), "download-update");
-            assert!(offer.actions[0].primary);
+            assert!(offer.actions[0].is_primary());
             assert!(Viewer::update_toast(true, cx).is_none());
 
             // Opening Panel::Updates retires the offer toast so closing it does not revive it.
@@ -3953,7 +4161,7 @@ mod tests {
             assert_eq!(ready.lifetime, ToastLifetime::Default);
             assert_eq!(ready.actions.len(), 1);
             assert_eq!(ready.actions[0].id.as_ref(), "install-update");
-            assert!(ready.actions[0].primary);
+            assert!(ready.actions[0].is_primary());
             (ready.actions[0].on_click)(window, cx);
             assert_eq!(
                 test_support::performed(cx),
@@ -4036,7 +4244,7 @@ mod tests {
             assert_eq!(dl_err.tone, ToastTone::Error);
             assert_eq!(dl_err.actions.len(), 1);
             assert_eq!(dl_err.actions[0].id.as_ref(), "retry-update-download");
-            assert!(!dl_err.actions[0].primary);
+            assert!(!dl_err.actions[0].is_primary());
 
             // 7. Settings Updates section renders cleanly across states with inline controls.
             viewer.open_settings_page(window, cx);
@@ -4090,7 +4298,7 @@ mod tests {
                 let primaries: Vec<&str> = toast
                     .actions
                     .iter()
-                    .filter(|a| a.primary)
+                    .filter(|a| a.is_primary())
                     .map(|a| a.id.as_ref())
                     .collect();
                 assert_eq!(
@@ -4291,7 +4499,10 @@ mod tests {
         // pane (720/960), 100% and 125% interface size, and English, German, Russian.
         let locales = ["en", "de", "ru"];
         let scales = [(2usize, 1.0f32), (4usize, 1.25f32)];
-        let widths = [720.0f32, 960.0, 1000.0, 1180.0, 1250.0, 1440.0, 1920.0];
+        let widths = [
+            480.0f32, 560.0, 720.0, 900.0, 960.0, 1000.0, 1180.0, 1200.0, 1250.0, 1440.0, 1600.0,
+            1920.0,
+        ];
 
         for loc in locales {
             for &(scale_ix, scale_factor) in &scales {
@@ -4305,11 +4516,6 @@ mod tests {
                         view.update(cx, |viewer, _| viewer.buttons.clear());
                         window.refresh();
                         window.draw(cx).clear(cx);
-                        // Second draw ensures `pane_width` state has updated from `window.viewport_size()`.
-                        view.update(cx, |viewer, _| viewer.buttons.clear());
-                        window.refresh();
-                        window.draw(cx).clear(cx);
-
                         let mut btns: Vec<(&'static str, Bounds<Pixels>)> =
                             view.read(cx).buttons.clone();
                         btns.sort_by(|a, b| {
@@ -4343,6 +4549,22 @@ mod tests {
 
                         let eff = reader_toolbar_inner_width(w, scale_factor) / scale_factor;
                         let pos = |id: &str| btns.iter().find(|(k, _)| *k == id).map(|(_, b)| *b);
+                        let reserved = match (w, scale_factor) {
+                            (560.0, _) => Some((72.0, 72.0)),
+                            (1600.0, 1.0) => Some((128.0, 104.0)),
+                            (900.0 | 1200.0 | 1600.0, _) => Some((92.0, 84.0)),
+                            _ => None,
+                        };
+                        if let Some((page, zoom)) = reserved {
+                            assert_eq!(
+                                pos("page-navigation").unwrap().size.width,
+                                px(page * scale_factor),
+                            );
+                            assert_eq!(
+                                pos("actual-size").unwrap().size.width,
+                                px(zoom * scale_factor),
+                            );
+                        }
                         if eff >= 36.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
                             let fit_h = pos("fit-page").expect("fit-page present");
                             let mode = pos("mode").expect("continuous-scroll present");

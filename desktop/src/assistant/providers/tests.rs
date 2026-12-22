@@ -37,7 +37,7 @@ fn instances_derive_in_t3_order_without_touching_the_file() {
         [
             "codex",
             "codex-personal",
-            "codex-mislabelled",
+            "codex_mislabelled",
             "claude",
             "pi-local"
         ]
@@ -197,6 +197,47 @@ fn pi_uses_the_account_folder_before_the_environment() {
 }
 
 #[test]
+fn imported_codex_accounts_launch_with_their_own_shadow_homes() {
+    let (stable, path) = profile();
+    let next = tempfile::tempdir().unwrap();
+    let binary = std::env::current_exe().unwrap();
+    let accounts = [
+        ("codex", "Codex", "personal"),
+        ("codex-work", "Work", "work"),
+    ];
+    let instances = accounts.map(|(id, name, home)| {
+        serde_json::json!({
+            "id": id, "driver": "codex", "displayName": name, "enabled": true,
+            "binaryPath": binary, "homePath": "~/base", "shadowHomePath": format!("~/{home}"),
+        })
+    });
+    std::fs::write(
+        path,
+        serde_json::json!({"version": 1, "instances": instances}).to_string(),
+    )
+    .unwrap();
+
+    crate::stable_import::run_sync(stable.path(), next.path());
+    let Load::Ok(instances) = load(next.path()) else {
+        panic!("imported providers must load");
+    };
+    let store = Store::open(next.path(), Box::new(Memory::new()));
+    let shell = ShellEnvironment::new(vec![
+        ("HOME".into(), next.path().into()),
+        ("TERM".into(), "xterm".into()),
+    ]);
+    for (id, _, home) in accounts {
+        let instance = instances.iter().find(|instance| instance.id == id).unwrap();
+        let launch = prepare(instance, &store, &shell).unwrap();
+        assert_eq!(
+            value(&launch.env, "CODEX_HOME"),
+            Some(next.path().join(home).as_os_str()),
+            "{id}",
+        );
+    }
+}
+
+#[test]
 fn codex_shadow_shares_configuration_but_keeps_its_own_login() {
     use std::fs;
     let (dir, path) = profile();
@@ -265,13 +306,13 @@ fn codex_shadow_shares_configuration_but_keeps_its_own_login() {
     codex.home_path = Some(shadow);
     assert_eq!(
         prepare(&codex, &store, &shell).err(),
-        Some(Blocked::Home("dialogs.agentAssistant.shadowSameAsBase"))
+        Some(Blocked::Refused("dialogs.agentAssistant.shadowSameAsBase"))
     );
     codex.home_path = None;
     codex.shadow_home_path = Some(base.join("auth.json"));
     assert!(matches!(
         prepare(&codex, &store, &shell),
-        Err(Blocked::Home(_))
+        Err(Blocked::Refused(_))
     ));
     assert_eq!(fs::read_to_string(&path).unwrap(), file);
 }
@@ -287,8 +328,17 @@ fn a_missing_cli_is_reported_and_nothing_is_searched_beyond_the_named_places() {
     assert_eq!(resolve(&claude, &lookup), None);
     assert_eq!(
         split_args(r#"--max-turns 4 --name "two words" ''"#),
-        ["--max-turns", "4", "--name", "two words", ""]
+        Some(
+            ["--max-turns", "4", "--name", "two words", ""]
+                .map(String::from)
+                .into()
+        )
     );
+    assert_eq!(
+        split_args(r#""a \"b\" \\" 'c\d'"#),
+        Some([r#"a "b" \"#, r"c\d"].map(String::from).into())
+    );
+    assert_eq!(split_args("--name \"open"), None);
 }
 
 #[cfg(unix)]
@@ -359,4 +409,276 @@ fn node_beside_the_configured_cli_is_available_even_without_a_profile() {
         .output()
         .unwrap();
     assert_eq!(result.stdout, b"sibling");
+}
+
+const OWN: &str = r#"{
+  "version": 1,
+  "future": [1, 2],
+  "instances": [
+    {"id": "codex", "driver": "codex", "displayName": "Codex", "enabled": true, "future": {"a": 1},
+     "environment": [{"name": "KEY", "secret": true, "note": "mine"}, {"name": "URL", "secret": false, "value": "x"}],
+     "customModels": [{"slug": "one", "future": true}]},
+    {"id": "gemini", "driver": "gemini", "displayName": "Later", "enabled": true},
+    {"id": "pi_work", "driver": "pi", "displayName": "Work", "enabled": true}
+  ]
+}"#;
+
+struct Files {
+    dir: tempfile::TempDir,
+    memory: Arc<Memory>,
+    secrets: Store,
+}
+
+impl Files {
+    fn new(text: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = store_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        let memory = Memory::new();
+        let secrets = Store::open(dir.path(), Box::new(memory.clone()));
+        Self {
+            dir,
+            memory,
+            secrets,
+        }
+    }
+
+    fn text(&self) -> String {
+        std::fs::read_to_string(store_path(self.dir.path())).unwrap()
+    }
+
+    fn json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.text()).unwrap()
+    }
+
+    fn edit(
+        &self,
+        id: &str,
+        values: &[(&str, &str)],
+        change: impl FnOnce(&mut Instance),
+    ) -> Result<(Instance, Instance), store::Refused> {
+        let values = values
+            .iter()
+            .map(|(f, v)| (f.to_string(), v.to_string()))
+            .collect();
+        store::edit(self.dir.path(), &self.secrets, id, &values, change)
+    }
+
+    fn stored(&self) -> Vec<String> {
+        self.memory
+            .items
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect()
+    }
+}
+
+#[test]
+fn the_writer_changes_one_record_and_keeps_what_it_does_not_know() {
+    let files = Files::new(OWN);
+    let (before, after) = files
+        .edit("codex", &[], |i| {
+            i.display_name = "  Work  ".into();
+            i.accent_color = Some("#7C3AED".into());
+            i.binary_path = Some(" /bin/codex ".into());
+            i.custom_models.push((" two ".into(), Some("two".into())));
+            i.hidden_models = vec!["a".into(), "a".into(), " ".into()];
+        })
+        .unwrap();
+    assert!(before.accent_color.is_none() && after.display_name == "Work");
+    assert!(!before.starts_like(&after));
+    let mut expected: serde_json::Value = serde_json::from_str(OWN).unwrap();
+    let record = &mut expected["instances"][0];
+    record["displayName"] = "Work".into();
+    record["accentColor"] = "#7C3AED".into();
+    record["binaryPath"] = "/bin/codex".into();
+    record["customModels"] = serde_json::json!([{"slug": "one", "future": true}, {"slug": "two"}]);
+    record["hiddenModels"] = serde_json::json!(["a"]);
+    assert_eq!(files.json(), expected);
+
+    // A name or a colour restarts nothing.
+    let (before, after) = files
+        .edit("codex", &[], |i| {
+            i.display_name = "Other".into();
+            i.accent_color = None;
+        })
+        .unwrap();
+    assert!(before.starts_like(&after));
+    assert!(files.json()["instances"][0]["accentColor"].is_null());
+}
+
+#[test]
+fn a_model_id_that_was_saved_is_read_back() {
+    let files = Files::new(OWN);
+    // 128 UTF-16 units, 256 bytes.
+    let slug = "\u{436}".repeat(128);
+    let model = (slug.clone(), None);
+    files
+        .edit("codex", &[], |i| i.custom_models.push(model.clone()))
+        .unwrap();
+    let Load::Ok(instances) = load(files.dir.path()) else {
+        panic!()
+    };
+    assert!(instances[0].custom_models.contains(&model));
+}
+
+#[test]
+fn a_file_the_writer_does_not_understand_stays_as_it_is() {
+    for text in [
+        "{",
+        "[]",
+        r#"{"version": 2, "instances": []}"#,
+        r#"{"version": 1}"#,
+    ] {
+        let files = Files::new(text);
+        let nothing = Vec::new();
+        assert!(files.edit("codex", &[], |i| i.enabled = false).is_err());
+        let added = Instance::slot(Driver::Pi, "pi");
+        assert!(store::add(files.dir.path(), &files.secrets, added, &nothing).is_err());
+        assert!(store::remove(files.dir.path(), &files.secrets, "codex").is_err());
+        assert_eq!(files.text(), text);
+    }
+    // One record of a default slot from a newer version is not replaced.
+    let text =
+        r#"{"version": 1, "instances": [{"id": "codex", "driver": "codex", "enabled": "auto"}]}"#;
+    let files = Files::new(text);
+    assert!(files.edit("codex", &[], |i| i.enabled = false).is_err());
+    assert_eq!(files.text(), text);
+}
+
+#[test]
+fn secret_values_stay_out_of_the_file_and_go_with_their_provider() {
+    let files = Files::new(OWN);
+    let key = store::env_field("KEY");
+    files.edit("codex", &[(&key, "value-1")], |_| {}).unwrap();
+    files
+        .edit("codex", &[(store::LAUNCH_ARGS, "--token value-2")], |i| {
+            i.launch_args = Some("--old".into());
+            i.launch_args_secret = true;
+        })
+        .unwrap();
+    files.secrets.set("pi_work", &key, "value-3").unwrap();
+    assert_eq!(files.stored().len(), 3);
+    let record = &files.json()["instances"][0];
+    assert_eq!(record["launchArgsSecret"], true);
+    assert!(record["launchArgs"].is_null());
+    assert_eq!(record["environment"][0]["note"], "mine");
+    assert!(!files.text().contains("value-"));
+
+    // A variable that is removed takes its value along.
+    files
+        .edit("codex", &[], |i| i.environment.retain(|e| e.name != "KEY"))
+        .unwrap();
+    assert_eq!(files.secrets.get("codex", &key, false), Secret::Revoked);
+    assert_eq!(files.stored().len(), 2);
+
+    // A refused credential changes nothing.
+    let before = files.text();
+    *files.memory.mode.lock().unwrap() = crate::assistant::secrets::double::Mode::Locked;
+    let refused = files.edit("codex", &[(&key, "value-4")], |i| i.enabled = false);
+    assert!(refused.is_err());
+    assert_eq!(files.text(), before);
+    *files.memory.mode.lock().unwrap() = crate::assistant::secrets::double::Mode::Normal;
+
+    // Reset: the default slot is untouched again, and only its secrets go.
+    store::remove(files.dir.path(), &files.secrets, "codex").unwrap();
+    assert_eq!(files.stored(), ["value-3"]);
+    assert_eq!(
+        files.secrets.get("codex", &key, false),
+        Secret::NotConfigured
+    );
+    let Load::Ok(instances) = load(files.dir.path()) else {
+        panic!()
+    };
+    assert_eq!(instances[0], Instance::slot(Driver::Codex, "codex"));
+    // Delete.
+    store::remove(files.dir.path(), &files.secrets, "pi_work").unwrap();
+    assert!(files.stored().is_empty());
+    let left = files.json()["instances"].clone();
+    assert_eq!(left.as_array().unwrap().len(), 1);
+    assert_eq!(left[0]["id"], "gemini");
+}
+
+/// The credential service refuses the clean-up after the file was written.
+#[test]
+fn a_removed_secret_the_service_keeps_is_reported_and_removed_later() {
+    use crate::assistant::secrets::double::Mode;
+    let files = Files::new(OWN);
+    let key = store::env_field("KEY");
+    let values = [(key.as_str(), "value-1"), (store::LAUNCH_ARGS, "value-2")];
+    files
+        .edit("codex", &values, |i| i.launch_args_secret = true)
+        .unwrap();
+    *files.memory.mode.lock().unwrap() = Mode::FailWrites;
+    let refused = files.edit("codex", &[], |i| {
+        i.environment.retain(|e| e.name != "KEY");
+        i.launch_args_secret = false;
+    });
+    assert_eq!(refused, Err(store::Refused::SecretNotRemoved));
+    assert!(!files.text().contains("KEY") && !files.text().contains("launchArgs"));
+    // Neither value can be used, though the service still has both.
+    for field in [key.as_str(), store::LAUNCH_ARGS] {
+        assert_eq!(files.secrets.get("codex", field, false), Secret::Revoked);
+    }
+    assert_eq!(files.stored().len(), 2);
+
+    // A new value of the field takes the old one along, and Reset the rest.
+    *files.memory.mode.lock().unwrap() = Mode::Normal;
+    files.secrets.set("codex", &key, "value-3").unwrap();
+    assert_eq!(files.stored().len(), 2);
+    *files.memory.mode.lock().unwrap() = Mode::FailWrites;
+    let refused = store::remove(files.dir.path(), &files.secrets, "codex");
+    assert_eq!(refused, Err(store::Refused::SecretNotRemoved));
+    *files.memory.mode.lock().unwrap() = Mode::Normal;
+    files.secrets.forget("codex").unwrap();
+    assert!(files.stored().is_empty());
+}
+
+#[test]
+fn the_writer_checks_what_stables_does() {
+    let files = Files::new(OWN);
+    let refused = |change: fn(&mut Instance)| files.edit("pi_work", &[], change).is_err();
+    let variable = |name: &str| EnvEntry {
+        name: name.into(),
+        secret: false,
+        value: None,
+        legacy_blob: false,
+    };
+    assert!(refused(|i| i.shadow_home_path = Some("/x".into())));
+    assert!(refused(|i| i.custom_models = vec![("x".repeat(129), None)]));
+    for names in [&["1A"][..], &["A-B"], &["A", "A"], &[""]] {
+        let environment: Vec<EnvEntry> = names.iter().map(|n| variable(n)).collect();
+        let result = files.edit("pi_work", &[], |i| i.environment = environment);
+        assert!(result.is_err(), "{names:?}");
+    }
+    let nothing = Vec::new();
+    for id in [
+        "",
+        "Pi",
+        "-x",
+        "pi_work",
+        "gemini",
+        "claude",
+        &"x".repeat(65),
+    ] {
+        let instance = Instance::slot(Driver::Pi, id);
+        let added = store::add(files.dir.path(), &files.secrets, instance, &nothing);
+        assert!(added.is_err(), "{id}");
+    }
+    assert_eq!(files.text(), OWN);
+
+    let used = ["codex", "codex_2", "codex_work"].map(String::from);
+    let id = |name| store::available_id(Driver::Codex, name, &used);
+    assert_eq!(id(""), "codex_3");
+    assert_eq!(id("Codex"), "codex_3");
+    assert_eq!(id("Work"), "codex_work_2");
+    assert_eq!(id(" My  Team! "), "codex_my_team");
+    assert_eq!(id("\u{420}\u{430}\u{431}"), "");
+    let mut second = Instance::slot(Driver::Codex, "codex_2");
+    assert_eq!(second.label(), "Codex 2");
+    second.display_name = "Work".into();
+    assert_eq!(second.label(), "Work");
 }

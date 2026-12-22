@@ -33,20 +33,22 @@ pub(super) enum ErrorAction {
 /// Classifies a `Notice` into a timeline error card (with Change model or Retry)
 /// vs a neutral status notice (`assistant.interrupted`, `dialogs.agentAssistant.freshContext`).
 pub(super) fn classify_error_notice(notice: &Notice, rendered: &str) -> Option<ErrorAction> {
-    if !notice.key.starts_with("dialogs.agentAssistant.")
-        || notice.key == "dialogs.agentAssistant.freshContext"
-    {
-        return None;
-    }
-    if matches!(
-        notice.key,
-        "dialogs.agentAssistant.nodeMissing"
-            | "dialogs.agentAssistant.codexMissing"
-            | "dialogs.agentAssistant.claudeMissing"
-            | "dialogs.agentAssistant.piMissing"
-            | "dialogs.agentAssistant.instanceUnavailable"
-    ) {
-        return Some(ErrorAction::ChangeModel);
+    if let Notice::Localized { key, .. } = notice {
+        if !key.starts_with("dialogs.agentAssistant.")
+            || *key == "dialogs.agentAssistant.freshContext"
+        {
+            return None;
+        }
+        if matches!(
+            *key,
+            "dialogs.agentAssistant.nodeMissing"
+                | "dialogs.agentAssistant.codexMissing"
+                | "dialogs.agentAssistant.claudeMissing"
+                | "dialogs.agentAssistant.piMissing"
+                | "dialogs.agentAssistant.instanceUnavailable"
+        ) {
+            return Some(ErrorAction::ChangeModel);
+        }
     }
     let lower = rendered.to_lowercase();
     if lower.contains("model_not_found")
@@ -62,6 +64,27 @@ pub(super) fn classify_error_notice(notice: &Notice, rendered: &str) -> Option<E
     } else {
         Some(ErrorAction::Retry)
     }
+}
+
+pub(super) fn retry_message(conversation: &Conversation, error_index: usize) -> Option<&str> {
+    let (error, earlier) = conversation.messages.split_last()?;
+    if conversation.busy() || error_index != earlier.len() || error.notice.is_none() {
+        return None;
+    }
+    let mut users = earlier
+        .iter()
+        .rev()
+        .filter(|message| message.role == Role::User);
+    let user = users.next()?;
+    if !user.images.is_empty()
+        || user.turn.is_some()
+            && users
+                .take_while(|message| message.turn == user.turn)
+                .any(|message| !message.images.is_empty())
+    {
+        return None;
+    }
+    Some(&user.text)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -547,6 +570,7 @@ fn render_timeline_contents(
     let follow_mode = timeline_state.read(cx).scroll_follow.mode;
     let open_work_groups = timeline_state.read(cx).open_work_groups.clone();
 
+    let scrollbar_gutter = tokens::SPACE_15XL;
     let mut content = div()
         .flex()
         .flex_col()
@@ -555,7 +579,8 @@ fn render_timeline_contents(
         .min_w_0()
         .h_auto()
         .min_h_full()
-        .px(px(tokens::SPACE_9XL))
+        .pl(px(tokens::SPACE_9XL))
+        .pr(px(tokens::SPACE_9XL + scrollbar_gutter))
         .py(px(tokens::SPACE_12XL));
 
     let has_content = conversation.is_some_and(|c| {
@@ -692,8 +717,10 @@ fn render_timeline_contents(
                             let act_target = target.clone();
                             let key_owner = owner.clone();
                             let key_target = target.clone();
-                            let show_action =
-                                action == ErrorAction::ChangeModel || target.is_some();
+                            let warning_size = px(12.0);
+                            let show_action = action == ErrorAction::ChangeModel
+                                || (target.is_some()
+                                    && retry_message(conversation, index).is_some());
                             content = content.child(
                                 div()
                                     .id(("assistant-error", index))
@@ -718,7 +745,7 @@ fn render_timeline_contents(
                                             .child(
                                                 svg()
                                                     .path("ph:warning-circle")
-                                                    .size(px(tokens::ICON_SIZE_MD))
+                                                    .size(warning_size)
                                                     .flex_none()
                                                     .mt(px(tokens::SPACE_XS))
                                                     .text_color(theme.error),
@@ -736,7 +763,7 @@ fn render_timeline_contents(
                                     .when(show_action, |card| {
                                         card.child(
                                             div()
-                                                .pl(px(tokens::ICON_SIZE_MD + tokens::SPACE_3XL))
+                                                .pl(warning_size + px(tokens::SPACE_3XL))
                                                 .flex()
                                                 .items_center()
                                                 .child(
@@ -751,9 +778,9 @@ fn render_timeline_contents(
                                                         .items_center()
                                                         .gap(px(tokens::SPACE_SM))
                                                         .px(px(tokens::SPACE_3XL))
-                                                        .py(px(tokens::SPACE_SM))
+                                                        .h(px(tokens::CONTROL_HEIGHT_XS))
                                                         .rounded(px(tokens::RADIUS_SM))
-                                                        .bg(rgba(palette.bg_muted))
+                                                        .bg(theme.elevated)
                                                         .text_size(px(tokens::TEXT_SIZE_KICKER))
                                                         .text_color(theme.text)
                                                         .cursor_pointer()
@@ -771,7 +798,7 @@ fn render_timeline_contents(
                                                                             act_target.as_ref()
                                                                         {
                                                                             composer::retry_last(
-                                                                                t, window, cx,
+                                                                                t, index, window, cx,
                                                                             );
                                                                         }
                                                                     }
@@ -802,7 +829,7 @@ fn render_timeline_contents(
                                                                                 key_target.as_ref()
                                                                             {
                                                                                 composer::retry_last(
-                                                                                    t, window, cx,
+                                                                                    t, index, window, cx,
                                                                                 );
                                                                             }
                                                                         }
@@ -1202,10 +1229,7 @@ mod tests {
             &[("provider", "Codex")],
         );
         let interrupted = Notice::new("assistant.interrupted", &[]);
-        let failed = Notice::new(
-            "dialogs.agentAssistant.providerReported",
-            &[("provider", "Codex"), ("detail", "rate limit")],
-        );
+        let failed = Notice::ProviderError("rate limit".into());
         let missing = Notice::new("dialogs.agentAssistant.codexMissing", &[]);
 
         assert_eq!(classify_error_notice(&fresh, "fresh"), None);
@@ -1392,6 +1416,50 @@ mod tests {
         assistant.selected = Some("codex".into());
         assistant.chats = Some(chats);
         (key, dir)
+    }
+
+    #[gpui::test]
+    fn retry_is_available_only_for_the_latest_failed_question_without_images(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(None, false, Vec::new(), cx);
+            let owner = DocumentTab {
+                tab: "retry".into(),
+                document: Some(1),
+            };
+            let failure = || {
+                test_message(
+                    Role::Notice,
+                    "Timeout",
+                    Some(Notice::ProviderError("Timeout".into())),
+                )
+            };
+            let question = |text, turn| Message::for_test(Role::User, text, None, Some(turn));
+            let mut image_question = question("Describe this", 2);
+            image_question.images.push("figure.png".into());
+            let (key, _dir) = install_test_chat(
+                &owner,
+                vec![
+                    question("Old question", 1),
+                    failure(),
+                    image_question,
+                    failure(),
+                    question("Newest question", 3),
+                    failure(),
+                ],
+                Vec::new(),
+                cx,
+            );
+            let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+            let chat = chats.open_for_test(&key, Driver::Codex);
+            assert_eq!(retry_message(chat, 1), None);
+            assert_eq!(retry_message(chat, 5), Some("Newest question"));
+            chat.messages.truncate(4);
+            assert_eq!(retry_message(chat, 3), None);
+        });
     }
 
     #[gpui::test]

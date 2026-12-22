@@ -708,6 +708,7 @@ mod tests {
             crate::scan::job::Basis {
                 input: dir.join("sample.pdf"),
                 generation: 1,
+                file_revision: None,
             },
             base_options.detection_signature(),
             vec![sample_record(1), clean_record],

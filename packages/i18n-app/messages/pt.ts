@@ -865,6 +865,7 @@ export default {
         removeImageAttachment: 'Remover {name}',
         imageUnsupported: '{name} não é uma imagem.',
         imageTooLarge: '{name} excede o limite de {size}.',
+        imageDimensionsTooLarge: '{name} ({width}×{height}) excede o limite de dimensões da imagem de {maxPixels} MP / {maxEdge} px.',
         imageAttachmentLimit: 'Pode anexar até {count} imagens por mensagem.',
         imageReadFailed: 'Não foi possível ler {name}.',
         previewImage: 'Pré-visualizar {name}',
@@ -953,6 +954,9 @@ export default {
         unsavedChanges: 'Alterações por guardar',
         busy: 'Tarefa em curso',
         closeTab: 'Fechar separador',
+        reopenClosedTab: 'Reabrir separador fechado',
+        reopenMissingFile: 'Não foi possível reabrir «{name}» porque o ficheiro já não existe.',
+        reopenMissingFiles: 'Separadores fechados ignorados cujos ficheiros já não existem: {names}',
         closeOthers: 'Fechar os outros',
         closeToRight: 'Fechar separadores à direita',
         copyPath: 'Copiar caminho',
@@ -1437,6 +1441,7 @@ export default {
         closeTab: 'Fechar Separador',
         closeWindow: 'Fechar Janela',
         goToPage: 'Ir para a página',
+        reopenClosedTab: 'Reabrir separador fechado',
         resizeEditorPanes: 'Redimensionar os painéis do editor',
         splitEditorRight: 'Dividir para a direita',
         splitEditorLeft: 'Dividir para a esquerda',
@@ -1597,6 +1602,8 @@ export default {
             notAccepted: 'O Codex não aceitou a mensagem.',
             secureStorageUnavailable:
                 'O armazenamento seguro de credenciais não está disponível neste sistema, por isso o EVB Viewer não pode guardar um valor secreto.',
+            secretNotRemoved:
+                'A alteração foi guardada, mas não foi possível remover o segredo antigo do armazenamento seguro de credenciais.',
             secretMissing: '{label}: o segredo {name} não está definido. Introduza-o novamente nas Definições.',
             secretUnreadable:
                 '{label}: não foi possível desencriptar o segredo {name} neste computador. Introduza-o novamente nas Definições.',

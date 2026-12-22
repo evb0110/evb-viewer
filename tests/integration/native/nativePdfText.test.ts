@@ -554,7 +554,7 @@ describe('Native desktop PDF reader', () => {
             expect((await selectOcrPages(croppedOnlyPath, [1], policy)).outcome, `cropped ${policy}`).toBe('no-pages-to-process');
         }
 
-        // Hidden-only page literally containing the legacy sentinel string is treated as available text, not a probe failure.
+        // The legacy sentinel string, written literally on a hidden-only page, counts as readable text, not as a failed probe.
         const sentinelPath = join(dir, 'hidden-sentinel.pdf');
         await writeFile(
             sentinelPath,
@@ -565,7 +565,7 @@ describe('Native desktop PDF reader', () => {
         );
         for (const policy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
             const result = await selectOcrPages(sentinelPath, [1], policy);
-            expect(result.outcome, `sentinel ${policy}`).toBe('selected');
+            expect(result.outcome, `sentinel ${policy}`).toBe(policy === 'replace-all' ? 'selected' : 'no-pages-to-process');
             expect(result.errors, `sentinel ${policy}`).toEqual([]);
         }
 

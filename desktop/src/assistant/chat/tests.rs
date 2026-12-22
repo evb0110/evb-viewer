@@ -422,6 +422,88 @@ fn stop_interrupts_each_driver_and_ends_the_turns_grant() {
     }
 }
 
+/// Changing an instance cancels its turn and ends its process, and the next
+/// message starts a new one; deleting it takes the conversation along.
+#[test]
+fn a_changed_instance_stops_its_turn_and_a_deleted_one_its_conversation() {
+    for driver in [Driver::Codex, Driver::Claude, Driver::Pi] {
+        let mut rig = rig("slow");
+        let key = rig.key(driver.id(), "tab-a");
+        let instance = instance(driver.id(), driver);
+        let send = |rig: &mut Rig| {
+            let guard = rig.guard("tab-a");
+            rig.chats
+                .send(&key, &instance, 1, guard, say("long", None))
+                .unwrap();
+            let before = rig.chats.get(&key).unwrap().messages.len();
+            rig.pump(|c| c.get(&key).is_some_and(|c| c.messages.len() > before));
+            rig.chats.get(&key).unwrap().process_id().unwrap()
+        };
+        let first = send(&mut rig);
+        rig.chats.retire_instance("another", true);
+        assert!(alive(first) && rig.chats.get(&key).unwrap().busy());
+        rig.chats.retire_instance(driver.id(), false);
+        assert!(!rig.chats.get(&key).unwrap().busy());
+        assert_eq!(rig.last(&key), "Interrupted", "{driver:?}");
+        assert!(gone(first));
+        let second = send(&mut rig);
+        assert_ne!(first, second);
+        rig.chats.retire_instance(driver.id(), true);
+        assert!(rig.chats.get(&key).is_none());
+        assert!(gone(second));
+        rig.chats.shutdown();
+    }
+}
+
+/// A conversation that goes while its provider starts takes its message along,
+/// and a chat started right after in the same tab is not cancelled with it.
+#[test]
+fn a_conversation_discarded_while_its_provider_starts_sends_nothing() {
+    let ends: [fn(&mut Chats, &Key); 4] = [
+        |chats, key| chats.discard(key),
+        |chats, _| chats.retain_documents(&|_| false),
+        |chats, key| chats.retire_instance(&key.instance, true),
+        |chats, _| chats.shutdown(),
+    ];
+    for (case, end) in ends.into_iter().enumerate() {
+        let mut rig = rig("");
+        let key = rig.key("codex", "tab-a");
+        let codex = instance("codex", Driver::Codex);
+        let guard = rig.guard("tab-a");
+        rig.chats
+            .send(&key, &codex, 1, guard, say("discarded", None))
+            .unwrap();
+        assert_eq!(rig.chats.get(&key).unwrap().status, Status::Starting);
+        end(&mut rig.chats, &key);
+        let guard = rig.guard("tab-a");
+        rig.chats
+            .send(&key, &codex, 1, guard, say("kept", None))
+            .unwrap();
+        rig.settle(&key);
+        assert!(rig.last(&key).ends_with("you said: kept"), "case {case}");
+        let kept = rig.chats.get(&key).unwrap().process_id().unwrap();
+        // Both providers were started; only the new chat's one stays.
+        let launched = |rig: &Rig| -> Vec<u32> {
+            let records = rig.records();
+            let launches = records.iter().filter(|r| r["mode"].is_string());
+            launches
+                .map(|r| r["pid"].as_u64().unwrap() as u32)
+                .collect()
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while launched(&rig).len() < 2 {
+            assert!(Instant::now() < deadline, "case {case}: one start only");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for pid in launched(&rig) {
+            assert!(pid == kept || gone(pid), "case {case}: a provider survived");
+        }
+        let turns = noted(&rig.records(), "turn/start").len();
+        assert_eq!(turns, 1, "case {case}");
+        rig.chats.shutdown();
+    }
+}
+
 #[test]
 fn ending_the_process_keeps_the_waiting_message_and_the_next_one_resumes() {
     let mut rig = rig("");
@@ -447,6 +529,20 @@ fn ending_the_process_keeps_the_waiting_message_and_the_next_one_resumes() {
     rig.settle(&key);
     assert!(rig.last(&key).ends_with("you said: third"));
     rig.chats.shutdown();
+}
+
+#[test]
+fn provider_error_keeps_its_original_text() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let generation = rig.chats.open(&key, Driver::Codex).generation;
+    let detail = "Codex could not start: executable unavailable.";
+    assert!(rig.chats.apply(Tagged {
+        key: key.clone(),
+        generation,
+        event: Ok(Event::Failed(detail.into())),
+    }));
+    assert_eq!(rig.last(&key), detail);
 }
 
 #[test]
@@ -1031,7 +1127,9 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
         let env = &rig.chats.environment;
         let launch =
             providers::prepare(&instance(driver.id(), driver), &env.secrets, &env.shell).unwrap();
-        let models = providers::probe(driver, launch, rig.profile.path()).unwrap();
+        let models = providers::probe(driver, launch, rig.profile.path())
+            .unwrap()
+            .models;
         assert_eq!(
             models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             want,
@@ -1049,7 +1147,8 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
         .unwrap(),
         rig.profile.path(),
     )
-    .unwrap();
+    .unwrap()
+    .models;
     assert_eq!(claude[0].tiers, ["fast"]);
     assert!(claude[1].efforts.is_none());
     // A probe sends no message, so no turn and no MCP call happen.
@@ -1058,6 +1157,8 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
         records.iter().all(|r| r.get("mode").is_some()
             || r["method"] == "initialize"
             || r["method"] == "initialized"
+            || r["method"] == "account/read"
+            || r["method"] == "config/read"
             || r["method"] == "model/list"),
         "{records:?}"
     );

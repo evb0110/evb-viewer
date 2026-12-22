@@ -133,6 +133,30 @@ pub fn convert_to_file(
     )
 }
 
+/// `convert` of a job's single-file input `index` into its scratch file `name`, written page by
+/// page so the PDF is never held in memory.
+pub fn convert_part(
+    host: &impl Host,
+    index: usize,
+    name: &str,
+    progress: impl FnMut(u32, u32) -> bool,
+) -> Result<bool> {
+    let mut writer: Box<dyn Write + '_> = Box::new(std::io::sink());
+    let result = run(
+        &host.input(index)?,
+        &Default::default(),
+        |id| Err(Error::Missing(id.to_owned())),
+        progress,
+        &mut writer,
+        |writer| {
+            *writer = host.create(name)?;
+            Ok(())
+        },
+        None,
+    )?;
+    Ok(result.source_text_not_preserved)
+}
+
 /// Components are the DIRM IDs of already authorized snapshots, never paths.
 pub fn convert_job(
     host: &impl Host,

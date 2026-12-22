@@ -861,6 +861,7 @@ export default {
         removeImageAttachment: 'Retirer {name}',
         imageUnsupported: '{name} n’est pas une image.',
         imageTooLarge: '{name} dépasse la limite de {size}.',
+        imageDimensionsTooLarge: '{name} ({width}×{height}) dépasse la limite de dimensions d’image de {maxPixels} MP / {maxEdge} px.',
         imageAttachmentLimit: 'Vous pouvez joindre jusqu’à {count} images par message.',
         imageReadFailed: 'Impossible de lire {name}.',
         previewImage: 'Aperçu de {name}',
@@ -949,6 +950,9 @@ export default {
         unsavedChanges: 'Modifications non enregistrées',
         busy: 'Tâche en cours',
         closeTab: 'Fermer l’onglet',
+        reopenClosedTab: 'Rouvrir l’onglet fermé',
+        reopenMissingFile: 'Impossible de rouvrir « {name} » car le fichier n’existe plus.',
+        reopenMissingFiles: 'Onglets fermés ignorés car leurs fichiers n’existent plus : {names}',
         closeOthers: 'Fermer les autres',
         closeToRight: 'Fermer les onglets à droite',
         copyPath: 'Copier le chemin',
@@ -1437,6 +1441,7 @@ export default {
         closeTab: 'Fermer l’onglet',
         closeWindow: 'Fermer la fenêtre',
         goToPage: 'Aller à la page',
+        reopenClosedTab: 'Rouvrir l’onglet fermé',
         resizeEditorPanes: 'Redimensionner les volets de l’éditeur',
         splitEditorRight: 'Diviser à droite',
         splitEditorLeft: 'Diviser à gauche',
@@ -1601,6 +1606,8 @@ export default {
             notAccepted: 'Codex n’a pas accepté le message.',
             secureStorageUnavailable:
                 'Le stockage sécurisé des identifiants est indisponible sur ce système ; EVB Viewer ne peut donc pas enregistrer de valeur secrète.',
+            secretNotRemoved:
+                'La modification a été enregistrée, mais l’ancien secret n’a pas pu être supprimé du stockage sécurisé des identifiants.',
             secretMissing: '{label} : le secret {name} n’est pas défini. Saisissez-le de nouveau dans les réglages.',
             secretUnreadable:
                 '{label} : le secret {name} n’a pas pu être déchiffré sur cet ordinateur. Saisissez-le de nouveau dans les réglages.',

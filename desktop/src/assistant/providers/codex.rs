@@ -9,7 +9,7 @@ use super::{
     Event, Events, Session, Start,
     rpc::{Incoming, Rpc},
 };
-use crate::assistant::{process::Spec, server::EMBEDDED_NAME};
+use crate::assistant::{limits::TOOL_TIMEOUT_SECONDS, process::Spec, server::EMBEDDED_NAME};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -19,7 +19,6 @@ use std::{
 
 const INITIALIZE: Duration = Duration::from_secs(30);
 const CONTROL: Duration = Duration::from_secs(20);
-const TOOL_TIMEOUT_SECONDS: u32 = 300;
 const DISABLED_FEATURES: &[&str] = &[
     "apps",
     "memories",
@@ -124,6 +123,18 @@ pub struct Codex {
     cwd: String,
 }
 
+/// `--enable` turns a feature on outside the `-c` overrides that keep the
+/// shell, apps and similar features off (`refuseCodexEnableFlags`).
+fn refuse_reserved(args: &[String]) -> Result<(), String> {
+    if args
+        .iter()
+        .any(|arg| arg == "--enable" || arg.starts_with("--enable="))
+    {
+        return Err("Unsupported Codex launch argument --enable.".into());
+    }
+    Ok(())
+}
+
 fn launch(
     start: &Start,
     extra: Vec<String>,
@@ -162,6 +173,7 @@ fn initialize(rpc: &Rpc) -> Result<Value, String> {
 }
 
 pub fn start(start: Start, events: Events) -> Result<Codex, String> {
+    refuse_reserved(&start.launch.launch_args)?;
     let url = start.mcp_url.clone();
     let (incoming, mut received) = mpsc::channel();
     let mut rpc = launch(&start, isolation_args(&url, &[], &[]), incoming)?;
@@ -397,7 +409,8 @@ impl Drop for Codex {
 
 /// `model/list` through a bare `app-server`, as Electron's probe reads it:
 /// no isolation overrides are needed because no conversation starts.
-pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<Vec<super::Model>, String> {
+pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<super::Report, String> {
+    refuse_reserved(&launch.launch_args)?;
     let (incoming, _received) = mpsc::channel();
     let mut args: Vec<std::ffi::OsString> = vec!["app-server".into()];
     args.extend(launch.launch_args.iter().map(Into::into));
@@ -419,6 +432,17 @@ pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<Vec<super::
             INITIALIZE,
         )?;
         rpc.notify("initialized", None)?;
+        let account = rpc.request("account/read", json!({"refreshToken": false}), CONTROL)?;
+        let config = rpc
+            .request("config/read", json!({"includeLayers": false}), CONTROL)
+            .unwrap_or_default();
+        let auth = super::account::codex(&account, &config);
+        if auth == super::account::Auth::SignedOut {
+            return Ok(super::Report {
+                models: Vec::new(),
+                auth,
+            });
+        }
         let mut models: Vec<super::Model> = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen = std::collections::HashSet::new();
@@ -447,7 +471,7 @@ pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<Vec<super::
                 Some(_) => {}
             }
         }
-        Ok(models)
+        Ok(super::Report { models, auth })
     })();
     rpc.stop();
     result

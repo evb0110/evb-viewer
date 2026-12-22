@@ -21,8 +21,8 @@ use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement as _, PathBuilder, Pixels, Point, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window, anchored, canvas,
-    deferred, div, point, prelude::FluentBuilder as _, px, rgba, svg,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window,
+    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, rgba, svg,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Side, Sizable as _, Size,
@@ -276,6 +276,18 @@ pub enum MenuAnchor {
     BelowEnd(Bounds<Pixels>),
 }
 
+pub(crate) enum MenuLayout {
+    Default(f32),
+    Toolbar(f32),
+    PdfContext,
+}
+
+impl From<f32> for MenuLayout {
+    fn from(min_width: f32) -> Self {
+        Self::Default(min_width)
+    }
+}
+
 /// A row was chosen. Emitted before [`MenuClosed`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuChosen<T>(pub T);
@@ -469,7 +481,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(28. * scale))
+                    .size(px(CONTROL_HEIGHT_MD * scale))
                     .rounded(px(CONTROL_RADIUS - 1.))
                     .when(selected && !disabled, |el| el.bg(colors.selected))
                     .when(disabled, |el| el.opacity(OPACITY_DISABLED))
@@ -485,7 +497,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                     .child(
                         svg()
                             .path(btn.icon)
-                            .size(px(ICON_SIZE * scale))
+                            .size(px(18. * scale))
                             .text_color(icon_color),
                     )
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -507,7 +519,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
             .items_center()
             .justify_between()
             .gap(px(SPACE_3XL))
-            .pl(px(SPACE_9XL))
+            .pl(px(SPACE_LG * scale))
             .pr(px(SPACE_SM))
             .py(px(SPACE_SM))
             .border_b_1()
@@ -517,7 +529,8 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                     .text_size(px(FONT_SIZE_SM * scale))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors.text)
-                    .whitespace_nowrap()
+                    .min_w_0()
+                    .truncate()
                     .child(self.header_label.clone()),
             )
             .child(bar_buttons);
@@ -585,7 +598,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         row = row.child(
                             svg()
                                 .path(icon)
-                                .size(px(ICON_SIZE * scale))
+                                .size(px(18. * scale))
                                 .flex_none()
                                 .text_color(icon_color),
                         );
@@ -632,7 +645,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
             .occlude()
             .flex()
             .flex_col()
-            .min_w(px(self.min_width))
+            .w(px(self.min_width * scale))
             .rounded(px(CONTROL_RADIUS + 2.))
             .bg(colors.overlay)
             .border_1()
@@ -720,7 +733,7 @@ fn swatch_ring_shadows(sidebar_bg: gpui::Hsla, text: gpui::Hsla, scale: f32) -> 
     ]
 }
 
-fn diagonal_slash_canvas(color: gpui::Hsla, stroke: Pixels) -> AnyElement {
+fn diagonal_slash_canvas(color: gpui::Hsla, stroke: Pixels, descending: bool) -> AnyElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -729,8 +742,15 @@ fn diagonal_slash_canvas(color: gpui::Hsla, stroke: Pixels) -> AnyElement {
             }
             let inset = px(2.5);
             let mut builder = PathBuilder::stroke(stroke);
-            builder.move_to(point(bounds.left() + inset, bounds.bottom() - inset));
-            builder.line_to(point(bounds.right() - inset, bounds.top() + inset));
+            let top = bounds.top() + inset;
+            let bottom = bounds.bottom() - inset;
+            let (left_y, right_y) = if descending {
+                (top, bottom)
+            } else {
+                (bottom, top)
+            };
+            builder.move_to(point(bounds.left() + inset, left_y));
+            builder.line_to(point(bounds.right() - inset, right_y));
             if let Ok(path) = builder.build() {
                 window.paint_path(path, color);
             }
@@ -774,6 +794,8 @@ struct RichMenuPanel<T: 'static> {
     label: SharedString,
     entries: Vec<MenuEntry<T>>,
     min_width: f32,
+    scroll: Option<ScrollHandle>,
+    layout: MenuLayout,
     highlighted: Option<RichFocus>,
     focus: FocusHandle,
     owner: gpui::WeakEntity<Menu<T>>,
@@ -884,6 +906,9 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
             self.submenu = None;
         }
         self.highlighted = Some(next);
+        if let (Some(scroll), RichFocus::Row(index)) = (&self.scroll, next) {
+            scroll.scroll_to_item(index);
+        }
         cx.notify();
     }
 
@@ -1111,22 +1136,73 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             _ => false,
         });
 
-        let mut body = div().flex().flex_col().p(s(SPACE_SM)).gap(px(1.));
+        let toolbar = matches!(self.layout, MenuLayout::Toolbar(_));
+        let pdf_context = matches!(self.layout, MenuLayout::PdfContext);
+        let item_icon_size = if toolbar {
+            tokens::TOOLBAR_ICON_SIZE
+        } else {
+            ICON_SIZE
+        };
+        let mut body = div()
+            .id("menu-rich-body")
+            .flex()
+            .flex_col()
+            .when_some(self.scroll.as_ref(), |body, scroll| {
+                body.max_h(menu_max_height(window))
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+            })
+            // Stable pads the toolbar panel and group by 4px each, plus scrollbar gutters.
+            .when(toolbar, |body| {
+                body.py(s(2. * SPACE_SM)).px(s(
+                    2. * SPACE_SM + if cfg!(target_os = "macos") { 0. } else { 15. }
+                ))
+            })
+            .when(!toolbar, |body| body.p(s(SPACE_SM)).gap(px(1.)));
+
+        let heading = |index, label: &SharedString| {
+            let font_size = if pdf_context { 10.24 } else { FONT_SIZE_XS };
+            let heading = div()
+                .id(("menu-heading", index))
+                .min_w_0()
+                .truncate()
+                .text_size(s(font_size))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if pdf_context {
+                    colors.dimmed
+                } else {
+                    colors.muted
+                });
+            // Keep joined and bidirectional scripts in a single shaped run.
+            if pdf_context && label.is_ascii() {
+                heading
+                    .role(Role::Heading)
+                    .aria_label(label.clone())
+                    .flex()
+                    .gap(s(font_size * 0.08))
+                    .children(label.chars().map(|ch| div().child(ch.to_string())))
+            } else {
+                heading.child(label.clone())
+            }
+        };
 
         for (ix, entry) in self.entries.iter().enumerate() {
             match entry {
                 MenuEntry::Separator => {
-                    body = body.child(div().h(px(1.)).my(s(SPACE_SM)).bg(colors.border));
+                    body = body.child(
+                        div()
+                            .when(self.scroll.is_some(), |separator| separator.flex_none())
+                            .h(px(1.))
+                            .my(s(SPACE_SM))
+                            .bg(colors.border),
+                    );
                 }
                 MenuEntry::Label(text) => {
                     body = body.child(
                         div()
                             .px(s(SPACE_3XL))
                             .py(s(SPACE_SM))
-                            .text_size(s(FONT_SIZE_XS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(colors.muted)
-                            .child(text.clone()),
+                            .child(heading(ix, text)),
                     );
                 }
                 MenuEntry::LabelWithDot { label, color } => {
@@ -1148,11 +1224,8 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             .gap(s(SPACE_LG))
                             .px(s(SPACE_3XL))
                             .py(s(SPACE_SM))
-                            .text_size(s(FONT_SIZE_XS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(colors.muted)
                             .children(dot)
-                            .child(div().min_w_0().truncate().child(label.clone())),
+                            .child(heading(ix, label)),
                     );
                 }
                 MenuEntry::ColorSwatches { label, swatches } => {
@@ -1180,7 +1253,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 .rounded(s(RADIUS_XS))
                                 .bg(gpui::rgb(rgb))
                                 .into_any_element(),
-                            None => diagonal_slash_canvas(colors.muted, px(1.25 * scale)),
+                            None => diagonal_slash_canvas(colors.muted, s(1.25), false),
                         };
                         let is_focused = self.highlighted
                             == Some(RichFocus::ColorSwatch {
@@ -1423,7 +1496,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 }))
                             })
                             .when(rgb.is_none(), |el| {
-                                el.child(diagonal_slash_canvas(colors.muted, px(1.25 * scale)))
+                                el.child(diagonal_slash_canvas(colors.muted, s(1.), true))
                             });
                         color_row = color_row.child(sw_btn);
                     }
@@ -1461,9 +1534,10 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         .when(highlighted && !disabled, |el| el.aria_active_descendant())
                         .flex()
                         .items_center()
-                        .gap(s(SPACE_3XL))
+                        .gap(s(if toolbar { SPACE_9XL } else { SPACE_3XL }))
                         .h(s(ROW_HEIGHT))
-                        .px(s(SPACE_3XL))
+                        .when(self.scroll.is_some(), |row| row.flex_none())
+                        .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
                         .rounded(s(CONTROL_RADIUS - 1.))
                         .text_size(s(FONT_SIZE_SM))
                         .text_color(text_color)
@@ -1501,12 +1575,12 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         row = row.child(
                             svg()
                                 .path(icon)
-                                .size(s(ICON_SIZE))
+                                .size(s(item_icon_size))
                                 .flex_none()
                                 .text_color(icon_color),
                         );
                     } else if iconic {
-                        row = row.child(div().size(s(ICON_SIZE)).flex_none());
+                        row = row.child(div().size(s(item_icon_size)).flex_none());
                     }
                     row = row
                         .when_some(item.checked, |r, c| {
@@ -1536,7 +1610,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             r.child(
                                 svg()
                                     .path("ph:check")
-                                    .size(s(ICON_SIZE))
+                                    .size(s(item_icon_size))
                                     .flex_none()
                                     .text_color(icon_color),
                             )
@@ -1661,7 +1735,25 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .bg(colors.overlay)
             .border_1()
             .border_color(colors.border)
-            .shadow_md()
+            .when_else(
+                pdf_context,
+                |panel| {
+                    let shadows = if dark {
+                        [(12., 28., 0.40), (4., 12., 0.28)]
+                    } else {
+                        [(10., 24., 0.15), (3., 8., 0.10)]
+                    };
+                    panel.shadow(
+                        shadows
+                            .map(|(y, blur, opacity)| {
+                                BoxShadow::new(px(0.), s(y), gpui::black().opacity(opacity))
+                                    .blur_radius(s(blur))
+                            })
+                            .to_vec(),
+                    )
+                },
+                |panel| panel.shadow_md(),
+            )
             .on_mouse_down_out(cx.listener(
                 move |this, event: &gpui::MouseDownEvent, window, cx| {
                     if this
@@ -1756,12 +1848,12 @@ impl<T: Clone + 'static> Menu<T> {
     /// width), replacing an open menu. `label` names the menu for assistive
     /// technology. The first arrow key selects its first row. Focus returns to
     /// the element that had it when the menu closes.
-    pub fn open(
+    pub(crate) fn open(
         &mut self,
         label: impl Into<SharedString>,
         mut entries: Vec<MenuEntry<T>>,
         anchor: MenuAnchor,
-        min_width: f32,
+        layout: impl Into<MenuLayout>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1773,6 +1865,13 @@ impl<T: Clone + 'static> Menu<T> {
         collect(&entries, &mut self.values);
         let this = cx.entity().downgrade();
         let label = label.into();
+        let layout = layout.into();
+        let min_width = match layout {
+            MenuLayout::Default(width) | MenuLayout::Toolbar(width) => width,
+            MenuLayout::PdfContext => tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+        };
+        let toolbar = matches!(layout, MenuLayout::Toolbar(_));
+        let pdf_context = matches!(layout, MenuLayout::PdfContext);
 
         if let Some(MenuEntry::IconBar { .. }) = entries.first() {
             let MenuEntry::IconBar {
@@ -1805,7 +1904,7 @@ impl<T: Clone + 'static> Menu<T> {
             return;
         }
 
-        if entries.iter().any(is_rich_entry) {
+        if toolbar || pdf_context || entries.iter().any(is_rich_entry) {
             let focus = cx.focus_handle();
             focus.focus(window, cx);
             let panel_focus = focus.clone();
@@ -1823,6 +1922,8 @@ impl<T: Clone + 'static> Menu<T> {
                     label,
                     entries,
                     min_width,
+                    scroll: (toolbar || pdf_context).then(ScrollHandle::new),
+                    layout,
                     highlighted: None,
                     focus: panel_focus,
                     owner: this,

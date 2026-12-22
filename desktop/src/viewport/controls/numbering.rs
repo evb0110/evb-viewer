@@ -637,6 +637,14 @@ impl Viewer {
             cx,
         )
         .compact();
+        let style_control = div().flex().child(
+            div()
+                .id("sidebar-numbering-style-size")
+                .debug_selector(|| "sidebar-numbering-style-size".into())
+                .min_w_0()
+                .max_w_full()
+                .child(style_field),
+        );
 
         let prefix_label = text(cx, "pageNumbering.prefix");
         let prefix_placeholder = text(cx, "pageNumbering.prefixPlaceholder");
@@ -674,6 +682,7 @@ impl Viewer {
 
         let apply = div()
             .id("sidebar-numbering-apply")
+            .debug_selector(|| "sidebar-numbering-apply".into())
             .role(Role::Button)
             .aria_label(SharedString::from(apply_label.clone()))
             .keyboard_control(theme)
@@ -683,7 +692,7 @@ impl Viewer {
             .w_full()
             .flex_none()
             .px_2()
-            .py_1()
+            .h(px(ui::tokens::CONTROL_HEIGHT_SM * scale))
             .rounded_md()
             .bg(theme.primary)
             .text_xs()
@@ -775,7 +784,7 @@ impl Viewer {
                 }))
                 .child(field_group(scope_label, scope_control.into_any_element()))
                 .child(field_group(range_label, range_field.into_any_element()))
-                .child(field_group(style_label, style_field.into_any_element()))
+                .child(field_group(style_label, style_control.into_any_element()))
                 .child(field_group(prefix_label, prefix_field.into_any_element()))
                 .child(field_group(start_label, start_field.into_any_element()))
                 .into_any_element(),
@@ -938,6 +947,16 @@ mod tests {
             });
         });
         cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let style = cx.debug_bounds("sidebar-numbering-style-size").unwrap();
+        assert!((px(70.)..px(100.)).contains(&style.size.width), "{style:?}");
+        assert_eq!(
+            cx.debug_bounds("sidebar-numbering-apply")
+                .unwrap()
+                .size
+                .height,
+            px(ui::tokens::CONTROL_HEIGHT_SM)
+        );
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let state = viewer.tab.sidebar.as_ref().unwrap().numbering.as_ref();

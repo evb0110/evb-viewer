@@ -17,8 +17,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, Role, ScrollHandle, SharedString, Subscription, Toggled, Window, div,
-    prelude::*, px, svg,
+    MouseDownEvent, Role, ScrollHandle, SharedString, Subscription, Toggled, Window, anchored,
+    deferred, div, point, prelude::*, px, svg,
 };
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
@@ -335,13 +335,19 @@ impl Viewer {
     ) -> (Vec<Node>, Vec<SearchGroup>) {
         let focus: Focus = self.focus_state(window, cx);
         let pages = self.page_targets();
+        let selected_pages = self.selected_page_targets().pages.len();
         let tool = |action: Action, key: &'static str, kind: Kind| {
-            let state = action.state(focus);
+            let mut state = action.state(focus);
+            state.enabled &= match action {
+                Action::RotatePagesClockwise
+                | Action::RotatePagesCounterclockwise
+                | Action::ExtractPages => selected_pages > 0,
+                Action::DeletePages => selected_pages > 0 && selected_pages < self.pages().len(),
+                _ => true,
+            };
             state.visible.then(|| {
                 let mut item = self.command_item(action, key, state, pages.clone(), cx);
-                if kind != Kind::Plain {
-                    item = item.checked(state.selected);
-                }
+                item.checked = (kind != Kind::Plain).then_some(state.selected);
                 Tool {
                     item,
                     kind,
@@ -440,14 +446,20 @@ impl Viewer {
         };
         let mut file = set(vec![
             plain(reader(Command::Print), "toolbar.print"),
-            plain(reader(Command::PrintCurrentPage), "menu.printCurrentPage"),
+            icon(
+                plain(reader(Command::PrintCurrentPage), "menu.printCurrentPage"),
+                "evb:print-current-page",
+            ),
             found_by(docx, "Word DOCX".to_owned()),
             icon(plain(Action::ExportImages, "menu.exportImages"), "ph:image"),
             plain(Action::ExportTiff, "menu.exportMultiPageTiff"),
         ]);
         if focus.pdf {
             file.extend(set(vec![
-                plain(Action::RepairAndSave, "menu.repairAndSave"),
+                icon(
+                    plain(Action::RepairAndSave, "menu.repairAndSave"),
+                    "ph:magic-wand",
+                ),
                 plain(
                     reader(Command::OptimizePdfForInteraction),
                     "menu.optimizePdfForInteraction",
@@ -495,9 +507,12 @@ impl Viewer {
             set(vec![
                 radio(Action::ViewModeSingle, "zoom.singlePage"),
                 radio(Action::ViewModeFacing, "zoom.facingPages"),
-                radio(
-                    Action::ViewModeFacingFirstSingle,
-                    "zoom.facingWithFirstSingle",
+                icon(
+                    radio(
+                        Action::ViewModeFacingFirstSingle,
+                        "zoom.facingWithFirstSingle",
+                    ),
+                    "evb:book-open-first-single",
                 ),
             ]),
             set(vec![
@@ -941,23 +956,40 @@ impl Viewer {
         };
 
         let dismiss_viewer = cx.entity().downgrade();
-        let modal = ui::Dialog::new(&dialog.focus, title)
-            .width(SHEET_WIDTH)
-            .fullscreen(sheet.compact)
-            .height(SHEET_HEIGHT)
-            .flush_body()
-            .keyboard(false)
-            .close_ring(false)
-            .close_icon(if in_section { "ph:arrow-left" } else { "ph:x" })
-            .on_dismiss(dismiss_label, move |window, cx| {
-                let _ = dismiss_viewer.update(cx, |viewer, cx| {
-                    if in_section {
-                        viewer.more_tools_back(window, cx);
-                    } else {
-                        viewer.dismiss(window, cx);
-                    }
+        let viewport = window.viewport_size();
+        let window_height = ui::content_size(window).height;
+        let overlay = |modal| {
+            deferred(
+                anchored().position(point(px(0.), px(0.))).child(
+                    div()
+                        .relative()
+                        .w(viewport.width)
+                        .h(viewport.height)
+                        .child(modal),
+                ),
+            )
+            .with_priority(100)
+            .into_any_element()
+        };
+        let modal =
+            ui::Dialog::new(&dialog.focus, title)
+                .width(SHEET_WIDTH)
+                .fullscreen(sheet.compact)
+                .height(SHEET_HEIGHT.min(
+                    (f32::from(window_height) - tokens::OVERLAY_VIEWPORT_GUTTER).max(0.) / scale,
+                ))
+                .flush_body()
+                .keyboard(false)
+                .close_ring(false)
+                .on_dismiss(dismiss_label, move |window, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| viewer.dismiss(window, cx));
+                })
+                .when(in_section, |modal| {
+                    let viewer = cx.entity().downgrade();
+                    modal.on_back(move |window, cx| {
+                        let _ = viewer.update(cx, |viewer, cx| viewer.more_tools_back(window, cx));
+                    })
                 });
-            });
 
         let compact = sheet.compact;
         // Stable's inset of rows from their list, and of the list from the dialog's edges
@@ -1046,7 +1078,7 @@ impl Viewer {
                     .text_color(theme.muted)
                     .child(empty_text),
             );
-            return modal.child(body).into_any_element();
+            return overlay(modal.child(body));
         }
 
         // Read out, not drawn: a drawn count would push the list down as the reader types.
@@ -1127,7 +1159,10 @@ impl Viewer {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&sheet.list_scroll);
+            .track_scroll(&sheet.list_scroll)
+            .when(in_section && !compact, |list| {
+                list.pt(px(tokens::SPACE_3XL * scale))
+            });
 
         for (index, row) in rows.into_iter().enumerate() {
             match row {
@@ -1149,7 +1184,11 @@ impl Viewer {
                     list = list.child(
                         div()
                             .px(inset)
-                            .pt(px(tokens::SPACE_3XL * scale))
+                            .pt(px(if compact {
+                                tokens::SPACE_3XL
+                            } else {
+                                tokens::SPACE_SM
+                            } * scale))
                             .pb(px(tokens::SPACE_SM * scale))
                             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -1255,9 +1294,17 @@ impl Viewer {
         }
 
         // The summary sits above the scrolling rows, which keep their own indices.
-        modal
-            .child(body.children(summary).child(list))
-            .into_any_element()
+        let list = ui::vertical_scrollbar(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(list),
+            &sheet.list_scroll,
+        );
+        overlay(modal.child(body.children(summary).child(list)))
     }
 }
 
@@ -1326,9 +1373,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_list_ends_inside_a_short_window(cx: &mut gpui::TestAppContext) {
+    fn the_sheet_is_centered_in_the_window(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-short", cx);
-        cx.simulate_resize(gpui::size(px(1024.), px(400.)));
+        cx.simulate_resize(gpui::size(px(1000.), px(560.)));
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let target = viewer.document.as_ref().map(|doc| doc.id);
@@ -1340,8 +1387,51 @@ mod tests {
         let list = cx
             .debug_bounds("more-tools-list")
             .expect("the list is drawn");
-        assert!(list.bottom() <= px(400.), "{list:?}");
-        assert!(list.size.height > px(100.), "{list:?}");
+        let header = cx.debug_bounds("dialog-header").expect("sheet header");
+        assert!((header.top() - px(16.)).abs() <= px(1.), "{header:?}");
+        assert!((list.bottom() - px(544.)).abs() <= px(12.), "{list:?}");
+
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let header = cx.debug_bounds("dialog-header").expect("sheet header");
+        assert!((header.top() - px(40.)).abs() <= px(1.), "{header:?}");
+
+        cx.simulate_click(point(px(10.), px(8.)), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).controls.dialog_kind(), None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_tools_require_an_explicit_selection(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-pages", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let count = viewer.pages().len();
+                assert!(count > 1);
+                for (selected, expected) in [
+                    (0, [true, true, true, true]),
+                    (1, [false, false, false, false]),
+                    (count, [false, false, false, true]),
+                ] {
+                    viewer.rail.selection.pages = (1..=selected).collect();
+                    let (_, groups) = viewer.more_tools_contents(false, window, cx);
+                    let disabled = [
+                        Action::RotatePagesClockwise,
+                        Action::RotatePagesCounterclockwise,
+                        Action::ExtractPages,
+                        Action::DeletePages,
+                    ]
+                    .map(|action| {
+                        groups.iter().flat_map(|group| &group.tools).find(|tool| {
+                            matches!(tool.item.value, Choice::Command { action: row, .. } if row == action)
+                        }).expect("page command is present").item.disabled
+                    });
+                    assert_eq!(disabled, expected, "{selected} selected pages");
+                }
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

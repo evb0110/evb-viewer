@@ -85,44 +85,43 @@ fn checked(output: &Path, report: &serde_json::Value) -> Result<(), Error> {
 }
 
 /// An indirect DjVu input is a document of several files: the engine converts it with its components
-/// first (`createPdfFileFromInputPaths`), into `scratch`. Other inputs stay as they are.
-fn expand_indirect(inputs: &[PathBuf], scratch: &Scratch) -> Result<Vec<PathBuf>, Error> {
+/// first (`createPdfFileFromInputPaths`), with `convert`. Other inputs stay as they are. Returns the
+/// inputs to combine and what keeps the converted ones; `None` once `stopped`.
+fn expand_indirect<T>(
+    inputs: &[PathBuf],
+    stopped: &dyn Fn() -> bool,
+    convert: &mut dyn FnMut(Vec<PathBuf>, serde_json::Value) -> Result<(PathBuf, T), Option<Error>>,
+) -> Result<(Vec<PathBuf>, Vec<T>), Option<Error>> {
     let mut effective = Vec::with_capacity(inputs.len());
-    for (index, input) in inputs.iter().enumerate() {
-        if !crate::djvu::is_djvu(input) {
+    let mut kept = Vec::new();
+    for input in inputs {
+        let grants = if crate::djvu::is_djvu(input) {
+            crate::djvu::components(input, engine::file_revision(input)?, stopped)?
+        } else {
+            Vec::new()
+        };
+        if grants.is_empty() {
             effective.push(input.clone());
             continue;
         }
-        let revision = engine::file_revision(input)?;
-        let opened =
-            crate::djvu::open(input.clone(), revision, std::time::Duration::from_secs(60))?;
-        if opened.grants.is_empty() {
-            effective.push(input.clone());
-            continue;
-        }
-        let ids: Vec<&str> = opened
-            .grants
-            .iter()
-            .map(|grant| grant.name.as_str())
+        let ids: Vec<&str> = grants.iter().map(|grant| grant.name.as_str()).collect();
+        let job =
+            json!({"kind": "djvu-to-pdf", "options": {"components": ids, "resumable": false}});
+        let files = std::iter::once(input.clone())
+            .chain(grants.iter().map(|grant| grant.path.clone()))
             .collect();
-        let files: Vec<&Path> = std::iter::once(input.as_path())
-            .chain(opened.grants.iter().map(|grant| grant.path.as_path()))
-            .collect();
-        drop(opened.session);
-        let part = Scratch::create()?;
-        let result = engine::run(
-            &files,
-            &part,
-            json!({"kind": "djvu-to-pdf", "options": {"components": ids, "resumable": false}}),
-        )?;
-        let output = result
-            .output
-            .ok_or_else(|| Error::new("protocol", "DjVu conversion did not produce a PDF"))?;
-        let kept = scratch.path().join(format!("indirect-djvu-{index}.pdf"));
-        std::fs::copy(&output, &kept)?;
-        effective.push(kept);
+        let (pdf, holder) = convert(files, job)?;
+        // The engine tells a PDF input by its name.
+        let named = pdf.with_extension("pdf");
+        std::fs::rename(&pdf, &named).map_err(|error| Some(Error::from(error)))?;
+        effective.push(named);
+        kept.push(holder);
     }
-    Ok(effective)
+    Ok((effective, kept))
+}
+
+fn no_pdf() -> Error {
+    Error::new("protocol", "No PDF was produced")
 }
 
 /// The input a failed run stopped at, named in its error (`progress` counts the inputs done).
@@ -140,6 +139,11 @@ fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
     }
 }
 
+pub struct Combined {
+    pub output: jobs::Output,
+    pub source_text_not_preserved: bool,
+}
+
 /// Combine: `inputs` into one PDF through the job supervisor, which `stop` cancels at any point.
 /// `None` when it was stopped. A file the engine cannot read is named in the error (code `input`), and
 /// nothing is made; every input stays as it was.
@@ -150,18 +154,34 @@ pub fn combine(
     match_widths: bool,
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
-) -> Result<jobs::Output, Option<Error>> {
+) -> Result<Combined, Option<Error>> {
     if inputs.is_empty() || !inputs.iter().all(|input| combinable(input)) {
         return Err(Some(Error::new("invalid-request", "Unsupported input")));
     }
-    let scratch = Scratch::create().map_err(|error| Some(Error::from(error)))?;
-    let effective = expand_indirect(inputs, &scratch).map_err(Some)?;
+    // Each conversion is a job of its own, which `stop` kills and whose output the next start
+    // removes if this process dies.
+    let mut source_text_not_preserved = false;
+    let (effective, _converted) =
+        expand_indirect(inputs, &|| stop.stopped(), &mut |files, job| {
+            let spec = Spec {
+                owner,
+                job,
+                inputs: files,
+                resumable: false,
+            };
+            let (output, report) = supervisor.run(spec, stop, &mut |_, _| {})?;
+            source_text_not_preserved |= report["sourceTextNotPreserved"].as_bool() == Some(true);
+            let output = output.ok_or_else(no_pdf)?;
+            Ok((output.path.clone(), output))
+        })?;
     if stop.stopped() {
         return Err(None);
     }
+    let mut job = job(&effective, match_widths);
+    job["options"]["reportSourceText"] = json!(true);
     let spec = Spec {
         owner,
-        job: job(&effective, match_widths),
+        job,
         inputs: effective,
         resumable: false,
     };
@@ -171,9 +191,13 @@ pub fn combine(
         progress(d, t)
     });
     let (output, report) = ran.map_err(|error| error.map(|error| named(error, inputs, done)))?;
-    let output = output.ok_or_else(|| Some(Error::new("protocol", "No PDF was produced")))?;
+    let output = output.ok_or_else(no_pdf)?;
     checked(&output.path, &report).map_err(Some)?;
-    Ok(output)
+    source_text_not_preserved |= report["sourceTextNotPreserved"].as_bool() == Some(true);
+    Ok(Combined {
+        output,
+        source_text_not_preserved,
+    })
 }
 
 /// `sources` as one PDF, for an insertion or an image opened as a document: a single PDF as it is,
@@ -186,16 +210,22 @@ pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf), Error>
             Err(Error::new("invalid-request", "Unsupported input"))
         }
         _ => {
-            let scratch = Scratch::create()?;
-            let effective = expand_indirect(sources, &scratch)?;
+            let (effective, _converted) = expand_indirect(sources, &|| false, &mut |files, job| {
+                let scratch = Scratch::swept().map_err(Error::from)?;
+                let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+                let output = engine::run(&files, &scratch, job)?
+                    .output
+                    .ok_or_else(no_pdf)?;
+                Ok((output, scratch))
+            })
+            .map_err(|error| error.unwrap_or_else(no_pdf))?;
+            let scratch = Scratch::swept()?;
             let result = engine::run(
                 &effective.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 &scratch,
                 job(&effective, false),
             )?;
-            let output = result
-                .output
-                .ok_or_else(|| Error::new("protocol", "No PDF was produced"))?;
+            let output = result.output.ok_or_else(no_pdf)?;
             checked(&output, &result.report)?;
             Ok((Some(scratch), output))
         }

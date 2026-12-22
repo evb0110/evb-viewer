@@ -1179,12 +1179,15 @@ impl Geometry {
             .partition_point(|row| row.rect.top + row.rect.height < top)
     }
 
-    /// The space a start anchor keeps above its row: the top padding for
-    /// the first row, else the divider.
+    /// The space a start anchor keeps above its row: the top padding, or
+    /// the divider where it is thinner (so no strip of the previous row
+    /// shows). The divider grows with zoom; the space above a landing does
+    /// not. Stable keeps the whole divider.
     pub fn start_anchor_inset(&self, page: usize) -> f64 {
         let start = self.row_for_page(page).map_or(1, |row| row.start_page);
         if start > 1 {
-            self.row_gap.unwrap_or(self.inset_top)
+            self.row_gap
+                .map_or(self.inset_top, |gap| gap.min(self.inset_top))
         } else {
             self.inset_top
         }
@@ -1591,6 +1594,17 @@ mod tests {
         }
     }
 
+    /// How much more than the top padding Stable keeps above `page`'s row:
+    /// its divider past the first row, where that is the thicker one.
+    fn stable_landing_excess(geometry: &Geometry, page: usize) -> f64 {
+        match geometry.row_for_page(page) {
+            Some(row) if row.start_page > 1 => {
+                (geometry.row_gap.unwrap_or(0.0) - geometry.inset_top).max(0.0)
+            }
+            _ => 0.0,
+        }
+    }
+
     /// Every projection of one geometry against its recorded answers.
     fn check_queries(geometry: &Geometry, case: &Value, name: &str) -> usize {
         let mut checked = 0;
@@ -1599,8 +1613,25 @@ mod tests {
             let hold: Option<EdgeHold> = serde_json::from_value(query["edgeHold"].clone()).unwrap();
             let actual = geometry.scroll_for_anchor(&anchor, hold);
             let what = format!("{name} scrollForAnchor {query}");
-            close(actual.left, number(&query["result"]["left"]), &what);
-            close(actual.top, number(&query["result"]["top"]), &what);
+            let mut left = number(&query["result"]["left"]);
+            let mut top = number(&query["result"]["top"]);
+            // Wanted difference from Stable: a start landing leaves at most
+            // the top padding above the row, so it rests that much lower.
+            let lower = stable_landing_excess(geometry, anchor.page);
+            // A held top edge already rests there in Stable.
+            let held = hold.is_some_and(|hold| hold.top);
+            if anchor.affinity == Affinity::Start && !held && lower > 0.0 {
+                let end = geometry
+                    .viewport_height
+                    .max(geometry.physical_scroll_height)
+                    - geometry.viewport_height;
+                top = (top + lower).min(end.max(0.0));
+                // Resting lower can put a wider previous row out of view.
+                let (min, max) = geometry.visible_horizontal_bounds(actual.top, Some(anchor.page));
+                left = left.clamp(min, max);
+            }
+            close(actual.left, left, &what);
+            close(actual.top, top, &what);
             checked += 1;
         }
         for query in case["anchorFromScroll"].as_array().unwrap() {
@@ -1648,12 +1679,33 @@ mod tests {
             let page = query["page"].as_u64().unwrap() as usize;
             close(
                 geometry.start_anchor_inset(page),
-                number(&query["result"]),
+                number(&query["result"]) - stable_landing_excess(geometry, page),
                 &format!("{name} startInset"),
             );
             checked += 1;
         }
         checked
+    }
+
+    #[test]
+    fn a_landing_never_leaves_more_than_the_top_padding_above_the_page() {
+        for scale in [0.5, 1.0, 3.7] {
+            let geometry = noldeke(scale);
+            let inset = geometry.row_gap.unwrap().min(GUTTER);
+            let end = geometry.physical_scroll_height - geometry.viewport_height;
+            for page in [1, 2, 4] {
+                let scroll = geometry.scroll_for_anchor(&Anchor::page_start(page), None);
+                let wanted = if page == 1 { GUTTER } else { inset };
+                // The last page can rest lower, at the end of the document.
+                let top = (geometry.page_rects[page - 1].top - wanted).min(end);
+                assert!(
+                    (scroll.top - top).abs() <= 0.5,
+                    "scale {scale} page {page}: {} is not {top}",
+                    scroll.top
+                );
+                assert_eq!(geometry.page_indicator(scroll, 1), page, "scale {scale}");
+            }
+        }
     }
 
     fn noldeke(scale: f64) -> Geometry {

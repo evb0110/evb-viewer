@@ -177,6 +177,58 @@ fn store_files(fixture: &Fixture) -> Vec<String> {
 }
 
 #[test]
+fn save_as_requires_the_document_format_before_committing_edits() {
+    let fixture = Fixture::new("save-as-format");
+    let source = fixture.file("source.pdf", ORIGINAL);
+    let wrong = fixture.file("other.DJVU", EXTERNAL);
+    let mut doc = fixture.open_from(&source);
+    let before = fs::read(fixture.doc_dir().join(manifest::MANIFEST_NAME)).unwrap();
+    assert!(matches!(
+        doc.save(SaveOptions {
+            expected: doc.state().current.as_ref().map(|rev| rev.id),
+            commit: Some(Mutation::new(Change::Append(EDIT_A))),
+            save_as: Some(&wrong),
+            ..SaveOptions::default()
+        }),
+        Err(StoreError::Invalid(_))
+    ));
+    assert_eq!(fs::read(&wrong).unwrap(), EXTERNAL);
+    assert_eq!(
+        fs::read(fixture.doc_dir().join(manifest::MANIFEST_NAME)).unwrap(),
+        before
+    );
+
+    let no_extension = fixture.files.join("copy");
+    assert!(matches!(
+        save_as(&mut doc, &no_extension),
+        Err(StoreError::ReservedTarget(_))
+    ));
+    assert!(!no_extension.exists());
+    let copy = fixture.files.join("copy.PDF");
+    assert!(matches!(
+        save_as(&mut doc, &copy),
+        Ok(SaveResult::Saved { .. })
+    ));
+    assert_eq!(fs::read(copy).unwrap(), ORIGINAL);
+}
+
+#[cfg(unix)]
+#[test]
+fn save_as_refuses_a_non_utf8_filename() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let fixture = Fixture::new("save-as-non-utf8");
+    let source = fixture.file("source.pdf", ORIGINAL);
+    let target = fixture.files.join(OsStr::from_bytes(b"copy-\xff.pdf"));
+    let mut doc = fixture.open_from(&source);
+    assert!(matches!(
+        save_as(&mut doc, &target),
+        Err(StoreError::Invalid(_))
+    ));
+    assert_eq!(fixture.beside(), ["source.pdf"]);
+}
+
+#[test]
 fn an_edit_saves_exactly_once_and_reopens_clean() {
     let fixture = Fixture::new("save");
     let book = fixture.file("Book.pdf", ORIGINAL);

@@ -167,6 +167,16 @@ impl Trace {
     }
 }
 
+const CLOSED_TABS_LIMIT: usize = 20;
+
+/// One closed document tab kept in LIFO order for Reopen Closed Tab (`Ctrl/Cmd+Shift+T`).
+#[derive(Clone)]
+pub struct ClosedTab {
+    pub path: PathBuf,
+    pub title: String,
+    pub view: crate::viewport::ViewState,
+}
+
 type RestartReady = Box<dyn FnOnce(bool, &mut App)>;
 
 /// Maximum time update-restart waits for post-save tab reopens to settle before
@@ -236,6 +246,7 @@ pub struct Session {
     pub(crate) viewer_log: Option<Rc<Trace>>,
     quitting: Option<Confirmations>,
     restarting: Option<Restarting>,
+    closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
     /// One-time Stable-to-Next profile import state from startup.
@@ -286,12 +297,40 @@ pub fn install(
         viewer_log,
         quitting: None,
         restarting: None,
+        closed_tabs: Vec::new(),
         front: None,
         stable_import: None,
         options,
         size,
     });
     super::actions::install(cx);
+}
+
+/// Records a closed document tab for `ReopenClosedTab` (`Ctrl/Cmd+Shift+T`).
+pub fn push_closed_tab(entry: ClosedTab, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let stack = &mut cx.global_mut::<Session>().closed_tabs;
+    stack.push(entry);
+    if stack.len() > CLOSED_TABS_LIMIT {
+        let excess = stack.len() - CLOSED_TABS_LIMIT;
+        stack.drain(..excess);
+    }
+}
+
+/// Pops the most recently closed document tab (LIFO).
+pub fn pop_closed_tab(cx: &mut App) -> Option<ClosedTab> {
+    if !cx.has_global::<Session>() {
+        return None;
+    }
+    cx.global_mut::<Session>().closed_tabs.pop()
+}
+
+/// Whether at least one closed document tab is available to reopen.
+pub fn has_closed_tabs(cx: &App) -> bool {
+    cx.try_global::<Session>()
+        .is_some_and(|session| !session.closed_tabs.is_empty())
 }
 
 /// Records the synchronous Stable-to-Next profile import outcome for startup notice delivery.
@@ -321,6 +360,13 @@ pub fn restored_tab(tab: &str, ok: bool, cx: &mut App) {
         inspection.pending.remove(tab);
     }
     finish_inspection(cx);
+}
+
+pub(super) fn needs_activation_inspection(cx: &App) -> bool {
+    cx.global::<Session>()
+        .store
+        .as_ref()
+        .is_some_and(Store::needs_activation_inspection)
 }
 
 fn finish_inspection(cx: &mut App) {
@@ -691,8 +737,11 @@ pub(crate) fn present_in(
     let (handle, target_pane) = target_window(target.as_ref(), cx);
     let from_disk = handle.is_some_and(|handle| {
         handle
-            .read(cx)
-            .is_ok_and(|workspace| workspace.dirty_split(opened.grant(), cx))
+            .update(cx, |workspace, _, cx| {
+                workspace.clear_open_failure(&opened.grant().path, cx);
+                workspace.dirty_split(opened.grant(), cx)
+            })
+            .unwrap_or(false)
     });
     if let (Some(handle), Some(pane)) = (handle, target_pane.as_deref()) {
         let shown = handle
@@ -811,7 +860,7 @@ pub(crate) fn open_image_in(
                     cx,
                 );
                 let document = super::document::recovered(name, edits, Default::default(), cx);
-                open_shared_in(document, target, cx);
+                open_shared_in(document, &path, target, cx);
             }
             Err(error) => {
                 log(json!({"event": "open-failed", "error": error.code}), cx);
@@ -826,6 +875,7 @@ pub(crate) fn open_image_in(
 /// A document the application made opens in a new tab of the target pane (or front window), else in a new window.
 fn open_shared_in(
     document: Entity<SharedDocument>,
+    source: &Path,
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
@@ -833,6 +883,7 @@ fn open_shared_in(
     match handle {
         Some(handle) => {
             let _ = handle.update(cx, |workspace, window, cx| {
+                workspace.clear_open_failure(source, cx);
                 workspace.open_shared(document, target_pane.as_deref(), window, cx);
                 window.activate_window();
             });
@@ -1254,7 +1305,12 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
 
 /// Opens the start-up windows: the claimed session, then the first activation into the window in
 /// front. Without a profile (diagnostic runs) only `initial` opens.
-pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx: &mut AsyncApp) {
+pub async fn start(
+    options: Options,
+    initial: Option<Result<Opened, Error>>,
+    cx: &mut AsyncApp,
+) -> bool {
+    let mut empty_start = options.file.is_none() && initial.is_none();
     let store = cx.update(|cx| cx.global::<Session>().store.clone());
     let recovery = cx
         .background_executor()
@@ -1280,6 +1336,16 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
             .spawn(async move { claim(&checkpoints).map(|restore| (restore, checkpoints)) });
         match task.await {
             Ok((mut restore, checkpoints)) => {
+                empty_start &= restore.claim.unreadable.is_empty()
+                    && restore.claim.documents() == 0
+                    && restore.claim.windows.iter().all(|stored| {
+                        stored.directories.is_empty()
+                            && stored
+                                .workspace
+                                .not_reopened
+                                .as_ref()
+                                .is_none_or(Vec::is_empty)
+                    });
                 if !restore.claim.unreadable.is_empty() {
                     session_restore_issue = true;
                     let count = restore.claim.unreadable.len();
@@ -1308,6 +1374,7 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
                 });
             }
             Err(error) => {
+                empty_start = false;
                 session_restore_issue = true;
                 eprintln!("evb-viewer-next: the previous session cannot be read: {error}");
                 cx.update(|cx| {
@@ -1385,8 +1452,36 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
     }
     let mut startup_notices: Vec<_> = panic_notice.into_iter().collect();
     if let Some(notice) = cx.update(crate::shell::settings::Settings::take_startup_notice) {
-        cx.update(|cx| log(json!({"event": "settings-startup-notice"}), cx));
-        startup_notices.push(notice);
+        cx.update(|cx| {
+            use crate::{shell::settings::Settings, ui};
+
+            log(json!({"event": "settings-startup-notice"}), cx);
+            let settings = cx.global::<Settings>();
+            if matches!(
+                settings.error,
+                Some("errors.settings.load" | "errors.settings.storageUnavailable")
+            ) {
+                let title = settings
+                    .active
+                    .strings
+                    .text("errors.settings.load")
+                    .to_owned();
+                if let Some(toasts) = front(cx)
+                    .and_then(|handle| handle.read(cx).ok().map(|workspace| workspace.toasts()))
+                {
+                    toasts.update(cx, |host, cx| {
+                        host.push(
+                            ui::ToastItem::new("settings-load-error", ui::ToastTone::Error, title)
+                                .description(notice)
+                                .lifetime(ui::ToastLifetime::Persistent),
+                            cx,
+                        );
+                    });
+                }
+            } else {
+                startup_notices.push(notice);
+            }
+        });
     }
     if session_restore_issue {
         cx.update(|cx| {
@@ -1443,6 +1538,7 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
         });
     }
     finish_stable_import(cx);
+    empty_start
 }
 
 fn deliver_stable_import_summary(summary: crate::stable_import::ImportSummary, cx: &mut App) {

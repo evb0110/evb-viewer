@@ -521,6 +521,7 @@ pub(crate) enum AnnotationEdit<'a> {
 /// A Save frozen on the UI thread (S1); `run` does the writing on a worker. Edits made meanwhile, in this
 /// view or a linked one, get later revisions and stay unsaved when `finish_save` settles it.
 pub struct SaveTicket {
+    pub(crate) scan_preferences: Option<crate::scan::preferences::SaveInput>,
     source: PathBuf,
     revision: String,
     document: Arc<Slot>,
@@ -553,6 +554,7 @@ enum Outcome {
 }
 
 pub struct SaveDone {
+    pub(crate) scan_hashes: crate::scan::preferences::SaveHashes,
     pending: PendingSave,
     outcome: Outcome,
     result: Result<Saved, Error>,
@@ -1527,13 +1529,15 @@ impl PilotEdit {
         self.push(note)
     }
 
-    /// An image placed on `page_index` from a prepared PNG or JPEG raster: centred, at its
-    /// natural turned size (96 pixels to the inch) and at most half the page across, starting
-    /// at its EXIF quarter-turn rotation while keeping original bytes for plain turns.
+    /// An image placed on `page_index` from a prepared PNG or JPEG raster: centred at `at`
+    /// (in PDF page coordinates, or the page centre when `None`), clamped inside the page,
+    /// at its natural turned size (96 pixels to the inch) and at most half the page across,
+    /// starting at its EXIF quarter-turn rotation while keeping original bytes for plain turns.
     pub(crate) fn image_draft_from_prepared(
         page_index: u32,
         page: PageBox,
         prepared: PreparedImage,
+        at: Option<[f64; 2]>,
     ) -> Entity {
         let PreparedImage { raster, rotation } = prepared;
         let (w, h) = (
@@ -1544,30 +1548,41 @@ impl PilotEdit {
             crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
         // Points at 96 pixels to the inch. Fit the half-page limit to the turned
         // displayed footprint so quarter-turned portrait photos stay within half the page.
-        let (disp_w, disp_h) = if matches!(rotation, 90 | 270) {
+        let quarter_turned = matches!(rotation, 90 | 270);
+        let (disp_w, disp_h) = if quarter_turned {
             (h * 0.75 / pw, w * 0.75 / ph)
         } else {
             (w * 0.75 / pw, h * 0.75 / ph)
         };
         let fit = (0.5 / disp_w).min(0.5 / disp_h).min(1.);
         let (fw, fh) = (w * 0.75 * fit / pw, h * 0.75 * fit / ph);
+        let (vis_w, vis_h) = (disp_w * fit, disp_h * fit);
+        let [mx, my] = at
+            .map(|pdf_pt| geometry::marker_point(page, pdf_pt))
+            .unwrap_or([0.5, 0.5]);
+        let half_w = vis_w * 0.5;
+        let half_h = vis_h * 0.5;
+        let cx = mx.clamp(half_w, (1. - half_w).max(half_w));
+        let cy = my.clamp(half_h, (1. - half_h).max(half_h));
         entity(
             Kind::PlacedImage,
             page_index,
             None,
-            json!({"rect": {"left": (1. - fw) / 2., "top": (1. - fh) / 2., "width": fw, "height": fh},
+            json!({"rect": {"left": cx - fw * 0.5, "top": cy - fh * 0.5, "width": fw, "height": fh},
                 "rotation": rotation, "image": raster}),
         )
     }
 
-    /// An image placed on `page_index` from its PNG or JPEG `bytes`: centred, at its natural size (96 pixels
-    /// to the inch) and at most half the page across, its bytes kept with it (Electron's draft raster).
+    /// An image placed on `page_index` from its PNG, JPEG, or WebP `bytes`: centred at `at`
+    /// (or the page centre when `None`), at its natural size (96 pixels to the inch) and at
+    /// most half the page across, its bytes kept with it (Electron's draft raster).
     #[cfg(test)]
     pub fn image_draft(page_index: u32, page: PageBox, bytes: &[u8]) -> Result<Entity, Error> {
         Ok(Self::image_draft_from_prepared(
             page_index,
             page,
             prepare_image(bytes)?,
+            None,
         ))
     }
 
@@ -1666,16 +1681,16 @@ impl PilotEdit {
         self.history.can_redo()
     }
 
+    #[cfg(test)]
     pub fn undo(&mut self) -> bool {
-        let changed = self.step(crate::history::ledger::Direction::Undo);
-        self.generation += u64::from(changed);
-        changed
+        self.step(crate::history::ledger::Direction::Undo, false)
+            .unwrap()
     }
 
+    #[cfg(test)]
     pub fn redo(&mut self) -> bool {
-        let changed = self.step(crate::history::ledger::Direction::Redo);
-        self.generation += u64::from(changed);
-        changed
+        self.step(crate::history::ledger::Direction::Redo, false)
+            .unwrap()
     }
 
     pub fn dirty(&self) -> bool {
@@ -1990,6 +2005,7 @@ impl PilotEdit {
             .metadata()
             .pending(pages.len() as u32, &self.untitled);
         Ok(SaveTicket {
+            scan_preferences: None,
             source: self.source.clone(),
             revision: revision.to_owned(),
             document: self.document.clone(),
@@ -2123,7 +2139,10 @@ impl SaveTicket {
     /// The engine writes the frozen edits onto the document's current bytes; the store commits them as
     /// the working revision (S2a) and publishes. Runs on a worker, holding the document's directory.
     pub fn run(self) -> SaveDone {
+        use crate::scan::preferences;
+
         let Self {
+            scan_preferences,
             source,
             revision,
             document,
@@ -2141,14 +2160,42 @@ impl SaveTicket {
         #[cfg(test)]
         if fake_publish {
             return SaveDone {
+                scan_hashes: Default::default(),
                 pending,
                 outcome: Outcome::Published(Vec::new()),
                 result: Ok(Saved::Done),
                 kept_originals: Vec::new(),
             };
         }
+        if let Some(path) = &save_as
+            && let Err(error) = DocumentDirectory::check_save_as_target("pdf", path)
+        {
+            return SaveDone {
+                scan_hashes: Default::default(),
+                pending,
+                outcome: Outcome::Unwritten,
+                result: Err(store_error(error)),
+                kept_originals: Vec::new(),
+            };
+        }
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
+        let mut scan_hashes = preferences::SaveHashes::default();
+        let scan_choices = scan_preferences.is_some_and(|scan| {
+            let Ok(saved) = preferences::load(&scan.profile, preferences::now_ms()) else {
+                return false;
+            };
+            if scan.load_source && !saved.documents.is_empty() {
+                let path = slot
+                    .as_ref()
+                    .and_then(|directory| directory.state().destination)
+                    .map_or_else(|| source.clone(), PathBuf::from);
+                scan_hashes.source = preferences::sha256(&path)
+                    .ok()
+                    .filter(|hash| saved.documents.contains_key(hash));
+            }
+            scan_hashes.source.is_some() || saved.has_document_choices(&scan.options)
+        });
         let (outcome, result, kept_originals) =
             match ensure_directory(&mut slot, &document, &source, &revision) {
                 Ok(directory) => publish(
@@ -2177,7 +2224,16 @@ impl SaveTicket {
                 error
             }
         });
+        if result.is_ok()
+            && scan_choices
+            && let Some(path) = slot
+                .as_ref()
+                .and_then(|directory| directory.state().destination)
+        {
+            scan_hashes.published = preferences::sha256(Path::new(&path)).ok();
+        }
         SaveDone {
+            scan_hashes,
             pending,
             outcome,
             result,
@@ -2746,19 +2802,20 @@ fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
         "byteLength": bytes.len(), "sha256": sha256, "width": width, "height": height})
 }
 
-/// Validates PNG/JPEG `bytes` and resolves EXIF orientation. Runs on a worker thread so
-/// mirrored images never decode/re-encode on the UI thread.
+/// Validates PNG, JPEG, or WebP `bytes` and resolves EXIF orientation. Runs on a worker
+/// thread so WebP conversion and mirrored EXIF baking never block the UI thread.
 pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     use image::{ImageDecoder as _, metadata::Orientation};
 
-    let refuse = || Error::new("image", "Choose a PNG or JPEG image.");
+    let refuse = || Error::new("image", "Choose a PNG, JPEG, or WebP image.");
     if bytes.is_empty() || bytes.len() > MAX_RASTER {
         return Err(refuse());
     }
     let format = image::guess_format(bytes).map_err(|_| refuse())?;
-    let mime = match format {
-        image::ImageFormat::Png => "image/png",
-        image::ImageFormat::Jpeg => "image/jpeg",
+    let direct_mime = match format {
+        image::ImageFormat::Png => Some("image/png"),
+        image::ImageFormat::Jpeg => Some("image/jpeg"),
+        image::ImageFormat::WebP => None,
         _ => return Err(refuse()),
     };
     let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
@@ -2769,43 +2826,52 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         return Err(refuse());
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    match orientation {
-        Orientation::NoTransforms => Ok(PreparedImage {
-            raster: raster_record(bytes, mime, width, height),
-            rotation: 0,
-        }),
-        Orientation::Rotate90 => Ok(PreparedImage {
-            raster: raster_record(bytes, mime, width, height),
-            rotation: 90,
-        }),
-        Orientation::Rotate180 => Ok(PreparedImage {
-            raster: raster_record(bytes, mime, width, height),
-            rotation: 180,
-        }),
-        Orientation::Rotate270 => Ok(PreparedImage {
-            raster: raster_record(bytes, mime, width, height),
-            rotation: 270,
-        }),
-        mirrored => {
-            let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|_| refuse())?;
-            decoded.apply_orientation(mirrored);
-            let (out_w, out_h) = (decoded.width(), decoded.height());
-            if out_w == 0 || out_h == 0 || out_w > 32_768 || out_h > 32_768 {
-                return Err(refuse());
+    if let Some(mime) = direct_mime {
+        match orientation {
+            Orientation::NoTransforms => {
+                return Ok(PreparedImage {
+                    raster: raster_record(bytes, mime, width, height),
+                    rotation: 0,
+                });
             }
-            let mut png = Vec::new();
-            decoded
-                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-                .map_err(|_| refuse())?;
-            if png.len() > MAX_RASTER {
-                return Err(refuse());
+            Orientation::Rotate90 => {
+                return Ok(PreparedImage {
+                    raster: raster_record(bytes, mime, width, height),
+                    rotation: 90,
+                });
             }
-            Ok(PreparedImage {
-                raster: raster_record(&png, "image/png", out_w, out_h),
-                rotation: 0,
-            })
+            Orientation::Rotate180 => {
+                return Ok(PreparedImage {
+                    raster: raster_record(bytes, mime, width, height),
+                    rotation: 180,
+                });
+            }
+            Orientation::Rotate270 => {
+                return Ok(PreparedImage {
+                    raster: raster_record(bytes, mime, width, height),
+                    rotation: 270,
+                });
+            }
+            _ => {}
         }
     }
+    let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|_| refuse())?;
+    decoded.apply_orientation(orientation);
+    let (out_w, out_h) = (decoded.width(), decoded.height());
+    if out_w == 0 || out_h == 0 || out_w > 32_768 || out_h > 32_768 {
+        return Err(refuse());
+    }
+    let mut png = Vec::new();
+    decoded
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|_| refuse())?;
+    if png.len() > MAX_RASTER {
+        return Err(refuse());
+    }
+    Ok(PreparedImage {
+        raster: raster_record(&png, "image/png", out_w, out_h),
+        rotation: 0,
+    })
 }
 
 /// A PNG or JPEG as the raster record drafts and Save carry: bytes, digest and pixel size.

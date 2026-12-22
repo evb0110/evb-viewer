@@ -16,7 +16,7 @@ use crate::{
     ocr::session::fill,
     scan::{
         findings, job,
-        settings::{Options, OutputMode, PageOverride, PictureZoneLayer},
+        settings::{Half, Options, OutputMode, PageOverride, PictureZoneLayer},
     },
     shell::{settings::Settings, theme::Theme},
     ui::{
@@ -860,57 +860,14 @@ impl Viewer {
         };
         let theme_copy = *theme;
 
-        let mut left_cluster = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(tokens::SPACE_SM * scale));
-        if self.scan.narrow {
-            let prev_entity = entity.clone();
-            left_cluster = left_cluster.child(
-                IconButton::new(
-                    "scan-preview-prev-page",
-                    "ph:caret-left",
-                    strings.text("pageDropdown.previousPage").to_owned(),
-                )
-                .size(px(control_h))
-                .icon_size(px(icon_sm))
-                .disabled(page <= 1 || running)
-                .on_click(move |_, _, cx| {
-                    prev_entity.update(cx, |viewer, cx| {
-                        viewer.scan_page_to(viewer.scan.page.saturating_sub(1), cx);
-                    });
-                }),
-            );
-        }
-        left_cluster = left_cluster.child(
-            div()
-                .id("scan-preview-page-label")
-                .font(font(tokens::FONT_MONO[0]))
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.muted)
-                .whitespace_nowrap()
-                .child(page_readout),
-        );
-        if self.scan.narrow {
-            let next_entity = entity.clone();
-            left_cluster = left_cluster.child(
-                IconButton::new(
-                    "scan-preview-next-page",
-                    "ph:caret-right",
-                    strings.text("pageDropdown.nextPage").to_owned(),
-                )
-                .size(px(control_h))
-                .icon_size(px(icon_sm))
-                .disabled(page >= total || running)
-                .on_click(move |_, _, cx| {
-                    next_entity.update(cx, |viewer, cx| {
-                        viewer.scan_page_to(viewer.scan.page.saturating_add(1), cx);
-                    });
-                }),
-            );
-        }
+        let left_cluster = div()
+            .id("scan-preview-page-label")
+            .font(font(tokens::FONT_MONO[0]))
+            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.muted)
+            .whitespace_nowrap()
+            .child(page_readout);
 
         let zone_entity = entity.clone();
         let zone_toggle = IconButton::new(
@@ -1094,7 +1051,13 @@ impl Viewer {
             .flex_none()
             .flex_wrap()
             .items_center()
-            .justify_between()
+            .map(|el| {
+                if self.scan.narrow {
+                    el.justify_center()
+                } else {
+                    el.justify_between()
+                }
+            })
             .min_h(px((40.0 * scale).round()))
             .gap(px(tokens::SPACE_SM * scale))
             .px(px(tokens::SPACE_9XL * scale))
@@ -1103,7 +1066,9 @@ impl Viewer {
             .border_color(theme.border)
             .bg(theme.chrome)
             .child(left_cluster)
-            .child(right_cluster)
+            .child(right_cluster.when(self.scan.narrow, |el| {
+                el.w_full().min_w_0().justify_center()
+            }))
             .into_any_element()
     }
 
@@ -1471,7 +1436,12 @@ impl Viewer {
         Some(banner.into_any_element())
     }
 
-    pub(super) fn scan_preview(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn scan_preview(
+        &self,
+        theme: &Theme,
+        crop_focus: Option<Half>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let entity = cx.entity();
         let active = &cx.global::<Settings>().active;
         let dark = active.dark;
@@ -1568,6 +1538,7 @@ impl Viewer {
                             area: self.scan_box(shown, output, &own)?,
                             manual,
                             dragging,
+                            focused: crop_focus == Some(output.half),
                         })
                     })
                     .collect();
@@ -1629,8 +1600,9 @@ impl Viewer {
                         draft: true,
                     });
                 }
-                let show_original_boxes =
-                    options.preserve_original_quality || self.scan.drag.is_some();
+                let show_original_boxes = options.preserve_original_quality
+                    || self.scan.drag.is_some()
+                    || crop_focus.is_some();
                 let (original_image, (orig_w, orig_h)) = (shown.original.clone(), shown.turned);
                 let zoom = self.scan.zoom;
                 let pan = self.scan.pan;
@@ -1735,12 +1707,12 @@ impl Viewer {
                     fold_clip: (f64, f64),
                     detail_tile: Option<(Area, Arc<RenderImage>)>,
                     show_placement_anchors: bool,
+                    crop_focused: bool,
                     active_alignment: crate::scan::settings::Alignment,
                 }
 
                 let mut canvas_sizes: Vec<(f32, f32)> = Vec::with_capacity(shown.outputs.len());
-                let mut output_halves: Vec<crate::scan::settings::Half> =
-                    Vec::with_capacity(shown.outputs.len());
+                let mut output_halves: Vec<Half> = Vec::with_capacity(shown.outputs.len());
                 let mut paint_outputs: Vec<CleanedOutputPaint> =
                     Vec::with_capacity(shown.outputs.len());
                 let mut labels: Vec<String> = Vec::with_capacity(shown.outputs.len());
@@ -1791,6 +1763,7 @@ impl Viewer {
                         fold_clip: output.fold_clip,
                         detail_tile,
                         show_placement_anchors,
+                        crop_focused: crop_focus == Some(half),
                         active_alignment,
                     });
                 }
@@ -1901,6 +1874,7 @@ impl Viewer {
                                             window,
                                             fitted_half,
                                             item.canvas_content,
+                                            item.crop_focused,
                                             overlay_colors,
                                         );
                                     }
@@ -2310,7 +2284,7 @@ impl Viewer {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(theme.elevated)
+            .bg(theme.canvas)
             .on_scroll(
                 cx.listener(|viewer, event: &ScrollEvent, _, cx| viewer.scan_scroll(event, cx)),
             )
@@ -2329,7 +2303,7 @@ impl Viewer {
             .min_w_0()
             .map(|s| {
                 if self.scan.narrow {
-                    s.min_h(px(NARROW_PREVIEW_HEIGHT))
+                    s.flex_grow(2.0).min_h(px(NARROW_PREVIEW_HEIGHT))
                 } else {
                     s.min_h_0()
                 }

@@ -273,6 +273,7 @@ impl Viewer {
                     self.editor.select(None);
                 } else {
                     self.editor.tool = None;
+                    self.editor.annotation_select = true;
                     self.editor.select(Some(id));
                 }
                 self.record(json!({"event":"shape-added","tool":sketch.figure.tool(),
@@ -289,6 +290,7 @@ impl Viewer {
     pub(super) fn place_prepared_image(
         &mut self,
         prepared: crate::pilot_edit::PreparedImage,
+        target: Option<(usize, [f64; 2])>,
         cx: &mut Context<Self>,
     ) {
         if self.editor.blocked() || !self.can_annotate() {
@@ -297,13 +299,17 @@ impl Viewer {
         let Some(doc) = &mut self.document else {
             return;
         };
-        let page_index = self.page.saturating_sub(1) as u32;
+        let (page_index, at) = match target {
+            Some((page, pt)) if page >= 1 && page <= doc.pages.len() => (page as u32 - 1, Some(pt)),
+            _ => (self.page.saturating_sub(1) as u32, None),
+        };
         let Some(page) = doc.pages.get(page_index as usize).copied() else {
             return;
         };
-        let image = PilotEdit::image_draft_from_prepared(page_index, page, prepared);
+        let image = PilotEdit::image_draft_from_prepared(page_index, page, prepared, at);
         doc.text.clear();
         self.editor.tool = None;
+        self.editor.annotation_select = false;
         self.editor.select(None);
         self.editor.image = Some(image);
         self.record(json!({"event":"image-draft","page":page_index+1}));
@@ -313,7 +319,7 @@ impl Viewer {
     #[cfg(test)]
     pub(super) fn place_image(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         match crate::pilot_edit::prepare_image(&bytes) {
-            Ok(prepared) => self.place_prepared_image(prepared, cx),
+            Ok(prepared) => self.place_prepared_image(prepared, None, cx),
             Err(error) => {
                 self.editor.feedback(error.message);
                 cx.notify();
@@ -344,8 +350,18 @@ impl Viewer {
         cx.notify();
     }
 
-    /// The image command: a PNG or JPEG file from the system picker.
+    /// The image command: a PNG, JPEG, or WebP file from the system picker.
     pub(super) fn pick_image(&mut self, cx: &mut Context<Self>) {
+        self.pick_image_at(None, cx);
+    }
+
+    /// Picks an image file and places it at the right-clicked page and point (or centred on the
+    /// current page when `target` is `None`).
+    pub(super) fn pick_image_at(
+        &mut self,
+        target: Option<(usize, [f64; 2])>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.blocked() || !self.can_annotate() {
             return;
         }
@@ -372,7 +388,7 @@ impl Viewer {
                     return;
                 }
                 match read {
-                    Ok(prepared) => viewer.place_prepared_image(prepared, cx),
+                    Ok(prepared) => viewer.place_prepared_image(prepared, target, cx),
                     Err(error) => {
                         viewer.editor.feedback(error.message);
                         cx.notify();
@@ -384,8 +400,17 @@ impl Viewer {
     }
 
     /// Paste with nothing to paste into: an image on the clipboard is placed on the page in view.
-    /// Preparing runs off the UI thread so mirrored EXIF images never block rendering.
     pub(super) fn paste_image(&mut self, cx: &mut Context<Self>) -> bool {
+        self.paste_image_at(None, cx)
+    }
+
+    /// Pastes a PNG, JPEG, or WebP image from the clipboard at the right-clicked page and point
+    /// (or centred on the current page when `target` is `None`). Preparing runs off the UI thread.
+    pub(super) fn paste_image_at(
+        &mut self,
+        target: Option<(usize, [f64; 2])>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.editor.blocked() || !self.can_annotate() {
             return false;
         }
@@ -396,7 +421,7 @@ impl Viewer {
             gpui::ClipboardEntry::Image(image)
                 if matches!(
                     image.format,
-                    gpui::ImageFormat::Png | gpui::ImageFormat::Jpeg
+                    gpui::ImageFormat::Png | gpui::ImageFormat::Jpeg | gpui::ImageFormat::Webp
                 ) =>
             {
                 Some(image.bytes.clone())
@@ -417,7 +442,7 @@ impl Viewer {
                     return;
                 }
                 match prepared {
-                    Ok(prepared) => viewer.place_prepared_image(prepared, cx),
+                    Ok(prepared) => viewer.place_prepared_image(prepared, target, cx),
                     Err(error) => {
                         viewer.editor.feedback(error.message);
                         cx.notify();

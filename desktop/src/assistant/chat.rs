@@ -54,28 +54,35 @@ pub enum Role {
     Notice,
 }
 
-/// A status line in the transcript, shown in the reader's language. Every
-/// key exists in the nine catalogs; `text` keeps the English form.
+/// A localized transcript status or a provider's own error message.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Notice {
-    pub key: &'static str,
-    pub params: Vec<(&'static str, String)>,
+pub enum Notice {
+    Localized {
+        key: &'static str,
+        params: Vec<(&'static str, String)>,
+    },
+    ProviderError(String),
 }
 
 impl Notice {
     pub fn new(key: &'static str, params: &[(&'static str, &str)]) -> Self {
-        Self {
+        Self::Localized {
             key,
             params: params.iter().map(|(k, v)| (*k, (*v).to_owned())).collect(),
         }
     }
 
     pub fn render(&self, strings: &crate::shell::catalog::Strings) -> String {
-        let mut text = strings.text(self.key).to_owned();
-        for (name, value) in &self.params {
-            text = text.replace(&format!("{{{name}}}"), value);
+        match self {
+            Self::Localized { key, params } => {
+                let mut text = strings.text(key).to_owned();
+                for (name, value) in params {
+                    text = text.replace(&format!("{{{name}}}"), value);
+                }
+                text
+            }
+            Self::ProviderError(detail) => detail.clone(),
         }
-        text
     }
 
     pub(super) fn missing_node(driver: Driver) -> Self {
@@ -776,7 +783,54 @@ impl Chats {
     pub fn discard(&mut self, key: &Key) {
         if let Some(conversation) = self.conversations.remove(key) {
             self.scopes.revoke_session(&conversation.session_key);
+            // A start still running sends nothing and drops the session it made.
+            conversation
+                .cancel
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             let process = conversation.process;
+            thread::spawn(move || {
+                if let Some(mut session) = process.lock().unwrap().take() {
+                    session.stop();
+                }
+            });
+        }
+    }
+
+    /// Stops an instance whose configuration changed (`retireInstance`): its
+    /// processes end and a running turn is cancelled. The transcripts stay,
+    /// and the next message starts the new configuration. `gone`: the
+    /// instance was deleted, and its conversations go with it.
+    pub fn retire_instance(&mut self, instance: &str, gone: bool) {
+        let keys: Vec<Key> = self
+            .conversations
+            .keys()
+            .filter(|k| k.instance == instance)
+            .cloned()
+            .collect();
+        for key in keys {
+            if gone {
+                self.discard(&key);
+                continue;
+            }
+            self.stop(&key);
+            let conversation = self.conversations.get_mut(&key).expect("listed above");
+            self.scopes.revoke_session(&conversation.session_key);
+            let process = std::mem::take(&mut conversation.process);
+            conversation.started_with = None;
+            let generation = conversation.generation;
+            if conversation.busy() {
+                self.apply_event(Tagged {
+                    key: key.clone(),
+                    generation,
+                    event: Ok(Event::Interrupted),
+                });
+            }
+            // What the old process still reports is dropped as late.
+            self.next_generation += 1;
+            let conversation = self.conversations.get_mut(&key).expect("listed above");
+            conversation.generation = self.next_generation;
+            // A start still running sees its cancelled turn and drops the
+            // session it made, which ends the process.
             thread::spawn(move || {
                 if let Some(mut session) = process.lock().unwrap().take() {
                     session.stop();
@@ -824,6 +878,9 @@ impl Chats {
         for key in keys {
             if let Some(conversation) = self.conversations.remove(&key) {
                 self.scopes.revoke_session(&conversation.session_key);
+                conversation
+                    .cancel
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
                 if let Some(mut session) = conversation.process.lock().unwrap().take() {
                     session.stop();
                 }
@@ -997,10 +1054,9 @@ impl Chats {
             Ok(Event::Failed(detail)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
                 conversation.status = Status::Idle;
-                conversation.messages.push(Message::notice(Notice::new(
-                    "dialogs.agentAssistant.providerReported",
-                    &[("provider", provider), ("detail", &detail)],
-                )));
+                conversation
+                    .messages
+                    .push(Message::notice(Notice::ProviderError(detail)));
             }
             Ok(Event::Exited(reason)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
@@ -1031,7 +1087,8 @@ fn start(
     generation: u64,
     events: UnboundedSender<Tagged>,
 ) -> Result<Box<dyn Session>, Notice> {
-    let label = instance.display_name.as_str();
+    let label = instance.label();
+    let label = label.as_str();
     let launch = providers::prepare(instance, &environment.secrets, &environment.shell).map_err(
         |blocked| match blocked {
             Blocked::Missing => Notice::new(
@@ -1043,7 +1100,7 @@ fn start(
                 &[],
             ),
             Blocked::MissingNode => Notice::missing_node(instance.driver),
-            Blocked::Home(key) => Notice::new(key, &[]),
+            Blocked::Refused(key) => Notice::new(key, &[]),
             Blocked::Disabled => Notice::new("dialogs.agentAssistant.instanceUnavailable", &[]),
             Blocked::Reauthorize(name) => Notice::new(
                 "dialogs.agentAssistant.secretUnreadable",
@@ -1081,7 +1138,7 @@ fn start(
         },
         send,
     )
-    .map_err(reported)?;
+    .map_err(Notice::ProviderError)?;
     thread::spawn(move || {
         while let Ok(event) = receive.recv() {
             let exit = matches!(event, Event::Exited(_));

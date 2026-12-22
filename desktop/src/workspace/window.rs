@@ -52,7 +52,7 @@ use gpui::{
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
 };
@@ -62,6 +62,10 @@ pub type AgentTabs<'a> = (
     Option<&'a String>,
     Vec<(&'a String, &'a String, bool, &'a Entity<Viewer>)>,
 );
+
+fn open_failure_id(path: &Path) -> String {
+    format!("open-failure-{path:?}")
+}
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(12);
 /// `MAX_WINDOW_TITLE_FILE_NAME_LENGTH` in `appWindowTitle.ts`, in UTF-16 units as JavaScript counts.
@@ -500,7 +504,7 @@ pub fn open_restored(
     options: Options,
     id: String,
     stored: Stored,
-    seeds: Vec<Seed>,
+    mut seeds: Vec<Seed>,
     cx: &mut App,
 ) -> oneshot::Receiver<()> {
     let workspace = &stored.workspace;
@@ -519,6 +523,20 @@ pub fn open_restored(
         workspace.active_pane_id.as_deref(),
     )
     .unwrap_or_else(Model::new);
+    if !session::needs_activation_inspection(cx) {
+        for (seed, tab) in seeds.iter_mut().zip(&workspace.tabs) {
+            if seed.notice.is_none()
+                && seed.tab.shared.is_none()
+                && tab.has_document()
+                && tab.requires_save_as_on_first_save != Some(true)
+                && model
+                    .pane_of(&tab.tab_id)
+                    .is_some_and(|pane| pane.active.as_deref() != Some(&tab.tab_id))
+            {
+                seed.tab.cold_checkpoint = Some(tab.clone());
+            }
+        }
+    }
     let notices = workspace.not_reopened.clone().unwrap_or_default();
     let task = open_window(cx, |window, cx| {
         let mut workspace = WorkspaceWindow::new(options, model, seeds, None, Some(id), window, cx);
@@ -668,7 +686,11 @@ impl WorkspaceWindow {
             }
             let id = workspace.add(seed, restored, window, cx);
             if restored && has_document {
-                workspace.restoring.insert(id.clone());
+                if workspace.tabs[&id].read(cx).is_cold() {
+                    session::restored_tab(&id, true, cx);
+                } else {
+                    workspace.restoring.insert(id);
+                }
             }
         }
         // A restored pane whose tabs could not come back keeps a blank tab of its own.
@@ -694,6 +716,9 @@ impl WorkspaceWindow {
         }
         if workspace.model.tabs().is_empty() {
             workspace.add(Seed::blank(), false, window, cx);
+        }
+        if restored {
+            workspace.reconcile_tab_lifecycle(cx);
         }
         workspace.focus_active(window, cx);
         workspace.sync_chrome(window, cx);
@@ -1015,6 +1040,11 @@ impl WorkspaceWindow {
         self.shortened_tabs.contains(tab)
     }
 
+    #[cfg(test)]
+    pub(super) fn notice_texts_for_test(&self) -> Vec<String> {
+        self.notices.iter().map(|n| n.text.clone()).collect()
+    }
+
     /// Opens `tab`'s menu on its pane's shown view, at the pointer `at`, else under the tab (Shift+F10).
     /// Nothing changes until a command is chosen.
     pub(super) fn tab_menu(
@@ -1051,6 +1081,8 @@ impl WorkspaceWindow {
                 .map(|(command, label)| {
                     let row = ChoiceRow {
                         label,
+                        disabled: command == TabCommand::ReopenClosedTab
+                            && !session::has_closed_tabs(cx),
                         icon: command.icon(),
                         section: command.section(),
                     };
@@ -1150,6 +1182,8 @@ impl WorkspaceWindow {
         let any = action.as_any();
         if any.is::<commands::NewTab>() {
             self.run_guarded(Action::NewTab, window, cx);
+        } else if any.is::<commands::ReopenClosedTab>() {
+            self.run_guarded(Action::ReopenClosedTab, window, cx);
         } else if any.is::<commands::Close>() {
             if let Some(tab) = self.model.active_tab().cloned() {
                 self.close_tab(&tab, window, cx);
@@ -1619,12 +1653,37 @@ impl WorkspaceWindow {
         let labels = toast_labels(cx);
         let mut items = Vec::new();
         let mut seen_tabs = BTreeSet::new();
+        let mut seen_documents = BTreeSet::new();
         for pane in &self.model.panes {
             if let Some(tab) = pane.active.as_ref()
                 && seen_tabs.insert(tab.clone())
                 && let Some(viewer) = self.tabs.get(tab)
             {
-                items.extend(viewer.read(cx).collect_toasts(tab, viewer, cx));
+                let view = viewer.read(cx);
+                items.extend(view.collect_toasts(tab, viewer, cx));
+                if view.ocr_dialog_open()
+                    && let Some(doc) = view.shared()
+                {
+                    seen_documents.insert(doc.entity_id());
+                }
+            }
+        }
+        for tab in seen_tabs.iter().chain(self.tabs.keys()) {
+            if let Some(viewer) = self.tabs.get(tab)
+                && let Some(doc) = viewer.read(cx).shared()
+                && seen_documents.insert(doc.entity_id())
+            {
+                let workspace = cx.weak_entity();
+                let tab = tab.clone();
+                let target = viewer.downgrade();
+                items.extend(viewer.read(cx).ocr_toast(
+                    move |window, cx| {
+                        let _ = workspace
+                            .update(cx, |workspace, cx| workspace.activate_tab(&tab, window, cx));
+                        let _ = target.update(cx, |viewer, cx| viewer.open_ocr(window, cx));
+                    },
+                    cx,
+                ));
             }
         }
         let updates_dialog_open = self
@@ -1645,7 +1704,6 @@ impl WorkspaceWindow {
         self.notices.iter().map(|n| n.text.clone()).collect()
     }
 
-    #[cfg(test)]
     pub(super) fn toasts(&self) -> Entity<ui::ToastHost> {
         self.toasts.clone()
     }
@@ -1746,9 +1804,79 @@ impl WorkspaceWindow {
         pane: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        if let Some((_, viewer)) = self.pane_viewer(pane) {
-            viewer.update(cx, |viewer, cx| viewer.open_error(key, path, cx));
+        match path {
+            Some(path) if !key.starts_with("errors.recent.") => {
+                self.report_open_failure(key, path, cx);
+            }
+            path => {
+                if let Some((_, viewer)) = self.pane_viewer(pane) {
+                    viewer.update(cx, |viewer, cx| viewer.open_error(key, path, cx));
+                }
+            }
         }
+    }
+
+    fn report_open_failure(&self, key: &'static str, path: PathBuf, cx: &mut Context<Self>) {
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.text("errors.file.open");
+        let reason = strings.text(if key == "errors.file.open" {
+            "errors.file.openDescription"
+        } else {
+            key
+        });
+        let name = format!(
+            "\u{2068}{}\u{2069}",
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+        );
+        let description = if reason.contains("{name}") {
+            reason.replace("{name}", &name)
+        } else {
+            format!("{name}: {reason}")
+        };
+        let details = path.display().to_string();
+        let copy = format!("{title}\n{description}\n{details}");
+        let mut item = ui::ToastItem::new(
+            open_failure_id(&path),
+            ui::ToastTone::Error,
+            title.to_owned(),
+        )
+        .description(description)
+        .details(details)
+        .copy_text(copy)
+        .lifetime(ui::ToastLifetime::QueuedFailure);
+        if path.is_absolute() {
+            let workspace = cx.weak_entity();
+            item = item.action(
+                ui::ToastAction::new(
+                    "retry-open",
+                    strings.text("common.retry").to_owned(),
+                    move |window, cx| {
+                        if let Some(handle) = WorkspaceHandle::of(window.window_handle())
+                            && let Ok(pane) = workspace
+                                .read_with(cx, |workspace, _| workspace.model.active_pane.clone())
+                        {
+                            crate::application::submit_in_pane(
+                                vec![path.clone()],
+                                crate::application::OpenTarget {
+                                    window: handle,
+                                    pane,
+                                },
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .primary(),
+            );
+        }
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+    }
+
+    pub(super) fn clear_open_failure(&self, path: &Path, cx: &mut Context<Self>) {
+        self.toasts
+            .update(cx, |host, cx| host.remove(&open_failure_id(path), cx));
     }
 
     pub fn dirty_split(&self, grant: &crate::application::grant::Grant, cx: &App) -> bool {
@@ -1844,6 +1972,7 @@ impl WorkspaceWindow {
         let Some(tab) = tab else {
             return false;
         };
+        self.clear_open_failure(path, cx);
         self.activate(&tab, window, cx);
         window.activate_window();
         true
@@ -1860,7 +1989,7 @@ impl WorkspaceWindow {
     ) {
         if !new_tab
             && let Some((tab, viewer)) = self.pane_viewer(pane)
-            && viewer.read(cx).vacant()
+            && viewer.read(cx).can_reuse_for_open()
         {
             viewer.update(cx, |viewer, cx| viewer.open_path(path, cx));
             self.activate(&tab, window, cx);
@@ -1909,7 +2038,7 @@ impl WorkspaceWindow {
     ) {
         if !new_tab
             && let Some((tab, viewer)) = self.pane_viewer(pane)
-            && viewer.read(cx).vacant()
+            && viewer.read(cx).can_reuse_for_open()
         {
             viewer.update(cx, |viewer, cx| viewer.accept(opened, cx));
             self.activate(&tab, window, cx);
@@ -1957,6 +2086,9 @@ impl WorkspaceWindow {
                 Scope::Tab => self.close_answered(tab, window, cx),
             },
             TabEvent::Ready { ok } => {
+                if !self.tabs.contains_key(tab) {
+                    return;
+                }
                 let ok = *ok;
                 if ok
                     && self.model.active_tab().is_some_and(|active| active == tab)
@@ -1967,21 +2099,26 @@ impl WorkspaceWindow {
                 if ok {
                     self.check_kept_notice(tab, cx);
                 }
-                let restoring = self.restoring.remove(tab);
-                if restoring {
-                    session::restored_tab(tab, ok, cx);
-                }
-                if restoring && self.restoring.is_empty() {
-                    session::log(json!({"event": "restored", "window": self.id}), cx);
-                    self.checkpoint_due = true;
-                    self.write_checkpoint_now(cx);
-                }
+                self.settle_restore(tab, ok, cx);
                 self.arrived(tab, ok, window, cx);
                 if self.model.active_tab().is_some_and(|active| active == tab) {
                     self.sync_menus(window, cx);
                 }
                 self.reconcile_tab_lifecycle(cx);
             }
+            TabEvent::FileOpenFailed { key, path } => {
+                self.report_open_failure(key, path.clone(), cx);
+                if !self.restoring.contains(tab)
+                    && !self.moving(tab)
+                    && self.tabs.get(tab).is_some_and(|viewer| {
+                        let viewer = viewer.read(cx);
+                        viewer.can_reuse_for_open() && !viewer.unsaved(cx)
+                    })
+                {
+                    self.remove_tab(tab, window, cx);
+                }
+            }
+            TabEvent::FileOpened(path) => self.clear_open_failure(path, cx),
             TabEvent::Workspace(action) => self.run(*action, window, cx),
             TabEvent::Chosen(index) => {
                 let surface = self.tabs.get(tab).map(Entity::entity_id);
@@ -2012,8 +2149,30 @@ impl WorkspaceWindow {
                 }
                 cx.notify();
             }
-            TabEvent::OpenDocument(document) => {
-                self.open_shared(document.clone(), None, window, cx)
+            TabEvent::OpenDocument {
+                document,
+                source_text_not_preserved,
+            } => {
+                self.open_shared(document.clone(), None, window, cx);
+                if *source_text_not_preserved {
+                    let message = cx
+                        .global::<Settings>()
+                        .active
+                        .strings
+                        .text("djvu.sourceTextOmitted");
+                    // The remaining sentences describe a standalone conversion.
+                    let message = message
+                        .split_inclusive(". ")
+                        .next()
+                        .unwrap_or(message)
+                        .trim_end();
+                    let item = ui::ToastItem::new(
+                        "combine-djvu-text",
+                        ui::ToastTone::Warning,
+                        format!("DjVu · {message}"),
+                    );
+                    self.toasts.update(cx, |host, cx| host.push(item, cx));
+                }
             }
             TabEvent::OpenView {
                 document,
@@ -2047,6 +2206,9 @@ impl WorkspaceWindow {
             Action::NewTab => {
                 let id = self.add(Seed::blank(), false, window, cx);
                 self.activate(&id, window, cx);
+            }
+            Action::ReopenClosedTab => {
+                self.reopen_closed_tab(window, cx);
             }
             Action::NewWhiteboard => {
                 let root = session::profile(cx).unwrap_or_else(std::env::temp_dir);
@@ -2356,14 +2518,9 @@ impl WorkspaceWindow {
                 .into(),
             );
         }
-        let bounds = self
-            .pane_split_bounds
-            .get(pane_id)
-            .copied()
-            .unwrap_or(Bounds {
-                origin: gpui::point(px(0.), px(0.)),
-                size: size(px(0.), px(chrome::ROW)),
-            });
+        let Some(&bounds) = self.pane_split_bounds.get(pane_id) else {
+            return;
+        };
         let label = strings.text("tabs.splitView").to_owned();
         self.split_menu_pane = Some(pane_id.to_owned());
         self.split_menu.update(cx, |menu, cx| {
@@ -2371,7 +2528,7 @@ impl WorkspaceWindow {
                 label,
                 entries,
                 ui::MenuAnchor::BelowEnd(bounds),
-                tokens::MENU_MIN_WIDTH,
+                tokens::CONTENT_WIDTH_XS,
                 window,
                 cx,
             );
@@ -2706,7 +2863,55 @@ impl WorkspaceWindow {
         Some(pane)
     }
 
-    fn close_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut missing = Vec::new();
+        let mut reopened = None;
+        while let Some(entry) = session::pop_closed_tab(cx) {
+            if entry.path.is_file() {
+                reopened = Some(entry);
+                break;
+            }
+            missing.push(entry.title);
+        }
+        if !missing.is_empty() {
+            let strings = &cx.global::<Settings>().active.strings;
+            let notice = if missing.len() == 1 {
+                strings
+                    .text("tabs.reopenMissingFile")
+                    .replace("{name}", &missing[0])
+            } else {
+                strings
+                    .text("tabs.reopenMissingFiles")
+                    .replace("{names}", &missing.join(", "))
+            };
+            self.add_notices(vec![notice], cx);
+        }
+        if let Some(entry) = reopened {
+            let reopen_path = entry.path.clone();
+            let reuse_vacant = self.active_viewer().is_some_and(|v| v.read(cx).vacant());
+            if reuse_vacant && let Some(viewer) = self.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| {
+                    viewer.open_path_with_view(entry.path, entry.view, cx);
+                });
+            } else {
+                let seed = Seed::of(TabSeed {
+                    path: Some(entry.path),
+                    view: Some(entry.view),
+                    ..TabSeed::default()
+                });
+                let id = self.add(seed, false, window, cx);
+                self.activate(&id, window, cx);
+            }
+            session::log(
+                json!({"event": "tab-reopened", "path": reopen_path.to_string_lossy()}),
+                cx,
+            );
+        }
+        self.sync_menus(window, cx);
+        crate::shell::menus(cx);
+    }
+
+    pub(super) fn close_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.try_close_tab(tab, &Confirmations::default(), window, cx);
     }
 
@@ -2721,7 +2926,7 @@ impl WorkspaceWindow {
             return Decision::Blocked;
         };
         // The only tab, empty: Close closes the window, as before tabs.
-        if self.tabs.len() == 1 && viewer.read(cx).vacant() {
+        if self.tabs.len() == 1 && viewer.read(cx).can_reuse_for_open() {
             if self.try_close(window, cx) {
                 window.remove_window();
                 return Decision::Ready;
@@ -2736,7 +2941,12 @@ impl WorkspaceWindow {
             viewer.may_close(Scope::Tab, survives, answers, window, cx)
         });
         match decision {
-            Decision::Ready => self.remove_tab(tab, window, cx),
+            Decision::Ready => {
+                if let Some(closed) = viewer.read(cx).closed_tab_record(cx) {
+                    session::push_closed_tab(closed, cx);
+                }
+                self.remove_tab(tab, window, cx);
+            }
             Decision::Prompted => {
                 self.model.activate(tab);
                 self.sync_chrome(window, cx);
@@ -2746,6 +2956,24 @@ impl WorkspaceWindow {
             Decision::Blocked => {}
         }
         decision
+    }
+
+    fn settle_restore(&mut self, tab: &str, ok: bool, cx: &mut Context<Self>) {
+        if self.restoring.remove(tab) {
+            session::restored_tab(tab, ok, cx);
+            if self.restoring.is_empty() {
+                session::log(json!({"event": "restored", "window": self.id}), cx);
+                self.write_checkpoint_now(cx);
+            }
+        }
+    }
+
+    fn restore_blocks_close(&self, cx: &App) -> bool {
+        self.restoring.iter().any(|tab| {
+            self.tabs
+                .get(tab)
+                .is_some_and(|viewer| !viewer.read(cx).waiting_for_password())
+        })
     }
 
     /// Takes a tab out; its view closes and lets its document go.
@@ -2792,12 +3020,13 @@ impl WorkspaceWindow {
         self.sync_context(cx);
         self.sync_menus(window, cx);
         self.reconcile_tab_lifecycle(cx);
+        self.settle_restore(tab, false, cx);
         self.schedule_checkpoint(cx);
         cx.notify();
     }
 
     pub(crate) fn restart_state(&self, cx: &App) -> crate::viewport::RestartState {
-        if !self.restoring.is_empty() || !self.incoming.is_empty() || !self.outgoing.is_empty() {
+        if self.restore_blocks_close(cx) || !self.incoming.is_empty() || !self.outgoing.is_empty() {
             return crate::viewport::RestartState::Busy;
         }
         self.tabs
@@ -2901,7 +3130,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Decision {
-        if !self.outgoing.is_empty() || !self.incoming.is_empty() || !self.restoring.is_empty() {
+        if !self.outgoing.is_empty() || !self.incoming.is_empty() || self.restore_blocks_close(cx) {
             return Decision::Blocked;
         }
         let mut here: HashMap<u64, usize> = HashMap::new();
@@ -3906,21 +4135,16 @@ impl WorkspaceWindow {
             .flex_none()
             .self_center()
             .mr(px(tokens::SPACE_SM * scale))
-            .child(split_btn)
-            .child(
-                canvas(
-                    move |bounds, _, cx| {
-                        split_workspace.update(cx, |workspace, _| {
-                            workspace
-                                .pane_split_bounds
-                                .insert(split_bounds_pane.clone(), bounds);
-                        });
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            );
+            .on_children_prepainted(move |bounds, _, cx| {
+                if let Some(&bounds) = bounds.first() {
+                    split_workspace.update(cx, |workspace, _| {
+                        workspace
+                            .pane_split_bounds
+                            .insert(split_bounds_pane.clone(), bounds);
+                    });
+                }
+            })
+            .child(split_btn);
 
         let mut strip = div()
             .id(gpui::SharedString::from(format!("tabs-{}", pane.id)))
@@ -4077,7 +4301,10 @@ impl WorkspaceWindow {
                     .flex_1()
                     .min_h_0()
                     .children(content)
-                    .children(self.drop_zone(&pane.id, theme, cx)),
+                    .children(self.drop_zone(&pane.id, theme, cx))
+                    .when(pane.id == self.model.active_pane, |content| {
+                        content.children(crate::assistant::panel::guide_dialog(window, cx))
+                    }),
             )
             .into_any_element()
     }
@@ -4662,6 +4889,9 @@ impl Render for WorkspaceWindow {
         .on_action(
             cx.listener(|w, _: &NewTab, window, cx| w.run_guarded(Action::NewTab, window, cx)),
         )
+        .on_action(cx.listener(|w, _: &ReopenClosedTab, window, cx| {
+            w.run_guarded(Action::ReopenClosedTab, window, cx)
+        }))
         .on_action(
             cx.listener(|w, _: &NextTab, window, cx| w.run_guarded(Action::NextTab, window, cx)),
         )
@@ -4789,6 +5019,144 @@ impl Render for WorkspaceWindow {
 mod tests {
     use super::{MIN_WINDOW_SIZE, pane_title_row_reserve_end, window_title};
     use gpui::px;
+
+    #[gpui::test]
+    fn closing_an_opening_restored_tab_settles_the_checkpoint(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opening.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let options = crate::viewport::Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::assistant::runtime::install_with(None, true, vec![], cx);
+            session::install(
+                Some(dir.path().to_owned()),
+                Some(crate::store::Store::open(dir.path()).unwrap()),
+                super::super::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (900., 672.),
+                cx,
+            );
+        });
+        cx.add_window_view(|window, cx| {
+            let mut model = Model::new();
+            model.insert("opening".into(), None, true);
+            let seed = Seed::of(TabSeed {
+                tab_id: Some("opening".into()),
+                path: Some(path.clone()),
+                ..TabSeed::default()
+            });
+            let mut workspace = WorkspaceWindow::new(
+                options,
+                model,
+                vec![seed],
+                None,
+                Some(new_id("window")),
+                window,
+                cx,
+            );
+            workspace.write_checkpoint_now(cx);
+            assert!(
+                Stored::decode(workspace.last_written.as_ref().unwrap())
+                    .unwrap()
+                    .unwrap()
+                    .workspace
+                    .restoring
+            );
+            assert_eq!(
+                workspace.restart_state(cx),
+                crate::viewport::RestartState::Busy
+            );
+
+            workspace.close_tab("opening", window, cx);
+            assert_eq!(
+                workspace.restart_state(cx),
+                crate::viewport::RestartState::Ready
+            );
+            let checkpoint = workspace.last_written.clone().unwrap();
+            let stored = Stored::decode(&checkpoint).unwrap().unwrap();
+            assert!(!stored.workspace.restoring);
+            assert!(
+                stored
+                    .workspace
+                    .tabs
+                    .iter()
+                    .all(|tab| tab.tab_id != "opening")
+            );
+            workspace.on_tab_event("opening", &TabEvent::Ready { ok: true }, window, cx);
+            assert_eq!(workspace.last_written.as_ref(), Some(&checkpoint));
+            for scope in [Scope::Window, Scope::Quit, Scope::UpdateRestart] {
+                assert_eq!(
+                    workspace.prepare_close(scope, &Confirmations::default(), window, cx),
+                    Decision::Ready
+                );
+            }
+            let locked = workspace.add(Seed::blank(), false, window, cx);
+            workspace.restoring.insert(locked.clone());
+            let viewer = workspace.tabs[&locked].clone();
+            viewer.update(cx, |viewer, cx| {
+                viewer.show_password_for_test(path.clone(), true, window, cx)
+            });
+            assert_eq!(
+                workspace.restart_state(cx),
+                crate::viewport::RestartState::Busy
+            );
+            assert_eq!(
+                workspace.prepare_close(Scope::Window, &Confirmations::default(), window, cx),
+                Decision::Blocked
+            );
+
+            viewer.update(cx, |viewer, cx| {
+                viewer.show_password_for_test(path.clone(), false, window, cx)
+            });
+            assert_eq!(
+                workspace.restart_state(cx),
+                crate::viewport::RestartState::Ready
+            );
+            for scope in [Scope::Window, Scope::Quit, Scope::UpdateRestart] {
+                assert_eq!(
+                    workspace.prepare_close(scope, &Confirmations::default(), window, cx),
+                    Decision::Ready
+                );
+            }
+
+            let page = crate::layout::PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            let opened = cx
+                .global::<session::Session>()
+                .readers
+                .inert_pdf(path, page);
+            let dirty = workspace.add(Seed::opened(Ok(opened)), false, window, cx);
+            let mut draft =
+                crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            draft.text = "Recovered text".into();
+            workspace.tabs[&dirty].update(cx, |viewer, cx| viewer.restore_note_for_test(draft, cx));
+            assert_eq!(
+                workspace.prepare_close(Scope::Window, &Confirmations::default(), window, cx),
+                Decision::Prompted
+            );
+            assert!(viewer.read(cx).waiting_for_password());
+            assert!(workspace.capture(cx).workspace.restoring);
+            workspace
+        });
+    }
 
     /// `appWindowTitle.test.ts`: the file name alone, trimmed, cut at whole
     /// characters to 60 UTF-16 units with an ellipsis; the product without one.

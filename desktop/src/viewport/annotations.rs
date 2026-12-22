@@ -17,12 +17,16 @@ use crate::{
     selection::layer::Placement,
     shell::commands::Action,
 };
-use gpui::{ContentMask, Context, Hsla, PathBuilder, Pixels, Point, Window, hsla, point, px};
+use gpui::{
+    Bounds, ContentMask, Context, Hsla, PathBuilder, Pixels, Point, Window, hsla, point, px,
+};
 use serde_json::{Value, json};
 
 mod eraser;
 mod placement;
+mod settling;
 pub(super) use eraser::Eraser;
+pub(super) use settling::Settling;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Grip {
@@ -169,6 +173,7 @@ impl Document {
     }
 
     /// The top right of the annotation as painted, including the view rotation.
+    #[cfg(test)]
     pub(super) fn note_anchor(&self, draft: &NoteDraft) -> Option<Point<Pixels>> {
         self.note_marker_corners(draft)?
             .into_iter()
@@ -837,7 +842,7 @@ impl Viewer {
             .eraser
             .as_ref()
             .map_or(&[][..], |s| s.ids.as_slice());
-        for entity in edits.note_icons().chain(edits.overlays()) {
+        for entity in doc.painted_annotations() {
             if self.editor.editing_label() == Some(entity.identity.id.as_str())
                 || erasing.contains(&entity.identity.id)
                 || (carry.is_some() && self.editor.selected.contains(&entity.identity.id))
@@ -845,12 +850,12 @@ impl Viewer {
                 continue;
             }
             if !paint_raster(window, doc, entity, self.rotation, &self.editor.rasters) {
-                paint_entity(window, doc, entity, 1.0, dark);
+                paint_entity(window, doc, entity, 1.0, dark, cx);
             }
         }
         for id in erasing {
             if let Some(entity) = edits.get(id) {
-                paint_entity(window, doc, entity, 0.25, dark);
+                paint_entity(window, doc, entity, 0.25, dark, cx);
             }
         }
         for entity in self
@@ -876,7 +881,7 @@ impl Viewer {
                 moved.fields.extend(patch);
             }
             if !paint_raster(window, doc, &moved, self.rotation, &self.editor.rasters) {
-                paint_entity(window, doc, &moved, 0.7, dark);
+                paint_entity(window, doc, &moved, 0.7, dark, cx);
             }
             outline(window, doc, &moved, handles);
         }
@@ -914,7 +919,7 @@ impl Viewer {
                 image_data: None,
                 fields,
             };
-            paint_entity(window, doc, &preview, 0.8, dark);
+            paint_entity(window, doc, &preview, 0.8, dark, cx);
         }
         // The stroke being drawn, in the draw tool's style.
         if let Some(stroke) = &self.editor.stroke
@@ -1193,7 +1198,14 @@ fn line_arrowheads(
 }
 
 /// One pending annotation in the style its writer will give it, clipped to its page.
-fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32, dark: bool) {
+fn paint_entity(
+    window: &mut Window,
+    doc: &Document,
+    entity: &Entity,
+    alpha: f32,
+    dark: bool,
+    cx: &gpui::App,
+) {
     let Some(placed) = Placed::of(doc, entity) else {
         return;
     };
@@ -1277,32 +1289,14 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
                 .collect();
             fill(window, &circle, note_theme.pin_bg.opacity(alpha));
             stroke_path(window, &circle, 1.0, true, note_theme.border.opacity(alpha));
-            // Small circular note-bubble glyph inside the pin, matching Stable's `ph:chat-circle-text`.
-            let icon_r = radius * 0.48;
-            let icon_ink = note_theme.pin_fg.opacity(alpha);
-            let bubble: Vec<Point<Pixels>> = (0..16)
-                .map(|i| {
-                    let angle = std::f32::consts::TAU * i as f32 / 16.0;
-                    point(
-                        center.x + px(angle.cos() * icon_r),
-                        center.y + px(angle.sin() * icon_r),
-                    )
-                })
-                .collect();
-            stroke_path(window, &bubble, 1.2, true, icon_ink);
-            let line_half = icon_r * 0.48;
-            for dy in [-icon_r * 0.22, icon_r * 0.22] {
-                stroke_path(
-                    window,
-                    &[
-                        point(center.x - px(line_half), center.y + px(dy)),
-                        point(center.x + px(line_half), center.y + px(dy)),
-                    ],
-                    1.1,
-                    false,
-                    icon_ink,
-                );
-            }
+            let _ = window.paint_svg(
+                Bounds::centered_at(center, gpui::size(px(10.), px(10.))),
+                "ph:chat-circle-text".into(),
+                None,
+                gpui::TransformationMatrix::default(),
+                note_theme.pin_fg.opacity(alpha),
+                cx,
+            );
         }
         Kind::TextBox | Kind::PlacedImage => {
             // A FreeText note without its preview yet, or an image the engine will draw once saved.

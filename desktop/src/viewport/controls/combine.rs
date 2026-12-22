@@ -18,7 +18,7 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, SwitchSize, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens},
+    ui::{self, SwitchSize, ToastItem, ToastTone, TooltipExt as _, tokens},
     workspace::{document, session},
 };
 use gpui::{
@@ -26,8 +26,11 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Role, ScrollHandle,
     SharedString, Window, div, prelude::*, px, relative, svg,
 };
+use gpui_component::{Icon, Sizable as _, Size, scroll::ScrollableElement as _, spinner::Spinner};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+
+pub(super) const COMBINE_NARROW_WIDTH: f32 = 520.0;
 
 /// One queued input file in the Combine workbench.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +47,7 @@ pub(in crate::viewport) struct PendingCombine {
     edits: PilotEdit,
     name: PathBuf,
     pages: u64,
+    source_text_not_preserved: bool,
 }
 
 impl PendingCombine {
@@ -56,7 +60,7 @@ impl PendingCombine {
 struct CombineNotice {
     seq: u64,
     message: String,
-    is_failure: bool,
+    error_id: Option<String>,
 }
 
 pub(in crate::viewport) struct CombinePage {
@@ -92,7 +96,7 @@ impl Drop for CombinePage {
 
 enum Ran {
     Progress(u32, u32),
-    Done(Box<Result<(PilotEdit, PathBuf, u64), Option<Error>>>),
+    Done(Box<Result<PendingCombine, Option<Error>>>),
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -158,7 +162,7 @@ impl CombinePage {
         self.notice = Some(CombineNotice {
             seq: self.next_notice_seq,
             message,
-            is_failure,
+            error_id: is_failure.then(|| crate::store::fsio::random_hex(8)),
         });
     }
 
@@ -321,23 +325,16 @@ impl Viewer {
         let notice = self.controls.combine_page.as_ref()?.notice.as_ref()?;
         let seq = notice.seq;
         let title = text(cx, "combinePdf.title");
-        let desc = notice.message.clone();
         let weak = viewer.downgrade();
         let item = ToastItem::new(
             format!("viewer-combine-{tab_id}-{seq}"),
-            if notice.is_failure {
+            if notice.error_id.is_some() {
                 ToastTone::Error
             } else {
                 ToastTone::Warning
             },
-            title,
+            title.clone(),
         )
-        .description(desc)
-        .lifetime(if notice.is_failure {
-            ToastLifetime::Failure
-        } else {
-            ToastLifetime::Default
-        })
         .on_dismiss(move |_, cx| {
             let _ = weak.update(cx, |viewer, cx| {
                 if let Some(page) = viewer.controls.combine_page.as_mut()
@@ -348,7 +345,13 @@ impl Viewer {
                 }
             });
         });
-        Some(item)
+        Some(if let Some(error_id) = &notice.error_id {
+            let id_line = format!("{}: {error_id}", text(cx, "errors.runtime.errorId"));
+            item.description(format!("{}\n{id_line}", notice.message))
+                .copy_text(format!("{title}\n{id_line}"))
+        } else {
+            item.description(notice.message.clone())
+        })
     }
 
     pub(super) fn combine_key(
@@ -494,7 +497,8 @@ impl Viewer {
                         },
                     )
                 })
-                .and_then(|output| {
+                .and_then(|combined| {
+                    let output = &combined.output;
                     let name = combine::combined_name(&files);
                     let pages = crate::engine::read_page_sizes(&output.path)
                         .map_err(Some)?
@@ -507,7 +511,12 @@ impl Viewer {
                         let _ = edits.retire(true);
                         return Err(None);
                     }
-                    Ok((edits, name, pages))
+                    Ok(PendingCombine {
+                        edits,
+                        name,
+                        pages,
+                        source_text_not_preserved: combined.source_text_not_preserved,
+                    })
                 });
             let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
         });
@@ -537,7 +546,10 @@ impl Viewer {
             page.selected = None;
             page.announcement = None;
         }
-        cx.emit(super::super::TabEvent::OpenDocument(made));
+        cx.emit(super::super::TabEvent::OpenDocument {
+            document: made,
+            source_text_not_preserved: pending.source_text_not_preserved,
+        });
         cx.notify();
     }
 
@@ -616,20 +628,24 @@ impl Viewer {
                     page.running = None;
                 }
                 match result {
-                    Ok((edits, name, pages)) => {
-                        self.open_combined_result(PendingCombine { edits, name, pages }, cx);
-                    }
+                    Ok(pending) => self.open_combined_result(pending, cx),
                     Err(None) => self.record(json!({"event": "combine-cancelled"})),
                     Err(Some(error)) => {
                         let file = (error.code == "input").then(|| error.message.clone());
-                        self.record(
-                            json!({"event": "combine-failed", "code": error.code, "file": file}),
-                        );
-                        if let Some(page) = self.controls.combine_page.as_mut() {
-                            let line =
-                                file.map_or(failed.clone(), |file| format!("{failed} {file}"));
+                        let error_id = self.controls.combine_page.as_mut().and_then(|page| {
+                            let line = match &file {
+                                Some(file) => format!("{failed} {file}"),
+                                None => failed,
+                            };
                             page.set_notice(line, true);
-                        }
+                            page.notice.as_ref()?.error_id.clone()
+                        });
+                        self.record(json!({
+                            "event": "combine-failed",
+                            "code": error.code,
+                            "file": file,
+                            "errorId": error_id,
+                        }));
                     }
                 }
             }
@@ -660,7 +676,8 @@ impl Viewer {
         let layout = super::settings_page::start_layout(pane_width, scale);
         // Match `CombinePdfPage.vue` `@container (max-width: 991px)` and `@container (max-width: 520px)`.
         let wide_split = layout.main_width >= 992.0;
-        let narrow_header = layout.main_width <= 520.0;
+        let narrow_header = layout.main_width <= COMBINE_NARROW_WIDTH;
+        let fill_height = layout.side_rail || !narrow_header;
         let has_files = !page.files.is_empty();
         let locked = page.is_busy();
         let running = page.is_running();
@@ -849,7 +866,7 @@ impl Viewer {
         let mut body = div()
             .id("combine-page")
             .flex()
-            .when(layout.side_rail, |d| d.flex_1().min_h_0())
+            .when(fill_height, |d| d.flex_1().min_h_0())
             .min_w_0()
             .w_full()
             .gap(px(tokens::START_MAIN_GAP * scale))
@@ -1006,13 +1023,15 @@ impl Viewer {
             let move_up_label = t("combinePdf.moveUp");
             let move_down_label = t("combinePdf.moveDown");
             let remove_label = t("combinePdf.removeFile");
+            let row_inset = px(15.0 * scale);
             let mut list = div()
                 .id("combine-file-list")
+                .debug_selector(|| "combine-file-list".into())
                 .role(Role::List)
                 .flex()
                 .flex_col()
-                .when(layout.side_rail, |d| d.flex_1().min_h_0())
-                .when(!layout.side_rail, |d| {
+                .when(fill_height, |d| d.flex_1().min_h_0())
+                .when(!fill_height, |d| {
                     d.max_h(window.viewport_size().height * 0.5)
                 })
                 .overflow_y_scroll()
@@ -1115,7 +1134,7 @@ impl Viewer {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(22.0 * scale))
+                    .size(px(20.0 * scale))
                     .when(!locked, |d| d.cursor_grab())
                     .children(icon_svg("ph:dots-six-vertical", 14.0 * scale, theme.muted))
                     .app_tooltip(drag_tip.clone(), "")
@@ -1147,13 +1166,22 @@ impl Viewer {
                     .flex_none()
                     .when(narrow_header, |d| d.flex_wrap())
                     .items_center()
-                    .min_h(px(52.0 * scale))
+                    .min_h(px(55.0 * scale))
                     .gap(px(tokens::SPACE_7XL * scale))
-                    .pl(px(tokens::SPACE_10XL * scale))
-                    .pr(px(tokens::SPACE_7XL * scale))
-                    .py(px(tokens::SPACE_2XL * scale))
+                    .px(row_inset)
+                    .py(px(tokens::SPACE_SM * scale))
                     .relative()
-                    .when(!is_last, |s| s.border_b_1().border_color(divider))
+                    .when(!is_last, |s| {
+                        s.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left(row_inset)
+                                .right(row_inset)
+                                .h(px(tokens::HAIRLINE_HEIGHT))
+                                .bg(divider),
+                        )
+                    })
                     // The drag outline is an overlay, so it never moves the row's content.
                     .when(is_dragging || is_drop_target, |s| {
                         s.rounded(px(tokens::CONTROL_RADIUS)).child(
@@ -1162,7 +1190,7 @@ impl Viewer {
                                 .top_0()
                                 .left_0()
                                 .right_0()
-                                .bottom(px(if is_last { 0. } else { -1. }))
+                                .bottom_0()
                                 .border_1()
                                 .border_color(theme.primary)
                                 .rounded(px(tokens::CONTROL_RADIUS)),
@@ -1211,17 +1239,22 @@ impl Viewer {
                     .child(
                         div()
                             .flex_none()
-                            .min_w(px(20.0 * scale))
+                            .w(px(if narrow_header { 24.0 } else { 32.0 } * scale))
                             .text_center()
                             .text_size(px(tokens::TEXT_SIZE_META * scale))
                             .text_color(theme.muted)
                             .child((index + 1).to_string()),
                     )
-                    .child(super::view::file_type_icon(
-                        file_kind,
-                        active.dark,
-                        scale * 0.82,
-                    ))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(if narrow_header { 28.0 } else { 32.0 } * scale))
+                            .child(super::view::file_type_icon(
+                                file_kind,
+                                active.dark,
+                                scale * 0.82,
+                            )),
+                    )
                     .child(
                         div()
                             .flex()
@@ -1229,6 +1262,7 @@ impl Viewer {
                             .flex_1()
                             .min_w_0()
                             .gap(px(2.0 * scale))
+                            .line_height(relative(tokens::LINE_HEIGHT_TEXT))
                             .child(
                                 div()
                                     .min_w_0()
@@ -1353,7 +1387,17 @@ impl Viewer {
                 .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(primary_fg)
-                .children(icon_svg("ph:stack-plus", 15.0 * scale, primary_fg))
+                .when(running, |b| {
+                    b.child(
+                        Spinner::new()
+                            .icon(Icon::empty().path("ph:circle-notch"))
+                            .color(primary_fg)
+                            .with_size(Size::Size(px(15.0 * scale))),
+                    )
+                })
+                .when(!running, |b| {
+                    b.children(icon_svg("ph:stack-plus", 15.0 * scale, primary_fg))
+                })
                 .child(primary_label);
             if running || page.saving_pending {
                 primary_btn = primary_btn
@@ -1436,10 +1480,9 @@ impl Viewer {
                 .debug_selector(|| "combine-workbench".into())
                 .flex()
                 .flex_col()
-                .when(layout.side_rail, |d| {
-                    d.flex_1().h_full().min_h_0().overflow_hidden()
-                })
-                .when(!layout.side_rail, |d| d.flex_none())
+                .when(fill_height, |d| d.flex_1().min_h_0().overflow_hidden())
+                .when(wide_split, |d| d.h_full())
+                .when(!fill_height, |d| d.flex_none())
                 .min_w_0()
                 .bg(app_bg)
                 .on_mouse_up(
@@ -1475,7 +1518,7 @@ impl Viewer {
                         .h(px(0.0))
                         .overflow_hidden()
                 }))
-                .child(list)
+                .child(list.vertical_scrollbar(&page.scroll))
                 .children(progress_el)
                 .child(options_el)
                 .child(footer);
@@ -1487,7 +1530,7 @@ impl Viewer {
             .id("combine-main")
             .flex()
             .flex_col()
-            .when(layout.side_rail, |d| d.flex_1().min_h_0())
+            .when(fill_height, |d| d.flex_1().min_h_0())
             .min_w_0()
             .gap(px(tokens::SPACE_7XL * scale))
             .child(body)
@@ -1542,6 +1585,39 @@ mod tests {
         assert_eq!(page.file_names(), vec!["a.pdf"]);
         assert!(page.clear_files());
         assert!(page.files.is_empty());
+    }
+
+    #[gpui::test]
+    fn combine_failure_keeps_queue_and_offers_a_path_free_receipt(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-failure", cx);
+        let input = dir.join("broken.pdf");
+        std::fs::write(&input, b"%PDF-1.4\n").unwrap();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(vec![input.clone()], cx);
+                viewer.combine_event(
+                    Ran::Done(Box::new(Err(Some(Error::new("input", input.display()))))),
+                    cx,
+                );
+
+                let page = viewer.controls.combine_page.as_ref().unwrap();
+                assert_eq!(page.file_names(), vec!["broken.pdf"]);
+                let toast = viewer.combine_toast("test", &view, cx).unwrap();
+                assert_eq!(toast.tone, ToastTone::Error);
+                let description = toast.description.unwrap();
+                let copy = toast.copy_text.expect("Copy details must be available");
+                let id_line = description.lines().last().unwrap();
+                assert!(id_line.starts_with("Error ID: "));
+                assert!(copy.ends_with(id_line));
+                assert!(!copy.contains("broken.pdf"));
+                assert!(!copy.contains(&*dir.to_string_lossy()));
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -1749,6 +1825,13 @@ mod tests {
             .center();
 
         // Start dragging row 0, drag over row 2, then release outside the workbench.
+        let first = cx.debug_bounds("combine-row-0").unwrap();
+        let second = cx.debug_bounds("combine-row-1").unwrap();
+        assert_eq!(second.top() - first.top(), px(55.));
+        assert_eq!(
+            cx.debug_bounds("combine-drag-0").unwrap().left() - first.left(),
+            px(15.)
+        );
         let resting = ["combine-drag-0", "combine-drag-2"].map(|id| cx.debug_bounds(id).unwrap());
         cx.simulate_mouse_down(drag0, MouseButton::Left, gpui::Modifiers::none());
         cx.simulate_mouse_move(row2, MouseButton::Left, gpui::Modifiers::none());
@@ -1849,6 +1932,67 @@ mod tests {
             submit.bottom() <= px(600.),
             "scrolled into view: {submit:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn combine_stacked_queue_keeps_the_footer_visible(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-stacked", cx);
+        let files: Vec<_> = (0..20).map(|i| dir.join(format!("{i}.pdf"))).collect();
+        for file in &files {
+            std::fs::write(file, b"%PDF-1.4\n").unwrap();
+        }
+        cx.simulate_resize(gpui::size(px(900.), px(800.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(files[..3].to_vec(), cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let footer = cx.debug_bounds("combine-submit").unwrap();
+        assert!(
+            footer.bottom() > px(670.) && footer.bottom() < px(800.),
+            "{footer:?}"
+        );
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.combine_add_paths(files[3..].to_vec(), cx)
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("combine-submit").unwrap().bottom(),
+            footer.bottom()
+        );
+
+        cx.simulate_resize(gpui::size(px(900.), px(500.)));
+        cx.run_until_parked();
+        let footer = cx.debug_bounds("combine-submit").unwrap();
+        assert!(footer.bottom() <= px(500.), "{footer:?}");
+        let list = cx.debug_bounds("combine-file-list").unwrap();
+        let last = cx.debug_bounds("combine-row-19").unwrap();
+        assert!(list.size.height > px(24.), "{list:?}");
+        assert!(list.bottom() < footer.top(), "{list:?} {footer:?}");
+        assert!(last.top() > footer.bottom(), "{last:?} {footer:?}");
+        cx.simulate_event(gpui::ScrollEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-5000.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("combine-row-19").unwrap().top() < last.top());
+        assert_eq!(
+            cx.debug_bounds("combine-submit").unwrap().bottom(),
+            footer.bottom()
+        );
+        cx.simulate_resize(gpui::size(px(900.), px(540.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("combine-file-list").unwrap().size.height >= list.size.height);
         let _ = std::fs::remove_dir_all(dir);
     }
 

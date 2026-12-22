@@ -1036,6 +1036,67 @@ fn placed_image_exif_orientations_preserve_plain_turns_bake_mirrored_and_fit_rot
     }
 }
 
+#[test]
+fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page() {
+    use base64::Engine as _;
+
+    let pixels = image::RgbaImage::from_fn(80, 40, |x, _| {
+        if x < 40 {
+            image::Rgba([220, 30, 30, 255])
+        } else {
+            image::Rgba([30, 30, 220, 255])
+        }
+    });
+    let mut webp = Vec::new();
+    pixels
+        .write_to(
+            &mut std::io::Cursor::new(&mut webp),
+            image::ImageFormat::WebP,
+        )
+        .unwrap();
+    let prepared = super::prepare_image(&webp).expect("WebP must be accepted");
+    assert_eq!(prepared.rotation, 0);
+    assert_eq!(prepared.raster["mimeType"], "image/png");
+    assert_eq!(prepared.raster["width"], 80);
+    assert_eq!(prepared.raster["height"], 40);
+    let png_bytes = base64::engine::general_purpose::STANDARD
+        .decode(prepared.raster["dataBase64"].as_str().unwrap())
+        .unwrap();
+    let decoded = image::load_from_memory(&png_bytes).unwrap().to_rgba8();
+    assert_eq!(decoded.get_pixel(10, 20).0, [220, 30, 30, 255]);
+    assert_eq!(decoded.get_pixel(60, 20).0, [30, 30, 220, 255]);
+
+    let err = super::prepare_image(b"GIF89a not an image").err().unwrap();
+    assert!(
+        err.message.contains("WebP"),
+        "error message should mention WebP: {}",
+        err.message
+    );
+
+    // Interior clicked point centres the draft there on the clicked page.
+    let p = page();
+    let at_interior = [90.0, 75.0];
+    let interior = PilotEdit::image_draft_from_prepared(1, p, prepared, Some(at_interior));
+    assert_eq!(interior.page_index, 1);
+    let frame = kinds::handles::Frame::of(&interior, p).unwrap();
+    let [mx, my] = geometry::marker_point(p, at_interior);
+    assert!((frame.rect.left + frame.rect.width * 0.5 - mx).abs() < 1e-6);
+    assert!((frame.rect.top + frame.rect.height * 0.5 - my).abs() < 1e-6);
+
+    // Corner click with a 90°-rotated portrait EXIF-6 photo clamps visible footprint inside page.
+    let portrait = super::prepare_image(&exif_oriented_portrait_jpeg(6)).unwrap();
+    assert_eq!(portrait.rotation, 90);
+    let clamped = PilotEdit::image_draft_from_prepared(0, p, portrait, Some([12.0, 118.0]));
+    let visible = kinds::handles::Frame::of(&clamped, p).unwrap().visible();
+    assert!(
+        visible.left >= -1e-6
+            && visible.top >= -1e-6
+            && visible.left + visible.width <= 1.0 + 1e-6
+            && visible.top + visible.height <= 1.0 + 1e-6,
+        "clamped EXIF-6 draft must stay inside page bounds: {visible:?}"
+    );
+}
+
 /// The fixture as another program could rewrite it: the same two pages in form, other words on them.
 fn other_program_pdf() -> Vec<u8> {
     let mut bytes = std::fs::read("tests/fixtures/print/marked-two-page.pdf").unwrap();

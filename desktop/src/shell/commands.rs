@@ -97,6 +97,7 @@ actions!(
         ToggleTextReview,
         AppMenu,
         NewTab,
+        ReopenClosedTab,
         NextTab,
         PreviousTab,
         CloseOtherTabs,
@@ -194,6 +195,7 @@ pub enum Action {
     TaskManager,
     // Workspace commands (M14): the window in front runs them.
     NewTab,
+    ReopenClosedTab,
     NextTab,
     PreviousTab,
     NewPaneRight,
@@ -260,6 +262,7 @@ pub struct Focus {
     pub zoom_area: bool,
     /// Tabs in this window, and other windows: what a move or merge needs.
     pub tabs: usize,
+    pub can_reopen_closed_tab: bool,
     pub other_windows: usize,
     pub can_split: bool,
     pub can_maximize_pane: bool,
@@ -408,6 +411,11 @@ impl Action {
             Self::CombineFiles => ("combine-files", "menu.combineFiles", "ph:stack"),
             Self::TaskManager => ("task-manager", "menu.taskManager", "ph:gauge"),
             Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
+            Self::ReopenClosedTab => (
+                "reopen-closed-tab",
+                "menu.reopenClosedTab",
+                "ph:arrow-counter-clockwise",
+            ),
             Self::NextTab => ("next-tab", "menu.nextTab", "ph:arrow-right"),
             Self::PreviousTab => ("previous-tab", "menu.previousTab", "ph:arrow-left"),
             Self::NewPaneRight => (
@@ -485,6 +493,7 @@ impl Action {
             }
             Reader(ToggleSidebar) => mod_key(false, "B"),
             Action::NewTab => mod_key(false, "T"),
+            Action::ReopenClosedTab => mod_key(true, "T"),
             Action::NewPaneRight => mod_key(false, "\\"),
             Action::NextTab => {
                 if is_mac {
@@ -570,6 +579,7 @@ impl Action {
                 | CloseWindow
                 | ClearRecent
                 | NewTab
+                | ReopenClosedTab
                 | NextTab
                 | PreviousTab
                 | NewPaneRight
@@ -738,6 +748,7 @@ impl Action {
             // A22 (M21): its output is a new document; the source stays as it is.
             Reader(ScanCleanup) => (focus.pdf, (!composing || focus.scan) && !focus.saving),
             NewTab | Quit | PenTabletMode | NewWhiteboard => (true, true),
+            ReopenClosedTab => (true, focus.can_reopen_closed_tab),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
             SplitRight | SplitDown => (focus.pdf, focus.can_split),
@@ -844,6 +855,7 @@ impl Action {
             Self::CombineFiles => Box::new(CombineFiles),
             Self::TaskManager => Box::new(TaskManager),
             Self::NewTab => Box::new(NewTab),
+            Self::ReopenClosedTab => Box::new(ReopenClosedTab),
             Self::NextTab => Box::new(NextTab),
             Self::PreviousTab => Box::new(PreviousTab),
             Self::NewPaneRight => Box::new(NewPaneRight),
@@ -1025,6 +1037,8 @@ impl Action {
             Some(Self::TaskManager)
         } else if any.is::<NewTab>() {
             Some(Self::NewTab)
+        } else if any.is::<ReopenClosedTab>() {
+            Some(Self::ReopenClosedTab)
         } else if any.is::<NextTab>() {
             Some(Self::NextTab)
         } else if any.is::<PreviousTab>() {
@@ -1057,6 +1071,38 @@ impl Action {
     }
 }
 
+// Stable's document-first shortcut order (`app/constants/shortcuts.ts`),
+// followed by the remaining desktop shortcuts in binding order.
+const SHORTCUT_ORDER: &[&str] = &[
+    "toolbar.openPdf",
+    "toolbar.save",
+    "toolbar.saveAs",
+    "documentSourceSidebar.searchPlaceholder",
+    "toolbar.navigateBack",
+    "toolbar.navigateForward",
+    "zoom.fitWidth",
+    "zoom.fitHeight",
+    "zoom.zoomIn",
+    "zoom.zoomOut",
+    "zoom.actualSize",
+    "menu.cut",
+    "menu.copy",
+    "menu.paste",
+    "menu.selectAll",
+    "menu.maximizePane",
+    "annotations.penTabletMode",
+    "menu.newWhiteboard",
+    "toolbar.print",
+    "menu.goToPage",
+    "toolbar.undo",
+    "toolbar.redo",
+    "toolbar.exportDocx",
+    "annotations.createNotes",
+    "toolbar.toggleSidebar",
+    "search.nextMatch",
+    "search.previousMatch",
+];
+
 /// Settings' shortcut reference, read from the live keymap so it cannot drift
 /// from what the keys do: each command's label key and its primary keys, in
 /// binding order, deduplicated by command rather than by label.
@@ -1084,6 +1130,8 @@ pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
             "menu.paste"
         } else if action.is::<field::SelectAll>() {
             "menu.selectAll"
+        } else if action.is::<Find>() {
+            "documentSourceSidebar.searchPlaceholder"
         } else if action.is::<field::NextMatch>() {
             "search.nextMatch"
         } else if action.is::<field::PreviousMatch>() {
@@ -1126,37 +1174,6 @@ pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
         });
         rows.push((label, keys));
     }
-    // Stable's document-first shortcut order (`app/constants/shortcuts.ts`),
-    // followed by the remaining desktop shortcuts in binding order.
-    const SHORTCUT_ORDER: &[&str] = &[
-        "toolbar.openPdf",
-        "toolbar.save",
-        "toolbar.saveAs",
-        "menu.find",
-        "toolbar.navigateBack",
-        "toolbar.navigateForward",
-        "zoom.fitWidth",
-        "zoom.fitHeight",
-        "zoom.zoomIn",
-        "zoom.zoomOut",
-        "settings.actualSize",
-        "menu.cut",
-        "menu.copy",
-        "menu.paste",
-        "menu.selectAll",
-        "menu.maximizePane",
-        "annotations.penTabletMode",
-        "menu.newWhiteboard",
-        "toolbar.print",
-        "pageDropdown.goToPage",
-        "toolbar.undo",
-        "toolbar.redo",
-        "toolbar.exportDocx",
-        "annotations.createNotes",
-        "toolbar.toggleSidebar",
-        "search.nextMatch",
-        "search.previousMatch",
-    ];
     rows.sort_by_key(|(label, _)| {
         SHORTCUT_ORDER
             .iter()
@@ -1230,6 +1247,7 @@ fn install_key_bindings(cx: &mut App) {
         load_binding("ctrl-shift-tab", PreviousTab, context, cx),
         load_binding(secondary!("b"), ToggleSidebar, context, cx),
         load_binding(secondary!("t"), NewTab, context, cx),
+        load_binding(secondary!("shift-t"), ReopenClosedTab, context, cx),
         load_binding(secondary!("\\"), NewPaneRight, context, cx),
         load_binding(secondary!("q"), Quit, context, cx),
         load_binding("f11", Fullscreen, context, cx),
@@ -1249,6 +1267,7 @@ fn install_key_bindings(cx: &mut App) {
         load_binding(secondary!("shift-v"), PasteImage, context, cx),
         load_binding(secondary!("f"), Find, context, cx),
         load_binding(secondary!("w"), Close, context, cx),
+        load_binding(secondary!("m"), Minimize, context, cx),
         // Text-aware Edit shortcuts: bound here for document/viewer dispatch
         // when no `TextField` is focused; `field::install` binds them in
         // `TextField` and handles them first when a field has focus.
@@ -1280,7 +1299,6 @@ fn install_key_bindings(cx: &mut App) {
         load_binding("cmd-shift-z", field::Redo, context, cx),
         load_binding("cmd-h", Hide, context, cx),
         load_binding("cmd-alt-h", HideOthers, context, cx),
-        load_binding("cmd-m", Minimize, context, cx),
     ]);
 
     #[cfg(not(target_os = "macos"))]
@@ -1624,6 +1642,7 @@ mod tests {
                 (secondary!("f"), Action::Find),
                 (secondary!("w"), Action::Close),
                 (secondary!("t"), Action::NewTab),
+                (secondary!("shift-t"), Action::ReopenClosedTab),
                 ("ctrl-tab", Action::NextTab),
                 ("ctrl-shift-tab", Action::PreviousTab),
                 (secondary!("\\"), Action::NewPaneRight),
@@ -1662,6 +1681,7 @@ mod tests {
             for (keys, expected) in [
                 ("f3", &field::NextMatch as &dyn gpui::Action),
                 ("shift-f3", &field::PreviousMatch),
+                (secondary!("m"), &Minimize),
             ] {
                 let stroke = Keystroke::parse(keys).unwrap();
                 let (bindings, _) = cx
@@ -1923,6 +1943,7 @@ mod tests {
             CombineFiles,
             TaskManager,
             NewTab,
+            ReopenClosedTab,
             NextTab,
             PreviousTab,
             NewPaneRight,
@@ -1992,6 +2013,7 @@ mod tests {
                 | CombineFiles
                 | TaskManager
                 | NewTab
+                | ReopenClosedTab
                 | NextTab
                 | PreviousTab
                 | NewPaneRight
@@ -2067,6 +2089,14 @@ mod tests {
             crate::field::install(cx);
             bind_keys(cx);
             let rows = shortcut_reference(cx);
+            assert_eq!(
+                rows.iter()
+                    .take(SHORTCUT_ORDER.len())
+                    .map(|(label, _)| *label)
+                    .collect::<Vec<_>>(),
+                SHORTCUT_ORDER,
+                "each ordered shortcut must appear, in order",
+            );
 
             // Count distinct bound app commands (excluding macOS OS hide items and NoAction).
             let mut expected_commands: HashSet<TypeId> = HashSet::new();
@@ -2121,7 +2151,11 @@ mod tests {
                 Some(format!("{ctrl}+{shift}+{tab}"))
             );
             assert_eq!(find_keys("menu.closeTab"), Some(format!("{primary}+W")));
-            assert_eq!(find_keys("menu.find"), Some(format!("{primary}+F")));
+            assert_eq!(
+                find_keys("documentSourceSidebar.searchPlaceholder"),
+                Some(format!("{primary}+F"))
+            );
+            assert_eq!(find_keys("zoom.actualSize"), Some(format!("{primary}+0")));
             assert_eq!(find_keys("menu.goToPage"), Some(format!("{primary}+G")));
             assert_eq!(find_keys("search.nextMatch"), Some("F3".to_owned()));
             assert_eq!(

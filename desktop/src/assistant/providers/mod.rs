@@ -1,16 +1,18 @@
 //! Provider instances and their CLIs (section 12.1, AS5). Instances come from
-//! the profile's `assistant/providers.json`, which this build reads and never
-//! writes (D15), and the two default slots (`codex`, `claude`) derived as
-//! `assistantInstances.ts` derives them. A secret field resolves through the
-//! native store; an Electron blob is opaque and asks for reauthorization.
+//! Next's own `assistant/providers.json` (`store`), and the two default slots
+//! (`codex`, `claude`) derived as `assistantInstances.ts` derives them. A
+//! secret field resolves through the native store; an Electron blob is opaque
+//! and asks for reauthorization.
 //! Every provider is a separately installed CLI over its documented stdio
 //! interface: Codex `app-server`, Claude `--print` stream-json and Pi RPC.
 //! Nothing is bundled and no Node runtime ships.
+pub mod account;
 pub mod claude;
 pub mod codex;
 mod home;
 pub mod pi;
 mod rpc;
+pub mod store;
 
 use super::{
     codex_registration::Codex,
@@ -51,7 +53,7 @@ impl Driver {
         }
     }
 
-    fn default_slot(self) -> Option<&'static str> {
+    pub fn default_slot(self) -> Option<&'static str> {
         match self {
             Self::Codex => Some("codex"),
             Self::Claude => Some("claude"),
@@ -75,6 +77,7 @@ struct StoredInstance {
     id: String,
     driver: Driver,
     display_name: String,
+    accent_color: Option<String>,
     enabled: bool,
     binary_path: Option<String>,
     home_path: Option<String>,
@@ -93,12 +96,6 @@ struct StoredModel {
     name: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct StoredFile {
-    version: u32,
-    instances: Vec<StoredInstance>,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnvEntry {
     pub name: String,
@@ -113,6 +110,8 @@ pub struct Instance {
     pub id: String,
     pub driver: Driver,
     pub display_name: String,
+    /// `#rrggbb`, shown on the instance's initials badge.
+    pub accent_color: Option<String>,
     pub enabled: bool,
     pub binary_path: Option<PathBuf>,
     pub home_path: Option<PathBuf>,
@@ -121,17 +120,21 @@ pub struct Instance {
     pub launch_args_secret: bool,
     pub launch_args_blob: bool,
     pub environment: Vec<EnvEntry>,
-    /// `customModels` as (slug, name) and `hiddenModels`, read only.
+    /// `customModels` as (slug, name).
     pub custom_models: Vec<(String, Option<String>)>,
     pub hidden_models: Vec<String>,
+    /// The file has a record of it: a default slot without one is untouched.
+    pub customized: bool,
 }
 
 impl Instance {
-    fn slot(driver: Driver, id: &str) -> Self {
+    /// An enabled instance with nothing configured, as an untouched default slot is.
+    pub fn slot(driver: Driver, id: &str) -> Self {
         Self {
             id: id.into(),
             driver,
             display_name: driver.label().into(),
+            accent_color: None,
             enabled: true,
             binary_path: None,
             home_path: None,
@@ -142,7 +145,49 @@ impl Instance {
             environment: Vec::new(),
             custom_models: Vec::new(),
             hidden_models: Vec::new(),
+            customized: false,
         }
+    }
+
+    pub fn is_default_slot(&self) -> bool {
+        self.driver.default_slot() == Some(self.id.as_str())
+    }
+
+    /// The name users see (`resolveAssistantInstanceDisplayName`): a second
+    /// instance that kept its driver's name is told apart by its id.
+    pub fn label(&self) -> String {
+        let name = self.display_name.trim();
+        if (!name.is_empty() && name != self.driver.label()) || self.is_default_slot() {
+            return if name.is_empty() {
+                self.driver.label().into()
+            } else {
+                name.into()
+            };
+        }
+        self.id
+            .split(['_', '-'])
+            .filter(|word| !word.is_empty())
+            .map(|word| {
+                let mut chars = word.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Whether `other` starts the same process (`getAssistantInstanceFingerprints`):
+    /// names, colours and model lists do not count.
+    pub fn starts_like(&self, other: &Self) -> bool {
+        self.enabled == other.enabled
+            && self.binary_path == other.binary_path
+            && self.home_path == other.home_path
+            && self.shadow_home_path == other.shadow_home_path
+            && self.launch_args == other.launch_args
+            && self.launch_args_secret == other.launch_args_secret
+            && self.environment == other.environment
     }
 
     fn from_stored(stored: StoredInstance, id: String) -> Self {
@@ -168,6 +213,7 @@ impl Instance {
             id,
             driver: stored.driver,
             display_name: stored.display_name,
+            accent_color: stored.accent_color.and_then(|c| store::accent(&c)),
             enabled: stored.enabled,
             binary_path: stored
                 .binary_path
@@ -189,24 +235,13 @@ impl Instance {
                 .custom_models
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|m| !m.slug.trim().is_empty() && m.slug.trim().len() <= 128)
+                .filter(|m| !m.slug.trim().is_empty() && store::model_text_fits(m.slug.trim()))
                 .map(|m| (m.slug.trim().to_owned(), m.name))
                 .collect(),
             hidden_models: stored.hidden_models.unwrap_or_default(),
+            customized: true,
         }
     }
-}
-
-fn slug(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.to_lowercase().chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else if !out.ends_with('-') && !out.is_empty() {
-            out.push('-');
-        }
-    }
-    out.trim_end_matches('-').chars().take(48).collect()
 }
 
 /// `providers.json` path in a profile.
@@ -224,66 +259,15 @@ pub enum Load {
 /// The instances in T3 Code order: each driver's default slot, then its own
 /// explicit instances. The file is only read.
 pub fn load(profile: &Path) -> Load {
-    let explicit = match std::fs::read(store_path(profile)) {
-        Ok(bytes) => match serde_json::from_slice::<StoredFile>(&bytes) {
-            Ok(file) if file.version == 1 => file.instances,
-            Ok(file) => {
-                return Load::Unsupported(format!("providers.json version {}", file.version));
-            }
-            Err(error) => return Load::Unsupported(error.to_string()),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Load::Unsupported(error.to_string()),
-    };
-    let reserved = ["codex", "claude"];
-    let mut used: Vec<String> = reserved.iter().map(|s| s.to_string()).collect();
-    used.extend(
-        explicit
-            .iter()
-            .filter(|i| !reserved.contains(&i.id.as_str()))
-            .map(|i| i.id.clone()),
-    );
-    let mut derived = Vec::new();
-    for driver in Driver::ALL {
-        let slot = driver.default_slot();
-        let explicit_default =
-            slot.and_then(|id| explicit.iter().find(|i| i.id == id && i.driver == driver));
-        match (explicit_default, slot) {
-            (Some(stored), _) => {
-                derived.push(Instance::from_stored(stored.clone(), stored.id.clone()))
-            }
-            (None, Some(id)) => derived.push(Instance::slot(driver, id)),
-            (None, None) => {}
-        }
-        for stored in explicit.iter().filter(|i| i.driver == driver) {
-            if explicit_default.is_some_and(|d| std::ptr::eq(d, stored)) {
-                continue;
-            }
-            let id = if reserved.contains(&stored.id.as_str()) {
-                let base = format!(
-                    "{}-{}",
-                    driver.id(),
-                    slug(if stored.display_name.is_empty() {
-                        "legacy"
-                    } else {
-                        &stored.display_name
-                    })
-                );
-                let mut id = base.clone();
-                let mut n = 2;
-                while used.contains(&id) {
-                    id = format!("{base}-{n}");
-                    n += 1;
-                }
-                used.push(id.clone());
-                id
-            } else {
-                stored.id.clone()
-            };
-            derived.push(Instance::from_stored(stored.clone(), id));
-        }
+    match store::read(profile) {
+        Ok(file) => Load::Ok(
+            store::derive(store::records(&file))
+                .into_iter()
+                .map(|(_, instance)| instance)
+                .collect(),
+        ),
+        Err(why) => Load::Unsupported(why),
     }
-    Load::Ok(derived)
 }
 
 /// Host-session markers a provider child must not inherit (`CLAUDE_HOST_ENV`),
@@ -314,13 +298,14 @@ pub enum Blocked {
     Missing,
     MissingNode,
     Disabled,
-    /// A configured account directory cannot be used. Never borrow another login.
-    Home(&'static str),
+    /// The configuration cannot be used, such as its account directory; the
+    /// message says why. Never borrow another login.
+    Refused(&'static str),
     /// A secret field needs a new value; nothing was started.
     Reauthorize(String),
     /// Secure storage refused or is absent; offer repair.
     Storage(String),
-    /// Launch arguments kept only as an Electron secret.
+    /// The secret launch arguments need to be entered again.
     SecretArguments,
 }
 
@@ -346,7 +331,16 @@ fn executable(path: &Path) -> bool {
 /// then `~/.local/bin`. Nothing is installed or downloaded.
 fn resolve(instance: &Instance, vars: &Vars) -> Option<PathBuf> {
     let env = |name: &str| value(vars, name);
+    let on_path = |name: &Path| {
+        std::env::split_paths(env("PATH")?)
+            .map(|dir| dir.join(name))
+            .find(|p| p.is_absolute() && executable(p))
+    };
     if let Some(path) = &instance.binary_path {
+        // A bare name is looked up as a shell does.
+        if path.components().count() == 1 && path.is_relative() {
+            return on_path(path);
+        }
         return executable(path).then(|| path.clone());
     }
     let configured = match instance.driver {
@@ -399,7 +393,7 @@ fn child_env(shell: &ShellEnvironment) -> Vars {
         .collect()
 }
 
-fn launch(instance: &Instance, mut env: Vars) -> Option<Launch> {
+fn launch(instance: &Instance, launch_args: Vec<String>, mut env: Vars) -> Option<Launch> {
     let program = resolve(instance, &env)?;
     // npm often puts node beside the CLI even when that directory is absent
     // from PATH. Keep the path of the shim, not the target of its symlink.
@@ -418,13 +412,17 @@ fn launch(instance: &Instance, mut env: Vars) -> Option<Launch> {
     Some(Launch {
         program,
         env,
-        launch_args: split_args(instance.launch_args.as_deref().unwrap_or_default()),
+        launch_args,
     })
 }
 
 /// External MCP registration uses the same CLI lookup and child environment.
 pub fn codex_cli(shell: &ShellEnvironment) -> Option<Codex> {
-    let cli = launch(&Instance::slot(Driver::Codex, "codex"), child_env(shell))?;
+    let cli = launch(
+        &Instance::slot(Driver::Codex, "codex"),
+        Vec::new(),
+        child_env(shell),
+    )?;
     Some(Codex {
         program: cli.program,
         env: cli.env,
@@ -472,16 +470,25 @@ pub fn prepare(
     if !instance.enabled {
         return Err(Blocked::Disabled);
     }
-    if instance.launch_args_secret {
-        // The arguments exist only as an Electron blob, which is opaque here.
-        return Err(Blocked::SecretArguments);
-    }
+    let arguments = if instance.launch_args_secret {
+        match secrets.get(&instance.id, store::LAUNCH_ARGS, instance.launch_args_blob) {
+            Secret::Value(value) => value,
+            Secret::Unavailable(failure) => return Err(Blocked::Storage(failure.to_string())),
+            Secret::NotConfigured | Secret::NeedsReauthorization | Secret::Revoked => {
+                return Err(Blocked::SecretArguments);
+            }
+        }
+    } else {
+        instance.launch_args.clone().unwrap_or_default()
+    };
+    let arguments =
+        split_args(&arguments).ok_or(Blocked::Refused("dialogs.agentAssistant.unmatchedQuote"))?;
     let mut env = child_env(shell);
     for entry in &instance.environment {
         let value = if entry.secret {
             match secrets.get(
                 &instance.id,
-                &format!("env:{}", entry.name),
+                &store::env_field(&entry.name),
                 entry.legacy_blob,
             ) {
                 Secret::Value(value) => value,
@@ -505,26 +512,44 @@ pub fn prepare(
         set_env(&mut env, &key, value.into());
     }
     home::apply(instance, shell, &mut env)?;
-    let cli = launch(instance, env).ok_or(Blocked::Missing)?;
+    let mut instance = instance.clone();
+    if let Some(path) = &instance.binary_path {
+        instance.binary_path = Some(home::expand(path, shell)?);
+    }
+    let cli = launch(&instance, arguments, env).ok_or(Blocked::Missing)?;
     if cli.missing_node() {
         return Err(Blocked::MissingNode);
     }
     Ok(cli)
 }
 
-/// Shell-like words: whitespace separates, quotes group, no expansion.
-pub fn split_args(text: &str) -> Vec<String> {
+/// Shell-like words (`tokenizeLaunchArgs`): whitespace separates, quotes
+/// group and a backslash escapes, without expansion. `None`: a quote is open.
+pub fn split_args(text: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut quote = None;
     let mut any = false;
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         match (quote, c) {
             (None, '"' | '\'') => {
                 quote = Some(c);
                 any = true;
             }
             (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\')
+                if chars
+                    .peek()
+                    .is_some_and(|c| matches!(c, '"' | '\\' | '$' | '`')) =>
+            {
+                word.extend(chars.next());
+            }
+            // Windows paths keep their backslashes.
+            (None, '\\') if !cfg!(windows) && chars.peek().is_some() => {
+                word.extend(chars.next());
+                any = true;
+            }
             (None, c) if c.is_whitespace() => {
                 if any {
                     words.push(std::mem::take(&mut word));
@@ -540,7 +565,7 @@ pub fn split_args(text: &str) -> Vec<String> {
     if any {
         words.push(word);
     }
-    words
+    quote.is_none().then_some(words)
 }
 
 /// One image of a turn, already within the composer's limits.
@@ -633,10 +658,17 @@ pub fn start(driver: Driver, start: Start, events: Events) -> Result<Box<dyn Ses
     }
 }
 
-/// Reads the instance's model catalog from its CLI without starting a
+/// What a CLI reports about itself without a conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Report {
+    pub models: Vec<Model>,
+    pub auth: account::Auth,
+}
+
+/// Reads the instance's model catalog and login from its CLI without starting a
 /// conversation: no MCP server, token or document is involved. Runs only
 /// when the user opens the model choice.
-pub fn probe(driver: Driver, launch: Launch, cwd: &Path) -> Result<Vec<Model>, String> {
+pub fn probe(driver: Driver, launch: Launch, cwd: &Path) -> Result<Report, String> {
     match driver {
         Driver::Codex => codex::probe(launch, cwd),
         Driver::Claude => claude::probe(launch, cwd),

@@ -8,6 +8,7 @@ use crate::shell::{catalog::Strings, commands};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabCommand {
     NewTab,
+    ReopenClosedTab,
     Close,
     CloseOthers,
     CloseToRight,
@@ -24,6 +25,7 @@ impl TabCommand {
     pub fn icon(self) -> &'static str {
         match self {
             Self::NewTab => "ph:plus",
+            Self::ReopenClosedTab => "ph:arrow-counter-clockwise",
             Self::Close => "ph:x",
             Self::CloseOthers => "ph:x-circle",
             Self::CloseToRight => "ph:arrow-line-right",
@@ -38,7 +40,11 @@ impl TabCommand {
     /// Stable's menu section (`menuSections`): tabs, splits, the file, windows.
     pub fn section(self) -> u8 {
         match self {
-            Self::NewTab | Self::Close | Self::CloseOthers | Self::CloseToRight => 0,
+            Self::NewTab
+            | Self::ReopenClosedTab
+            | Self::Close
+            | Self::CloseOthers
+            | Self::CloseToRight => 0,
             Self::SplitRight | Self::SplitDown => 1,
             Self::RevealInFolder | Self::CopyPath => 2,
             Self::MoveToNewWindow | Self::MoveToWindow(_) => 3,
@@ -49,6 +55,7 @@ impl TabCommand {
     pub fn gpui_action(self) -> Box<dyn gpui::Action> {
         match self {
             Self::NewTab => Box::new(commands::NewTab),
+            Self::ReopenClosedTab => Box::new(commands::ReopenClosedTab),
             Self::Close => Box::new(commands::Close),
             Self::CloseOthers => Box::new(commands::CloseOtherTabs),
             Self::CloseToRight => Box::new(commands::CloseTabsToRight),
@@ -85,7 +92,7 @@ pub struct Context {
 pub fn commands(context: &Context, strings: &Strings) -> Vec<(TabCommand, String)> {
     use TabCommand::*;
     let can_close = !context.moving;
-    let mut commands = vec![NewTab];
+    let mut commands = vec![NewTab, ReopenClosedTab];
     if can_close {
         commands.push(Close);
     }
@@ -109,6 +116,7 @@ pub fn commands(context: &Context, strings: &Strings) -> Vec<(TabCommand, String
         .map(|command| {
             let key = match command {
                 NewTab => "tabs.newTab",
+                ReopenClosedTab => "tabs.reopenClosedTab",
                 Close => "tabs.closeTab",
                 CloseOthers => "tabs.closeOthers",
                 CloseToRight => "tabs.closeToRight",
@@ -154,7 +162,10 @@ mod tests {
             can_split: true,
             ..Context::default()
         };
-        assert_eq!(kinds(&alone), [NewTab, Close, SplitRight, SplitDown]);
+        assert_eq!(
+            kinds(&alone),
+            [NewTab, ReopenClosedTab, Close, SplitRight, SplitDown]
+        );
         // The middle of three tabs of a saved PDF.
         let middle = Context {
             index: 1,
@@ -168,6 +179,7 @@ mod tests {
             kinds(&middle),
             [
                 NewTab,
+                ReopenClosedTab,
                 Close,
                 CloseOthers,
                 CloseToRight,
@@ -188,6 +200,7 @@ mod tests {
             kinds(&last),
             [
                 NewTab,
+                ReopenClosedTab,
                 Close,
                 CloseOthers,
                 RevealInFolder,
@@ -195,18 +208,22 @@ mod tests {
                 MoveToNewWindow
             ]
         );
-        // While a tab moves between windows, only New Tab and the file's commands stay.
+        // While a tab moves between windows, tab-closing and splitting are unavailable.
         let moving = Context {
             moving: true,
             ..middle
         };
-        assert_eq!(kinds(&moving), [NewTab, RevealInFolder, CopyPath]);
+        assert_eq!(
+            kinds(&moving),
+            [NewTab, ReopenClosedTab, RevealInFolder, CopyPath]
+        );
     }
 
     #[test]
     fn every_tab_command_maps_to_a_unified_gpui_action() {
         for command in [
             NewTab,
+            ReopenClosedTab,
             Close,
             CloseOthers,
             CloseToRight,

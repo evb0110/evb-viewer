@@ -265,6 +265,8 @@ pub struct Field {
     disabled: bool,
     read_only: bool,
     password_too_long: bool,
+    /// A PDF password, whose format limits its length; other masked text has no limit.
+    pdf_password: bool,
 }
 
 impl Drop for Field {
@@ -295,7 +297,7 @@ impl Field {
         field.font_size = tokens::TEXT_SIZE_BODY * scale;
         field.line_height = 20.0 * scale;
         field.align = align;
-        field.font_family = Some(tokens::FONT_MONO[0]);
+        field.font_family = Some(crate::ui::mono_font(cx));
         field
     }
 
@@ -311,6 +313,7 @@ impl Field {
         field.font_size = tokens::TEXT_SIZE_BODY_SM * scale;
         field.line_height = 20.0 * scale;
         field.align = TextAlign::Center;
+        field.font_family = Some(crate::ui::mono_font(cx));
         field
     }
 
@@ -356,8 +359,8 @@ impl Field {
         field.bare = true;
         field.font_size = tokens::TEXT_SIZE_BODY;
         field.line_height = (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_BODY).round();
-        field.visible_lines = 2;
-        field.min_visible_lines = 2;
+        field.visible_lines = 1;
+        field.min_visible_lines = 1;
         field.max_visible_lines = Some(8);
         field.font_family = Some(crate::ui::FONT);
         field
@@ -402,7 +405,6 @@ impl Field {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn layout_width(&self) -> f32 {
         self.width
     }
@@ -444,6 +446,7 @@ impl Field {
             .with_inline_style();
         field.label = Some(label);
         field.direction = BaseDirection::Ltr;
+        field.pdf_password = true;
         field
     }
 
@@ -651,23 +654,11 @@ impl Field {
     /// Updates scale and density of an inline text/search field (`FieldFrame`) in place.
     pub(crate) fn set_inline_text_layout(
         &mut self,
-        compact: bool,
-        scale: f32,
+        font_size: f32,
+        line_height: f32,
         cx: &mut Context<Self>,
     ) {
-        let font_size = if compact {
-            tokens::FONT_SIZE_XS * scale
-        } else {
-            tokens::FONT_SIZE_SM * scale
-        };
-        let line_height = if compact {
-            tokens::CONTROL_LINE_HEIGHT_XS * scale
-        } else {
-            tokens::CONTROL_LINE_HEIGHT_SM * scale
-        };
-        if (self.font_size - font_size).abs() > 1e-3
-            || (self.line_height - line_height).abs() > 1e-3
-        {
+        if self.needs_inline_text_layout(font_size, line_height) {
             self.font_size = font_size;
             self.line_height = line_height;
             self.layout = None;
@@ -675,17 +666,7 @@ impl Field {
         }
     }
 
-    pub(crate) fn needs_inline_text_layout(&self, compact: bool, scale: f32) -> bool {
-        let font_size = if compact {
-            tokens::FONT_SIZE_XS * scale
-        } else {
-            tokens::FONT_SIZE_SM * scale
-        };
-        let line_height = if compact {
-            tokens::CONTROL_LINE_HEIGHT_XS * scale
-        } else {
-            tokens::CONTROL_LINE_HEIGHT_SM * scale
-        };
+    pub(crate) fn needs_inline_text_layout(&self, font_size: f32, line_height: f32) -> bool {
         (self.font_size - font_size).abs() > 1e-3 || (self.line_height - line_height).abs() > 1e-3
     }
 
@@ -732,6 +713,35 @@ impl Field {
     pub fn compact(mut self) -> Self {
         self.font_size = tokens::FONT_SIZE_XS;
         self
+    }
+
+    /// Shapes the text in the monospace face, for paths, names and flags.
+    pub(crate) fn monospace(mut self, cx: &App) -> Self {
+        self.font_family = Some(crate::ui::mono_font(cx));
+        self
+    }
+
+    /// Puts the caret at the start, so a long value left alone shows its head.
+    pub(crate) fn rest(&mut self) {
+        self.anchor = 0;
+        self.head = 0;
+        self.affinity = Affinity::Downstream;
+    }
+
+    /// Turns a single-line field into a password field with the same text, or
+    /// back, as changing the `type` of Stable's input does.
+    pub(crate) fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        let (mode, direction) = if masked {
+            (Mode::Password, BaseDirection::Ltr)
+        } else {
+            (Mode::Search, BaseDirection::Auto)
+        };
+        if self.mode != mode {
+            self.mode = mode;
+            self.direction = direction;
+            self.layout = None;
+            cx.notify();
+        }
     }
 
     /// Whether an IME composition preedit is currently active.
@@ -835,6 +845,7 @@ impl Field {
             disabled: false,
             read_only: false,
             password_too_long: false,
+            pdf_password: false,
         }
     }
 
@@ -909,6 +920,7 @@ impl Field {
         next.font_family = self.font_family;
         next.disabled = self.disabled;
         next.read_only = self.read_only;
+        next.pdf_password = self.pdf_password;
         *self = next;
     }
 
@@ -1001,8 +1013,9 @@ impl Field {
                         <= 64
             }
             Mode::Password => {
-                let too_long = self.text.len() - range.len() + value.len()
-                    > crate::pilot_edit::MAX_PASSWORD_BYTES;
+                let too_long = self.pdf_password
+                    && self.text.len() - range.len() + value.len()
+                        > crate::pilot_edit::MAX_PASSWORD_BYTES;
                 if self.password_too_long != too_long {
                     self.password_too_long = too_long;
                     cx.notify();
@@ -2688,6 +2701,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn composer_grows_from_one_line_to_eight(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            install(cx);
+            cx.set_global(Settings::load(None));
+        });
+        let (field, cx) = cx.add_window_view(|_, cx| Field::composer(280.0, cx));
+        for (input, height) in [
+            ("", 20.0),
+            ("one\ntwo\nthree", 60.0),
+            (&"line\n".repeat(12), 160.0),
+        ] {
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| field.set_text(input, window, cx));
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                cx.update(|_, cx| field.read(cx).bounds.unwrap().size.height),
+                px(height),
+            );
+        }
+    }
+
+    #[gpui::test]
     fn note_admission_and_cancellation_are_transaction_boundaries(cx: &mut TestAppContext) {
         cx.update(install);
         let (host, cx) = cx.add_window_view(|window, cx| {
@@ -3005,6 +3041,28 @@ mod tests {
                 assert!(f.redo.is_empty());
             });
         });
+    }
+
+    #[gpui::test]
+    fn only_a_pdf_password_has_the_formats_length_limit(cx: &mut TestAppContext) {
+        let long = "x".repeat(crate::pilot_edit::MAX_PASSWORD_BYTES + 1);
+        for (pdf, kept) in [(true, 0), (false, long.len())] {
+            let (field, cx) = cx.add_window_view(|_, cx| {
+                if pdf {
+                    return Field::password("Password".to_owned(), cx);
+                }
+                let mut field = Field::inline_search("", "Value".to_owned(), cx);
+                field.set_masked(true, cx);
+                field
+            });
+            cx.update(|window, cx| {
+                field.update(cx, |f, cx| {
+                    f.replace_text_in_range(None, &long, window, cx);
+                    assert_eq!(f.text().len(), kept);
+                    assert_eq!(f.password_too_long(), pdf);
+                });
+            });
+        }
     }
 
     #[gpui::test]

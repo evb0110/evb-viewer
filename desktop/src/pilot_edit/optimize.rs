@@ -667,15 +667,27 @@ pub fn save_copy(candidate: &Path, destination: &Path, source: &Path) -> Result<
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut staged = tempfile_in(dir)?;
-    let mut input = fs::File::open(candidate)?;
-    std::io::copy(&mut input, &mut staged.1)?;
-    staged.1.flush()?;
-    staged.1.sync_all()?;
-    drop(staged.1);
-    fs::rename(&staged.0, destination).inspect_err(|_| {
-        let _ = fs::remove_file(&staged.0);
-    })?;
+    let permissions = match fs::metadata(destination) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let (stage, mut file) = tempfile_in(dir)?;
+    let write = (|| {
+        let mut input = fs::File::open(candidate)?;
+        std::io::copy(&mut input, &mut file)?;
+        file.flush()?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()
+    })();
+    drop(file);
+    write
+        .and_then(|()| fs::rename(&stage, destination))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&stage);
+        })?;
     Ok(())
 }
 
@@ -760,6 +772,36 @@ mod tests {
         assert_eq!(
             copy_name(Path::new("/books/Scan.PDF")),
             "Scan-optimized.pdf"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_an_optimized_copy_preserves_an_existing_destination_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let candidate = dir.path().join("candidate.pdf");
+        let destination = dir.path().join("copy.pdf");
+        let source = dir.path().join("source.pdf");
+        fs::write(&candidate, b"optimized").unwrap();
+
+        save_copy(&candidate, &destination, &source).unwrap();
+        let new_mode = fs::metadata(&destination).unwrap().permissions().mode() & 0o777;
+        let old_mode = if new_mode == 0o600 { 0o640 } else { 0o600 };
+        fs::set_permissions(&destination, fs::Permissions::from_mode(old_mode)).unwrap();
+        let fresh = dir.path().join("fresh.pdf");
+        save_copy(&candidate, &fresh, &source).unwrap();
+        assert_eq!(
+            fs::metadata(fresh).unwrap().permissions().mode() & 0o777,
+            new_mode
+        );
+
+        save_copy(&candidate, &destination, &source).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"optimized");
+        assert_eq!(
+            fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+            old_mode
         );
     }
 

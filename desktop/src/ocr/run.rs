@@ -170,7 +170,7 @@ impl Handle {
     }
 
     pub fn cancelled(&self) -> bool {
-        self.cancel.is_cancelled()
+        self.cancel.is_cancelled() || self.job.stopped()
     }
 }
 

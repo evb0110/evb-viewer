@@ -555,6 +555,16 @@ pub(crate) fn estimate_bilevel_encode_peak_bytes(width: u32, height: u32) -> u64
     estimate_tiff_pdf_frame_peak_bytes(width, height, TiffColorType::Gray(1), 1)
 }
 
+fn frame_pixel_limit(color_type: TiffColorType, max_pixels: u64) -> u64 {
+    if color_type == TiffColorType::Gray(1) && !cfg!(target_family = "wasm") {
+        max_pixels
+            .saturating_mul(8)
+            .min(crate::DEFAULT_MAX_BILEVEL_PIXELS)
+    } else {
+        max_pixels
+    }
+}
+
 /// Fast metadata-only IFD probe for byte-backed TIFFs so ordered admission can
 /// reserve peak decode+encode memory and release the admission turn before
 /// running raster decoding and Flate encoding in parallel.
@@ -580,13 +590,13 @@ pub(crate) fn probe_tiff_pdf_peak_bytes_from_bytes(
         let Ok((width, height)) = decoder.dimensions() else {
             break;
         };
-        if assert_pixel_limit(width, height, max_pixels).is_err() {
-            break;
-        }
         let orientation = read_tiff_orientation(&mut decoder);
         let Ok(color_type) = resolve_tiff_pdf_color_type(&mut decoder) else {
             break;
         };
+        if assert_pixel_limit(width, height, frame_pixel_limit(color_type, max_pixels)).is_err() {
+            break;
+        }
         let is_planar = is_tiff_planar(&mut decoder);
         let frame_peak = estimate_tiff_pdf_frame_peak_bytes_for_layout(
             width,
@@ -641,11 +651,12 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
         }
 
         let (width, height) = decoder.dimensions()?;
-        assert_pixel_limit(width, height, max_pixels)?;
         let orientation = read_tiff_orientation(&mut decoder);
         let (dpi_x, dpi_y) = read_tiff_dpi_axes(&mut decoder)
             .unwrap_or_else(|| default_dpi.map_or((DEFAULT_DPI, DEFAULT_DPI), |dpi| (dpi, dpi)));
         let color_type = resolve_tiff_pdf_color_type(&mut decoder)?;
+        assert_pixel_limit(width, height, frame_pixel_limit(color_type, max_pixels))
+            .map_err(|err| crate::too_large_error(format!("{source_label}: {err}")))?;
         let is_planar = is_tiff_planar(&mut decoder);
         let associated_alpha =
             matches!(color_type, TiffColorType::GrayA(8) | TiffColorType::RGBA(8))

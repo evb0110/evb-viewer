@@ -142,15 +142,49 @@ impl Viewer {
         true
     }
 
+    fn consume_held_page_press(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.page_turn_hold.is_none()
+            || self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.text.pdf_point(event.position))
+                .is_none()
+        {
+            return false;
+        }
+        self.clear_page_turn_hold();
+        self.link_tab_press = None;
+        self.drag = Some(Drag::HeldPage(event.button));
+        window.prevent_default();
+        cx.notify();
+        true
+    }
+
     pub(super) fn primary_pointer<E: InteractiveElement>(area: E, cx: &mut Context<Self>) -> E {
         let mut area = area
             .on_any_mouse_down(cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
+                // A page of the start shell covers the canvas. A press on one of
+                // its fields leaves the keyboard there.
+                if viewer.is_settings_page() || viewer.is_combine_page() {
+                    return;
+                }
                 let sample = evb_pointer::current();
                 let source = sample.source;
                 if viewer.editor.eraser.is_some()
                     || (viewer.editor.pen_down() && source != viewer.editor.pointer)
                 {
                     return;
+                }
+                if let Some(Drag::HeldPage(button)) = viewer.drag {
+                    if event.button != button {
+                        return;
+                    }
+                    viewer.drag = None;
                 }
                 let tablet = cx.global::<Settings>().active.pen_tablet_mode;
                 let draw = tablet
@@ -163,6 +197,9 @@ impl Viewer {
                 if (tablet && source == Pointer::Eraser)
                     || (draw && matches!(event.button, MouseButton::Right | MouseButton::Middle))
                 {
+                    if viewer.consume_held_page_press(event, window, cx) {
+                        return;
+                    }
                     window.prevent_default();
                     window.focus(&viewer.focus, cx);
                     viewer.begin_eraser(event.position, event.button, &sample);
@@ -229,6 +266,9 @@ impl Viewer {
                     cx.notify();
                     return;
                 }
+                if !viewer.hand && viewer.consume_held_page_press(event, window, cx) {
+                    return;
+                }
                 let select = tablet && source == Pointer::Mouse && !viewer.editor.composing();
                 if !select && viewer.note_pointer(event.position, event.modifiers.shift, window, cx)
                 {
@@ -284,6 +324,9 @@ impl Viewer {
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, window, cx| {
+                if matches!(viewer.drag, Some(Drag::HeldPage(_))) {
+                    return;
+                }
                 let sample = evb_pointer::current();
                 if viewer.editor.pen_down() && sample.source != viewer.editor.pointer {
                     return;
@@ -304,7 +347,13 @@ impl Viewer {
                     cx.notify();
                 }
                 if viewer.capture.active() {
-                    if event.dragging() && viewer.capture.drag_to(event.position).is_some() {
+                    let pane = viewer.page_area();
+                    if event.dragging()
+                        && viewer
+                            .capture
+                            .drag_to(event.position.clamp(&pane.origin, &pane.bottom_right()))
+                            .is_some()
+                    {
                         cx.notify();
                     }
                     return;
@@ -340,8 +389,8 @@ impl Viewer {
                     return;
                 }
                 match viewer.drag {
-                    Some(Drag::Thumb(grab)) if event.dragging() => {
-                        viewer.drag_thumb(event.position.y, grab);
+                    Some(Drag::Thumb(axis, grab)) if event.dragging() => {
+                        viewer.drag_thumb(event.position, axis, grab);
                         cx.notify();
                     }
                     Some(Drag::Pan(last, button)) => {

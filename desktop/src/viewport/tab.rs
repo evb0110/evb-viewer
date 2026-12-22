@@ -79,9 +79,21 @@ pub struct TabSeed {
     pub shared: Option<Entity<SharedDocument>>,
     pub view: Option<ViewState>,
     pub note: Option<NoteDraft>,
+    /// A clean hidden restore may defer opening this checkpoint on the constrained tier.
+    pub cold_checkpoint: Option<TabState>,
     /// Cloned visible painted tiles from the source pane (split or tab move)
     /// so Frame 1 shows real content with zero blank flash or opening indicator.
     pub stand_ins: Vec<(crate::tiles::TileKey, std::sync::Arc<gpui::RenderImage>)>,
+    /// Shared #2926 preview cache handle and preloaded JPEGs cloned from the source pane
+    /// so a split view or moved tab opens its Pages sidebar complete on Frame 1.
+    pub preview_seed: Option<PreviewSeed>,
+}
+
+pub struct PreviewSeed {
+    pub(in crate::viewport) cache: Option<std::sync::Arc<crate::preview_cache::DocCache>>,
+    pub(in crate::viewport) pages: std::collections::HashSet<u32>,
+    pub(in crate::viewport) jpegs: std::collections::HashMap<u32, std::sync::Arc<[u8]>>,
+    pub(in crate::viewport) jpeg_bytes: usize,
 }
 
 pub use crate::shell::settings::TabMemoryPolicy;
@@ -270,13 +282,21 @@ pub enum TabEvent {
     Ready {
         ok: bool,
     },
+    FileOpenFailed {
+        key: &'static str,
+        path: PathBuf,
+    },
+    FileOpened(PathBuf),
     Workspace(Action),
     /// The row chosen from a list the window showed here (`Viewer::show_choices`).
     Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
     Unlock(PathBuf),
     /// An explicit command such as Combine opens its result in front.
-    OpenDocument(Entity<SharedDocument>),
+    OpenDocument {
+        document: Entity<SharedDocument>,
+        source_text_not_preserved: bool,
+    },
     /// Another view of this tab's document opens beside it, at `view`'s place.
     OpenView {
         document: Option<Entity<SharedDocument>>,
@@ -469,13 +489,37 @@ impl Viewer {
             shared,
             view,
             note,
+            cold_checkpoint,
             stand_ins,
+            preview_seed,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         let path = match &shared {
             Some(shared) => Some(shared.read(cx).view_path()),
             None => path,
         };
+        if super::pool_tier(cx) == Tier::Constrained
+            && let (Some(checkpoint), Some(path), Some(view)) = (cold_checkpoint, &path, &view)
+            && path.is_file()
+        {
+            viewer.tab.cold = Some(ColdTab {
+                path: path.clone(),
+                view: view.clone(),
+                selection: Default::default(),
+                title: checkpoint.file_name.clone().unwrap_or_else(|| {
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
+                }),
+                is_djvu: checkpoint.is_djvu,
+                zoom_scale: checkpoint.zoom.unwrap_or(1.0),
+            });
+            viewer.tab.restoring = Some(checkpoint);
+            viewer.tab.from_disk = from_disk;
+            viewer.tab.settled = true;
+            return viewer;
+        }
         if let Some(view) = &view {
             viewer.tab.history = view.history.clone();
         }
@@ -511,9 +555,28 @@ impl Viewer {
         viewer.tab.from_disk = from_disk;
         // Opening attaches this tab to its shared owner. Install the seed first
         // so a synchronous open cannot lose that owner to an empty seed.
-        if let Some(result) = initial {
+        if let Some(Err(error)) = initial {
+            // The window subscribes after constructing the tab.
+            let tab = cx.weak_entity();
+            viewer.next_document += 1;
+            let id = viewer.next_document;
+            cx.defer(move |cx| {
+                let _ = tab.update(cx, |viewer, cx| viewer.opened(id, Err(error), cx));
+            });
+        } else if let Some(result) = initial {
             viewer.next_document += 1;
             viewer.opened(viewer.next_document, result, cx);
+            if let Some(seed) = preview_seed
+                && let Some(doc) = viewer.document.as_mut()
+            {
+                if seed.cache.is_some() {
+                    doc.preview_cache = seed.cache;
+                    doc._preview_init_task = None;
+                }
+                doc.preview_cached_pages = seed.pages;
+                doc.preview_cached_jpegs = seed.jpegs;
+                doc.preview_cached_jpeg_bytes = seed.jpeg_bytes;
+            }
             if !stand_ins.is_empty()
                 && let Some(doc) = viewer.document.as_mut()
                 && doc
@@ -557,7 +620,6 @@ impl Viewer {
     }
 
     /// Whether this tab is currently released under the W22 tab memory policy.
-    #[cfg(test)]
     pub fn is_cold(&self) -> bool {
         self.tab.cold.is_some()
     }
@@ -643,6 +705,9 @@ impl Viewer {
         let zoom = cold.zoom_scale;
         self.tab.history = cold.view.history.clone();
         self.tab.pending_view = Some(cold.view);
+        if self.tab.restoring.is_some() {
+            self.tab.settled = false;
+        }
         self.rail.selection = cold.selection;
         self.ledger.set_hidden(false);
         self.record(json!({"event": "tab-resumed-cold", "page": page, "zoom": zoom}));
@@ -663,6 +728,9 @@ impl Viewer {
     pub fn shows(&self, grant: &crate::application::grant::Grant, cx: &gpui::App) -> bool {
         if let Some(shared) = self.owner() {
             return shared.read(cx).shows(grant);
+        }
+        if let Some(cold) = &self.tab.cold {
+            return crate::store::fsio::same_file(&cold.path, &grant.path);
         }
         !self.tab.settled
             && self
@@ -825,19 +893,103 @@ impl Viewer {
             view,
             note: self.editor.note_draft(cx),
             stand_ins: self.clone_visible_stand_ins(),
+            preview_seed: self.clone_preview_seed(),
             ..TabSeed::default()
         })
     }
 
+    /// Captures the file path and view state needed to reopen this tab after closing it,
+    /// or `None` for blank Start tabs and unsaved untitled documents.
+    pub fn closed_tab_record(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<crate::workspace::session::ClosedTab> {
+        let shared = self.shared().map(|shared| shared.read(cx));
+        if shared.is_some_and(|s| s.requires_save_as) {
+            return None;
+        }
+        let (path, view) = if let Some(document) = &self.document {
+            let path =
+                shared.map_or_else(|| document.grant.path.clone(), SharedDocument::destination);
+            (path, self.capture_view(false))
+        } else if let Some(cold) = &self.tab.cold {
+            let path = shared.map_or_else(|| cold.path.clone(), SharedDocument::destination);
+            (path, cold.view.clone())
+        } else if let Some(restoring) = &self.tab.restoring {
+            if restoring.requires_save_as_on_first_save == Some(true) {
+                return None;
+            }
+            let path = PathBuf::from(restoring.source_ref.as_deref()?);
+            (path, ViewState::from_checkpoint(restoring))
+        } else {
+            return None;
+        };
+        if !path.is_absolute() {
+            return None;
+        }
+        let title = {
+            let shown = self.title(cx);
+            if shown.is_empty() {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned())
+            } else {
+                shown
+            }
+        };
+        Some(crate::workspace::session::ClosedTab { path, title, view })
+    }
+
+    /// Opens `path` in this view while restoring a captured `ViewState` (page, zoom, anchor).
+    pub(crate) fn open_path_with_view(
+        &mut self,
+        path: PathBuf,
+        view: ViewState,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab.pending_view = Some(view);
+        self.open_path(path, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_view_for_test(&mut self, page: usize, zoom: Zoom) {
+        self.page = page;
+        self.zoom = zoom;
+    }
+
     /// A second view of this document for a split (`linkDocumentView`).
-    pub fn linked_seed(&self, _: &gpui::App) -> Option<TabSeed> {
+    pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
         let shared = self.shared()?.clone();
+        let owner = shared.read(cx);
+        let current = self.tab.generation == owner.generation;
+        let mut view = self.capture_view(false);
+        if !current && let Ok(Some(map)) = owner.moves_since(self.tab.generation) {
+            Self::follow(&mut view, &map);
+        }
         Some(TabSeed {
-            initial: self.opened_clone().map(Ok),
+            initial: current.then(|| self.opened_clone()).flatten().map(Ok),
             shared: Some(shared),
-            view: Some(self.capture_view(false)),
-            stand_ins: self.clone_visible_stand_ins(),
+            view: Some(view),
+            stand_ins: if current {
+                self.clone_visible_stand_ins()
+            } else {
+                Vec::new()
+            },
+            preview_seed: current.then(|| self.clone_preview_seed()).flatten(),
             ..TabSeed::default()
+        })
+    }
+
+    fn clone_preview_seed(&self) -> Option<PreviewSeed> {
+        let doc = self.document.as_ref()?;
+        if doc.preview_cache.is_none() && doc.preview_cached_jpegs.is_empty() {
+            return None;
+        }
+        Some(PreviewSeed {
+            cache: doc.preview_cache.clone(),
+            pages: doc.preview_cached_pages.clone(),
+            jpegs: doc.preview_cached_jpegs.clone(),
+            jpeg_bytes: doc.preview_cached_jpeg_bytes,
         })
     }
 
@@ -937,14 +1089,18 @@ impl Viewer {
             }
             // A recovered, transferred or linked view continues an existing tab.
             // Only an explicit open should repopulate a cleared Recent list.
-            if explicit {
-                if let Some(view) = session::reading_view(&grant.path, cx)
+            if explicit
+                && let Some(path) = self
+                    .shared()
+                    .and_then(|shared| shared.read(cx).saved_path())
+            {
+                if let Some(view) = session::reading_view(path, cx)
                     && view.page_count == self.pages().len()
                     && (1..=view.page_count).contains(&view.current_page)
                 {
                     self.tab.pending_view = Some(ViewState::from_reading(view));
                 }
-                session::opened_file(&grant.path, cx);
+                session::opened_file(path, cx);
             }
         }
         let edits = self
@@ -1017,8 +1173,23 @@ impl Viewer {
         }
     }
 
+    pub(super) fn report_open_failure(
+        &mut self,
+        key: &'static str,
+        path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(path) = path {
+            self.record(json!({"event": "open-failed", "error": key}));
+            cx.emit(TabEvent::FileOpenFailed { key, path });
+        } else {
+            self.open_error(key, None, cx);
+        }
+    }
+
     /// The view's open failed. A tab that was moving or restoring answers its window.
     pub(super) fn open_failed(&mut self, cx: &mut Context<Self>) {
+        self.tab.pending_view = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         if !self.tab.settled {
             self.tab.settled = true;
@@ -1052,8 +1223,14 @@ impl Viewer {
             };
             (edits, shared.generation, shared.view_path(), moved)
         };
+        self.invalidate_optimize(cx);
         let was_editable = self.editable();
         if let Some(document) = &mut self.document {
+            if generation != self.tab.generation
+                && let Some(edits) = &edits
+            {
+                document.settle(edits, generation);
+            }
             document.project(edits);
         }
         self.hide_edited_label();
@@ -1173,10 +1350,19 @@ impl Viewer {
                     // V-R07 / ED-14 / D33: carry painted tiles across reopen only when
                     // page identity is proven (`Ok(Some(map))` via `PageMap::map` or `Ok(None)`).
                     let was_open = matches!(viewer.status, Status::Open);
+                    let settling = viewer
+                        .document
+                        .as_mut()
+                        .map(|doc| std::mem::take(&mut doc.settling));
                     let old_tiles = viewer.close_session_for_reopen();
                     viewer.next_document += 1;
                     viewer.tab.pending_view = Some(view);
                     viewer.opened(viewer.next_document, Ok(opened), cx);
+                    if let (Ok(None), Some(settling), Some(doc)) =
+                        (&moved, settling, viewer.document.as_mut())
+                    {
+                        doc.keep_settling(settling);
+                    }
                     if let (Some(mut old_tiles), Some(doc)) = (old_tiles, viewer.document.as_mut()) {
                         match &moved {
                             Ok(map) => {
@@ -1502,6 +1688,9 @@ impl Viewer {
     }
 
     pub(super) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_search_run(cx) {
+            return;
+        }
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -1937,15 +2126,7 @@ impl Viewer {
                             .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .px_2()
-                                    .pb_2()
-                                    .children(rail),
-                            )
+                            .child(div().flex().flex_col().flex_1().pb_2().children(rail))
                             .children(footer),
                     )
                 })
@@ -1959,6 +2140,7 @@ impl Viewer {
                         cx,
                     )
                     .icon(Some("ph:magnifying-glass"))
+                    .icon_size(tokens::TOOLBAR_ICON_SIZE)
                     .clear_button(
                         strings.text("search.clearSearchLabel").to_owned(),
                         move |window, cx| {
@@ -2123,6 +2305,7 @@ impl Document {
             Some(edits) => self.set_edits(edits),
             None => {
                 self.edits = None;
+                self.settling = Default::default();
                 self.refresh_slices(None);
             }
         }
@@ -2241,6 +2424,8 @@ pub(super) mod tests {
             appearance: 0,
             edits,
             changed_pages: Default::default(),
+            previews: Vec::new(),
+            settling: Default::default(),
             _pump: Task::ready(()),
             preview_cache: None,
             preview_cached_pages: std::collections::HashSet::new(),
@@ -2296,6 +2481,60 @@ pub(super) mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
         (dir, view, cx)
+    }
+
+    #[gpui::test]
+    fn prepared_open_uses_the_original_file_in_recent(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("protected.pdf");
+        let working = dir.path().join("r2.pdf");
+        fs::write(&source, b"%PDF-1.4\n").unwrap();
+        fs::write(&working, b"%PDF-1.4\n").unwrap();
+        install(cx, Some(dir.path().to_owned()), None);
+        cx.update(|cx| cx.global_mut::<Settings>().active.remember_view = true);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(test_options(), "prepared".into(), window, cx)
+        });
+        let open = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
+            let shared =
+                document::prepared(source.clone(), PilotEdit::new(source.clone(), None), cx);
+            let opened = cx
+                .global::<session::Session>()
+                .readers
+                .inert_pdf_pages(working.clone(), vec![PAGE; 4]);
+            viewer.set_owner(shared);
+            viewer.accept(opened, cx);
+        };
+        view.update_in(cx, |viewer, _, cx| open(viewer, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                session::recent_files(cx),
+                vec![("protected.pdf".into(), source.clone())]
+            );
+        });
+        view.update_in(cx, |viewer, _, cx| {
+            session::remember_view(
+                &source,
+                ReadingView {
+                    current_page: 3,
+                    page_count: 4,
+                    zoom: 1.25,
+                    zoom_mode: "custom".into(),
+                    view_mode: "continuous".into(),
+                    continuous_scroll: true,
+                    view_rotation: 0,
+                    anchor: None,
+                },
+                cx,
+            );
+            viewer.close(cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, _, cx| {
+            open(viewer, cx);
+            assert_eq!(viewer.page, 3);
+        });
     }
 
     fn page_bounds(
@@ -2527,6 +2766,44 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn failed_tab_restore_opens_the_next_file_on_its_own_first_page(cx: &mut TestAppContext) {
+        let dir = crate::store::testing::scratch("failed-restore");
+        install(cx, Some(dir.clone()), None);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(test_options(), "failed-restore".into(), window, cx)
+        });
+        let next = dir.join("next.pdf");
+        fs::write(&next, b"%PDF-1.4\n").unwrap();
+        let _reader = cx.update(|_, cx| {
+            cx.global::<session::Session>()
+                .readers
+                .inert_pdf_pages(next.clone(), vec![PAGE; 4])
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut saved = viewer.capture_view(false);
+                saved.page = 3;
+                saved.zoom = Zoom::Manual(1.5);
+                viewer.open_path_with_view(dir.join("missing.pdf"), saved, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.open_path(next.clone(), cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(!view.read(cx).vacant());
+            assert_eq!(view.read(cx).page, 1);
+            assert_ne!(view.read(cx).zoom, Zoom::Manual(1.5));
+            assert!(
+                session::recent_files(cx)
+                    .iter()
+                    .any(|(_, path)| path == &next)
+            );
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn linked_note_keeps_the_row_still_and_hands_off_the_newest_text(cx: &mut TestAppContext) {
         let dir = crate::store::testing::scratch("linked-note");
         let path = dir.join("sample.pdf");
@@ -2639,7 +2916,7 @@ pub(super) mod tests {
             doc.cancel_import(cx);
             assert_eq!(pending.try_recv().unwrap(), Some(false));
             assert!(matches!(
-                doc.begin_save(None, &revision, Arc::from([PAGE]), false, cx),
+                doc.begin_save(crate::workspace::document::FailedSave::Save, &revision, Arc::from([PAGE]), cx),
                 Some(Err(error)) if error.code == "busy"
             ));
         });
@@ -2917,6 +3194,8 @@ pub(super) mod tests {
                     appearance: 0,
                     edits: None,
                     changed_pages: Default::default(),
+                    previews: Vec::new(),
+                    settling: Default::default(),
                     _pump: Task::ready(()),
                     preview_cache: None,
                     preview_cached_pages: std::collections::HashSet::new(),
@@ -3182,6 +3461,24 @@ pub(super) mod tests {
         cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved.clone(), cx)));
         cx.run_until_parked();
         assert_eq!(selected(&a, cx), [3, 4], "Redo");
+        let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_stale_split_opens_at_the_moved_page(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "stale-split");
+        cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            let a = linked.a.clone();
+            let shared = linked.shared.clone();
+            a.update(cx, |viewer, _| viewer.page = 2);
+            let moved = crate::history::pages::PageMap::move_pages(4, &[1], 4).unwrap();
+            shared.update(cx, |shared, cx| shared.commit_moved(moved, cx));
+            let seed = a.read(cx).linked_seed(cx).unwrap();
+            assert!(seed.initial.is_none());
+            assert_eq!(seed.view.unwrap().page, 4);
+        });
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
         let _ = fs::remove_dir_all(dir);
     }

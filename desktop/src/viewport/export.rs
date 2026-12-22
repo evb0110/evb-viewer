@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 struct ExportOutcome {
     line: String,
+    description: Option<String>,
     warn: bool,
     retry: Option<Action>,
     /// Output file to reveal in the file manager for this outcome (W44).
@@ -141,6 +142,7 @@ impl Viewer {
         };
         self.editor.feedback_key("");
         self.export.outcome = Some(ExportOutcome {
+            description: None,
             line,
             warn: false,
             retry: None,
@@ -250,22 +252,22 @@ impl Viewer {
                     Ok(Outcome::Cancelled) => Err("DOCX export was cancelled.".into()),
                     Err(message) => Err(message.clone()),
                 });
+                let mut description = None;
                 let (event, outcome) = match result {
-                    Ok(Outcome::Saved { unavailable }) if unavailable.is_empty() => (
-                        "saved",
-                        Some((
-                            format!(
-                                "{} · {}",
-                                strings.text("notifications.docxSavedTitle"),
-                                fill(
-                                    strings.text("notifications.docxSavedDescription"),
-                                    &[("name", name)]
-                                )
-                            ),
-                            false,
-                            None,
-                        )),
-                    ),
+                    Ok(Outcome::Saved { unavailable }) if unavailable.is_empty() => {
+                        description = Some(fill(
+                            strings.text("notifications.docxSavedDescription"),
+                            &[("name", name)],
+                        ));
+                        (
+                            "saved",
+                            Some((
+                                strings.text("notifications.docxSavedTitle").to_owned(),
+                                false,
+                                None,
+                            )),
+                        )
+                    }
                     Ok(Outcome::Saved { unavailable }) => {
                         let pages: Vec<String> =
                             unavailable.iter().take(5).map(u32::to_string).collect();
@@ -314,6 +316,7 @@ impl Viewer {
                 viewer.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
                 let reveal = matches!(event, "saved" | "partial").then_some(reveal_target);
                 viewer.export.outcome = outcome.map(|(line, warn, retry)| ExportOutcome {
+                    description,
                     line,
                     warn,
                     retry,
@@ -390,6 +393,7 @@ impl Viewer {
         }
 
         let ExportOutcome {
+            description,
             line,
             warn,
             retry,
@@ -411,6 +415,10 @@ impl Viewer {
         } else {
             ToastLifetime::Default
         });
+        if let Some(description) = description {
+            item = item.description(description.clone());
+            item.show_status_icon = false;
+        }
         if let Some(retry) = *retry {
             let retry_label = strings.text("common.retry").to_owned();
             let retry_viewer = weak.clone();
@@ -436,17 +444,17 @@ impl Viewer {
                             let _ = crate::shell::reveal::open_saved_file(&open_path, cx);
                         },
                     )
-                    .primary(),
+                    .soft()
+                    .icon("ph:arrow-square-out"),
                 );
             }
             let reveal_label = strings.text("status.showInFolder").to_owned();
-            item = item.action(ToastAction::new(
-                "export-reveal-in-folder",
-                reveal_label,
-                move |_, cx| {
+            item = item.action(
+                ToastAction::new("export-reveal-in-folder", reveal_label, move |_, cx| {
                     let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
-                },
-            ));
+                })
+                .icon("ph:folder-open"),
+            );
         }
         let dismiss_viewer = weak;
         item = item.on_dismiss(move |_, cx| {
@@ -626,7 +634,9 @@ impl Viewer {
                     .flex_none()
                     .rounded(px(tokens::CONTROL_RADIUS))
                     .px(px(tokens::SPACE_3XL * scale))
-                    .py(px(tokens::SPACE_SM * scale))
+                    .h(px(tokens::CONTROL_HEIGHT_XS * scale))
+                    .flex()
+                    .items_center()
                     .bg(theme.primary.opacity(0.10))
                     .text_size(px(tokens::FONT_SIZE_XS * scale))
                     .font_weight(FontWeight::MEDIUM)
@@ -745,8 +755,8 @@ impl Viewer {
                         .min_w_0()
                         .flex_shrink(1.0)
                         .truncate()
-                        .py(px(tokens::SPACE_2XS * scale))
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
                         .text_color(theme.muted)
                         .app_tooltip(hint.clone(), "")
                         .child(hint),
@@ -758,7 +768,7 @@ impl Viewer {
             div()
                 .absolute()
                 .top(px(tokens::SPACE_LG * scale))
-                .left(px(tokens::SPACE_12XL * scale))
+                .left(px((tokens::SPACE_12XL + tokens::SCROLLBAR_SIZE) * scale))
                 .right(px((tokens::SPACE_12XL + tokens::SCROLLBAR_SIZE) * scale))
                 .flex()
                 .justify_center()
@@ -1004,19 +1014,12 @@ impl Viewer {
                             output::Format::Pdf => "localPdf.savedUnnamed",
                             _ => "export.successImages",
                         });
-                        let name = |p: &PathBuf| {
-                            p.file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned()
-                        };
-                        let mut summary = format!("{title} · {}", name(&paths[0]));
-                        if paths.len() > 1 {
-                            summary.push_str(&format!(
-                                " … {} ({})",
-                                name(paths.last().unwrap()),
-                                paths.len()
-                            ));
+                        let mut summary = title.to_owned();
+                        if format == output::Format::Pdf
+                            && let Some(name) = paths[0].file_name()
+                        {
+                            summary.push_str(" · ");
+                            summary.push_str(&name.to_string_lossy());
                         }
                         if omitted {
                             summary.push_str(" · ");
@@ -1041,6 +1044,8 @@ impl Viewer {
                     output::Outcome::Cancelled => ("cancelled", None, None),
                 };
                 viewer.export.outcome = notice.map(|(line, warn, retry)| ExportOutcome {
+                    description: (reveal.is_some() && format != output::Format::Pdf)
+                        .then(|| strings.count("export.pageCount", count as usize)),
                     line,
                     warn,
                     retry,
@@ -1171,6 +1176,7 @@ impl Viewer {
                         let key = if unconfirmed { "print.unconfirmed" } else { "print.submitted" };
                         viewer.record(serde_json::json!({"event":"print-finished","route":report["route"],"outcome":if unconfirmed {"unconfirmed"} else {"submitted"}}));
                         viewer.export.outcome = Some(ExportOutcome {
+                            description: None,
                             line: cx.global::<Settings>().active.strings.text(key).to_owned(),
                             warn: unconfirmed,
                             retry: None,
@@ -1189,6 +1195,7 @@ impl Viewer {
     pub(super) fn print_cancelled(&mut self, cx: &mut Context<Self>) {
         self.record(serde_json::json!({"event":"print-finished","outcome":"cancelled"}));
         self.export.outcome = Some(ExportOutcome {
+            description: None,
             line: cx
                 .global::<Settings>()
                 .active
@@ -1215,6 +1222,7 @@ impl Viewer {
                 .replace("{reason}", &error.message),
         };
         self.export.outcome = Some(ExportOutcome {
+            description: None,
             line: message,
             warn: true,
             retry: None,
@@ -1259,14 +1267,19 @@ mod tests {
     fn finished_export_offers_open_and_folder_for_eight_seconds(cx: &mut gpui::TestAppContext) {
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.export.outcome = Some(ExportOutcome {
-                line: "Saved".into(),
+                description: Some("1 page".into()),
+                line: "TIFF exported".into(),
                 warn: false,
                 retry: None,
-                reveal: Some(std::env::temp_dir().join("page.png")),
+                reveal: Some(std::env::temp_dir().join("page.tiff")),
             });
             let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
             let ids: Vec<_> = toast.actions.iter().map(|a| a.id.to_string()).collect();
             assert_eq!(ids, ["export-open", "export-reveal-in-folder"]);
+            assert_eq!(toast.actions[0].icon, Some("ph:arrow-square-out"));
+            assert_eq!(toast.actions[1].icon, Some("ph:folder-open"));
+            assert_eq!(toast.description.as_deref(), Some("1 page"));
+            assert!(!toast.show_status_icon);
             assert_eq!(toast.lifetime.duration(), Some(Duration::from_secs(8)));
         });
     }
@@ -1311,6 +1324,7 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.export.outcome = Some(ExportOutcome {
+                    description: None,
                     line: "Exported".into(),
                     warn: false,
                     retry: None,
@@ -1457,10 +1471,11 @@ mod tests {
             f32::from(text_bounds.size.width) > 20.0,
             "banner text must not collapse in fit-content pill: {text_bounds:?}"
         );
-        assert!(
-            cx.debug_bounds("djvu-banner-convert").is_some(),
-            "Convert to PDF button renders inside DjVu banner"
-        );
+        let convert = cx.debug_bounds("djvu-banner-convert").unwrap();
+        assert_eq!(convert.size.height, px(24.));
+        assert_eq!(banner_bounds.size.height, px(34.));
+        let center = cx.update(|window, _| window.viewport_size().width / 2.);
+        assert!((banner_bounds.center().x - center).abs() <= px(1.));
         assert!(
             cx.update(|_, cx| view
                 .read(cx)

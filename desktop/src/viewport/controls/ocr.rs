@@ -174,8 +174,8 @@ fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
-fn custom_range_invalid(settings: &Choice, total: u32) -> bool {
-    settings.page_range == PageRange::Custom && chooser::custom_problem(&settings.custom, total)
+fn custom_range_invalid(settings: &Choice, custom: &str, total: u32) -> bool {
+    settings.page_range == PageRange::Custom && chooser::custom_problem(custom, total)
 }
 
 fn inset_focus_ring(color: gpui::Hsla, width: f32) -> Vec<BoxShadow> {
@@ -194,7 +194,7 @@ impl Viewer {
     }
 
     /// A12: opens the dialog on the document's settings and run.
-    pub(in crate::viewport) fn open_ocr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_ocr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = self.ocr_document() else {
             return;
         };
@@ -489,7 +489,11 @@ impl Viewer {
                 targets.extend([Act::PageRange, Act::Languages, Act::Policy, Act::Options]);
                 targets.push(Act::Close);
                 let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
-                    && !custom_range_invalid(form, total);
+                    && !custom_range_invalid(
+                        form,
+                        &dialog.custom.read(cx).text().replace('–', "-"),
+                        total,
+                    );
                 if states.is_some() && valid && !document.saving {
                     targets.push(Act::Start);
                 }
@@ -678,7 +682,7 @@ impl Viewer {
             Act::Options => self.ocr_editor(Page::Options, window, cx),
             Act::EditorCancel => self.close_ocr_editor(false, window, cx),
             Act::EditorDone => self.close_ocr_editor(true, window, cx),
-            Act::Start => self.start_ocr(cx),
+            Act::Start => self.start_ocr(window, cx),
             Act::Stop => {
                 if let Some(document) = self.ocr_document() {
                     document.update(cx, |document, cx| document.cancel_ocr(cx));
@@ -716,10 +720,14 @@ impl Viewer {
         });
     }
 
-    fn start_ocr(&mut self, cx: &mut Context<Self>) {
+    fn start_ocr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = self.ocr_document() else {
             return;
         };
+        let Some(dialog) = self.ocr_dialog() else {
+            return;
+        };
+        let custom = dialog.custom.read(cx).text().replace('–', "-");
         let total = self.pages().len() as u32;
         let current = self.page as u32;
         let shown = self.shown_generation();
@@ -728,14 +736,23 @@ impl Viewer {
             if document.current(shown).is_err() {
                 return Some("errors.pageOps.changed");
             }
-            if custom_range_invalid(&document.ocr.settings, total) {
+            if custom_range_invalid(&document.ocr.settings, &custom, total) {
                 return Some("errors.ocr.noValidPages");
             }
-            let Some(pages) = document.ocr.settings.pages(current, total) else {
+            let pages = if document.ocr.settings.page_range == PageRange::Custom {
+                chooser::custom_pages(&custom, total)
+            } else {
+                document.ocr.settings.pages(current, total)
+            };
+            let Some(pages) = pages else {
                 return Some("errors.ocr.noValidPages");
             };
             document.start_ocr(pages, cx).err()
         });
+        if refusal.is_none() {
+            self.dismiss(window, cx);
+            return;
+        }
         if let Some(dialog) = self.ocr_dialog_mut() {
             dialog.refusal = refusal;
         }
@@ -1410,9 +1427,10 @@ impl Viewer {
                     cx,
                 ));
 
+                let custom = ocr.custom.read(cx).text().replace('–', "-");
                 if form.page_range == PageRange::Custom {
-                    let range_error = !form.custom.trim().is_empty()
-                        && chooser::custom_problem(&form.custom, total);
+                    let range_error =
+                        !custom.trim().is_empty() && chooser::custom_problem(&custom, total);
                     body = body.child(
                         div()
                             .flex()
@@ -1545,7 +1563,7 @@ impl Viewer {
                     "ocr.languagePicker.startWithoutDownload"
                 };
                 let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
-                    && !custom_range_invalid(form, total);
+                    && !custom_range_invalid(form, &custom, total);
                 footer_buttons.push(FooterAction::new(
                     Act::Close,
                     ButtonKind::Ghost,
@@ -1994,82 +2012,75 @@ impl Viewer {
         modal.child(body).into_any_element()
     }
 
+    pub(crate) fn ocr_dialog_open(&self) -> bool {
+        self.ocr_dialog().is_some()
+    }
+
     /// The run's state while no dialog shows it: progress, or an outcome not seen yet.
-    pub(in crate::viewport) fn ocr_toast(
+    pub(crate) fn ocr_toast(
         &self,
-        tab_id: &str,
-        viewer: &gpui::Entity<Viewer>,
+        open: impl Fn(&mut Window, &mut App) + 'static,
         cx: &App,
-    ) -> Option<crate::ui::ToastItem> {
-        use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone};
-        if self.ocr_dialog().is_some() {
+    ) -> Option<ui::ToastItem> {
+        use ui::{ToastAction, ToastItem, ToastLifetime, ToastTone};
+        if self.ocr_dialog_open() {
             return None;
         }
-        let document = self.shared()?.read(cx);
-        let session = &document.ocr;
+        let document = self.shared()?;
+        let id = format!("ocr-{}", document.entity_id());
+        let session = &document.read(cx).ocr;
         let strings = &cx.global::<Settings>().active.strings;
-        let weak = viewer.downgrade();
-        let open_viewer = weak.clone();
-        let open_action = ToastAction::new(
-            "ocr-status-open",
-            text(cx, "textReview.open"),
-            move |window, cx| {
-                let _ = open_viewer.update(cx, |viewer, cx| viewer.open_ocr(window, cx));
-            },
-        );
+        let details = ToastAction::new("ocr-status-open", text(cx, "activity.details"), open);
         match &session.status {
             Status::Running(_) | Status::Applying => {
-                let (line, _) = session::progress(&session.status, strings);
-                Some(
-                    ToastItem::new(format!("ocr-{tab_id}"), ToastTone::Info, line)
-                        .lifetime(ToastLifetime::Persistent)
-                        .dismissible(false)
-                        .action(open_action),
-                )
+                let line = match &session.status {
+                    Status::Running(Phase::Processing { done, total }) => session::fill(
+                        strings.text("activity.count"),
+                        &[
+                            ("completed", strings.format_uint(u64::from(*done))),
+                            ("total", strings.format_uint(u64::from(*total))),
+                        ],
+                    ),
+                    status => session::progress(status, strings).0,
+                };
+                let mut toast = ToastItem::new(id, ToastTone::Info, text(cx, "ocr.button"))
+                    .description(line)
+                    .lifetime(ToastLifetime::Persistent)
+                    .dismissible(false)
+                    .action(details);
+                toast.spinning = true;
+                if matches!(session.status, Status::Running(_)) && !session.stopping {
+                    let document = document.downgrade();
+                    toast = toast.action(ToastAction::new(
+                        "ocr-status-cancel",
+                        text(cx, "common.cancel"),
+                        move |_, cx| {
+                            let _ = document.update(cx, |document, cx| document.cancel_ocr(cx));
+                        },
+                    ));
+                }
+                Some(toast)
             }
-            Status::Finished(outcome) if session.unseen => {
+            Status::Finished(outcome) if session.unseen && *outcome != Outcome::Cancelled => {
                 let (title, warn, lines) = session::outcome(outcome, strings);
-                let first = lines.first().cloned();
-                let details_body = lines.join("\n");
-                let tone = if warn {
-                    ToastTone::Warning
-                } else {
-                    ToastTone::Success
+                let tone = match outcome {
+                    Outcome::Failed { .. } => ToastTone::Error,
+                    _ if warn => ToastTone::Warning,
+                    _ => ToastTone::Success,
                 };
-                let lifetime = if warn {
-                    ToastLifetime::Failure
-                } else {
-                    ToastLifetime::Default
-                };
-                let mut item = ToastItem::new(format!("ocr-{tab_id}"), tone, title.clone())
-                    .lifetime(lifetime)
-                    .action(open_action);
-                if let Some(first) = first {
-                    item = item.description(first);
-                }
-                if warn || lines.len() > 1 {
-                    let copy = if details_body.is_empty() {
-                        title
-                    } else {
-                        format!("{title}\n{details_body}")
-                    };
-                    if !details_body.is_empty() {
-                        item = item.details(details_body);
+                let mut toast = ToastItem::new(id, tone, title);
+                if warn {
+                    if let Some(first) = lines
+                        .iter()
+                        .flat_map(|line| line.lines())
+                        .map(str::trim)
+                        .find(|line| !line.is_empty())
+                    {
+                        toast = toast.description(first.to_owned());
                     }
-                    item = item.copy_text(copy);
+                    toast = toast.action(details);
                 }
-                let dismiss_viewer = weak;
-                item = item.on_dismiss(move |_, cx| {
-                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
-                        if let Some(document) = viewer.ocr_document() {
-                            document.update(cx, |document, cx| {
-                                document.ocr.unseen = false;
-                                cx.notify();
-                            });
-                        }
-                    });
-                });
-                Some(item)
+                Some(toast)
             }
             _ => None,
         }
@@ -2098,6 +2109,74 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn ocr_runs_behind_the_dialog_and_reports_hidden_outcomes(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-background", cx);
+        // Start runs OCR on its own thread, which wakes the test scheduler.
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.ocr_activate(Act::Start, window, cx));
+            let toast = |cx: &App| {
+                let weak = view.downgrade();
+                view.read(cx).ocr_toast(
+                    move |window, cx| {
+                        weak.update(cx, |viewer, cx| viewer.open_ocr(window, cx))
+                            .unwrap();
+                    },
+                    cx,
+                )
+            };
+            let running = toast(cx).expect("starting closes the dialog and shows progress");
+            assert_eq!(running.title.as_ref(), "OCR");
+            assert_eq!(running.lifetime, ui::ToastLifetime::Persistent);
+            assert!(running.spinning && !running.dismissible);
+            assert_eq!(running.actions[0].label.as_ref(), "Details");
+            assert_eq!(running.actions[1].label.as_ref(), "Cancel");
+            (running.actions[0].on_click)(window, cx);
+            assert!(toast(cx).is_none());
+            assert!(!view.read(cx).ocr_targets(cx).contains(&Act::Start));
+            view.update(cx, |viewer, cx| viewer.ocr_activate(Act::Hide, window, cx));
+            let reopened = toast(cx).expect("hiding Details keeps the run");
+            assert_eq!(reopened.id, running.id);
+            (reopened.actions[1].on_click)(window, cx);
+            let doc = view.read(cx).ocr_document().unwrap();
+            assert!(doc.read(cx).ocr.stopping);
+
+            doc.update(cx, |doc, _| {
+                doc.ocr.status = Status::Finished(Outcome::Applied {
+                    outline: Outline::default(),
+                });
+                doc.ocr.unseen = true;
+            });
+            let result = toast(cx).unwrap();
+            assert_eq!(result.id, running.id);
+            assert_eq!(result.tone, ui::ToastTone::Success);
+            assert_eq!(result.lifetime, ui::ToastLifetime::Default);
+            assert_eq!(
+                result.title.as_ref(),
+                "OCR complete - PDF is now searchable"
+            );
+
+            doc.update(cx, |doc, _| {
+                let outline = Outline {
+                    errors: vec!["First error\nSecond error".into()],
+                    ..Default::default()
+                };
+                doc.ocr.status = Status::Finished(Outcome::Failed {
+                    code: "start".into(),
+                    outline,
+                });
+            });
+            let failed = toast(cx).unwrap();
+            assert_eq!(failed.tone, ui::ToastTone::Error);
+            assert_eq!(failed.description.as_deref(), Some("First error"));
+            (failed.actions[0].on_click)(window, cx);
+            assert!(toast(cx).is_none());
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -2266,6 +2345,43 @@ mod tests {
             });
         });
         cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_linked_ocr_dialog_validates_its_own_range(cx: &mut gpui::TestAppContext) {
+        let (pair, cx) = linked(cx, "ocr-linked-range");
+        let (shared, a, b, dir) = cx.read(|cx| {
+            let pair = pair.read(cx);
+            (
+                pair.shared.clone(),
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.dir.clone(),
+            )
+        });
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.ocr.settings.page_range = PageRange::Custom;
+                doc.ocr.settings.custom = "99".into();
+            })
+        });
+        open(&a, cx);
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.ocr.settings.custom = "1".into();
+            })
+        });
+        open(&b, cx);
+        cx.read(|cx| assert!(!a.read(cx).ocr_targets(cx).contains(&Act::Start)));
+        cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.start_ocr(window, cx)));
+        cx.read(|cx| {
+            assert_eq!(shared.read(cx).ocr.status, Status::Idle);
+            assert_eq!(
+                a.read(cx).ocr_dialog().unwrap().refusal,
+                Some("errors.ocr.noValidPages")
+            );
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

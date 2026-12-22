@@ -88,6 +88,8 @@ pub(super) enum Choice {
     Canvas(CanvasChoice),
     /// An outline (bookmark) context-menu action captured at right-click / Shift+F10 time (C3).
     Bookmark(BookmarkIdentity, BookmarkChoice),
+    SelectAllPages,
+    InvertPageSelection,
 }
 
 /// A GPUI action a menu row dispatches from the view.
@@ -114,6 +116,7 @@ impl std::fmt::Debug for Dispatch {
 /// A row of a list the window shows on a view's menu (W17).
 pub(crate) struct ChoiceRow {
     pub label: String,
+    pub disabled: bool,
     /// A `ph:` icon name, or empty.
     pub icon: &'static str,
     /// Rows of one section sit between separators.
@@ -192,6 +195,7 @@ pub(super) enum FocusReturn {
 
 pub(super) struct Controls {
     dialog: Option<Dialog>,
+    hidden_optimize: Option<Dialog>,
     /// Container focus handle for `#reader-toolbar` (not a tab stop) so plain
     /// PageDown/PageUp/Home/End turn pages whenever any toolbar button has focus.
     pub(super) toolbar_focus: FocusHandle,
@@ -233,6 +237,7 @@ pub(super) struct Controls {
     equalize_notice: Option<equalize::EqualizeNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
+    recent_scroll: gpui::ScrollHandle,
     /// Persistent focus handle for the status-bar update control so keyboard
     /// focus is preserved across idle/checking/available/ready swaps.
     update_status_focus: FocusHandle,
@@ -249,6 +254,7 @@ impl Controls {
     pub(super) fn new(cx: &mut Context<Viewer>) -> Self {
         Self {
             dialog: None,
+            hidden_optimize: None,
             toolbar_focus: cx.focus_handle(),
             toolbar_focused: None,
             page_editor: None,
@@ -269,6 +275,7 @@ impl Controls {
             task_manager_page: None,
             equalize_notice: None,
             recent_search: None,
+            recent_scroll: gpui::ScrollHandle::new(),
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
             pane_width: 0.0,
@@ -389,6 +396,8 @@ impl Choice {
             Self::Row(_) => "row",
             Self::Canvas(choice) => choice.name(),
             Self::Bookmark(_, choice) => choice.name(),
+            Self::SelectAllPages => "select-all-pages",
+            Self::InvertPageSelection => "invert-page-selection",
         }
     }
 }
@@ -423,11 +432,12 @@ impl Viewer {
             || self.combine_running()
             || matches!(self.capture, super::capture::Capture::Copying)
             || self.review_applying()
-            || self
+            || (self
                 .controls
                 .dialog
                 .as_ref()
                 .is_some_and(|dialog| !matches!(dialog.panel, Panel::Updates { .. }))
+                && !self.waiting_for_password())
             || self.owner().is_some_and(|shared| {
                 let doc = shared.read(cx);
                 doc.saving
@@ -482,12 +492,17 @@ impl Viewer {
 
     pub(crate) fn vacant(&self) -> bool {
         self.document.is_none()
+            && !self.is_cold()
             && self.shared().is_none()
             && !self.controls.picker
             && self.controls.dialog.is_none()
             && self.controls.settings_page.is_none()
             && self.controls.combine_page.is_none()
             && self.controls.task_manager_page.is_none()
+    }
+
+    pub(crate) fn can_reuse_for_open(&self) -> bool {
+        self.vacant() && !matches!(self.status, Status::Opening)
     }
 
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
@@ -498,6 +513,7 @@ impl Viewer {
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
         self.controls.recent_search = None;
+        self.controls.recent_scroll = gpui::ScrollHandle::new();
         self.defaults(cx);
         self.scroll = Default::default();
         self.rotation = 0;
@@ -561,7 +577,8 @@ impl Viewer {
                     cx.notify();
                     return;
                 };
-                let generation = self.generation;
+                let document_id = document.id;
+                let generation = self.shown_generation();
                 self.controls.copy_task = Some(cx.spawn(async move |this, cx| {
                     let result = cx
                         .background_executor()
@@ -571,7 +588,9 @@ impl Viewer {
                         .await;
                     let _ = this.update(cx, |viewer, cx| {
                         viewer.controls.copy_task = None;
-                        if viewer.generation != generation {
+                        if viewer.document.as_ref().map(|document| document.id) != Some(document_id)
+                            || viewer.shared().is_none_or(|shared| shared.read(cx).generation != generation)
+                        {
                             return;
                         }
                         match result {
@@ -602,11 +621,6 @@ impl Viewer {
                 }));
             }
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn error_for_test(&self) -> Option<&'static str> {
-        self.controls.error.as_ref().map(|error| error.0)
     }
 
     pub(crate) fn open_error(
@@ -738,6 +752,7 @@ impl Viewer {
             has_next_page: next.is_some(),
             zoom_area: self.area_armed,
             tabs: self.tab.context.tabs,
+            can_reopen_closed_tab: crate::workspace::session::has_closed_tabs(cx),
             other_windows: crate::workspace::session::workspaces(cx)
                 .into_iter()
                 .filter(|other| other.window_id() != window.window_handle().window_id())
@@ -811,7 +826,10 @@ impl Viewer {
             !self.can_restart(cx) || cx.global::<Settings>().saving
         } else {
             !update::accepting(cx)
-                || !self.accepts_input()
+                || self.editor.busy()
+                || self.controls.picker
+                || self.converting()
+                || self.dialog_holds_close(cx)
                 || cx.global::<Settings>().saving
                 || self
                     .shared()
@@ -819,6 +837,10 @@ impl Viewer {
         };
         if blocked {
             return Decision::Blocked;
+        }
+        if scope != Scope::UpdateRestart && (scope == Scope::Tab || !self.waiting_for_password()) {
+            // Keep a password prompt while another tab can still cancel the window close.
+            self.dismiss(window, cx);
         }
         let changes = Changes {
             document: self.shared().and_then(|shared| {
@@ -860,6 +882,32 @@ impl Viewer {
             cx,
         );
         Decision::Prompted
+    }
+
+    /// Whether the open dialog keeps its view open: it has work running, or it is itself the
+    /// question of another close. Any other dialog closes with its view.
+    fn dialog_holds_close(&self, cx: &App) -> bool {
+        let Some(dialog) = &self.controls.dialog else {
+            return false;
+        };
+        self.controls.closing.is_some()
+            || self.exporting()
+            || match &dialog.panel {
+                Panel::ConfirmClose { .. } => true,
+                Panel::Updates { .. } => update::held(cx),
+                Panel::Ocr(_) => self
+                    .shared()
+                    .is_some_and(|shared| shared.read(cx).ocr.active()),
+                Panel::Equalize(equalize) => equalize.is_running(),
+                Panel::Optimize(optimize) => optimize.working(),
+                Panel::Password(password) => password.checking,
+                Panel::ClearRecent
+                | Panel::Crop(_)
+                | Panel::Output(_)
+                | Panel::PrintConfirm { .. }
+                | Panel::Unprotected(_)
+                | Panel::MoreTools(_) => false,
+            }
     }
 
     pub(super) fn save_for_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -982,6 +1030,7 @@ impl Viewer {
             }
             entries.push(
                 ui::MenuItem::new(Choice::Row(index), row.label)
+                    .disabled(row.disabled)
                     .icon(row.icon)
                     .into(),
             );
@@ -990,7 +1039,7 @@ impl Viewer {
             title,
             entries,
             anchor,
-            ui::tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+            ui::menu::MenuLayout::Toolbar(ui::tokens::TAB_CONTEXT_MENU_MIN_WIDTH),
             window,
             cx,
         );
@@ -1023,13 +1072,7 @@ impl Viewer {
                 label: menu.name,
                 icon: None,
                 disabled: menu.disabled,
-                entries: if menu.items.iter().any(|item| matches!(item,
-                    gpui::MenuItem::Action { action, .. } if action.as_any().is::<shell::commands::ToggleAnnotations>()
-                )) {
-                    self.command_entries(ANNOTATE_MENU, focus, cx)
-                } else {
-                    menu_rows(menu.items, focus.document, &strings)
-                },
+                entries: menu_rows(menu.items, focus.document, &strings),
             })
             .collect()
     }
@@ -1180,7 +1223,7 @@ impl Viewer {
         label: String,
         entries: Vec<ui::MenuEntry<Choice>>,
         anchor: ui::MenuAnchor,
-        min_width: f32,
+        layout: impl Into<ui::menu::MenuLayout>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1214,7 +1257,7 @@ impl Viewer {
             }
         };
         menu.update(cx, |menu, cx| {
-            menu.open(label, entries, anchor, min_width, window, cx)
+            menu.open(label, entries, anchor, layout, window, cx)
         });
         cx.notify();
     }
@@ -1242,6 +1285,19 @@ impl Viewer {
                     window.focus(&previous, cx);
                 }
                 window.dispatch_action(action.0, cx);
+            }
+            Choice::SelectAllPages | Choice::InvertPageSelection => {
+                if let Some(sidebar) = &self.tab.sidebar {
+                    window.focus(&sidebar.focuses.rail, cx);
+                }
+                let count = self.pages().len();
+                if choice == Choice::SelectAllPages {
+                    self.rail.selection.select_all(count);
+                } else {
+                    self.rail.selection.invert(count);
+                }
+                self.rested = false;
+                cx.notify();
             }
             Choice::Row(index) => cx.emit(super::TabEvent::Chosen(index)),
             Choice::Canvas(choice) => {
@@ -1331,6 +1387,18 @@ impl Viewer {
         }
     }
 
+    pub(super) fn close_optimize(&mut self) {
+        self.controls.hidden_optimize = None;
+        if self
+            .controls
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| matches!(dialog.panel, Panel::Optimize(_)))
+        {
+            self.controls.dialog = None;
+        }
+    }
+
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.controls.dialog.take() {
             window.focus(&dialog.previous, cx);
@@ -1348,8 +1416,9 @@ impl Viewer {
                 Panel::Ocr(_) => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
-                // Closing the dialog stops its run: nothing it made opens.
-                Panel::Optimize(dialog) => dialog.stop(),
+                Panel::Optimize(ref optimize) if optimize.running() => {
+                    self.controls.hidden_optimize = Some(dialog);
+                }
                 Panel::Equalize(dialog) => dialog.stop(),
                 _ => {}
             }
@@ -1742,7 +1811,7 @@ impl Viewer {
             .copied()
             .filter_map(|action| {
                 let state = action.state(focus);
-                if !state.enabled && !show_disabled {
+                if !state.enabled && !show_disabled && action != Action::Reader(Command::Save) {
                     return None;
                 }
                 let key = match action {
@@ -1771,7 +1840,9 @@ impl Viewer {
     ) {
         let focus = self.focus_state(window, cx);
         let entries = self.command_entries(candidates, focus, cx);
+        let save = trigger == "save";
         let anchor = match self.buttons.iter().find(|(id, _)| *id == trigger) {
+            Some((_, bounds)) if !save => ui::MenuAnchor::BelowEnd(*bounds),
             Some((_, bounds)) => ui::MenuAnchor::Below(*bounds),
             None => ui::MenuAnchor::Point(window.mouse_position()),
         };
@@ -1779,7 +1850,11 @@ impl Viewer {
             text(cx, label),
             entries,
             anchor,
-            ui::tokens::TOOLBAR_SAVE_MENU_MIN_WIDTH,
+            ui::menu::MenuLayout::Toolbar(if save {
+                ui::tokens::TOOLBAR_SAVE_MENU_MIN_WIDTH
+            } else {
+                ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH
+            }),
             window,
             cx,
         );
@@ -1861,7 +1936,7 @@ impl Viewer {
         if self.converting() {
             return matches!(
                 action,
-                Action::NewTab | Action::NextTab | Action::PreviousTab
+                Action::NewTab | Action::ReopenClosedTab | Action::NextTab | Action::PreviousTab
             );
         }
         action.state(self.focus_state(window, cx)).enabled
@@ -1961,6 +2036,7 @@ impl Viewer {
         let workspace_only = matches!(
             action,
             NewTab
+                | ReopenClosedTab
                 | NewWhiteboard
                 | NextTab
                 | PreviousTab
@@ -2247,9 +2323,9 @@ impl Viewer {
                 }
             }
             ResetOpeningPage => self.set_opening_page(None, cx),
-            NewTab | NewWhiteboard | NextTab | PreviousTab | NewPaneRight | NewPaneDown
-            | SplitRight | SplitDown | MoveTabToNewWindow | MergeWindows | ToggleAssistant
-            | MaximizePane | CloseWindow | Quit => {
+            NewTab | ReopenClosedTab | NewWhiteboard | NextTab | PreviousTab | NewPaneRight
+            | NewPaneDown | SplitRight | SplitDown | MoveTabToNewWindow | MergeWindows
+            | ToggleAssistant | MaximizePane | CloseWindow | Quit => {
                 cx.emit(super::TabEvent::Workspace(action));
             }
             Menu => {
@@ -2400,7 +2476,7 @@ impl Viewer {
                 }
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
-                Panel::Unprotected(_) => 3,
+                Panel::Unprotected(_) => 4,
                 Panel::Optimize(_) => return self.optimize_key(event, window, cx),
                 Panel::MoreTools(_) => return self.more_tools_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
@@ -2653,6 +2729,10 @@ fn menu_rows(
                 disabled,
                 ..
             } => {
+                // Quick Note stays in the native menu and the toolbar tools list.
+                if action.as_any().is::<shell::commands::QuickNote>() {
+                    continue;
+                }
                 let (choice, shortcut, icon) = if let Some(os_action) = os_action {
                     let shortcut = os_action_hint(os_action);
                     let icon = shell::menu_icons::os_action(os_action);
@@ -2670,7 +2750,20 @@ fn menu_rows(
                         ),
                         None => {
                             let icon = shell::menu_icons::gpui_action(action.as_ref());
-                            (Choice::Dispatch(Dispatch(action)), String::new(), icon)
+                            let shortcut = if action.as_any().is::<shell::commands::Minimize>() {
+                                if cfg!(target_os = "macos") {
+                                    "⌘M"
+                                } else {
+                                    "Ctrl+M"
+                                }
+                            } else {
+                                ""
+                            };
+                            (
+                                Choice::Dispatch(Dispatch(action)),
+                                shortcut.to_owned(),
+                                icon,
+                            )
                         }
                     }
                 };
@@ -2706,6 +2799,77 @@ fn os_action_hint(action: gpui::OsAction) -> String {
         gpui::OsAction::Redo if is_mac => "⇧⌘Z".into(),
         gpui::OsAction::Redo => primary("Y"),
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn portioned_copy_reports_failure_even_if_tiles_change(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = super::tab::tests::editable_tab("copy-after-scroll", cx);
+    view.update_in(cx, |viewer, _, cx| {
+        let doc = viewer.document.as_mut().unwrap();
+        assert!(doc.text.select_all_document(doc.pages.len()));
+        viewer.copy_selection(false, cx);
+        assert!(viewer.controls.copy_task.is_some());
+        viewer.generation += 1;
+    });
+    cx.run_until_parked();
+    cx.read(|cx| assert!(view.read(cx).controls.copy_notice.is_some()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn window_annotate_menu_shows_panel_and_image_commands(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::tab::tests::editable_tab;
+    use ui::MenuEntry::{Item, Separator, Submenu};
+
+    let (dir, view, cx) = editable_tab("window-annotate", cx);
+    cx.update(|window, cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        let entries = view.read(cx).app_menu_entries(window, cx);
+        let annotate = entries.iter().find_map(|entry| match entry {
+            Submenu { label, entries, .. } if label.as_ref() == strings.text("mobile.annotate") => {
+                Some(entries.as_slice())
+            }
+            _ => None,
+        });
+        let Some([Item(panel), Separator, Item(insert), Item(paste)]) = annotate else {
+            panic!("expected Annotations, separator, Insert Image and Paste Image");
+        };
+        assert_eq!(panel.label.as_ref(), strings.text("toolbar.annotations"));
+        assert_eq!(
+            insert.label.as_ref(),
+            strings.text("menu.insertImageFromFile")
+        );
+        assert_eq!(
+            paste.label.as_ref(),
+            strings.text("menu.pasteImageFromClipboard")
+        );
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn save_options_show_disabled_save_on_a_clean_pdf(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::tab::tests::editable_tab;
+    use ui::MenuEntry::Item;
+
+    let (dir, view, cx) = editable_tab("save-options", cx);
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        let save = Action::Reader(Command::Save);
+        let save_as = Action::Reader(Command::SaveAs);
+        let entries = viewer.command_entries(&[save, save_as], viewer.focus_state(window, cx), cx);
+        let [Item(save_row), Item(save_as_row)] = entries.as_slice() else {
+            panic!("expected both Save and Save As");
+        };
+        assert_eq!(save_row.shortcut.as_ref(), save.hint());
+        assert_eq!(save_as_row.shortcut.as_ref(), save_as.hint());
+        assert!(save_row.disabled);
+        assert!(!save_as_row.disabled);
+    });
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[cfg(test)]

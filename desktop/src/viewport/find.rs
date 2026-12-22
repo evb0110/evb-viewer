@@ -482,7 +482,11 @@ mod tests {
     }
 
     /// Answers the pending request with three matches on one page.
-    fn three_matches(view: &gpui::Entity<super::Viewer>, cx: &mut gpui::VisualTestContext) {
+    fn three_matches(
+        view: &gpui::Entity<super::Viewer>,
+        cx: &mut gpui::VisualTestContext,
+        provisional: bool,
+    ) {
         use super::{Event, Hit, search};
 
         cx.update(|_, cx| {
@@ -515,7 +519,7 @@ mod tests {
                             coverage: None,
                         },
                         elapsed: Default::default(),
-                        provisional: false,
+                        provisional,
                     },
                     cx,
                 );
@@ -550,7 +554,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input("Row");
         cx.simulate_keystrokes("enter");
-        three_matches(&view, cx);
+        three_matches(&view, cx, false);
         for current in [1, 2, 0] {
             cx.simulate_keystrokes("enter");
             assert_eq!(state(&view, cx), ("Row".into(), Some(current), 3));
@@ -565,7 +569,7 @@ mod tests {
             let (text, current, held) = state(&view, cx);
             assert!(text.ends_with(typed), "{keys} ran {text:?}");
             assert_eq!((current, held), (None, 0));
-            three_matches(&view, cx);
+            three_matches(&view, cx, false);
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -584,10 +588,85 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input("Row");
         cx.simulate_keystrokes("enter");
-        three_matches(&view, cx);
+        three_matches(&view, cx, false);
         cx.simulate_keystrokes("backspace backspace backspace");
         assert_eq!(state(&view, cx), (String::new(), None, 0));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn cancel_button_and_escape_keep_partial_search_matches(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable;
+        use std::sync::atomic::Ordering;
+
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-cancel", cx);
+        let requests = cx.update(|window, cx| {
+            window.activate_window();
+            let shared = view.read(cx).shared().unwrap().clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+            let _warm = requests();
+            requests
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Row");
+        for click in [true, false] {
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.run_search("Row", cx)));
+            let stop = requests().expect("running search");
+            three_matches(&view, cx, true);
+            let button = cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let document = viewer.found().unwrap().document;
+                    viewer.search_event(
+                        document,
+                        super::Event::Progress {
+                            scanned: 2,
+                            total: 9,
+                        },
+                        cx,
+                    );
+                    viewer.select_match(1, cx);
+                });
+                window.draw(cx).clear(cx);
+                let viewer = view.read(cx);
+                let bounds = viewer
+                    .sidebar_bounds
+                    .get("search-cancel")
+                    .expect("Cancel button");
+                assert!(bounds.left() > viewer.sidebar_bounds["search-regex"].right());
+                bounds.center()
+            });
+            if click {
+                cx.simulate_click(button, gpui::Modifiers::none());
+            } else {
+                cx.simulate_keystrokes("escape");
+            }
+            assert!(stop.load(Ordering::Relaxed));
+            three_matches(&view, cx, false); // A final answer was already queued.
+            assert_eq!(state(&view, cx), ("Row".into(), Some(1), 3));
+            cx.update(|window, cx| {
+                let viewer = view.read(cx);
+                let found = viewer.found().unwrap();
+                assert!(!found.searching && found.total.is_none());
+                assert_eq!(found.progress, Some((2, 9)));
+                assert!(
+                    viewer
+                        .tab
+                        .sidebar
+                        .as_ref()
+                        .unwrap()
+                        .query
+                        .as_ref()
+                        .unwrap()
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+            });
+        }
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| assert!(view.read(cx).focus.is_focused(window)));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -864,6 +943,7 @@ pub(super) struct Found {
     want: Want,
     offset: Offset,
     pub(super) searching: bool,
+    pub(super) cancelled: bool,
     pub(super) progress: Option<(u32, u32)>,
     pub(super) error: Option<String>,
     started: Instant,
@@ -935,6 +1015,7 @@ pub(super) struct Focuses {
     pub previous: FocusHandle,
     pub next: FocusHandle,
     pub options: [FocusHandle; 3],
+    action: FocusHandle,
     pub scroll: ScrollHandle,
 }
 
@@ -947,6 +1028,7 @@ impl Focuses {
             previous: cx.focus_handle().tab_stop(true),
             next: cx.focus_handle().tab_stop(true),
             options: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
+            action: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
         }
     }
@@ -966,7 +1048,7 @@ fn resolve(text: &str) -> String {
 fn step_beyond(found: &Found, forward: bool) -> Option<(Offset, Want)> {
     let first = found.results.first()?.match_index;
     let last = found.results.last()?.match_index;
-    if !found.truncated && first == 0 {
+    if found.cancelled || (!found.truncated && first == 0) {
         return None;
     }
     Some(if forward {
@@ -1000,7 +1082,20 @@ impl Viewer {
         }
     }
 
-    fn search_visible(&self) -> bool {
+    pub(super) fn cancel_search_run(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(found) = self.found_mut().filter(|found| found.searching) else {
+            return false;
+        };
+        found.searching = false;
+        found.cancelled = true;
+        if let Some((worker, _)) = self.document.as_ref().and_then(|doc| doc.search.as_ref()) {
+            worker.cancel();
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn search_visible(&self) -> bool {
         self.tab
             .sidebar
             .as_ref()
@@ -1044,7 +1139,11 @@ impl Viewer {
         };
         if let Some(found) = self.found_mut() {
             found.document = document;
-            if !found.searching && !found.query.text.is_empty() && found.error.is_none() {
+            if !found.searching
+                && !found.cancelled
+                && !found.query.text.is_empty()
+                && found.error.is_none()
+            {
                 found.searching = true;
                 found.provisional = true;
                 found.want = Want::First;
@@ -1148,10 +1247,11 @@ impl Viewer {
         }
         let text = sidebar.text.clone();
         let resolved = resolve(&text);
-        if self
-            .found()
-            .is_none_or(|found| found.query.text != resolved || found.error.is_some())
-        {
+        if self.found().is_none_or(|found| {
+            found.query.text != resolved
+                || found.error.is_some()
+                || (found.cancelled && found.results.is_empty())
+        }) {
             self.run_search(&text, cx);
         } else {
             self.step_match(forward, cx);
@@ -1195,6 +1295,7 @@ impl Viewer {
             want: ordinal.map_or(Want::First, Want::Ordinal),
             offset,
             searching: !query.text.is_empty() && error.is_none(),
+            cancelled: false,
             progress: None,
             error,
             started: Instant::now(),
@@ -1226,7 +1327,10 @@ impl Viewer {
     }
 
     fn search_event(&mut self, document: u64, event: Event, cx: &mut Context<Self>) {
-        let Some(found) = self.found_mut().filter(|found| found.document == document) else {
+        let Some(found) = self
+            .found_mut()
+            .filter(|found| found.document == document && !found.cancelled)
+        else {
             return;
         };
         match event {
@@ -1391,6 +1495,7 @@ impl Viewer {
             want: Want::First,
             offset: Offset::At(0),
             searching: false,
+            cancelled: false,
             progress: None,
             error: None,
             started: Instant::now(),
@@ -1563,6 +1668,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         if !event.keystroke.modifiers.modified() && event.keystroke.key.as_str() == "escape" {
+            self.cancel_search_run(cx);
             self.focus_search(window, cx);
             cx.stop_propagation();
             return;
@@ -1577,7 +1683,7 @@ impl Viewer {
         let index = found.current.unwrap_or(0);
         // The list has document-wide ends. Unlike Next/Previous, arrows
         // stop there, but the engine's window boundary is not an end.
-        let earlier = found.results[0].match_index > 0;
+        let earlier = !found.cancelled && found.results[0].match_index > 0;
         let (rows, _) = super::results::rows(&found.results, &found.folded);
         let at = rows.iter().position(|&(row, _)| match (found.header, row) {
             (Some(page), Row::Page { page: p, .. }) => p == page,
@@ -1598,7 +1704,10 @@ impl Viewer {
             Row::Page { page, .. } => Some(page),
             Row::Hit(i) => found.results.get(i).map(|hit| hit.page_number),
         };
-        let (on_header, truncated) = (matches!(here, Row::Page { .. }), found.truncated);
+        let (on_header, truncated) = (
+            matches!(here, Row::Page { .. }),
+            !found.cancelled && found.truncated,
+        );
         let folded = header.is_some_and(|page| found.folded.contains(&page));
         match event.keystroke.key.as_str() {
             "down" if at + 1 < rows.len() => self.move_cursor(rows[at + 1].0, cx),
@@ -1815,10 +1924,27 @@ impl Viewer {
                     })),
             );
         }
-        let run_label = strings.text("search.runSearch").to_owned();
-        let run_hint = strings.text("search.runSearchHint").to_owned();
+        let searching = found.is_some_and(|f| f.searching);
+        let cancelled = found.is_some_and(|f| f.cancelled);
+        let action_id = if searching {
+            "search-cancel"
+        } else {
+            "search-run"
+        };
+        let run_label = strings
+            .text(if searching {
+                "common.cancel"
+            } else {
+                "search.runSearch"
+            })
+            .to_owned();
+        let run_hint = if searching {
+            run_label.clone()
+        } else {
+            strings.text("search.runSearchHint").to_owned()
+        };
         let run_button = div()
-            .id("search-run")
+            .id(action_id)
             .role(Role::Button)
             .aria_label(run_label.clone())
             .app_tooltip(run_hint, "")
@@ -1834,18 +1960,29 @@ impl Viewer {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.chrome)
             .child(run_label)
-            .when(!has_query, |b| {
+            .when(!has_query && !searching, |b| {
                 b.opacity(crate::ui::tokens::OPACITY_DISABLED)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             })
-            .when(has_query, |b| {
-                b.cursor_pointer()
+            .when(has_query || searching, |b| {
+                b.track_focus(&focuses.action)
+                    .keyboard_control(theme)
+                    .cursor_pointer()
                     .hover(|s| s.opacity(0.9))
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.submit_search(true, cx);
-                        if let Some(query) =
-                            viewer.tab.sidebar.as_ref().and_then(|s| s.query.clone())
-                        {
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                        let Some(sidebar) = &viewer.tab.sidebar else {
+                            return;
+                        };
+                        let query = sidebar.query.clone();
+                        if searching {
+                            viewer.cancel_search_run(cx);
+                        } else if cancelled {
+                            let text = sidebar.text.clone();
+                            viewer.run_search(&text, cx);
+                        } else {
+                            viewer.submit_search(true, cx);
+                        }
+                        if let Some(query) = query {
                             window.focus(&query.focus_handle(cx), cx);
                         }
                     }))
@@ -1855,13 +1992,7 @@ impl Viewer {
             .child(div().flex_1())
             .child(run_button)
             .on_children_prepainted(move |bounds, _, cx| {
-                let ids = [
-                    "search-case",
-                    "search-word",
-                    "search-regex",
-                    "",
-                    "search-run",
-                ];
+                let ids = ["search-case", "search-word", "search-regex", "", action_id];
                 entity.update(cx, |viewer, _| {
                     for (id, bounds) in ids.into_iter().zip(bounds) {
                         viewer.sidebar_bounds.insert(id, bounds);

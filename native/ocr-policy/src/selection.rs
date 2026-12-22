@@ -46,11 +46,31 @@ pub enum Classification {
 }
 
 impl Classification {
-    pub fn should_ocr(self, policy: Policy) -> bool {
+    pub fn should_ocr(
+        self,
+        policy: Policy,
+        visibility: &Visibility,
+        text: &str,
+        languages: &[String],
+    ) -> bool {
         match self {
-            Self::NoText | Self::ForeignHiddenOcr => true,
+            Self::NoText => true,
+            Self::ForeignHiddenOcr => {
+                visibility.evb_ocr_layer
+                    || policy == Policy::ReplaceAll
+                    || policy == Policy::MissingOnly && !usable(text, languages)
+            }
             Self::NativeText => false,
             Self::EvbCurrentGeneration => policy != Policy::MissingOnly,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::NoText => "no-text",
+            Self::NativeText => "native-text",
+            Self::ForeignHiddenOcr => "foreign-hidden-ocr",
+            Self::EvbCurrentGeneration => "evb-current-generation",
         }
     }
 }
@@ -167,13 +187,9 @@ pub fn select(mut input: SelectionInput) -> Selection {
             |reason: &str| format!("its existing text cannot be replaced safely ({reason})");
         let detail = if let Some(text) = input.texts.get(&n) {
             let class = classify(text, v, &page.languages);
-            if !class.should_ocr(policy) {
+            if !class.should_ocr(policy, v, text, &page.languages) {
                 info = true;
-                let label = match class {
-                    Classification::NativeText => "native-text",
-                    _ => "evb-current-generation",
-                };
-                format!("classified {label} under {name} policy")
+                format!("classified {} under {name} policy", class.name())
             } else if let Some(reason) = &v.unsupported {
                 unsupported(reason)
             } else if v.painted_text {
@@ -194,9 +210,11 @@ pub fn select(mut input: SelectionInput) -> Selection {
                 continue;
             }
         } else {
-            let can = policy == Policy::ReplaceAll
-                || policy == Policy::ReplaceEvb && v.evb_ocr_layer
-                || v.foreign();
+            let can = match policy {
+                Policy::ReplaceAll => true,
+                Policy::ReplaceEvb => v.evb_ocr_layer,
+                Policy::MissingOnly => v.evb_ocr_layer && v.hidden_text || v.foreign(),
+            };
             if let Some(reason) = v.unsupported.as_deref().filter(|_| can) {
                 unsupported(reason)
             } else {

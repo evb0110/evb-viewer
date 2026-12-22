@@ -11,10 +11,10 @@
 //! tooltips appear on keyboard focus as well.
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Bounds, DispatchPhase, Edges, ElementId, Global,
-    InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement, Styled as _, Window, anchored, canvas, deferred, div,
-    point, prelude::FluentBuilder as _, px,
+    AnyElement, AnyView, App, AppContext as _, AvailableSpace, Bounds, DispatchPhase, Edges,
+    ElementId, Global, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement, Pixels,
+    Render, SharedString, StatefulInteractiveElement, Styled as _, Window, anchored, canvas,
+    deferred, div, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::{ActiveTheme as _, tooltip::Tooltip};
 use std::{
@@ -176,6 +176,17 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
         detail: impl Into<SharedString>,
         delay: Duration,
     ) -> Self {
+        self.app_tooltip_when(label, shortcut, detail, delay, || true)
+    }
+
+    fn app_tooltip_when(
+        self,
+        label: impl Into<SharedString>,
+        shortcut: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+        delay: Duration,
+        visible: impl Fn() -> bool + 'static,
+    ) -> Self {
         let spec = TooltipSpec {
             label: label.into(),
             shortcut: shortcut.into(),
@@ -193,6 +204,7 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
         self.child(
             canvas(
                 move |_, window, _| {
+                    let spec = visible().then(|| prepaint_spec.clone());
                     let weak = window.with_global_id(
                         ElementId::Name("app-tooltip-anchor".into()),
                         |id, window| {
@@ -200,8 +212,8 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
                                 let state = state.unwrap_or_default();
                                 {
                                     let mut live = state.live.borrow_mut();
-                                    if live.spec.as_ref() != Some(&prepaint_spec) {
-                                        live.spec = Some(prepaint_spec.clone());
+                                    if live.spec != spec {
+                                        live.spec = spec;
                                         live.generation = live.generation.wrapping_add(1);
                                     }
                                 }
@@ -362,32 +374,54 @@ pub fn note_tooltip_overlay(
         return None;
     }
     let theme = cx.theme();
-    let max_width = (window_width - px(16.)).clamp(px(80.), px(MAX_WIDTH));
-    let position = point(marker_bounds.left(), marker_bounds.bottom() + px(8.));
+    let border = theme.border;
+    let background = theme.popover;
+    let foreground = theme.popover_foreground;
     Some(
-        deferred(
-            anchored()
-                .position(position)
-                .snap_to_window_with_margin(Edges::all(px(8.)))
-                .child(
-                    div()
-                        .id("note-marker-tooltip")
-                        .debug_selector(|| "note-marker-tooltip".into())
-                        .role(gpui::Role::Tooltip)
-                        .aria_label(label.clone())
-                        .max_w(max_width)
-                        .px_2p5()
-                        .py_1()
-                        .rounded(px(super::tokens::RADIUS_MD))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
-                        .text_xs()
-                        .shadow_md()
-                        .child(div().min_w_0().whitespace_normal().child(label)),
-                ),
-        )
+        deferred(canvas(
+            move |_, window, cx| {
+                let gap = px(8.);
+                let margin = gap + window.client_inset().unwrap_or_default();
+                let height = window.viewport_size().height;
+                let mut card = div()
+                    .id("note-marker-tooltip")
+                    .debug_selector(|| "note-marker-tooltip".into())
+                    .role(gpui::Role::Tooltip)
+                    .aria_label(label.clone())
+                    .max_w((window_width - margin * 2.).clamp(px(0.), px(MAX_WIDTH)))
+                    .max_h((height - margin * 2.).max(px(0.)))
+                    .overflow_hidden()
+                    .px_2p5()
+                    .py_1()
+                    .rounded(px(super::tokens::RADIUS_MD))
+                    .border_1()
+                    .border_color(border)
+                    .bg(background)
+                    .text_color(foreground)
+                    .text_xs()
+                    .shadow_md()
+                    .child(div().min_w_0().whitespace_normal().child(label))
+                    .into_any_element();
+                let measured = card.layout_as_root(
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                );
+                let right = (window_width - margin - measured.width).max(margin);
+                let bottom = (height - margin - measured.height).max(margin);
+                let x = (marker_bounds.center().x - measured.width / 2.).clamp(margin, right);
+                let below = marker_bounds.bottom() + gap;
+                let above = marker_bounds.top() - gap - measured.height;
+                let y = if below > bottom && above >= margin {
+                    above
+                } else {
+                    below.clamp(margin, bottom)
+                };
+                card.prepaint_at(point(x, y), window, cx);
+                card
+            },
+            |_, mut card, window, cx| card.paint(window, cx),
+        ))
         .with_priority(FOCUS_TOOLTIP_PRIORITY)
         .into_any_element(),
     )
@@ -406,6 +440,43 @@ impl Render for Hidden {
 mod tests {
     use super::*;
     use gpui::{Context, ElementId, MouseButton, TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn note_tooltip_centers_and_stays_inside_window_edges(cx: &mut TestAppContext) {
+        struct NoteProbe(Bounds<Pixels>);
+
+        impl Render for NoteProbe {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().children(note_tooltip_overlay(
+                    "Synthetic sticky note".into(),
+                    self.0,
+                    window.viewport_size().width,
+                    cx,
+                ))
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            crate::ui::install(cx);
+        });
+        for (x, y) in [(400., 200.), (12., 200.), (788., 200.), (400., 588.)] {
+            let marker = Bounds::centered_at(point(px(x), px(y)), size(px(16.), px(16.)));
+            let window = cx.open_window(size(px(800.), px(600.)), |_, _| NoteProbe(marker));
+            let mut visual = VisualTestContext::from_window(window.into(), cx);
+            draw(&mut visual);
+            let card = visual.debug_bounds("note-marker-tooltip").unwrap();
+            assert!(card.left() >= px(8.) && card.right() <= px(792.));
+            if x == 400. {
+                assert!((card.center().x - px(x)).abs() <= px(1.));
+            }
+            if y == 588. {
+                assert_eq!(card.bottom(), marker.top() - px(8.));
+            } else {
+                assert_eq!(card.top(), marker.bottom() + px(8.));
+            }
+        }
+    }
 
     struct RowListProbe {
         rows: Vec<&'static str>,

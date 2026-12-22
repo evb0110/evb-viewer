@@ -4,6 +4,7 @@
 //! control is a tab stop with a label and answers Enter and Space.
 mod composer;
 mod guide;
+pub(crate) use guide::OpenGuide;
 mod header;
 mod picker;
 pub(crate) mod provider_icon;
@@ -38,8 +39,6 @@ actions!(
     assistant,
     [SendMessage, ClosePanel, PanelNext, PanelPrevious]
 );
-
-pub(super) const WIDTH: f32 = 384.0;
 
 /// A pasted image and its thumbnail, decoded once.
 pub struct Pasted {
@@ -310,12 +309,28 @@ pub fn toggle(
     set_open(&owner, Some(&viewer), !open, window, cx);
 }
 
-/// Opens the External MCP setup guide beside this window's panes.
+/// Opens the External MCP setup guide over the active pane.
 pub fn open_guide(window: &mut Window, cx: &mut App) {
-    let id = window.window_handle().window_id().as_u64();
-    cx.global_mut::<Assistant>().guides.insert(id);
+    show_guide(window, cx);
     runtime::refresh_guide(cx);
+}
+
+pub(super) fn show_guide(window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id().as_u64();
+    let opener = window.focused(cx);
+    let focus = cx.focus_handle();
+    let guide = cx
+        .global_mut::<Assistant>()
+        .guides
+        .entry(id)
+        .or_insert(OpenGuide { focus, opener });
+    let focus = guide.focus.clone();
+    window.focus(&focus, cx);
     cx.refresh_windows();
+}
+
+pub(crate) fn guide_dialog(window: &Window, cx: &App) -> Option<AnyElement> {
+    guide::guide(window.window_handle().window_id().as_u64(), cx)
 }
 
 /// The panel for the window being rendered when open, or `None` when closed or
@@ -326,11 +341,6 @@ pub fn mount(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<(AnyElement, gpui::Pixels)> {
-    let window_id = window.window_handle().window_id().as_u64();
-    if cx.global::<Assistant>().guides.contains(&window_id) {
-        let theme = Theme::new(cx.global::<Settings>().active.dark);
-        return Some((guide::guide(window_id, theme, viewer, cx), px(WIDTH)));
-    }
     let (tab, viewer) = tab.zip(viewer)?;
     let (owner, state) = {
         let v = viewer.read(cx);

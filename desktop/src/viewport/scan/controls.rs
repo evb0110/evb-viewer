@@ -37,8 +37,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, FontWeight, Hsla, Modifiers,
-    MouseButton, Role, SharedString, Subscription, Window, div, font, prelude::*, px, relative,
-    rgba, svg,
+    MouseButton, Role, ScrollHandle, SharedString, Subscription, Window, div, font, prelude::*, px,
+    relative, rgba, svg,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -123,6 +123,7 @@ impl DocOutputChoice {
 
 /// Settings-panel-private GPUI control entities owned by `controls.rs`.
 pub(super) struct ScanControlsUi {
+    scroll: ScrollHandle,
     // Document controls
     doc_output: Entity<Select<DocOutputChoice>>,
     doc_layout: Entity<Select<LayoutMode>>,
@@ -176,6 +177,7 @@ pub(super) struct ScanControlsUi {
 /// Cloned entity handles used while rendering `scan_rail` so `self` stays unborrowed.
 #[derive(Clone)]
 struct ControlsHandles {
+    scroll: ScrollHandle,
     doc_output: Entity<Select<DocOutputChoice>>,
     doc_layout: Entity<Select<LayoutMode>>,
     doc_binarization: Entity<Select<Binarization>>,
@@ -206,6 +208,7 @@ struct ControlsHandles {
 impl ScanControlsUi {
     fn handles(&self) -> ControlsHandles {
         ControlsHandles {
+            scroll: self.scroll.clone(),
             doc_output: self.doc_output.clone(),
             doc_layout: self.doc_layout.clone(),
             doc_binarization: self.doc_binarization.clone(),
@@ -912,7 +915,13 @@ fn auto_value_row(
                     .w_full()
                     .min_w_0()
                     .gap(s(tokens::SPACE_3XL))
-                    .child(div().flex_1().min_w(s(112.0)).child(entry_el))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(s(tokens::CONTROL_HEIGHT_SM * 5.0))
+                            .max_w_full()
+                            .child(entry_el),
+                    )
                     .child(pill),
             )
             .into_any_element()
@@ -1220,8 +1229,9 @@ fn panel_action_button(
         .py(s(tokens::SPACE_SM))
         .gap(s(tokens::SPACE_SM))
         .rounded(s(tokens::CONTROL_RADIUS))
-        .border_1()
-        .border_color(border)
+        .when(border != gpui::transparent_black(), |el| {
+            el.border_1().border_color(border)
+        })
         .bg(bg)
         .text_color(fg)
         .text_size(s(tokens::TEXT_SIZE_BODY_SM))
@@ -1242,7 +1252,7 @@ fn panel_action_button(
         el = el.child(
             svg()
                 .path(icon)
-                .size(s(tokens::ICON_SIZE_XS))
+                .size(s(tokens::CONTROL_ICON_SM))
                 .flex_none()
                 .text_color(fg),
         );
@@ -1266,25 +1276,82 @@ fn panel_action_button(
     el.into_any_element()
 }
 
-fn format_content_boxes_summary(record: &PageRecord, strings: &Strings) -> String {
-    let mut parts = Vec::new();
-    for half in [Half::Full, Half::Left, Half::Right] {
-        if let Some(rect) = record.content.get(half) {
-            parts.push(format!(
-                "{}: {:.0}%×{:.0}%",
-                strings.text(half_key(half)),
-                rect.width_normalized * 100.0,
-                rect.height_normalized * 100.0,
-            ));
-        }
-    }
-    if parts.is_empty() {
-        strings
-            .text("scanCleanup.pages.diagnostics.unavailable")
-            .to_owned()
-    } else {
-        parts.join(" · ")
-    }
+fn show_reading_order(options: &Options, pages: &[PageRecord], total: u32) -> bool {
+    let defaults = &options.page_override_defaults;
+    options.layout_mode == LayoutMode::ForceTwoPage
+        || defaults.layout_override == PageLayout::Spread
+        || defaults.manual_split.is_some()
+        || options
+            .page_overrides
+            .values()
+            .any(|page| page.layout_override == PageLayout::Spread || page.manual_split.is_some())
+        || pages.iter().any(|page| page.layout == Layout::Spread)
+        || (options.layout_mode == LayoutMode::Auto
+            && pages.len() < total as usize
+            && (defaults.layout_override == PageLayout::Auto
+                || options.page_overrides.iter().any(|(&number, page)| {
+                    number as usize > pages.len()
+                        && number <= total
+                        && page.layout_override == PageLayout::Auto
+                })))
+}
+
+struct DiagnosticGroup {
+    heading: &'static str,
+    rows: Vec<(&'static str, String)>,
+}
+
+fn diagnostic_groups(
+    record: &PageRecord,
+    strings: &Strings,
+) -> impl Iterator<Item = DiagnosticGroup> {
+    let layout = strings.text(match record.layout {
+        Layout::Single => "scanCleanup.pages.classification.single",
+        Layout::Spread => "scanCleanup.pages.classification.spread",
+        Layout::Offcut => "scanCleanup.pages.classification.offcut",
+    });
+    let mode = record.recommended.map(|mode| {
+        (
+            "scanCleanup.pages.diagnostics.recommendedMode",
+            strings.text(output_key(mode)).to_owned(),
+        )
+    });
+    let reason = record
+        .reason
+        .as_deref()
+        .and_then(mode_reason_key)
+        .map(|key| {
+            (
+                "scanCleanup.pages.diagnostics.reason",
+                strings.text(key).to_owned(),
+            )
+        });
+
+    // Detection records expose no content-trim diagnostics.
+    [
+        DiagnosticGroup {
+            heading: "scanCleanup.pages.diagnostics.modeDecision",
+            rows: mode.into_iter().chain(reason).collect(),
+        },
+        DiagnosticGroup {
+            heading: "scanCleanup.pages.diagnostics.geometry",
+            rows: vec![(
+                "scanCleanup.pages.diagnostics.layout",
+                fill(
+                    strings.text("scanCleanup.pages.diagnostics.layoutValue"),
+                    &[
+                        ("layout", layout.to_owned()),
+                        (
+                            "confidence",
+                            format!("{:.0}%", (record.confidence * 100.0).round()),
+                        ),
+                    ],
+                ),
+            )],
+        },
+    ]
+    .into_iter()
+    .filter(|group| !group.rows.is_empty())
 }
 
 impl Viewer {
@@ -1701,6 +1768,7 @@ impl Viewer {
             }
 
             let ui = ScanControlsUi {
+                scroll: ScrollHandle::new(),
                 doc_output,
                 doc_layout,
                 doc_binarization,
@@ -2005,14 +2073,21 @@ impl Viewer {
                 t("scanCleanup.layout.label"),
                 t(layout_key(options.layout_mode)),
             ),
-            row(
+        ]);
+        let pages = review
+            .current(document.generation)
+            .map_or(&[][..], |records| records.pages.as_slice());
+        if show_reading_order(options, pages, self.scan_page_count()) {
+            rows.push(row(
                 Act::ReadingOrder,
                 t("scanCleanup.layout.readingOrder"),
                 t(match options.reading_order {
                     ReadingOrder::Ltr => "scanCleanup.layout.leftToRight",
                     ReadingOrder::Rtl => "scanCleanup.layout.rightToLeft",
                 }),
-            ),
+            ));
+        }
+        rows.extend([
             toggle(Act::Crop, t("scanCleanup.crop.label"), options.crop),
             toggle(
                 Act::SkipBlank,
@@ -2495,11 +2570,25 @@ impl Viewer {
                 if delta == 0
                     && let Some(shared) = self.shared().cloned()
                 {
-                    let total = self.scan_page_count();
+                    let Some(view) = &self.document else {
+                        return;
+                    };
+                    let page_boxes = view.pages.as_slice().into();
+                    let revision = view.revision.clone();
+                    let shown = self.shown_generation();
                     let pages = (act == Act::CleanUpPage).then(|| self.scan_selected_pages());
                     let source = cx.weak_entity();
                     let started = shared.update(cx, |document, cx| {
-                        document.start_scan_run(pages.clone(), total, source, cx)
+                        document
+                            .current(shown)
+                            .map_err(|_| "scanCleanup.documentChangedBeforeRun")?;
+                        document.start_scan_run(
+                            pages.clone(),
+                            page_boxes,
+                            source,
+                            Some(&revision),
+                            cx,
+                        )
                     });
                     self.record(json!({"event": "scan-run", "pages": pages,
                         "refused": started.err()}));
@@ -3034,12 +3123,25 @@ impl Viewer {
             .id("scan-settings-scroll")
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .overflow_y_scroll()
-            .p(s(tokens::SPACE_10XL))
-            .gap(s(tokens::SPACE_10XL))
-            .child(body_content);
+            .track_scroll(&handles.scroll)
+            .child(
+                div()
+                    .flex_none()
+                    .px(s(tokens::SPACE_12XL + tokens::SPACE_3XL))
+                    .py(s(tokens::SPACE_10XL))
+                    .child(body_content),
+            );
+        let scroll_body = crate::ui::vertical_scrollbar(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(scroll_body),
+            &handles.scroll,
+        );
 
         div()
             .id("scan-settings")
@@ -3089,15 +3191,15 @@ impl Viewer {
         let palette = if dark { tokens::DARK } else { tokens::LIGHT };
         let primary_fg: Hsla = rgba(palette.primary_fg).into();
 
-        let blank_page_count = self
-            .shared()
+        let shared = self.shared();
+        let pages = shared
+            .as_ref()
             .and_then(|shared| {
                 let doc = shared.read(cx);
-                doc.scan
-                    .current(doc.generation)
-                    .map(|r| r.pages.iter().filter(|p| p.blank()).count())
+                doc.scan.current(doc.generation)
             })
-            .unwrap_or(0);
+            .map_or(&[][..], |records| records.pages.as_slice());
+        let blank_page_count = pages.iter().filter(|page| page.blank()).count();
 
         let preview_output_mode = self
             .scan_current_preview()
@@ -3131,7 +3233,10 @@ impl Viewer {
         let output_info_body = div()
             .flex()
             .flex_col()
-            .w(s(tokens::SCAN_DETAILS_WIDTH.min(312.0)))
+            .w(s(tokens::SCAN_DETAILS_WIDTH) - px(2.0))
+            .when(self.scan.workspace_width > 0.0, |body| {
+                body.max_w(px(self.scan.workspace_width) - s(2.0 * tokens::SPACE_3XL) - px(2.0))
+            })
             .p(s(tokens::SPACE_12XL))
             .gap(s(tokens::SPACE_9XL))
             .child(
@@ -3238,14 +3343,15 @@ impl Viewer {
                                         cx,
                                     )
                                     .side(PopoverSide::Bottom)
-                                    .align(PopoverAlign::End),
+                                    .align(PopoverAlign::Center),
                                 ),
                         ),
                 )
             });
 
         // --- 2. Layout group ---
-        let show_reading_order = options.layout_mode != LayoutMode::ForceSingle;
+        // Native detection publishes the complete batch, so progress cannot hide this row early.
+        let show_reading_order = show_reading_order(options, pages, self.scan_page_count());
         let doc_rotation = options.page_override_defaults.rotation_degrees;
         let viewer_doc_rot = cx.entity();
         let viewer_ro = cx.entity();
@@ -3275,41 +3381,24 @@ impl Viewer {
             });
         });
 
-        let doc_rotation_row = if stacked_rows {
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .min_w_0()
-                .gap(s(tokens::SPACE_MD))
-                .child(
-                    div()
-                        .text_size(s(tokens::TEXT_SIZE_SECONDARY))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(t("scanCleanup.settings.rotation")),
-                )
-                .child(doc_rotation_control)
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .w_full()
-                .min_w_0()
-                .gap(s(tokens::SPACE_3XL))
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(s(104.0))
-                        .text_size(s(tokens::TEXT_SIZE_SECONDARY))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .truncate()
-                        .child(t("scanCleanup.settings.rotation")),
-                )
-                .child(div().flex_1().min_w(s(164.0)).child(doc_rotation_control))
-        };
+        let doc_rotation_row = div()
+            .flex()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .gap(s(tokens::SPACE_3XL))
+            .child(
+                div()
+                    .w(relative(0.39))
+                    .max_w(s(128.0))
+                    .min_w_0()
+                    .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .truncate()
+                    .child(t("scanCleanup.settings.rotation")),
+            )
+            .child(div().flex_1().min_w(s(164.0)).child(doc_rotation_control));
 
         let layout_section = div()
             .flex()
@@ -3435,7 +3524,7 @@ impl Viewer {
         )
         .tooltip_text(t("scanCleanup.margins.linkTooltip"))
         .pressed(margins_linked)
-        .size(s(tokens::CONTROL_HEIGHT_XS))
+        .size(s(tokens::CONTROL_HEIGHT_SM))
         .icon_size(s(tokens::ICON_SIZE_XS))
         .on_click(move |_, _, cx| {
             viewer_link.update(cx, |viewer, cx| {
@@ -3484,8 +3573,7 @@ impl Viewer {
                                 cx,
                             )
                             .unit_suffix(unit_mm.clone())
-                            .compact()
-                            .width(s(112.0)),
+                            .width(s(116.0)),
                         )
                         .child(doc_margins_link_btn),
                 )
@@ -3528,8 +3616,7 @@ impl Viewer {
                                     inc_label.clone(),
                                     cx,
                                 )
-                                .unit_suffix(unit_mm.clone())
-                                .compact(),
+                                .unit_suffix(unit_mm),
                             ),
                         )
                         .child(doc_margins_link_btn),
@@ -3558,8 +3645,7 @@ impl Viewer {
                             inc_label.clone(),
                             cx,
                         )
-                        .unit_suffix(unit_mm.clone())
-                        .compact(),
+                        .unit_suffix(unit_mm.clone()),
                     )
             };
             div()
@@ -4283,10 +4369,9 @@ impl Viewer {
             let default_output = defaults.output_mode_override;
             let viewer_out_reset = cx.entity();
 
-            let page_auto_output_note = (!is_multi
-                && !output_mixed
-                && page_override.output_mode_override.is_none()
-                && options.output_mode == OutputMode::Auto)
+            let show_auto_output_note =
+                !output_mixed && page_override.output_mode_override.is_none();
+            let page_auto_output_note = (!is_multi && options.output_mode == OutputMode::Auto)
                 .then(|| {
                     current_record.as_ref().and_then(|rec| {
                         let rec_mode = rec.recommended?;
@@ -4332,11 +4417,13 @@ impl Viewer {
                             t("scanCleanup.output.pageLabel"),
                             cx,
                         )
+                        .wrap_trigger_label()
                         .placeholder(mixed_label.clone()),
                     )
                     .when_some(page_auto_output_note, |el, note| {
                         el.child(
                             div()
+                                .when(!show_auto_output_note, |el| el.invisible())
                                 .text_size(s(tokens::TEXT_SIZE_KICKER))
                                 .line_height(relative(tokens::LINE_HEIGHT_BODY))
                                 .text_color(theme.muted)
@@ -4411,26 +4498,20 @@ impl Viewer {
                 });
             }
         });
-        let page_rotation_row = if stacked_rows {
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .min_w_0()
-                .gap(s(tokens::SPACE_MD))
-                .child(page_rotation_label)
-                .child(page_rotation_seg)
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .w_full()
-                .min_w_0()
-                .gap(s(tokens::SPACE_3XL))
-                .child(div().flex_none().max_w(s(104.0)).child(page_rotation_label))
-                .child(div().flex_1().min_w(s(164.0)).child(page_rotation_seg))
-        };
+        let page_rotation_row = div()
+            .flex()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .gap(s(tokens::SPACE_3XL))
+            .child(
+                div()
+                    .min_w_0()
+                    .w(relative(0.39))
+                    .max_w(s(128.0))
+                    .child(page_rotation_label),
+            )
+            .child(div().flex_1().min_w(s(164.0)).child(page_rotation_seg));
 
         let mut layout_section = div()
             .flex()
@@ -4498,8 +4579,6 @@ impl Viewer {
             } else {
                 String::new()
             })
-            .compact()
-            .width(s(124.0))
             .decrement_disabled(skew_mixed)
             .increment_disabled(skew_mixed)
             .into_any_element();
@@ -4561,7 +4640,7 @@ impl Viewer {
         )
         .tooltip_text(t("scanCleanup.margins.linkTooltip"))
         .pressed(margins_linked)
-        .size(s(tokens::CONTROL_HEIGHT_XS))
+        .size(s(tokens::CONTROL_HEIGHT_SM))
         .icon_size(s(tokens::ICON_SIZE_XS))
         .on_click(move |_, _, cx| {
             viewer_m_link.update(cx, |viewer, cx| {
@@ -4602,8 +4681,7 @@ impl Viewer {
                                 cx,
                             )
                             .unit_suffix(unit_mm.clone())
-                            .compact()
-                            .width(s(112.0)),
+                            .width(s(116.0)),
                         )
                         .child(page_margins_link_btn),
                 )
@@ -4640,8 +4718,7 @@ impl Viewer {
                                     inc_label.clone(),
                                     cx,
                                 )
-                                .unit_suffix(unit_mm.clone())
-                                .compact(),
+                                .unit_suffix(unit_mm),
                             ),
                         )
                         .child(page_margins_link_btn),
@@ -4670,8 +4747,7 @@ impl Viewer {
                             inc_label.clone(),
                             cx,
                         )
-                        .unit_suffix(unit_mm.clone())
-                        .compact(),
+                        .unit_suffix(unit_mm.clone()),
                     )
             };
             div()
@@ -5080,7 +5156,7 @@ impl Viewer {
                 theme.accent_soft,
                 theme.selected,
                 theme.primary,
-                theme.primary.opacity(0.35),
+                gpui::transparent_black(),
                 !can_clean_selection,
                 move |_, window, cx| {
                     viewer_clean.update(cx, |viewer, cx| {
@@ -5252,49 +5328,6 @@ impl Viewer {
         let s = |v: f32| px(v * scale);
         let t = |key: &'static str| strings.text(key).to_owned();
 
-        let layout_label = t(match record.layout {
-            Layout::Single => "scanCleanup.pages.classification.single",
-            Layout::Spread => "scanCleanup.pages.classification.spread",
-            Layout::Offcut => "scanCleanup.pages.classification.offcut",
-        });
-        let confidence_val = format!("{}%", (record.confidence * 100.0).round() as i64);
-        let rec_mode_val = match record.recommended {
-            Some(mode) => {
-                let base = t(short_mode_key(mode));
-                match record.reason.as_deref().and_then(mode_reason_key) {
-                    Some(reason_key) => format!("{base} · {}", t(reason_key)),
-                    None => base,
-                }
-            }
-            None => t("scanCleanup.pages.diagnostics.unavailable"),
-        };
-        let rotation_val = fill(
-            strings.text("scanCleanup.settings.rotationDegrees"),
-            &[("value", record.rotation.to_string())],
-        );
-
-        let mut kv_rows: Vec<(String, String)> = vec![
-            (
-                t("scanCleanup.pages.diagnostics.layout"),
-                format!("{layout_label} · {confidence_val}"),
-            ),
-            (
-                t("scanCleanup.pages.diagnostics.recommendedMode"),
-                rec_mode_val,
-            ),
-            (t("scanCleanup.settings.rotation"), rotation_val),
-        ];
-        if let Some(cut) = record.cut {
-            kv_rows.push((
-                t("scanCleanup.settings.manualSplit"),
-                format!("{:.1}%", cut * 100.0),
-            ));
-        }
-        kv_rows.push((
-            t("scanCleanup.settings.contentBox"),
-            format_content_boxes_summary(record, strings),
-        ));
-
         let viewer_tech = cx.entity();
         let mut disclosure = Disclosure::new(
             "scan-page-technical-details",
@@ -5309,37 +5342,156 @@ impl Viewer {
         )
         .caret_side(CaretSide::Trailing);
 
-        for (k, v) in kv_rows {
+        for group in diagnostic_groups(record, strings) {
             disclosure = disclosure.child(
                 div()
                     .flex()
-                    .items_start()
-                    .justify_between()
-                    .w_full()
+                    .flex_col()
                     .min_w_0()
-                    .gap(s(tokens::SPACE_3XL))
+                    .gap(s(tokens::SPACE_SM))
                     .child(
                         div()
-                            .flex_none()
-                            .text_size(s(tokens::TEXT_SIZE_KICKER))
-                            .text_color(theme.muted)
-                            .child(k),
+                            .id(group.heading)
+                            .role(Role::Heading)
+                            .aria_label(t(group.heading))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                            .text_color(theme.strong)
+                            .child(t(group.heading)),
                     )
-                    .child(
+                    .children(group.rows.into_iter().map(|(key, value)| {
                         div()
-                            .flex_1()
+                            .flex()
+                            .items_start()
+                            .justify_between()
                             .min_w_0()
-                            .font(font(tokens::FONT_MONO[0]))
+                            .gap(s(tokens::SPACE_3XL))
                             .text_size(s(tokens::TEXT_SIZE_KICKER))
-                            .line_height(relative(tokens::LINE_HEIGHT_SNUG))
-                            .text_color(theme.text)
-                            .text_right()
-                            .whitespace_normal()
-                            .child(v),
-                    ),
+                            .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_color(theme.muted)
+                                    .whitespace_normal()
+                                    .child(t(key)),
+                            )
+                            .child(
+                                div()
+                                    .max_w(relative(0.68))
+                                    .min_w_0()
+                                    .text_color(theme.text)
+                                    .text_right()
+                                    .whitespace_normal()
+                                    .child(value),
+                            )
+                    })),
             );
         }
 
         disclosure.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(page: u32, layout: Layout) -> PageRecord {
+        PageRecord {
+            page,
+            layout,
+            confidence: 0.92,
+            recommended: Some(OutputMode::Bw),
+            reason: Some("bimodal-text".into()),
+            rotation: 0,
+            content: Default::default(),
+            cut: None,
+            conflict: false,
+            cohort_conflict: None,
+            decision_basis: None,
+            text_axis_sideways: false,
+            suggested_keep_half: None,
+        }
+    }
+
+    #[test]
+    fn reading_order_stays_visible_until_auto_pages_are_resolved() {
+        let mut options = Options::default();
+        let singles = [record(1, Layout::Single), record(2, Layout::Single)];
+        assert!(show_reading_order(&options, &[], 2));
+        assert!(show_reading_order(&options, &singles[..1], 2));
+        assert!(!show_reading_order(&options, &singles, 2));
+        assert!(show_reading_order(
+            &options,
+            &[record(1, Layout::Spread)],
+            1
+        ));
+
+        options.page_override_defaults.layout_override = PageLayout::Single;
+        assert!(!show_reading_order(&options, &singles[..1], 2));
+        options.page_overrides.insert(2, PageOverride::default());
+        assert!(show_reading_order(&options, &singles[..1], 2));
+        assert!(!show_reading_order(&options, &singles, 2));
+    }
+
+    #[test]
+    fn reading_order_shows_when_settings_cut_a_page() {
+        let mut options = Options {
+            layout_mode: LayoutMode::ForceTwoPage,
+            ..Options::default()
+        };
+        assert!(show_reading_order(&options, &[], 1));
+
+        options.layout_mode = LayoutMode::ForceSingle;
+        assert!(!show_reading_order(&options, &[], 1));
+        options.page_override_defaults.layout_override = PageLayout::Spread;
+        assert!(show_reading_order(&options, &[], 1));
+
+        options.page_override_defaults.layout_override = PageLayout::Auto;
+        options.page_overrides.insert(
+            1,
+            PageOverride {
+                layout_override: PageLayout::Spread,
+                ..PageOverride::default()
+            },
+        );
+        assert!(show_reading_order(&options, &[], 1));
+        options.page_overrides.insert(
+            1,
+            PageOverride {
+                manual_split: Some(Split {
+                    x_normalized: 0.5,
+                    rotation_degrees: 0,
+                }),
+                ..PageOverride::default()
+            },
+        );
+        assert!(show_reading_order(&options, &[], 1));
+    }
+
+    #[test]
+    fn technical_details_show_supported_groups_and_rows_in_stable_order() {
+        let strings = Strings::default();
+        let mut page = record(1, Layout::Single);
+        let groups: Vec<_> = diagnostic_groups(&page, &strings).collect();
+        assert_eq!(
+            groups
+                .iter()
+                .map(|group| strings.text(group.heading))
+                .collect::<Vec<_>>(),
+            ["Mode decision", "Geometry"]
+        );
+        assert_eq!(
+            groups[0]
+                .rows
+                .iter()
+                .map(|(key, _)| strings.text(key))
+                .collect::<Vec<_>>(),
+            ["Recommended output mode", "Reason"]
+        );
+        assert!(groups[1].rows[0].1.contains("92%"));
+        page.reason = None;
+        page.recommended = None;
+        assert_eq!(diagnostic_groups(&page, &strings).count(), 1);
     }
 }

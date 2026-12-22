@@ -260,14 +260,14 @@ pub(super) fn render_provider_banner(
                 return None;
             }
             BannerKind::Alert {
-                title: inst.display_name.clone(),
+                title: inst.label(),
                 body,
                 status_key,
             }
         }
         Some(ref inst) => match assistant.catalogs.get(&inst.id) {
             Some(Catalog::Checking) => BannerKind::Checking {
-                label: inst.display_name.clone(),
+                label: inst.label(),
             },
             Some(Catalog::Failed(why)) => {
                 let status_key = format!("{}:failed:{why}", inst.id);
@@ -275,7 +275,7 @@ pub(super) fn render_provider_banner(
                     return None;
                 }
                 BannerKind::Alert {
-                    title: inst.display_name.clone(),
+                    title: inst.label(),
                     body: why.clone(),
                     status_key,
                 }

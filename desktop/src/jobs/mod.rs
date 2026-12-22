@@ -138,13 +138,30 @@ pub struct Config {
 impl Config {
     /// The engine beside this executable and scratch in the temp directory.
     pub fn for_app() -> io::Result<Self> {
+        let engine = engine_path()?;
+        let root = root();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        scratch::private_dir(&root)?;
         Ok(Self {
-            engine: engine_path()?,
-            root: env::temp_dir().join("evb-viewer-next-jobs"),
+            engine,
+            root,
             max_running: native_process_capacity(),
             inactivity_timeout: DEFAULT_INACTIVITY_TIMEOUT,
         })
     }
+}
+
+/// Where job scratch lives.
+pub fn root() -> PathBuf {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let name = {
+        // SAFETY: geteuid takes no arguments.
+        let uid = unsafe { libc::geteuid() };
+        format!("evb-viewer-next-jobs-{uid}")
+    };
+    #[cfg(any(not(unix), target_os = "macos"))]
+    let name = "evb-viewer-next-jobs";
+    env::temp_dir().join(name)
 }
 
 static APP: std::sync::OnceLock<Supervisor> = std::sync::OnceLock::new();
@@ -519,14 +536,17 @@ impl Supervisor {
         }
         let result = loop {
             let Ok(update) = rx.recv() else {
-                break Err(None);
+                break Err(Some(Error::new("protocol", "job ended without a report")));
             };
             match update.report {
                 Report::Started { .. } => {}
                 Report::Progress { completed, total } => progress(completed, total),
                 Report::Completed { output, report } => break Ok((output, report)),
                 Report::Failed { error, .. } => break Err(Some(error)),
-                Report::Cancelled => break Err(None),
+                Report::Cancelled => {
+                    stop.lock().0 = true;
+                    break Err(None);
+                }
             }
         };
         stop.lock().1 = None;
@@ -535,14 +555,14 @@ impl Supervisor {
     }
 }
 
-/// A caller's stop for the jobs it runs with `Supervisor::run`, one at a time. Once asked, it
-/// cancels the job running now and every later one. Clones share it.
+/// Shared cancellation for jobs run one at a time through `Supervisor::run`. A stop request
+/// cancels the current job, and cancellation stops any later jobs using the same handle.
 #[derive(Clone, Default)]
 pub struct Stop {
     slot: Arc<Mutex<StopSlot>>,
 }
 
-/// Whether a stop was asked for, and the job running now.
+/// Whether work has been stopped, and the job running now.
 type StopSlot = (bool, Option<(Supervisor, JobId)>);
 
 impl Stop {

@@ -301,6 +301,10 @@ function assetNotices(packages) {
         reviewed.add(file);
     }
     append(path.join(icons, 'LICENSE'));
+    // EVB's own toolbar icons, described in notices/assets.txt.
+    for (const name of ['book-open-first-single', 'print-current-page']) {
+        reviewed.add(path.join(desktop, 'assets/evb', `${name}.svg`));
+    }
     for (const source of readdirSync(path.join(desktop, 'src'), { recursive: true })) {
         if (!source.endsWith('.rs')) {
             continue;

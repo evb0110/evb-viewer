@@ -1,8 +1,14 @@
 //! Phosphor 2.1.1 from the app icon set. See desktop/assets/phosphor/LICENSE.
 pub fn svg(name: &str) -> Option<&'static [u8]> {
     Some(match name {
+        "ph:folder" => include_bytes!("../../assets/phosphor/folder.svg"),
         "ph:folder-open" => include_bytes!("../../assets/phosphor/folder-open.svg"),
         "ph:scan" => include_bytes!("../../assets/phosphor/scan.svg"),
+        "evb:print-current-page" => include_bytes!("../../assets/evb/print-current-page.svg"),
+        "evb:book-open-first-single" => {
+            include_bytes!("../../assets/evb/book-open-first-single.svg")
+        }
+        "ph:magic-wand" => include_bytes!("../../assets/phosphor/magic-wand.svg"),
         "ph:printer" => include_bytes!("../../assets/phosphor/printer.svg"),
         "ph:gear" => include_bytes!("../../assets/phosphor/gear.svg"),
         "ph:corners-out" => include_bytes!("../../assets/phosphor/corners-out.svg"),
@@ -43,6 +49,7 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:wave-sine" => include_bytes!("../../assets/phosphor/wave-sine.svg"),
         "ph:text-t" => include_bytes!("../../assets/phosphor/text-t.svg"),
         "ph:scribble" => include_bytes!("../../assets/phosphor/scribble.svg"),
+        "ph:chat-circle-text" => include_bytes!("../../assets/phosphor/chat-circle-text.svg"),
         "ph:chat-circle-dots" => include_bytes!("../../assets/phosphor/chat-circle-dots.svg"),
         "ph:pencil-simple" => include_bytes!("../../assets/phosphor/pencil-simple.svg"),
         "ph:rows" => include_bytes!("../../assets/phosphor/rows.svg"),
@@ -79,6 +86,7 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:export" => include_bytes!("../../assets/phosphor/export.svg"),
         "ph:eye" => include_bytes!("../../assets/phosphor/eye.svg"),
         "ph:file-plus" => include_bytes!("../../assets/phosphor/file-plus.svg"),
+        "ph:file-arrow-down" => include_bytes!("../../assets/phosphor/file-arrow-down.svg"),
         "ph:file-text" => include_bytes!("../../assets/phosphor/file-text.svg"),
         "ph:gauge" => include_bytes!("../../assets/phosphor/gauge.svg"),
         "ph:images" => include_bytes!("../../assets/phosphor/images.svg"),

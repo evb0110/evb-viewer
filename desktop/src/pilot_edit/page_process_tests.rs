@@ -341,6 +341,40 @@ fn revision_id(check: &Check) -> Option<u64> {
         .and_then(|directory| directory.state().current.map(|current| current.id))
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn page_operation_reports_the_new_order_when_pruning_old_revisions_fails() {
+    use crate::store::drill::{Forced, testing};
+
+    let mut check = check("retain-failure", 3);
+    run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+    Arc::make_mut(&mut check.edits.history).reset();
+    let delete = || PageOp::Delete { pages: vec![0] };
+
+    testing::on("s2-drafts-written", || Err(std::io::Error::other(Forced)));
+    let failed = run(&mut check, delete());
+    testing::clear();
+    assert!(failed.is_err());
+    assert_eq!(numbers(&current(&check)), ["2", "3"]);
+
+    let commits = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = commits.clone();
+    testing::on("commit", move || {
+        seen.set(seen.get() + 1);
+        if seen.get() == 2 {
+            Err(std::io::Error::other(Forced))
+        } else {
+            Ok(())
+        }
+    });
+    let result = run(&mut check, delete());
+    testing::clear();
+
+    assert_eq!(commits.get(), 2);
+    result.unwrap();
+    assert_eq!(numbers(&current(&check)), ["3"]);
+}
+
 /// Section 9.2's page-index control: rotation indices are zero-based, extraction pages one-based. On
 /// three visibly numbered pages, page 1 is index 0 and page 3 index 2; the unaffected pages stay.
 #[test]

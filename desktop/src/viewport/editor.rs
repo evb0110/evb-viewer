@@ -15,11 +15,13 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::Theme,
     },
+    store::witness::path_fact,
+    workspace::document::FailedSave,
 };
-use gpui::{Context, Entity, Focusable, Pixels, Point, Window, prelude::*, px};
+use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
 use label::Label;
 use serde_json::json;
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 type AfterNote = Box<dyn FnOnce(&mut Viewer, &mut Window, &mut Context<Viewer>)>;
 
@@ -199,6 +201,7 @@ pub(super) struct Editor {
     /// A worker shapes FreeText previews the history lacks.
     shaping: bool,
     pub(super) tool: Option<Tool>,
+    pub(super) annotation_select: bool,
     /// The device that started the current annotation gesture.
     pub(super) pointer: evb_pointer::Source,
     pub(super) pen_hover: Option<(Point<Pixels>, evb_pointer::Source)>,
@@ -213,6 +216,7 @@ pub(super) struct Editor {
     /// Decoded pending images, for the paint.
     pub(super) rasters: std::cell::RefCell<super::figures::Rasters>,
     draft: Option<Draft>,
+    note_placements: HashMap<String, (Point<f32>, Option<Size<Pixels>>)>,
     busy: Option<BusyKind>,
     message: String,
     /// A notice from the locale catalogue, shown in place of `message`.
@@ -273,6 +277,7 @@ impl Editor {
     pub(super) fn disarm(&mut self) {
         if !self.blocked() {
             self.tool = None;
+            self.annotation_select = false;
             self.message.clear();
             self.notice = None;
         }
@@ -573,6 +578,7 @@ impl Viewer {
             && !self.keep_tool_active(tool, cx)
         {
             self.editor.disarm();
+            self.editor.annotation_select = true;
         }
     }
 
@@ -633,7 +639,23 @@ impl Viewer {
         let Some((_, mut edits)) = self.edit_snapshot() else {
             return;
         };
-        let changed = if redo { edits.redo() } else { edits.undo() };
+        use crate::history::ledger::Direction;
+        let direction = if redo {
+            Direction::Redo
+        } else {
+            Direction::Undo
+        };
+        let note_open = self
+            .shared()
+            .is_some_and(|shared| shared.read(cx).has_open_note());
+        let changed = match edits.step(direction, note_open) {
+            Ok(changed) => changed,
+            Err(error) => {
+                self.editor.feedback(error.message);
+                cx.notify();
+                return;
+            }
+        };
         if changed {
             self.commit_edits(edits, cx);
             self.editor.feedback_key("");
@@ -671,6 +693,7 @@ impl Viewer {
         self.area_armed = false;
         let toggle_off = self.editor.tool == Some(tool);
         self.editor.disarm();
+        self.editor.annotation_select = toggle_off;
         if !toggle_off {
             self.editor.tool = Some(tool);
             self.editor.select(None);
@@ -878,6 +901,7 @@ impl Viewer {
             && !self.keep_tool_active(tool, cx)
         {
             self.editor.tool = None;
+            self.editor.annotation_select = true;
         }
         let note = match placed {
             Ok(note) => note.authored(Settings::author_name(cx)),
@@ -889,6 +913,12 @@ impl Viewer {
         };
         let number = note.page();
         let mut draft = Draft::new(note, cx);
+        if label.is_none()
+            && let Some(&(anchor, size)) = self.editor.note_placements.get(draft.note.id())
+        {
+            draft.window.anchor = Some(anchor);
+            draft.window.size = size;
+        }
         draft.label = label;
         window.focus(&draft.field.focus_handle(cx), cx);
         self.editor.draft = Some(draft);
@@ -1040,7 +1070,13 @@ impl Viewer {
             .then(|| (self.shown_generation(), edits.generation()));
         let mut note = draft.note.clone();
         let (id, number) = (doc.id, note.page());
-        let page = doc.pages[number - 1];
+        let Some(&page) = number.checked_sub(1).and_then(|index| doc.pages.get(index)) else {
+            self.editor
+                .feedback("The note's page is no longer available.");
+            self.settle_close(false, cx);
+            cx.notify();
+            return;
+        };
         if let Some(rect) = draft.new_label_rect(window, doc.label_scale(&note).unwrap_or(1.), cx) {
             note.set_box_rect(rect);
         }
@@ -1182,14 +1218,18 @@ impl Viewer {
             .shared()
             .and_then(|shared| shared.read(cx).failed_save.clone());
         match failed {
-            Some(crate::workspace::document::FailedSave::SaveAs(Some(path))) => {
-                self.publish(Some(path), false, cx);
+            Some(intent @ FailedSave::SaveAs { .. }) => {
+                if let FailedSave::SaveAs { path, fact } = &intent
+                    && path_fact(path).is_ok_and(|current| current == *fact)
+                {
+                    self.publish(intent, cx);
+                } else {
+                    self.save_as(cx);
+                }
             }
-            Some(crate::workspace::document::FailedSave::SaveAs(None)) => self.save_as(cx),
-            Some(crate::workspace::document::FailedSave::Repair) => self.publish(None, true, cx),
-            Some(crate::workspace::document::FailedSave::Save) | None => {
-                self.publish(None, false, cx);
-            }
+            Some(FailedSave::PickSaveAs) => self.save_as(cx),
+            Some(FailedSave::Repair) => self.publish(FailedSave::Repair, cx),
+            Some(FailedSave::Save) | None => self.publish(FailedSave::Save, cx),
         }
     }
 
@@ -1197,20 +1237,15 @@ impl Viewer {
     /// validated, then published to its destination like a Save. A copy that fails validation writes
     /// nothing and says so.
     pub(super) fn repair_and_save(&mut self, cx: &mut Context<Self>) {
-        self.publish(None, true, cx);
+        self.publish(FailedSave::Repair, cx);
     }
 
     #[cfg(test)]
     fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
-        self.save_refused_intent(error, crate::workspace::document::FailedSave::Save, cx);
+        self.save_refused_intent(error, FailedSave::Save, cx);
     }
 
-    fn save_refused_intent(
-        &mut self,
-        error: Error,
-        intent: crate::workspace::document::FailedSave,
-        cx: &mut Context<Self>,
-    ) {
+    fn save_refused_intent(&mut self, error: Error, intent: FailedSave, cx: &mut Context<Self>) {
         self.settle_close(false, cx);
         self.record(json!({"event":"save-refused","code":error.code}));
         if !matches!(error.code.as_str(), "unprotected" | "busy" | "unchanged")
@@ -1279,17 +1314,18 @@ impl Viewer {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
                 match choice {
-                    Ok(Some(path)) => viewer.publish(Some(path), false, cx),
+                    Ok(Some(path)) => match path_fact(&path) {
+                        Ok(fact) => viewer.publish(FailedSave::SaveAs { path, fact }, cx),
+                        Err(error) => {
+                            viewer.save_refused_intent(error.into(), FailedSave::PickSaveAs, cx)
+                        }
+                    },
                     Ok(None) => {
                         viewer.settle_close(false, cx);
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
-                    Err(error) => viewer.save_refused_intent(
-                        error,
-                        crate::workspace::document::FailedSave::SaveAs(None),
-                        cx,
-                    ),
+                    Err(error) => viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx),
                 }
                 cx.notify();
             });
@@ -1301,12 +1337,7 @@ impl Viewer {
     /// Saves on a worker through the shared document: the edits are frozen here, and the Save settles
     /// against the history as it is when it ends. Every view of the document then reopens the bytes that
     /// hold the edits, at the place it shows.
-    fn publish(
-        &mut self,
-        target: Option<std::path::PathBuf>,
-        repair: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn publish(&mut self, intent: FailedSave, cx: &mut Context<Self>) {
         if self.editor.blocked() {
             self.settle_close(false, cx);
             return;
@@ -1315,19 +1346,10 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
-        let save_as = target.is_some();
-        let intent = if repair {
-            crate::workspace::document::FailedSave::Repair
-        } else if let Some(path) = &target {
-            crate::workspace::document::FailedSave::SaveAs(Some(path.clone()))
-        } else {
-            crate::workspace::document::FailedSave::Save
-        };
+        let repair = matches!(intent, FailedSave::Repair);
+        let save_as = matches!(intent, FailedSave::SaveAs { .. });
         if !repair && !save_as && !shared.read(cx).dirty() {
-            if matches!(
-                shared.read(cx).failed_save,
-                Some(crate::workspace::document::FailedSave::Save)
-            ) {
+            if matches!(shared.read(cx).failed_save, Some(FailedSave::Save)) {
                 shared.update(cx, |shared, cx| {
                     shared.failed_save = None;
                     cx.notify();
@@ -1350,10 +1372,13 @@ impl Viewer {
         };
         #[cfg(test)]
         {
-            self.editor.last_publish_target = Some(target.clone());
+            self.editor.last_publish_target = Some(match &intent {
+                FailedSave::SaveAs { path, .. } => Some(path.clone()),
+                _ => None,
+            });
         }
         let ticket = shared.update(cx, |shared, cx| {
-            shared.begin_save(target.as_deref(), revision, pages, repair, cx)
+            shared.begin_save(intent.clone(), revision, pages, cx)
         });
         let ticket = match ticket {
             None => {

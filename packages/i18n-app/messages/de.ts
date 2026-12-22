@@ -868,6 +868,7 @@ export default {
         removeImageAttachment: '{name} entfernen',
         imageUnsupported: '{name} ist kein Bild.',
         imageTooLarge: '{name} überschreitet das Limit von {size}.',
+        imageDimensionsTooLarge: '{name} ({width}×{height}) überschreitet das Bildgrößenlimit von {maxPixels} MP / {maxEdge} px.',
         imageAttachmentLimit: 'Sie können bis zu {count} Bilder pro Nachricht anhängen.',
         imageReadFailed: '{name} konnte nicht gelesen werden.',
         previewImage: '{name} in Vorschau anzeigen',
@@ -956,6 +957,9 @@ export default {
         unsavedChanges: 'Ungespeicherte Änderungen',
         busy: 'Aufgabe läuft',
         closeTab: 'Tab schließen',
+        reopenClosedTab: 'Geschlossenen Tab wieder öffnen',
+        reopenMissingFile: '„{name}“ konnte nicht wieder geöffnet werden, da die Datei nicht mehr vorhanden ist.',
+        reopenMissingFiles: 'Geschlossene Tabs übersprungen, deren Dateien nicht mehr vorhanden sind: {names}',
         closeOthers: 'Andere schließen',
         closeToRight: 'Tabs rechts schließen',
         copyPath: 'Pfad kopieren',
@@ -1442,6 +1446,7 @@ export default {
         closeTab: 'Tab schließen',
         closeWindow: 'Fenster schließen',
         goToPage: 'Zu Seite wechseln',
+        reopenClosedTab: 'Geschlossenen Tab wieder öffnen',
         resizeEditorPanes: 'Editorbereiche in der Größe ändern',
         splitEditorRight: 'Bereich nach rechts teilen',
         splitEditorLeft: 'Bereich nach links teilen',
@@ -1609,6 +1614,8 @@ export default {
             notAccepted: 'Codex hat die Nachricht nicht angenommen.',
             secureStorageUnavailable:
                 'Auf diesem System ist kein sicherer Speicher für Zugangsdaten verfügbar, daher kann EVB Viewer keinen geheimen Wert speichern.',
+            secretNotRemoved:
+                'Die Änderung wurde gespeichert, aber das alte Geheimnis konnte nicht aus dem sicheren Speicher für Zugangsdaten entfernt werden.',
             secretMissing: '{label}: Das Geheimnis {name} ist nicht gesetzt. Geben Sie es in den Einstellungen erneut ein.',
             secretUnreadable:
                 '{label}: Das Geheimnis {name} konnte auf diesem Computer nicht entschlüsselt werden. Geben Sie es in den Einstellungen erneut ein.',

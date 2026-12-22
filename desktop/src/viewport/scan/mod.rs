@@ -684,6 +684,19 @@ impl Viewer {
         self.pages().len().max(1) as u32
     }
 
+    fn scan_has_included_page(&self, cx: &App) -> bool {
+        self.shared().is_some_and(|shared| {
+            let options = &shared.read(cx).scan.options;
+            let total = self.scan_page_count();
+            let mut overrides = options.page_overrides.range(1..=total);
+            if options.page_override_defaults.excluded {
+                overrides.any(|(_, page)| !page.excluded)
+            } else {
+                total as usize > overrides.filter(|(_, page)| page.excluded).count()
+            }
+        })
+    }
+
     fn scan_selected_pages(&self) -> Vec<u32> {
         let total = self.scan_page_count();
         let mut selected: Vec<u32> = self
@@ -864,8 +877,10 @@ impl Viewer {
             return false;
         }
         let selected = self.scan.row.min(rows.len() - 1);
+        let can_run = self.scan_has_included_page(cx);
+        let enabled = |row: &Row| row.enabled && (row.act != Act::CleanUp || can_run);
         let moved = |row: usize| {
-            json!({"event": "scan-row", "act": format!("{:?}", rows[row].act), "enabled": rows[row].enabled,
+            json!({"event": "scan-row", "act": format!("{:?}", rows[row].act), "enabled": enabled(&rows[row]),
                 "value": rows[row].value})
         };
         match key {
@@ -880,11 +895,11 @@ impl Viewer {
             }
             "pagedown" => self.scan_page_to(self.scan.page + 1, cx),
             "pageup" => self.scan_page_to(self.scan.page.saturating_sub(1), cx),
-            "left" | "right" if rows[selected].enabled => {
+            "left" | "right" if enabled(&rows[selected]) => {
                 let delta = if key == "left" { -1 } else { 1 };
                 self.scan_apply(rows[selected].act, delta, window, cx);
             }
-            "enter" | "space" if !event.is_held && rows[selected].enabled => {
+            "enter" | "space" if !event.is_held && enabled(&rows[selected]) => {
                 self.scan_apply(rows[selected].act, 0, window, cx);
             }
             "escape" => self.close_scan(window, cx),
@@ -1005,6 +1020,7 @@ impl Viewer {
             .unwrap_or((None, None, false, None, None));
 
         let is_running = running.is_some() || queued;
+        let can_run = self.scan_has_included_page(cx);
         let back_label = strings.text("common.back").to_owned();
         let title_text = strings.text("scanCleanup.workspaceTitle").to_owned();
         let hover_bg = theme.hover;
@@ -1014,6 +1030,7 @@ impl Viewer {
         let left_zone = div()
             .flex()
             .flex_1()
+            .when(self.scan.narrow, |el| el.flex_none())
             .min_w_0()
             .items_center()
             .gap(s(tokens::SPACE_5XL))
@@ -1322,7 +1339,15 @@ impl Viewer {
                 .map(|k| strings.text(k).to_owned());
             let det_err = matches!(ended, Some(Ended::Failed(_)))
                 .then(|| strings.text("scanCleanup.detectAll.failed").to_owned());
-            let estimate = self.scan_output_estimate(cx);
+            let estimate = if can_run {
+                self.scan_output_estimate(cx)
+            } else {
+                Some(
+                    strings
+                        .text("scanCleanup.runDisabled.noIncludedPages")
+                        .to_owned(),
+                )
+            };
 
             let mut slot = div()
                 .flex()
@@ -1405,6 +1430,7 @@ impl Viewer {
         let right_zone = div()
             .flex()
             .flex_1()
+            .when(self.scan.narrow, |el| el.flex_none())
             .min_w_0()
             .items_center()
             .justify_end()
@@ -1452,7 +1478,7 @@ impl Viewer {
                     .justify_center()
                     .gap(s(tokens::SPACE_SM))
                     .h(s(tokens::CONTROL_HEIGHT_SM))
-                    .w(s(184.0))
+                    .when(!self.scan.narrow, |el| el.w(s(184.0)))
                     .px(s(tokens::SPACE_6XL))
                     .rounded(s(tokens::CONTROL_RADIUS))
                     .border_1()
@@ -1462,14 +1488,20 @@ impl Viewer {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(primary_fg)
                     .whitespace_nowrap()
-                    .cursor_pointer()
-                    .hover(move |st| st.bg(primary_hover))
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
+                    .when(can_run, |el| {
+                        el.cursor_pointer()
+                            .hover(move |st| st.bg(primary_hover))
+                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                viewer.scan_apply(Act::CleanUp, 0, window, cx);
+                            }))
                     })
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.scan_apply(Act::CleanUp, 0, window, cx);
-                    }))
+                    .when(!can_run, |el| {
+                        el.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                    })
                     .child(
                         svg()
                             .path("ph:play")
@@ -1589,9 +1621,17 @@ impl Viewer {
         self.scan.settings_width = settings_w;
 
         let focused = self.scan_focused(window);
+        let crop_focus = rows.get(self.scan.row).and_then(|row| match row.act {
+            Act::ContentBox(half) | Act::Edge(half, _)
+                if focused && window.last_input_was_keyboard() =>
+            {
+                Some(half)
+            }
+            _ => None,
+        });
         let rail = self.scan_rail(rows, focused, &theme, cx);
         let pages = self.scan_page_list(&theme, cx);
-        let preview = self.scan_preview(&theme, cx);
+        let preview = self.scan_preview(&theme, crop_focus, cx);
 
         let make_sash = |id: &'static str, which: PanelResize, label_key: &'static str| {
             let active = self
@@ -1646,7 +1686,14 @@ impl Viewer {
                         .min_w_0()
                         .min_h_0()
                         .child(preview)
-                        .child(rail),
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .flex_grow(3.0)
+                                .min_h(px(NARROW_SETTINGS_HEIGHT))
+                                .child(rail),
+                        ),
                 )
         } else {
             // Stable 3-column order: thumbnails | sash | preview | sash | settings.
@@ -2214,6 +2261,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn document_cleanup_requires_an_included_source_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-included", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                assert!(viewer.scan_has_included_page(cx));
+                let total = viewer.scan_page_count();
+                viewer.scan_edit(
+                    |options| {
+                        options.edit_pages(1..=total, |page| page.excluded = true);
+                    },
+                    cx,
+                );
+                assert!(!viewer.scan_has_included_page(cx));
+                viewer.scan_edit(
+                    |options| {
+                        options.page_overrides.clear();
+                        options.page_override_defaults.excluded = true;
+                        options.edit_page(total + 1, |page| page.excluded = false);
+                    },
+                    cx,
+                );
+                assert!(!viewer.scan_has_included_page(cx));
+                viewer.scan_toggle_excluded(1, cx);
+                assert!(viewer.scan_has_included_page(cx));
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn narrow_panes_keep_the_preview_and_every_command_on_screen(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase};
         // Detection runs on a real thread, which the test scheduler refuses.
@@ -2256,6 +2334,16 @@ mod tests {
                     preview.right() <= px(width) && preview.size.width >= px(300.),
                     "{locale} {width}: preview {preview:?}"
                 );
+                if width < NARROW_PANE {
+                    let settings = cx.debug_bounds("scan-settings").unwrap();
+                    let available = preview.size.height + settings.size.height;
+                    let expected = (available * 0.4).max(px(NARROW_PREVIEW_HEIGHT));
+                    assert_eq!(settings.top(), preview.bottom());
+                    assert!(
+                        (preview.size.height - expected).abs() <= px(1.0),
+                        "{locale} {width}×{height}: preview {preview:?}, settings {settings:?}"
+                    );
+                }
                 // Switch to Page tab and verify the page cleanup command stays on screen too.
                 cx.update(|_, cx| {
                     view.update(cx, |viewer, cx| {
@@ -2732,6 +2820,7 @@ mod tests {
                     let basis = job::Basis {
                         input: dir.join("sample.pdf"),
                         generation: document.generation,
+                        file_revision: None,
                     };
                     let detection = document.scan.options.detection_signature();
                     let serial = document.scan.begin(basis.clone(), 4).serial;

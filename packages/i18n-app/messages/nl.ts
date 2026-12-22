@@ -860,6 +860,7 @@ export default {
         removeImageAttachment: '{name} verwijderen',
         imageUnsupported: '{name} is geen afbeelding.',
         imageTooLarge: '{name} overschrijdt de limiet van {size}.',
+        imageDimensionsTooLarge: '{name} ({width}×{height}) overschrijdt de afbeeldingslimiet van {maxPixels} MP / {maxEdge} px.',
         imageAttachmentLimit: 'U kunt maximaal {count} afbeeldingen per bericht bijvoegen.',
         imageReadFailed: 'Kan {name} niet lezen.',
         previewImage: '{name} bekijken',
@@ -948,6 +949,9 @@ export default {
         unsavedChanges: 'Niet-opgeslagen wijzigingen',
         busy: 'Taak bezig',
         closeTab: 'Tabblad sluiten',
+        reopenClosedTab: 'Gesloten tabblad opnieuw openen',
+        reopenMissingFile: 'Kan “{name}” niet opnieuw openen omdat het bestand niet meer bestaat.',
+        reopenMissingFiles: 'Gesloten tabbladen overgeslagen waarvan de bestanden niet meer bestaan: {names}',
         closeOthers: 'Andere sluiten',
         closeToRight: 'Tabbladen rechts sluiten',
         copyPath: 'Pad kopiëren',
@@ -1435,6 +1439,7 @@ export default {
         closeTab: 'Tabblad sluiten',
         closeWindow: 'Venster sluiten',
         goToPage: 'Ga naar pagina',
+        reopenClosedTab: 'Gesloten tabblad opnieuw openen',
         resizeEditorPanes: 'Editorpanelen vergroten of verkleinen',
         splitEditorRight: 'Naar rechts splitsen',
         splitEditorLeft: 'Naar links splitsen',
@@ -1597,6 +1602,8 @@ export default {
             notAccepted: 'Codex heeft het bericht niet aangenomen.',
             secureStorageUnavailable:
                 'Veilige opslag voor inloggegevens is op dit systeem niet beschikbaar, dus EVB Viewer kan geen geheime waarde opslaan.',
+            secretNotRemoved:
+                'De wijziging is opgeslagen, maar het oude geheim kon niet uit de veilige opslag voor inloggegevens worden verwijderd.',
             secretMissing: '{label}: het geheim {name} is niet ingesteld. Voer het opnieuw in bij Instellingen.',
             secretUnreadable:
                 '{label}: het geheim {name} kon op deze computer niet worden ontsleuteld. Voer het opnieuw in bij Instellingen.',

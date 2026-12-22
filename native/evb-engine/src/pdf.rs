@@ -1,4 +1,7 @@
-use crate::{protocol::ImageOptions, Result};
+use crate::{
+    protocol::{ImageOptions, ImageReport},
+    Result,
+};
 use evb_native_support::job::Host;
 use evb_pdf_image_combine::job::write_images;
 use evb_pdf_page_ops::structure::{self, Operation, Report};
@@ -49,7 +52,7 @@ impl<H: Host> Write for LazyOutput<'_, H> {
 
 enum CombinePart<'a, H> {
     Host { host: &'a H, index: usize },
-    Memory(Vec<u8>),
+    Scratch { host: &'a H, name: String },
 }
 
 impl<H: Host> ByteSource for CombinePart<'_, H> {
@@ -58,7 +61,9 @@ impl<H: Host> ByteSource for CombinePart<'_, H> {
             Self::Host { host, index } => {
                 evb_pdf_page_ops::job_source(*host, *index).read_at(offset, buffer)
             }
-            Self::Memory(bytes) => bytes.as_slice().read_at(offset, buffer),
+            Self::Scratch { host, name } => {
+                evb_pdf_page_ops::scratch_source(*host, name).read_at(offset, buffer)
+            }
         }
     }
 
@@ -67,7 +72,9 @@ impl<H: Host> ByteSource for CombinePart<'_, H> {
             Self::Host { host, index } => {
                 evb_pdf_page_ops::job_source(*host, *index).copy_range(offset, len, output)
             }
-            Self::Memory(bytes) => bytes.as_slice().copy_range(offset, len, output),
+            Self::Scratch { host, name } => {
+                evb_pdf_page_ops::scratch_source(*host, name).copy_range(offset, len, output)
+            }
         }
     }
 }
@@ -85,29 +92,37 @@ fn is_document(name: &str) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
-pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<usize> {
+pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageReport> {
     let names = &options.names;
     let width = options.image_page_width_points;
     if !names.iter().any(|name| is_document(name)) {
-        return write_images(host, host.create("output")?, names, 0, names.len(), width);
+        let output = LazyOutput { host, file: None };
+        let result = write_images(host, output, names, 0, names.len(), width);
+        if result.is_err() {
+            host.remove("output")?;
+        }
+        return result.map(|page_count| ImageReport {
+            page_count,
+            source_text_not_preserved: None,
+        });
     }
-    // Keep a run of images together, so a mixed book is assembled once.
+    // Keep a run of images together, so a mixed book is assembled once. A made part waits in
+    // the job's scratch, which goes with the job, rather than in memory.
     let mut parts = Vec::new();
     let mut at = 0;
+    let mut source_text_not_preserved = false;
     while at < names.len() {
-        if is_document(&names[at]) {
-            if is_djvu(&names[at]) {
-                let data = host.input(at)?;
-                let pdf = evb_djvu::convert(&data, &Default::default(), |_, _| {
-                    host.progress(at as u32, names.len() as u32).is_ok()
-                })?
-                .pdf;
-                let len = pdf.len() as u64;
-                parts.push((CombinePart::Memory(pdf), len));
-            } else {
-                let len = host.input_len(at)?;
-                parts.push((CombinePart::Host { host, index: at }, len));
-            }
+        let name = format!("part-{}", parts.len());
+        if is_document(&names[at]) && !is_djvu(&names[at]) {
+            parts.push((CombinePart::Host { host, index: at }, host.input_len(at)?));
+            at += 1;
+            host.progress(at as u32, names.len() as u32)?;
+            continue;
+        }
+        if is_djvu(&names[at]) {
+            source_text_not_preserved |= evb_djvu::convert_part(host, at, &name, |_, _| {
+                host.progress(at as u32, names.len() as u32).is_ok()
+            })?;
             at += 1;
             host.progress(at as u32, names.len() as u32)?;
         } else {
@@ -115,7 +130,7 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<usize>
             while at < names.len() && !is_document(&names[at]) {
                 at += 1;
             }
-            let mut part = Vec::new();
+            let mut part = host.create(&name)?;
             write_images(
                 host,
                 &mut part,
@@ -124,12 +139,20 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<usize>
                 names.len(),
                 width,
             )?;
-            let len = part.len() as u64;
-            parts.push((CombinePart::Memory(part), len));
+            part.flush()?;
         }
+        let len = host
+            .scratch_len(&name)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        parts.push((CombinePart::Scratch { host, name }, len));
     }
     let mut output = LazyOutput { host, file: None };
     let page_count = evb_pdf_page_ops::merge_sources(&parts, &mut output)?;
     output.flush()?;
-    Ok(page_count as usize)
+    Ok(ImageReport {
+        page_count: page_count as usize,
+        source_text_not_preserved: (options.report_source_text == Some(true)
+            && source_text_not_preserved)
+            .then_some(true),
+    })
 }

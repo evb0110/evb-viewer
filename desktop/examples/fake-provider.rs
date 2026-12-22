@@ -197,7 +197,8 @@ fn record(mode: &str, args: &[String]) {
         .append(true)
         .open(path)
     {
-        let _ = writeln!(file, "{line}");
+        // One write: two providers may append at the same time.
+        let _ = file.write_all(format!("{line}\n").as_bytes());
     }
 }
 
@@ -208,11 +209,8 @@ fn note(method: &str) {
             .append(true)
             .open(path)
     {
-        let _ = writeln!(
-            file,
-            "{}",
-            json!({"method": method, "pid": std::process::id()})
-        );
+        let line = json!({"method": method, "pid": std::process::id()});
+        let _ = file.write_all(format!("{line}\n").as_bytes());
     }
 }
 
@@ -225,7 +223,7 @@ fn note_value(mut value: Value) {
             .append(true)
             .open(path)
     {
-        let _ = writeln!(file, "{value}");
+        let _ = file.write_all(format!("{value}\n").as_bytes());
     }
 }
 

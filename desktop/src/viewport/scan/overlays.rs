@@ -13,6 +13,7 @@ use crate::scan::{
         ZonePolygon,
     },
 };
+use crate::ui::tokens;
 use gpui::{
     BorderStyle, Bounds, Context, Corners, Edges, Hsla, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Window, fill as fill_quad, point, px, quad, rgb, rgba, size,
@@ -51,6 +52,7 @@ pub(super) struct BoxOverlay {
     pub(super) area: Area,
     pub(super) manual: bool,
     pub(super) dragging: bool,
+    pub(super) focused: bool,
 }
 
 /// Styled manual zone overlay passed from `preview.rs` to `paint_original_overlays`.
@@ -331,50 +333,18 @@ pub(super) fn paint_original_overlays(
             }
         }
 
-        // 2. Content box border + 8 corner/edge handles (manual solid primary vs auto white-core).
         for item in boxes {
-            let b = to_bounds(item.area);
             let stroke = if item.manual || item.dragging {
                 colors.primary
             } else {
                 colors.primary.opacity(0.72)
             };
-            paint_rect_outline(window, b, 2.0, stroke);
-            let (bl, bt) = (f32::from(b.origin.x), f32::from(b.origin.y));
-            let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
-            let handle_points = [
-                (bl, bt),
-                (bl + bw * 0.5, bt),
-                (bl + bw, bt),
-                (bl + bw, bt + bh * 0.5),
-                (bl + bw, bt + bh),
-                (bl + bw * 0.5, bt + bh),
-                (bl, bt + bh),
-                (bl, bt + bh * 0.5),
-            ];
-            for (hx, hy) in handle_points {
-                if item.manual || item.dragging {
-                    // Solid 8px primary handle with crisp 1px paper contrast outline.
-                    window.paint_quad(fill_quad(
-                        Bounds::new(point(px(hx - 5.0), px(hy - 5.0)), size(px(10.0), px(10.0))),
-                        colors.page,
-                    ));
-                    window.paint_quad(fill_quad(
-                        Bounds::new(point(px(hx - 4.0), px(hy - 4.0)), size(px(8.0), px(8.0))),
-                        colors.primary,
-                    ));
-                } else {
-                    // Auto box: crisp 8px white-filled handle with primary border.
-                    window.paint_quad(fill_quad(
-                        Bounds::new(point(px(hx - 4.0), px(hy - 4.0)), size(px(8.0), px(8.0))),
-                        stroke,
-                    ));
-                    window.paint_quad(fill_quad(
-                        Bounds::new(point(px(hx - 2.5), px(hy - 2.5)), size(px(5.0), px(5.0))),
-                        colors.page,
-                    ));
-                }
-            }
+            paint_crop_outline(
+                window,
+                to_bounds(item.area),
+                stroke,
+                item.dragging || item.focused,
+            );
         }
     }
 
@@ -425,13 +395,11 @@ pub(super) fn paint_original_overlays(
     }
 }
 
-/// Paints Stable's content box outline (1.5px stroke) and 8 white-filled circular handles
-/// (`radius = 4.5px`, 1.5px border) mapped to `canvas_content` inside `fitted`
-/// (`ContentBoxOverlay.vue`).
 pub(super) fn paint_content_box(
     window: &mut Window,
     fitted: Bounds<Pixels>,
     canvas_content: Area,
+    focused: bool,
     colors: OverlayColors,
 ) {
     let (ox, oy) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
@@ -445,39 +413,60 @@ pub(super) fn paint_content_box(
         .clamp(left, ox + fw);
     let bottom = (oy + (canvas_content.y + canvas_content.h).clamp(0.0, 1.0) as f32 * fh)
         .clamp(top, oy + fh);
-    let bw = right - left;
-    let bh = bottom - top;
-    if bw < 4.0 || bh < 4.0 {
+    paint_crop_outline(
+        window,
+        Bounds::new(
+            point(px(left), px(top)),
+            size(px(right - left), px(bottom - top)),
+        ),
+        colors.paper_ink,
+        focused,
+    );
+}
+
+fn crop_grips_visible(hit_bounds: Bounds<Pixels>, mouse: Point<Pixels>, active: bool) -> bool {
+    active || hit_bounds.contains(&mouse)
+}
+
+fn paint_crop_outline(window: &mut Window, bounds: Bounds<Pixels>, stroke: Hsla, active: bool) {
+    let (bw, bh) = (bounds.size.width, bounds.size.height);
+    if bw < px(4.0) || bh < px(4.0) {
+        return;
+    }
+    paint_rect_outline(window, bounds, 1.0, stroke);
+    let hit_bounds = bounds
+        .dilate(px(GRIP))
+        .intersect(&window.content_mask().bounds);
+    let show_grips = crop_grips_visible(hit_bounds, window.mouse_position(), active);
+    if !active {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+            if phase.capture() && hit_bounds.contains(&event.position) != show_grips {
+                window.refresh();
+            }
+        });
+    }
+    if !show_grips {
         return;
     }
 
-    let stroke = colors.paper_ink;
-    paint_rect_outline(
-        window,
-        Bounds::new(point(px(left), px(top)), size(px(bw), px(bh))),
-        1.5,
-        stroke,
-    );
-
-    let r = 4.5_f32;
-    let d = r * 2.0;
-    let white: Hsla = rgb(0xffffff).into();
+    let (left, top, right, bottom) = (bounds.left(), bounds.top(), bounds.right(), bounds.bottom());
+    let (mid_x, mid_y) = (left + bw * 0.5, top + bh * 0.5);
     let handle_points = [
         (left, top),
-        (left + bw * 0.5, top),
+        (mid_x, top),
         (right, top),
-        (right, top + bh * 0.5),
+        (right, mid_y),
         (right, bottom),
-        (left + bw * 0.5, bottom),
+        (mid_x, bottom),
         (left, bottom),
-        (left, top + bh * 0.5),
+        (left, mid_y),
     ];
-    for (hx, hy) in handle_points {
+    for (x, y) in handle_points {
         window.paint_quad(quad(
-            Bounds::new(point(px(hx - r), px(hy - r)), size(px(d), px(d))),
-            Corners::all(px(r)),
-            white,
-            Edges::all(px(1.5)),
+            Bounds::new(point(x - px(6.0), y - px(6.0)), size(px(12.0), px(12.0))),
+            Corners::all(px(tokens::RADIUS_XS)),
+            rgb(0xffffff),
+            Edges::all(px(1.0)),
             stroke,
             BorderStyle::Solid,
         ));
@@ -1385,5 +1374,20 @@ impl Viewer {
             self.record(json!({"event": "scan-placement", "page": page, "half": drag.half.id(), "alignment": drag.hover}));
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crop_grips_stay_hidden_until_hover_or_active_editing() {
+        let bounds =
+            Bounds::new(point(px(20.0), px(30.0)), size(px(100.0), px(120.0))).dilate(px(GRIP));
+        let away = point(px(0.0), px(0.0));
+        assert!(!crop_grips_visible(bounds, away, false));
+        assert!(crop_grips_visible(bounds, point(px(18.0), px(40.0)), false));
+        assert!(crop_grips_visible(bounds, away, true));
     }
 }

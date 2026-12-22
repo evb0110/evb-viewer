@@ -7,11 +7,12 @@
 //! (SB-T8, ED-30), Select All / Invert / selection bar / checkboxes / visible
 //! page labels (SB-T9, SB-T10), and external file drop insertion at the target
 //! slot (ED-31).
-use super::{Placed, Source, Viewer, pages::Selection};
+use super::{Placed, Source, Viewer, controls::Choice, pages::Selection};
 use crate::{
+    application::update,
     shell::{commands::Action, settings::Settings, theme::Theme},
     tiles::{self, TileKey},
-    ui::{TooltipExt as _, tokens},
+    ui::{self, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, Bounds, BoxShadow, ClickEvent, Context, Corners, Hsla, KeyDownEvent, MouseButton,
@@ -19,12 +20,15 @@ use gpui::{
     Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, rgba, size, svg,
 };
 use std::{
+    collections::HashSet,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 /// Rail content inset around the page list (`--app-sidebar-content-padding: 0.5rem`, 8 px).
 const RAIL_PADDING: f32 = 8.0;
+const RAIL_INSET_X: f32 = 14.0;
 /// Vertical gap between inline thumbnail rows (`DocumentThumbnailLayout.itemGap`).
 const ROW_GAP: f32 = 8.0;
 /// Vertical padding inside each inline row (`--app-space-6xl: 0.625rem`, 10 px).
@@ -67,6 +71,7 @@ const DEFAULT_ASPECT_RATIO: f64 = 297.0 / 210.0;
 const MIN_ASPECT_RATIO: f64 = 0.5;
 /// How far a press moves before it is a drag, logical pixels.
 const DRAG_START: f32 = 6.0;
+const DRAG_SOURCE_OPACITY: f32 = 0.35;
 /// Raster width quantization bucket (`DEFAULT_THUMBNAIL_RASTER_WIDTH_BUCKET`, SB-T4).
 pub(super) const RASTER_WIDTH_BUCKET: u32 = 32;
 /// Maximum single-tile thumbnail raster width (covers `SIDEBAR_WIDTH_MAX` 520 px at 2x DPR).
@@ -84,6 +89,130 @@ pub(super) const AUTO_SCROLL_STEP_PX: f32 = 6.0;
 const AUTO_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
 /// Poll interval while waiting for A1 wheel motion to quiet so auto-follow wakes after a fast fling.
 const AUTO_FOLLOW_SETTLE_POLL: Duration = Duration::from_millis(50);
+/// Maximum hold window when opening a thumbnail rail so a fast-finishing screen
+/// of thumbnails reveals together in one calm step instead of popping in one by one.
+pub(super) const THUMBNAIL_BATCH_REVEAL_WINDOW: Duration = Duration::from_millis(120);
+
+/// Calm reveal coordinator for the PDF Pages sidebar:
+/// - If every visible thumbnail is ready (including within the 120 ms open window),
+///   reveals all of them together in one step.
+/// - Otherwise waits up to 120 ms on initial open, then reveals strictly the
+///   longest contiguous top-to-bottom ready prefix so thumbnails never pop in
+///   middle-outward or random order.
+/// - Never hides a thumbnail that has already been revealed in this rail session.
+#[derive(Default)]
+pub(super) struct ThumbnailReveal {
+    batch_started: Option<Instant>,
+    revealed_pages: HashSet<usize>,
+    last_revealed_visible: Vec<usize>,
+    visible_reveal_steps: usize,
+    pub(super) deadline_task: Option<Task<()>>,
+}
+
+impl ThumbnailReveal {
+    pub(super) fn reset(&mut self) {
+        self.batch_started = None;
+        self.revealed_pages.clear();
+        self.last_revealed_visible.clear();
+        self.visible_reveal_steps = 0;
+        self.deadline_task = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn visible_reveal_steps(&self) -> usize {
+        self.visible_reveal_steps
+    }
+
+    /// Resolves which visible pages (given in top-to-bottom reading order as
+    /// `(page, ready)`) should paint on this frame, plus an optional remaining
+    /// hold delay to schedule a wake-up notification when the batch window ends.
+    pub(super) fn resolve(
+        &mut self,
+        visible_ready: &[(usize, bool)],
+        now: Instant,
+    ) -> (HashSet<usize>, Option<Duration>) {
+        let mut show = HashSet::new();
+        if visible_ready.is_empty() {
+            return (show, None);
+        }
+
+        let all_ready = visible_ready.iter().all(|&(_, ready)| ready);
+        let any_previously_revealed = visible_ready
+            .iter()
+            .any(|&(page, _)| self.revealed_pages.contains(&page));
+
+        // Always keep any visible thumbnail already shown on a previous frame.
+        for &(page, ready) in visible_ready {
+            if ready && self.revealed_pages.contains(&page) {
+                show.insert(page);
+            }
+        }
+
+        let wait = if all_ready {
+            for &(page, _) in visible_ready {
+                show.insert(page);
+                self.revealed_pages.insert(page);
+            }
+            self.batch_started = None;
+            None
+        } else if !any_previously_revealed {
+            let started = *self.batch_started.get_or_insert(now);
+            let elapsed = now.saturating_duration_since(started);
+            if elapsed < THUMBNAIL_BATCH_REVEAL_WINDOW {
+                Some(THUMBNAIL_BATCH_REVEAL_WINDOW - elapsed)
+            } else {
+                for &(page, ready) in visible_ready {
+                    if ready {
+                        show.insert(page);
+                        self.revealed_pages.insert(page);
+                    } else {
+                        break;
+                    }
+                }
+                None
+            }
+        } else {
+            // Advance strictly top-to-bottom for newly entering unrevealed rows.
+            for &(page, ready) in visible_ready {
+                if ready {
+                    show.insert(page);
+                    self.revealed_pages.insert(page);
+                } else {
+                    break;
+                }
+            }
+            None
+        };
+
+        let shown_vec: Vec<usize> = visible_ready
+            .iter()
+            .filter_map(|&(page, _)| show.contains(&page).then_some(page))
+            .collect();
+        if !shown_vec.is_empty()
+            && shown_vec
+                .iter()
+                .any(|p| !self.last_revealed_visible.contains(p))
+        {
+            self.visible_reveal_steps += 1;
+        }
+        if !shown_vec.is_empty() || self.last_revealed_visible.is_empty() {
+            self.last_revealed_visible = shown_vec;
+        }
+
+        (show, wait)
+    }
+}
+
+/// Stable's muted thumbnail loading placeholder (`DocumentThumbnailList.vue`:
+/// `.document-thumbnail-list__placeholder { background: var(--app-bg-accented); }`).
+pub(super) fn thumbnail_placeholder_color(dark: bool) -> Hsla {
+    rgba(if dark {
+        tokens::DARK.bg_accented
+    } else {
+        tokens::LIGHT.bg_accented
+    })
+    .into()
+}
 
 /// Quantizes CSS width × device pixel ratio up to a 32 px bucket (`resolveThumbnailRasterWidth`).
 pub(super) fn raster_width_bucket(css_width: f64, scale_factor: f64) -> u32 {
@@ -185,8 +314,7 @@ impl RailBar {
 /// Resolves Stable's compact horizontal inline thumbnail preview width
 /// (`useDocumentThumbnailController.ts::INLINE_FRAME_SHARE = 0.38`).
 pub(super) fn inline_preview_width(rail_width: f64, rail_height: f64, aspect_ratio: f64) -> f64 {
-    let content_w = (rail_width - 2.0 * f64::from(RAIL_PADDING)).max(1.0);
-    let available = (content_w - f64::from(ROW_CHROME_X)).max(1.0);
+    let available = (rail_width - f64::from(2.0 * RAIL_INSET_X + ROW_CHROME_X)).max(1.0);
     let content_h = (rail_height - 2.0 * f64::from(RAIL_PADDING)).max(f64::from(ROW_MIN_HEIGHT));
     let width_for_height = (content_h - f64::from(ROW_CHROME_Y)).max(1.0)
         / aspect_ratio.clamp(MIN_ASPECT_RATIO, DEFAULT_ASPECT_RATIO);
@@ -342,6 +470,8 @@ pub(super) struct Rail {
     settled_bucket_w: Option<u32>,
     /// Visible rows that painted without any thumbnail or stand-in bitmap on the last frame.
     blank_rows: usize,
+    /// Calm reveal coordinator preventing piecemeal/random pop-in on sidebar open.
+    reveal: ThumbnailReveal,
     /// Cached `(document_id, edits_generation)` and section index for inline thumbnail rows.
     section_cache: Option<((u64, u64), SectionIndex)>,
 }
@@ -403,10 +533,19 @@ impl Rail {
         self.held = 0.0;
         self.wanted_visible.clear();
         self.wanted_overscan.clear();
-        self.auto_scroll_task = None;
+        self.finish_reorder();
         self.follow_settle_task = None;
-        self.drag_pointer_y = None;
         self.thumb_drag = None;
+        self.reveal.reset();
+    }
+
+    fn finish_reorder(&mut self) -> Option<(usize, u32)> {
+        self.drag_pointer_y = None;
+        self.auto_scroll_task = None;
+        let (page, _) = self.press.take()?;
+        let slot = self.dropping.take()?;
+        self.dragged = true;
+        Some((page, slot))
     }
 
     pub(super) fn clear(&mut self) {
@@ -693,7 +832,7 @@ impl Viewer {
         } else {
             0.0
         };
-        let row_w = (rail_w - 2.0 * f64::from(RAIL_PADDING) - scrollbar_reserve).max(1.0);
+        let row_w = (rail_w - f64::from(RAIL_INSET_X + RAIL_PADDING) - scrollbar_reserve).max(1.0);
         let thumb_inset_x = f64::from(ROW_PAD_X + ROW_BORDER);
         let now = Instant::now();
 
@@ -755,9 +894,10 @@ impl Viewer {
             .rail
             .range_for_band(scroll - render_overscan, scroll + visible + render_overscan);
 
-        let centre_y = scroll + visible / 2.0;
         let mut items = Vec::with_capacity(virtual_range.len());
-        let mut visible_demand: Vec<(u64, usize, TileKey)> = Vec::new();
+        // Visible demand: current page first, then visible rows in top-to-bottom reading order.
+        let mut visible_demand: Vec<(bool, usize, TileKey)> = Vec::new();
+        // Overscan demand: closest offscreen rows to the visible band first, strictly after visible.
         let mut overscan_demand: Vec<(u64, usize, TileKey)> = Vec::new();
 
         let total_h = self.rail.row_height;
@@ -779,11 +919,15 @@ impl Viewer {
                 None
             };
             if let Some(tile_key) = &key {
-                let mid = top + total_h / 2.0;
-                let dist = ((mid - centre_y).abs() * 100.0).round() as u64;
                 if is_visible {
-                    visible_demand.push((dist, index, tile_key.clone()));
+                    visible_demand.push((index + 1 != self.page, index, tile_key.clone()));
                 } else {
+                    let dist_px = if top + total_h < scroll {
+                        scroll - (top + total_h)
+                    } else {
+                        (top - (scroll + visible)).max(0.0)
+                    };
+                    let dist = (dist_px * 100.0).round() as u64;
                     overscan_demand.push((dist, index, tile_key.clone()));
                 }
             }
@@ -796,7 +940,7 @@ impl Viewer {
             let thumb_offset_y = ((total_h - thumb_h) / 2.0).max(0.0);
             let row_bounds = Bounds::new(
                 point(
-                    bounds.origin.x + px(RAIL_PADDING),
+                    bounds.origin.x + px(RAIL_INSET_X),
                     bounds.origin.y + px(row_y as f32),
                 ),
                 size(px(row_w as f32), px(total_h as f32)),
@@ -818,13 +962,77 @@ impl Viewer {
             });
         }
 
-        visible_demand.sort_by_key(|(dist, idx, _)| (*dist, *idx));
+        visible_demand.sort_by_key(|(not_current, idx, _)| (*not_current, *idx));
         overscan_demand.sort_by_key(|(dist, idx, _)| (*dist, *idx));
         let wanted_visible: Vec<TileKey> = visible_demand.into_iter().map(|(_, _, k)| k).collect();
         let wanted_overscan: Vec<TileKey> =
             overscan_demand.into_iter().map(|(_, _, k)| k).collect();
 
-        let changed = self.rail.origin != bounds.origin
+        // Hydrate visible thumbnails from the #2926 preview cache on Frame 1 so a
+        // sidebar opened at rest paints the pre-warmed first screen immediately.
+        let mut ram_decodes: Vec<(TileKey, Arc<[u8]>)> = Vec::new();
+        let mut disk_loads: Vec<(u64, u32, TileKey, Arc<crate::preview_cache::DocCache>)> =
+            Vec::new();
+        if let Some(document) = self.document.as_ref()
+            && self.rotation == 0
+        {
+            for item in &items {
+                if !item.visible {
+                    continue;
+                }
+                let Some(key) = item.key.as_ref() else {
+                    continue;
+                };
+                if document.tiles.thumbnail_image(key).is_some() {
+                    continue;
+                }
+                let page_num = item.page as u32;
+                if document.changed_pages.contains_key(&page_num) {
+                    continue;
+                }
+                let Some(disk_key) =
+                    self.thumbnail_key_for(item.page - 1, crate::preview_cache::PREVIEW_WIDTH_PX)
+                else {
+                    continue;
+                };
+                if let Some(jpeg) = document.preview_cached_jpegs.get(&page_num) {
+                    ram_decodes.push((disk_key, Arc::clone(jpeg)));
+                } else if let Some(cache) = document.preview_cache.as_ref()
+                    && document.preview_cached_pages.contains(&page_num)
+                {
+                    disk_loads.push((document.id, page_num, disk_key, Arc::clone(cache)));
+                }
+            }
+        }
+        let mut hydrated = false;
+        if !ram_decodes.is_empty()
+            && let Some(document) = self.document.as_mut()
+        {
+            for (disk_key, jpeg) in ram_decodes {
+                if let Some((w, h, bgra)) = crate::preview_cache::decode_jpeg_to_bgra(&jpeg)
+                    && let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra)
+                {
+                    let key = TileKey {
+                        raster: (w, h),
+                        rect: [0, 0, w, h],
+                        ..disk_key
+                    };
+                    let img = Arc::new(gpui::RenderImage::new([image::Frame::new(buffer)]));
+                    if document
+                        .tiles
+                        .insert_cached_thumbnail(key, img, &mut self.ledger)
+                    {
+                        hydrated = true;
+                    }
+                }
+            }
+        }
+        for (doc_id, page_num, disk_key, cache) in disk_loads {
+            self.load_cached_disk_preview(doc_id, page_num, disk_key, cache, cx);
+        }
+
+        let changed = hydrated
+            || self.rail.origin != bounds.origin
             || self.rail.items.len() != items.len()
             || self.rail.wanted_visible != wanted_visible
             || self.rail.wanted_overscan != wanted_overscan
@@ -963,7 +1171,7 @@ impl Viewer {
                     gpui::point(bounds.center().x, y)
                 })
                 .unwrap_or_else(|| window.mouse_position());
-            self.page_menu(Some(page), anchor, window, cx);
+            self.thumbnail_menu(page, anchor, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -976,8 +1184,13 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
-        if key == "escape" && !m.modified() && !self.rail.selection.pages.is_empty() {
-            self.rail.selection.clear();
+        if key == "escape"
+            && !m.modified()
+            && (self.rail.dropping.is_some() || !self.rail.selection.pages.is_empty())
+        {
+            if self.rail.finish_reorder().is_none() {
+                self.rail.selection.clear();
+            }
             self.rested = false;
             cx.notify();
             cx.stop_propagation();
@@ -1012,15 +1225,48 @@ impl Viewer {
         cx.stop_propagation();
     }
 
+    fn thumbnail_menu(
+        &mut self,
+        page: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.accepts_input() || !update::accepting(cx) {
+            return;
+        }
+        let strings = &cx.global::<Settings>().active.strings;
+        let mut entries =
+            self.page_menu_entries(self.page_targets_at(page), self.focus_state(window, cx), cx);
+        entries.extend([
+            ui::MenuEntry::Separator,
+            ui::MenuItem::new(Choice::SelectAllPages, strings.text("pageOps.selectAll")).into(),
+            ui::MenuItem::new(
+                Choice::InvertPageSelection,
+                strings.text("pageOps.invertSelection"),
+            )
+            .into(),
+        ]);
+        self.open_menu(
+            strings.text("contextMenu.pageMenu").to_owned(),
+            entries,
+            ui::MenuAnchor::Point(position),
+            tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+            window,
+            cx,
+        );
+    }
+
     fn selection_bar_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let selected_count = self.rail.selection.pages.len();
         if selected_count == 0 {
             return None;
         }
-        let count = self.pages().len();
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
+        let dark = active.dark;
+        let theme = Theme::new(dark);
         let strings = &active.strings;
+        let scale = active.scale();
         let is_djvu = self
             .document
             .as_ref()
@@ -1032,8 +1278,6 @@ impl Viewer {
 
         let selected_label = strings.count("pageOps.pagesSelected", selected_count);
         let deselect_label = strings.text("pageOps.deselect").to_owned();
-        let select_all_label = strings.text("pageOps.selectAll").to_owned();
-        let invert_label = strings.text("pageOps.invertSelection").to_owned();
         let rotate_ccw_label = strings.text("pageOps.rotateCcw").to_owned();
         let rotate_cw_label = strings.text("pageOps.rotateCw").to_owned();
         let extract_label = strings.text("pageOps.extractPages").to_owned();
@@ -1050,12 +1294,11 @@ impl Viewer {
                     theme.text
                 };
                 crate::ui::IconButton::new(id, icon, label)
-                    .width(px(26.))
-                    .height(px(24.))
-                    .icon_size(px(crate::ui::tokens::CONTROL_ICON_SM))
-                    .radius(px(crate::ui::tokens::CONTROL_RADIUS))
+                    .size(px(32.0 * scale))
+                    .icon_size(px(16.0 * scale))
+                    .radius(px(tokens::CONTROL_RADIUS))
                     .icon_color(fg)
-                    .border_color(theme.border)
+                    .hover_fg(fg)
                     .hover_bg(theme.selected)
                     .disabled(ops_disabled)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -1074,13 +1317,17 @@ impl Viewer {
                 .id("page-selection-bar")
                 .flex()
                 .flex_col()
-                .gap_1()
-                .p_1p5()
-                .rounded_md()
-                .border_1()
+                .flex_none()
+                .w_full()
+                .gap(px(tokens::SPACE_3XS * scale))
+                .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                .pt(px(tokens::SPACE_SM * scale))
+                .pb(px(tokens::SPACE_3XL * scale))
+                .mb_2()
+                .border_t_1()
                 .border_color(theme.border)
-                .bg(theme.elevated)
-                .text_xs()
+                .bg(theme.selected)
+                .text_sm()
                 .child(
                     div()
                         .flex()
@@ -1100,6 +1347,10 @@ impl Viewer {
                                 .id("page-selection-deselect")
                                 .role(Role::Button)
                                 .aria_label(deselect_label.clone())
+                                .flex()
+                                .items_center()
+                                .min_h(px(32.0 * scale))
+                                .text_xs()
                                 .text_color(theme.primary)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
@@ -1114,53 +1365,7 @@ impl Viewer {
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_1()
-                        .child(
-                            div()
-                                .id("page-selection-all")
-                                .role(Role::Button)
-                                .aria_label(select_all_label.clone())
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_color(theme.text)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(theme.selected))
-                                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                                    viewer.rail.selection.select_all(count);
-                                    viewer.rested = false;
-                                    cx.notify();
-                                }))
-                                .child(select_all_label),
-                        )
-                        .child(
-                            div()
-                                .id("page-selection-invert")
-                                .role(Role::Button)
-                                .aria_label(invert_label.clone())
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_color(theme.text)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(theme.selected))
-                                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                                    viewer.rail.selection.invert(count);
-                                    viewer.rested = false;
-                                    cx.notify();
-                                }))
-                                .child(invert_label),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
+                        .gap(px(tokens::SPACE_3XS * scale))
                         .child(action_btn(
                             "page-selection-rotate-ccw",
                             rotate_ccw_label,
@@ -1178,7 +1383,7 @@ impl Viewer {
                         .child(action_btn(
                             "page-selection-extract",
                             extract_label,
-                            "ph:export",
+                            "ph:file-arrow-down",
                             false,
                             Action::ExtractPages,
                         ))
@@ -1189,13 +1394,13 @@ impl Viewer {
                             false,
                             Action::ExportImages,
                         ))
-                        .child(action_btn(
+                        .child(div().ml_auto().child(action_btn(
                             "page-selection-delete",
                             delete_label,
                             "ph:trash",
                             true,
                             Action::DeletePages,
-                        )),
+                        ))),
                 )
                 .into_any_element(),
         )
@@ -1263,7 +1468,9 @@ impl Viewer {
         let count = self.pages().len();
         let entity = cx.entity();
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
+        let dark = active.dark;
+        let theme = Theme::new(dark);
+        let placeholder_bg = thumbnail_placeholder_color(dark);
         let ui_scale = active.scale();
         let primary_fg: Hsla = rgba(if active.dark {
             tokens::DARK.primary_fg
@@ -1286,6 +1493,11 @@ impl Viewer {
         let label = active.strings.text("sidebar.pages").to_owned();
         let opening_page = self.rail_opening_page();
         let selection_bar = self.selection_bar_element(cx);
+        let drag_targets = self
+            .rail
+            .dropping
+            .zip(self.rail.press)
+            .map(|(_, (page, _))| self.page_targets_at(page).pages);
 
         // One accessible, clickable compact horizontal inline row per virtualized page
         // matching Stable's DocumentThumbnailItem.vue (.is-inline) + PdfThumbnails.css.
@@ -1360,12 +1572,20 @@ impl Viewer {
                     .items_center()
                     .gap(px(INLINE_COL_GAP))
                     .cursor_pointer()
-                    .hover(move |s| {
-                        if is_current || is_selected {
-                            s.bg(theme.text.opacity(0.03))
-                        } else {
-                            s.bg(theme.text.opacity(0.04))
-                        }
+                    .when(
+                        drag_targets
+                            .as_ref()
+                            .is_some_and(|targets| targets.contains(&(page as u32 - 1))),
+                        |row| row.opacity(DRAG_SOURCE_OPACITY),
+                    )
+                    .when(drag_targets.is_none(), |row| {
+                        row.hover(move |s| {
+                            if is_current || is_selected {
+                                s.bg(theme.text.opacity(0.03))
+                            } else {
+                                s.bg(theme.text.opacity(0.04))
+                            }
+                        })
                     })
                     .aria_description(description)
                     // The rail takes the keys after a click.
@@ -1383,7 +1603,7 @@ impl Viewer {
                         cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
-                            viewer.page_menu(Some(page), event.position, window, cx);
+                            viewer.thumbnail_menu(page, event.position, window, cx);
                         }),
                     )
                     .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
@@ -1673,10 +1893,9 @@ impl Viewer {
                     return;
                 };
                 if !event.dragging() {
-                    viewer.rail.press = None;
-                    viewer.rail.dropping = None;
-                    viewer.rail.drag_pointer_y = None;
-                    viewer.rail.auto_scroll_task = None;
+                    if viewer.rail.finish_reorder().is_some() {
+                        cx.notify();
+                    }
                     return;
                 }
                 let moved = event.position - start;
@@ -1699,20 +1918,21 @@ impl Viewer {
                     if viewer.rail.thumb_drag.take().is_some() {
                         return;
                     }
-                    let press = viewer.rail.press.take();
-                    viewer.rail.drag_pointer_y = None;
-                    viewer.rail.auto_scroll_task = None;
-                    let Some(slot) = viewer.rail.dropping.take() else {
-                        return;
-                    };
-                    viewer.rail.dragged = true;
-                    let Some((page, _)) = press else {
+                    let Some((page, slot)) = viewer.rail.finish_reorder() else {
                         return;
                     };
                     // A drag of a selected page moves the selection, any other only itself.
                     let targets = viewer.page_targets_at(page);
                     viewer.drop_pages(targets, slot, cx);
                     cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
+                    if viewer.rail.finish_reorder().is_some() {
+                        cx.notify();
+                    }
                 }),
             )
             .child(
@@ -1739,6 +1959,45 @@ impl Viewer {
                         }
                     },
                     move |bounds, (), window, cx| {
+                        let now = Instant::now();
+                        let (show_set, reveal_wait) = entity.update(cx, |viewer, _| {
+                            let Some(document) = &viewer.document else {
+                                return (HashSet::new(), None);
+                            };
+                            let visible_ready: Vec<(usize, bool)> = viewer
+                                .rail
+                                .items
+                                .iter()
+                                .filter(|item| item.visible)
+                                .map(|item| {
+                                    let ready = item.key.as_ref().is_some_and(|key| {
+                                        document.tiles.thumbnail_image(key).is_some()
+                                            || document.tiles.thumbnail_failed(key)
+                                    });
+                                    (item.page, ready)
+                                })
+                                .collect();
+                            viewer.rail.reveal.resolve(&visible_ready, now)
+                        });
+                        if let Some(delay) = reveal_wait {
+                            entity.update(cx, |viewer, cx| {
+                                if viewer.rail.reveal.deadline_task.is_none() {
+                                    viewer.rail.reveal.deadline_task =
+                                        Some(cx.spawn(async move |this, cx| {
+                                            cx.background_executor().timer(delay).await;
+                                            let _ = this.update(cx, |viewer, cx| {
+                                                viewer.rail.reveal.deadline_task = None;
+                                                cx.notify();
+                                            });
+                                        }));
+                                }
+                            });
+                        } else {
+                            entity.update(cx, |viewer, _| {
+                                viewer.rail.reveal.deadline_task = None;
+                            });
+                        }
+
                         let mut painted = Vec::new();
                         let mut blank_rows = 0usize;
                         let viewer = entity.read(cx);
@@ -1773,15 +2032,18 @@ impl Viewer {
                                 );
                                 window.paint_quad(fill(bar, theme.primary));
                             }
-                            window.paint_drop_shadows(item.bounds, thumb_radius, &page_shadow);
-                            window.paint_quad(
-                                fill(item.bounds, rgb(0xffffff)).corner_radii(thumb_radius),
-                            );
-                            // SB-T7: paint exact key, larger bucket, or adopted stand-in without blanking.
-                            if let Some(key) = &item.key
+                            // SB-T7 / calm reveal: only draw paper + shadow + bitmap once
+                            // revealed; while loading, draw Stable's muted accented placeholder.
+                            if show_set.contains(&item.page)
+                                && let Some(key) = &item.key
                                 && let Some((painted_key, image)) =
                                     document.tiles.thumbnail_image(key)
-                                && window
+                            {
+                                window.paint_drop_shadows(item.bounds, thumb_radius, &page_shadow);
+                                window.paint_quad(
+                                    fill(item.bounds, rgb(0xffffff)).corner_radii(thumb_radius),
+                                );
+                                if window
                                     .paint_image(
                                         item.bounds,
                                         item.bounds,
@@ -1791,10 +2053,26 @@ impl Viewer {
                                         false,
                                     )
                                     .is_ok()
-                            {
-                                painted.push(painted_key.clone());
+                                {
+                                    painted.push(painted_key.clone());
+                                } else {
+                                    blank_rows += 1;
+                                }
                             } else {
+                                window.paint_quad(
+                                    fill(item.bounds, placeholder_bg).corner_radii(thumb_radius),
+                                );
                                 blank_rows += 1;
+                            }
+                            // The raster and its row fill are painted on the rail canvas.
+                            if drag_targets
+                                .as_ref()
+                                .is_some_and(|targets| targets.contains(&(item.page as u32 - 1)))
+                            {
+                                window.paint_quad(fill(
+                                    item.row_bounds,
+                                    theme.chrome.opacity(1.0 - DRAG_SOURCE_OPACITY),
+                                ));
                             }
                             // The slot a drop lands in: a 2 px bar inset inside the row's top or bottom edge.
                             let drop_bar = |y: Pixels| {
@@ -1855,10 +2133,7 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .w_full()
-                .gap_1()
-                // Selection actions live in the footer below the rail so checking page 1
-                // never shifts thumbnail rows downward under the pointer (`PdfSidebar.vue`).
-                .child(rail)
+                .child(div().flex().flex_col().flex_1().px_2().child(rail))
                 .children(selection_bar)
                 .into_any_element(),
         )
@@ -1868,6 +2143,17 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letter_thumbnail_at_default_rail_width_matches_the_compact_preview() {
+        let width = inline_preview_width(255.0, 540.0, 792.0 / 612.0);
+        assert_eq!(width, 79.0);
+        assert_eq!(
+            Rail::row_total_height(width * 792.0 / 612.0) + f64::from(ROW_GAP),
+            133.0
+        );
+        assert!(inline_preview_width(375.0, 540.0, 792.0 / 612.0) > width);
+    }
 
     /// SB-T4 / §7 Second review: thumbnail raster width rounds up to 32 px buckets.
     #[test]
@@ -2563,6 +2849,261 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn rail_orders_current_page_first_then_visible_reading_order_before_overscan(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::layout::PageBox;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page; 158];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+
+            // Start on page 1 at top of rail: current page 1 first, then strictly ascending
+            // reading order (never middle-outward 5, 4, 6, 3, 7...).
+            viewer.page = 1;
+            let rail_bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(900.)));
+            viewer.prepare_rail(rail_bounds, 2.0, cx);
+            let visible_pages: Vec<u32> =
+                viewer.rail.wanted_visible.iter().map(|k| k.page).collect();
+            assert!(
+                visible_pages.len() >= 5,
+                "expected at least 5 visible rows, got {visible_pages:?}"
+            );
+            let expected: Vec<u32> = (1..=visible_pages.len() as u32).collect();
+            assert_eq!(
+                visible_pages, expected,
+                "current page 1 must be first followed by visible pages in strict reading order"
+            );
+            assert!(
+                viewer
+                    .rail
+                    .wanted_overscan
+                    .iter()
+                    .all(|k| !visible_pages.contains(&k.page)),
+                "overscan demand must stay separate from visible demand"
+            );
+
+            // Jump to page 40 (centred in the rail): page 40 must come FIRST, followed by all
+            // remaining visible rows in strictly ascending reading order.
+            viewer.page = 40;
+            viewer.rail.manual_cooldown_until = None;
+            viewer.prepare_rail(rail_bounds, 2.0, cx);
+            let visible_40: Vec<u32> = viewer.rail.wanted_visible.iter().map(|k| k.page).collect();
+            assert_eq!(
+                visible_40.first().copied(),
+                Some(40),
+                "current page 40 must be requested first, got {visible_40:?}"
+            );
+            let rest = &visible_40[1..];
+            assert!(
+                rest.windows(2).all(|w| w[0] < w[1]),
+                "remaining visible thumbnails must be in strict reading order, got {visible_40:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn thumbnail_reveal_batches_within_window_and_falls_back_to_top_to_bottom_prefix() {
+        let t0 = Instant::now();
+
+        // Case 1: thumbnails finish out of order within 120 ms -> held and revealed together in 1 step.
+        let mut reveal = ThumbnailReveal::default();
+        let (show0, wait0) = reveal.resolve(&[(1, false), (2, false), (3, true), (4, false)], t0);
+        assert!(
+            show0.is_empty(),
+            "must hold partial set during 120 ms batch window"
+        );
+        assert!(wait0.is_some());
+        assert_eq!(reveal.visible_reveal_steps(), 0);
+
+        let (show1, wait1) = reveal.resolve(
+            &[(1, true), (2, true), (3, true), (4, true)],
+            t0 + Duration::from_millis(80),
+        );
+        assert_eq!(
+            show1.len(),
+            4,
+            "all visible rows reveal together once complete"
+        );
+        assert!(wait1.is_none());
+        assert_eq!(
+            reveal.visible_reveal_steps(),
+            1,
+            "completing within 120 ms must take 1 visible step"
+        );
+
+        // Case 2: slow cold load arriving middle-outward (5, 4 & 6, 3 & 7, 2, 1 & 8)
+        // after 120 ms reveals strictly top-to-bottom prefix, never middle-outward.
+        let mut slow = ThumbnailReveal::default();
+        let _ = slow.resolve(
+            &[
+                (1, false),
+                (2, false),
+                (3, false),
+                (4, true),
+                (5, true),
+                (6, true),
+            ],
+            t0,
+        );
+        // After 120 ms, page 1 is still missing -> nothing from middle pops in yet.
+        let (after_deadline, wait_after) = slow.resolve(
+            &[
+                (1, false),
+                (2, false),
+                (3, false),
+                (4, true),
+                (5, true),
+                (6, true),
+            ],
+            t0 + THUMBNAIL_BATCH_REVEAL_WINDOW + Duration::from_millis(5),
+        );
+        assert!(
+            after_deadline.is_empty(),
+            "middle pages 4..=6 must not pop in before top page 1"
+        );
+        assert!(wait_after.is_none());
+
+        // Page 1 and 2 finish -> only contiguous top-to-bottom prefix [1, 2] reveals.
+        let (prefix_12, _) = slow.resolve(
+            &[
+                (1, true),
+                (2, true),
+                (3, false),
+                (4, true),
+                (5, true),
+                (6, true),
+            ],
+            t0 + Duration::from_millis(160),
+        );
+        assert_eq!(prefix_12, HashSet::from([1, 2]));
+
+        // Page 3 finishes -> pages 3, 4, 5, 6 reveal together in one step (total <= 2 steps!).
+        let (all_6, _) = slow.resolve(
+            &[
+                (1, true),
+                (2, true),
+                (3, true),
+                (4, true),
+                (5, true),
+                (6, true),
+            ],
+            t0 + Duration::from_millis(200),
+        );
+        assert_eq!(all_6, HashSet::from([1, 2, 3, 4, 5, 6]));
+        assert_eq!(slow.visible_reveal_steps(), 2);
+    }
+
+    #[gpui::test]
+    fn rail_opening_at_rest_with_preview_cache_reveals_in_one_step(cx: &mut gpui::TestAppContext) {
+        use crate::layout::PageBox;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page; 158];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+
+            // Simulate pre-warmed #2926 preview cache for the first screen around page 1.
+            let raw = vec![235u8; 128 * 166 * 4];
+            let jpeg: Arc<[u8]> =
+                Arc::from(crate::preview_cache::encode_bgra_to_jpeg(&raw, 128, 166).unwrap());
+            for p in 1..=12u32 {
+                doc.preview_cached_pages.insert(p);
+                doc.preview_cached_jpeg_bytes += jpeg.len();
+                doc.preview_cached_jpegs.insert(p, Arc::clone(&jpeg));
+            }
+
+            let rail_bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(900.)));
+            viewer.prepare_rail(rail_bounds, 2.0, cx);
+
+            let doc = viewer.document.as_ref().unwrap();
+            let visible_ready: Vec<(usize, bool)> = viewer
+                .rail
+                .items
+                .iter()
+                .filter(|item| item.visible)
+                .map(|item| {
+                    let ready = item
+                        .key
+                        .as_ref()
+                        .is_some_and(|key| doc.tiles.thumbnail_image(key).is_some());
+                    (item.page, ready)
+                })
+                .collect();
+            assert!(!visible_ready.is_empty());
+            assert!(
+                visible_ready.iter().all(|&(_, ready)| ready),
+                "all visible thumbnails on the first screen must hydrate immediately from preview cache: {visible_ready:?}"
+            );
+
+            let (shown, wait) = viewer.rail.reveal.resolve(&visible_ready, Instant::now());
+            assert_eq!(shown.len(), visible_ready.len());
+            assert!(wait.is_none());
+            assert!(
+                viewer.rail.reveal.visible_reveal_steps() <= 2,
+                "opening sidebar at rest must take <= 2 visible steps, got {}",
+                viewer.rail.reveal.visible_reveal_steps()
+            );
+            assert_eq!(viewer.rail.reveal.visible_reveal_steps(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn rail_preview_cache_skips_edited_pages_in_memory_and_on_disk(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-edited-cache", cx);
+        let hash = format!("{:064x}", 1);
+        let cache = Arc::new(
+            crate::preview_cache::open_document_with_hash(&dir, &hash, 4, 1_000_000)
+                .unwrap()
+                .cache,
+        );
+        let bgra = vec![235; 128 * 166 * 4];
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.preview_cache = Some(cache.clone());
+                for page in 1..=4 {
+                    let jpeg = cache.write_page_bgra(page, 128, 166, &bgra).unwrap();
+                    doc.preview_cached_pages.insert(page);
+                    if page <= 2 {
+                        doc.preview_cached_jpeg_bytes += jpeg.len();
+                        doc.preview_cached_jpegs.insert(page, jpeg);
+                    }
+                }
+                for page in [2, 3] {
+                    doc.changed_pages
+                        .insert(page, (serde_json::Value::Null, u64::from(page)));
+                }
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(272.), px(900.)));
+                viewer.prepare_rail(bounds, 1.0, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let tiles = &viewer.document.as_ref().unwrap().tiles;
+            for (page, cached) in [(1, true), (2, false), (3, false), (4, true)] {
+                let key = viewer.thumbnail_key_for(page - 1, 128).unwrap();
+                assert_eq!(
+                    tiles.has_exact_or_larger_thumbnail(&key),
+                    cached,
+                    "page {page}"
+                );
+            }
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Ticking the last page opens the footer under the list. The list scrolls only as far as
     /// that page needs, and keeps its place when the footer leaves.
     #[gpui::test]
@@ -2802,6 +3343,26 @@ mod tests {
                 item_bounds.right()
             );
         }
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, _| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.tiles.lost_in_flight(&mut viewer.ledger);
+                doc.tiles.release_hidden(&mut viewer.ledger);
+                for item in viewer.rail.items.iter().filter(|item| item.page != 4) {
+                    let key = item.key.clone().unwrap();
+                    let image = Arc::new(gpui::RenderImage::new([image::Frame::new(
+                        image::RgbaImage::from_pixel(2, 2, image::Rgba([235, 235, 235, 255])),
+                    )]));
+                    assert!(
+                        doc.tiles
+                            .insert_cached_thumbnail(key, image, &mut viewer.ledger)
+                    );
+                }
+            });
+            window.refresh();
+            let _ = window.draw(cx);
+            assert!(!view.read(cx).rail.reveal.last_revealed_visible.contains(&5));
+        });
         // Fail the portrait thumbnail 3 times so its retry control renders inside the picture's offset.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
@@ -2809,12 +3370,18 @@ mod tests {
                     .key
                     .clone()
                     .expect("portrait thumbnail key");
+                let visible: Vec<_> = viewer
+                    .rail
+                    .items
+                    .iter()
+                    .filter_map(|item| item.key.clone())
+                    .collect();
                 let ledger = &mut viewer.ledger;
                 let doc = viewer.document.as_mut().unwrap();
                 for attempt in 1..=3u64 {
                     doc.tiles.plan_with_rail(
                         Vec::new(),
-                        vec![key.clone()],
+                        visible.clone(),
                         Vec::new(),
                         Vec::new(),
                         ledger,
@@ -2832,6 +3399,11 @@ mod tests {
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
+        cx.update(|_, cx| {
+            let rail = &view.read(cx).rail;
+            assert_eq!(rail.reveal.last_revealed_visible, [1, 2, 3, 4, 5]);
+            assert_eq!(rail.blank_rows(), 1);
+        });
         let retry_4 = cx.debug_bounds("thumb-retry-4").expect("retry 4 bounds");
         assert!(
             retry_4.right() <= portrait_bounds.right() - px(1.5),

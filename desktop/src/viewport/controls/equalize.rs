@@ -17,18 +17,18 @@
 
 use super::{Dialog, Panel, Targets, Viewer};
 use crate::{
-    field::Field,
     layout::PageBox,
     pilot_edit::{EqualizeOutcome, EqualizePage, PageOp, Paged},
     shell::{catalog::LANGUAGES, settings::Settings, theme::Theme},
     ui::{
-        self, DialogButton, SegmentOption, SegmentedControl, Select, SelectChanged, SelectOption,
-        ToastItem, ToastLifetime, ToastTone, tokens,
+        self, DialogButton, Disclosure, NumberField, NumberFieldConfig, ProgressBar, SegmentOption,
+        SegmentedControl, Select, SelectChanged, SelectOption, ToastItem, ToastLifetime, ToastTone,
+        tokens,
     },
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, MouseButton, Role,
-    Subscription, UniformListScrollHandle, Window, div, prelude::*, px, svg, uniform_list,
+    AnyElement, App, Context, Entity, Focusable, Subscription, UniformListScrollHandle, Window,
+    div, prelude::*, px, uniform_list,
 };
 use serde_json::json;
 use std::{
@@ -328,11 +328,9 @@ pub(in crate::viewport) struct EqualizeDialog {
     target_select: Entity<Select<TargetChoice>>,
     target_locale_marker: String,
     unit: SizeUnit,
-    width_field: Entity<Field>,
-    height_field: Entity<Field>,
+    dimensions: [Entity<NumberField>; 2],
     state: State,
     /// Localized catalog key for the last failure, if any.
-    expand_focus: [FocusHandle; 6],
     error_key: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
@@ -711,13 +709,18 @@ impl EqualizeDialog {
         let locale = LANGUAGES[cx.global::<Settings>().active.strings.language].0;
         let unit = SizeUnit::default_for_locale(locale);
         let decimal_comma = uses_decimal_comma(locale);
-        let initial_w = format_unit_number(most_common.0, unit, decimal_comma);
-        let initial_h = format_unit_number(most_common.1, unit, decimal_comma);
-
-        let width_label = text(cx, "equalizeSizes.customWidth");
-        let height_label = text(cx, "equalizeSizes.customHeight");
-        let width_field = cx.new(|cx| Field::inline_search(&initial_w, width_label, cx));
-        let height_field = cx.new(|cx| Field::inline_search(&initial_h, height_label, cx));
+        let dimensions = [
+            (most_common.0, "equalizeSizes.customWidth"),
+            (most_common.1, "equalizeSizes.customHeight"),
+        ]
+        .map(|(pt, key)| {
+            NumberField::new(
+                NumberFieldConfig::default().precision(6).allow_empty(true),
+                parse_decimal(&format_unit_number(pt, unit, decimal_comma)),
+                text(cx, key),
+                cx,
+            )
+        });
 
         let target_locale_marker = locale.to_owned();
         let target_select = Select::new(
@@ -726,36 +729,21 @@ impl EqualizeDialog {
             cx,
         );
 
-        let width_sub = cx.observe(&width_field, |viewer, _, cx| {
-            let Some(Dialog {
-                panel: Panel::Equalize(dialog),
-                ..
-            }) = viewer.controls.dialog.as_mut()
-            else {
-                return;
-            };
-            if dialog.target == TargetChoice::Custom {
-                let w_str = dialog.width_field.read(cx).text().to_owned();
-                let h_str = dialog.height_field.read(cx).text().to_owned();
-                dialog.reclassify_from_custom_text(&w_str, &h_str);
-            }
-            cx.notify();
-        });
-        let height_sub = cx.observe(&height_field, |viewer, _, cx| {
-            let Some(Dialog {
-                panel: Panel::Equalize(dialog),
-                ..
-            }) = viewer.controls.dialog.as_mut()
-            else {
-                return;
-            };
-            if dialog.target == TargetChoice::Custom {
-                let w_str = dialog.width_field.read(cx).text().to_owned();
-                let h_str = dialog.height_field.read(cx).text().to_owned();
-                dialog.reclassify_from_custom_text(&w_str, &h_str);
-            }
-            cx.notify();
-        });
+        let mut subscriptions = dimensions
+            .iter()
+            .map(|number| {
+                let field = number.read(cx).field().clone();
+                cx.observe(&field, |viewer, _, cx| {
+                    if let Some(dialog) = viewer.equalize_dialog()
+                        && dialog.target == TargetChoice::Custom
+                    {
+                        dialog.error_key = None;
+                        dialog.reclassify(cx);
+                        cx.notify();
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
         let target_sub = cx.subscribe(
             &target_select,
             |viewer, _, event: &SelectChanged<TargetChoice>, cx| {
@@ -768,13 +756,12 @@ impl EqualizeDialog {
                 };
                 dialog.target = event.0;
                 dialog.error_key = None;
-                let w_str = dialog.width_field.read(cx).text().to_owned();
-                let h_str = dialog.height_field.read(cx).text().to_owned();
-                dialog.reclassify_with_custom(&w_str, &h_str);
+                dialog.reclassify(cx);
                 cx.notify();
             },
         );
 
+        subscriptions.push(target_sub);
         Self {
             targets,
             total_pages,
@@ -786,12 +773,10 @@ impl EqualizeDialog {
             target_select,
             target_locale_marker,
             unit,
-            width_field,
-            height_field,
+            dimensions,
             state: State::Choosing,
-            expand_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             error_key: None,
-            _subscriptions: vec![width_sub, height_sub, target_sub],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -824,37 +809,26 @@ impl EqualizeDialog {
         }
     }
 
-    fn target_size_from_text(&self, custom_w: &str, custom_h: &str) -> Option<(f64, f64)> {
-        target_size_for(self.target, self.most_common, self.unit, custom_w, custom_h)
-    }
-
     fn target_size(&self, cx: &App) -> Option<(f64, f64)> {
-        let w = self.width_field.read(cx).text();
-        let h = self.height_field.read(cx).text();
-        self.target_size_from_text(w, h)
+        let [w, h] = self
+            .dimensions
+            .each_ref()
+            .map(|number| number.read(cx).field().read(cx).text());
+        target_size_for(self.target, self.most_common, self.unit, w, h)
     }
 
-    fn reclassify_from_custom_text(&mut self, custom_w: &str, custom_h: &str) {
-        self.error_key = None;
-        self.reclassify_with_custom(custom_w, custom_h);
-    }
-
-    fn reclassify_with_custom(&mut self, custom_w: &str, custom_h: &str) {
-        let Some((tw, th)) = self.target_size_from_text(custom_w, custom_h) else {
+    fn reclassify(&mut self, cx: &App) {
+        let Some((tw, th)) = self.target_size(cx) else {
             return;
         };
-        let prev_expanded: HashSet<GroupKind> = self
-            .categories
-            .iter()
-            .filter(|c| c.expanded)
-            .map(|c| c.kind)
-            .collect();
-        self.categories = build_categories(&self.buckets, tw, th);
-        for cat in &mut self.categories {
-            if prev_expanded.contains(&cat.kind) {
-                cat.expanded = true;
+        let mut categories = build_categories(&self.buckets, tw, th);
+        for cat in &mut categories {
+            if let Some(previous) = self.categories.iter().find(|old| old.kind == cat.kind) {
+                cat.expanded = previous.expanded;
+                cat.action = previous.action;
             }
         }
+        self.categories = categories;
     }
 
     fn set_unit(&mut self, next: SizeUnit, window: &mut Window, cx: &mut App) {
@@ -864,14 +838,12 @@ impl EqualizeDialog {
         let current_pt = self.target_size(cx).unwrap_or(self.most_common);
         self.unit = next;
         let decimal_comma = active_decimal_comma(cx);
-        let w_text = format_unit_number(current_pt.0, next, decimal_comma);
-        let h_text = format_unit_number(current_pt.1, next, decimal_comma);
-        self.width_field
-            .update(cx, |field, cx| field.set_text(&w_text, window, cx));
-        self.height_field
-            .update(cx, |field, cx| field.set_text(&h_text, window, cx));
+        for (number, pt) in self.dimensions.iter().zip([current_pt.0, current_pt.1]) {
+            let value = parse_decimal(&format_unit_number(pt, next, decimal_comma));
+            number.update(cx, |number, cx| number.set_value(value, Some(window), cx));
+        }
         self.refresh_target_options(cx);
-        self.reclassify_with_custom(&w_text, &h_text);
+        self.reclassify(cx);
     }
 
     fn build_instructions(&self, cx: &App) -> Option<Vec<EqualizePage>> {
@@ -1289,11 +1261,7 @@ impl Viewer {
         .detach();
     }
 
-    pub(super) fn equalize_overlay(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn equalize_overlay(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(dialog) = self.equalize_dialog() {
             dialog.sync_locale(cx);
         }
@@ -1317,7 +1285,7 @@ impl Viewer {
         {
             let completed = *completed;
             let total = (*total).max(1);
-            let frac = (completed as f32 / total as f32).clamp(0.0, 1.0);
+            let fraction = completed as f32 / total as f32;
             let progress_label = text(cx, "equalizeSizes.progress")
                 .replace("{completed}", &completed.to_string())
                 .replace("{total}", &total.to_string());
@@ -1344,16 +1312,11 @@ impl Viewer {
                             div()
                                 .text_size(pad(tokens::FONT_SIZE_SM))
                                 .text_color(theme.text)
-                                .child(progress_label),
+                                .child(progress_label.clone()),
                         )
                         .child(
-                            div()
-                                .w_full()
-                                .h(pad(6.))
-                                .rounded(pad(3.))
-                                .bg(theme.chrome)
-                                .overflow_hidden()
-                                .child(div().h_full().w(gpui::relative(frac)).bg(theme.primary)),
+                            ProgressBar::new("equalize-progress", progress_label)
+                                .value(Some(fraction)),
                         ),
                 )
                 .button(DialogButton::secondary(
@@ -1461,72 +1424,52 @@ impl Viewer {
             );
         body = body.child(target_row);
 
-        // Custom Width & Height real Fields (accepting '.' and ',' decimals).
         if eq.target == TargetChoice::Custom {
-            let w_ok = parse_decimal(eq.width_field.read(cx).text())
-                .map(|v| unit.to_points(v))
-                .is_some_and(|pt| (1.0..=MAX_CUSTOM_PT).contains(&pt));
-            let h_ok = parse_decimal(eq.height_field.read(cx).text())
-                .map(|v| unit.to_points(v))
-                .is_some_and(|pt| (1.0..=MAX_CUSTOM_PT).contains(&pt));
-
-            let custom_row = div()
-                .flex()
-                .items_center()
-                .gap(pad(tokens::SPACE_6XL))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(pad(tokens::SPACE_SM))
-                        .child(
+            let dimensions = [
+                (
+                    "equalize-custom-width",
+                    "equalizeSizes.customWidth",
+                    eq.most_common.0,
+                ),
+                (
+                    "equalize-custom-height",
+                    "equalizeSizes.customHeight",
+                    eq.most_common.1,
+                ),
+            ];
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(pad(tokens::SPACE_6XL))
+                    .children(eq.dimensions.iter().zip(dimensions).map(
+                        |(number, (id, key, pt))| {
+                            let label = text(cx, key);
+                            let valid = parse_decimal(number.read(cx).field().read(cx).text())
+                                .is_some_and(|value| {
+                                    (1.0..=MAX_CUSTOM_PT).contains(&unit.to_points(value))
+                                });
                             div()
-                                .text_size(pad(tokens::FONT_SIZE_XS))
-                                .text_color(theme.muted)
-                                .child(format!(
-                                    "{} ({unit_label})",
-                                    text(cx, "equalizeSizes.customWidth")
-                                )),
-                        )
-                        .child(
-                            ui::text_field(
-                                &eq.width_field,
-                                "equalize-custom-width",
-                                format_unit_number(eq.most_common.0, unit, decimal_comma),
-                                cx,
-                            )
-                            .invalid(!w_ok),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(pad(tokens::SPACE_SM))
-                        .child(
-                            div()
-                                .text_size(pad(tokens::FONT_SIZE_XS))
-                                .text_color(theme.muted)
-                                .child(format!(
-                                    "{} ({unit_label})",
-                                    text(cx, "equalizeSizes.customHeight")
-                                )),
-                        )
-                        .child(
-                            ui::text_field(
-                                &eq.height_field,
-                                "equalize-custom-height",
-                                format_unit_number(eq.most_common.1, unit, decimal_comma),
-                                cx,
-                            )
-                            .invalid(!h_ok),
-                        ),
-                );
-            body = body.child(custom_row);
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(pad(tokens::SPACE_SM))
+                                .child(
+                                    div()
+                                        .text_size(pad(tokens::FONT_SIZE_XS))
+                                        .text_color(theme.muted)
+                                        .child(format!("{label} ({unit_label})")),
+                                )
+                                .child(
+                                    ui::number_field(number, id, label, "", "", cx)
+                                        .steppers(false)
+                                        .placeholder(format_unit_number(pt, unit, decimal_comma))
+                                        .invalid(!valid),
+                                )
+                        },
+                    )),
+            );
         }
 
         // At most 6 result-category rows, each with an inline Resize / Leave alone
@@ -1625,58 +1568,27 @@ impl Viewer {
                     text(cx, "equalizeSizes.showSizes")
                         .replace("{count}", &bucket_count.to_string())
                 };
-                let icon = if cat.expanded {
-                    "ph:caret-down"
-                } else {
-                    "ph:caret-right"
-                };
-                let toggle_focus = eq.expand_focus[cat.kind as usize].clone();
-                let toggle_focused = toggle_focus.is_focused(window);
-                card = card.child(
-                    div()
-                        .id(("equalize-cat-expand", cat_idx))
-                        .track_focus(&toggle_focus)
-                        .role(Role::Button)
-                        .aria_label(toggle_label.clone())
-                        .flex()
-                        .items_center()
-                        .self_start()
-                        .gap(pad(tokens::SPACE_SM))
-                        .px(pad(tokens::SPACE_SM))
-                        .py(pad(2.))
-                        .rounded(pad(tokens::CONTROL_RADIUS))
-                        .border_1()
-                        .border_color(if toggle_focused {
-                            theme.primary
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .cursor_pointer()
-                        .text_size(pad(tokens::FONT_SIZE_XS))
-                        .text_color(theme.primary)
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click({
-                            let view = view.clone();
-                            move |_: &ClickEvent, _, cx| {
-                                view.update(cx, |viewer, cx| {
-                                    if let Some(eq) = viewer.equalize_dialog()
-                                        && let Some(cat) = eq.categories.get_mut(cat_idx)
-                                    {
-                                        cat.expanded = !cat.expanded;
-                                    }
-                                    cx.notify();
-                                });
-                            }
-                        })
-                        .child(
-                            svg()
-                                .path(icon)
-                                .flex_none()
-                                .size(pad(12.))
-                                .text_color(theme.primary),
-                        )
-                        .child(toggle_label),
-                );
+                let kind = cat.kind;
+                let mut disclosure = Disclosure::new(
+                    ("equalize-cat-expand", kind as usize),
+                    toggle_label,
+                    cat.expanded,
+                    {
+                        let view = view.clone();
+                        move |open, _, cx| {
+                            view.update(cx, |viewer, cx| {
+                                if let Some(eq) = viewer.equalize_dialog()
+                                    && let Some(cat) =
+                                        eq.categories.iter_mut().find(|cat| cat.kind == kind)
+                                {
+                                    cat.expanded = open;
+                                }
+                                cx.notify();
+                            });
+                        }
+                    },
+                )
+                .full_width(false);
 
                 if cat.expanded {
                     const MAX_VISIBLE_ROWS: usize = 6;
@@ -1789,7 +1701,7 @@ impl Viewer {
                         );
                     }
 
-                    card = card.child(
+                    disclosure = disclosure.child(
                         div()
                             .border_t_1()
                             .border_color(theme.border)
@@ -1797,6 +1709,7 @@ impl Viewer {
                             .child(list_box),
                     );
                 }
+                card = card.child(disclosure);
             }
 
             categories_col = categories_col.child(card);
@@ -1891,6 +1804,49 @@ mod tests {
         // When pages 0 and 3 have /VP, the non-VP size (500x700) wins as most common.
         let (_, mc_vp, _) = bucket_pages(&sizes, &[0, 3]);
         assert_eq!(mc_vp, (500.0, 700.0));
+    }
+
+    #[gpui::test]
+    fn changing_units_keeps_page_choices_and_expanded_categories(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("equalize-units", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| {
+                let page = |width, height| PageBox {
+                    view_box: [0.0, 0.0, width, height],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let pages = [page(600., 800.), page(300., 400.), page(800., 600.)];
+                let targets = Targets {
+                    pages: vec![0, 1, 2],
+                    generation: 0,
+                };
+                let mut dialog = EqualizeDialog::new(targets, &pages, &[], cx);
+                dialog.set_unit(SizeUnit::Mm, window, cx);
+                for cat in &mut dialog.categories {
+                    match cat.kind {
+                        GroupKind::SameShape => {
+                            cat.action = GroupAction::Leave;
+                            cat.expanded = true;
+                        }
+                        GroupKind::DifferentOrientation => cat.action = GroupAction::Resize,
+                        _ => {}
+                    }
+                }
+                for unit in [SizeUnit::In, SizeUnit::Mm] {
+                    dialog.set_unit(unit, window, cx);
+                    let same_shape = dialog
+                        .categories
+                        .iter()
+                        .find(|cat| cat.kind == GroupKind::SameShape)
+                        .unwrap();
+                    assert!(same_shape.expanded);
+                    let instructions = dialog.build_instructions(cx).unwrap();
+                    assert_eq!(instructions.len(), 1);
+                    assert_eq!(instructions[0].page_index, 2);
+                }
+            });
+        });
     }
 
     #[test]

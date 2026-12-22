@@ -27,7 +27,8 @@ pub(super) const PAGE_LIST_MIN: f32 = 128.;
 pub(super) const PAGE_LIST_MAX: f32 = 520.;
 pub(super) const NARROW_PAGE_LIST: f32 = 128.;
 /// Virtualized thumbnail rail geometry constants (PR-S14).
-pub(super) const SCAN_RAIL_MARGIN: f32 = 10.0;
+const SCAN_RAIL_INSET: f32 = 26.0;
+const SCAN_RAIL_TOP: f32 = 25.0;
 pub(super) const SCAN_RAIL_GAP: f32 = 14.0;
 pub(super) const SCAN_RAIL_LABEL_HEIGHT: f32 = 42.0;
 pub(super) const SCAN_RAIL_SCROLLBAR: f32 = 8.0;
@@ -332,9 +333,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> bool {
         self.scan.rail.shown = Some(bounds);
-        let inner =
-            f64::from(f32::from(bounds.size.width) - 2.0 * SCAN_RAIL_MARGIN - SCAN_RAIL_SCROLLBAR)
-                .max(1.0);
+        let inner = f64::from(f32::from(bounds.size.width) - 2.0 * SCAN_RAIL_INSET).max(1.0);
         let options = self.scan_options(cx);
         let (displayed, flagged) = self.scan_rail_displayed(cx);
         let detecting = self
@@ -344,7 +343,7 @@ impl Viewer {
             self.scan.rail.needs_review_only = false;
         }
 
-        let mut y = f64::from(SCAN_RAIL_MARGIN);
+        let mut y = f64::from(SCAN_RAIL_TOP);
         let mut tops = Vec::with_capacity(displayed.len());
         for &page in &displayed {
             let extra_rot = options.page(page).rotation_degrees;
@@ -364,7 +363,7 @@ impl Viewer {
             y += ScanRail::row_total_height(thumb_h) + f64::from(SCAN_RAIL_GAP);
         }
         self.scan.rail.content_height = tops.last().map_or(0.0, |&(_, top, height)| {
-            top + ScanRail::row_total_height(height) + f64::from(SCAN_RAIL_MARGIN)
+            top + ScanRail::row_total_height(height) + f64::from(SCAN_RAIL_TOP)
         });
         self.scan.rail.tops = tops;
 
@@ -436,7 +435,7 @@ impl Viewer {
                 position,
                 bounds: Bounds::new(
                     point(
-                        bounds.origin.x + px(SCAN_RAIL_MARGIN),
+                        bounds.origin.x + px(SCAN_RAIL_INSET),
                         bounds.origin.y + px((top - scroll) as f32),
                     ),
                     size(px(inner as f32), px(height as f32)),
@@ -946,53 +945,78 @@ impl Viewer {
                     }
                 }
 
+                let row_group = SharedString::from(format!("scan-page-{page}"));
                 let exclude_entity = entity.clone();
+                let exclude_ink = if own.excluded {
+                    warning_color
+                } else {
+                    theme.strong
+                };
                 let exclude_btn = div()
-                    .id(("scan-page-exclude-wrap", page as usize))
+                    .id(("scan-page-exclude", page as usize))
+                    .role(Role::Switch)
+                    .aria_label(SharedString::from(exclude_label.clone()))
+                    .aria_toggled(if own.excluded {
+                        gpui::Toggled::False
+                    } else {
+                        gpui::Toggled::True
+                    })
+                    .app_tooltip(exclude_label, "")
                     .absolute()
                     .top(px(4.0))
                     .right(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(s(24.0))
                     .rounded(s(tokens::CONTROL_RADIUS))
-                    .bg(theme.chrome.opacity(0.92))
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
+                    .border_1()
+                    .border_color(if own.excluded {
+                        warning_color.opacity(0.6)
+                    } else {
+                        theme.border
                     })
-                    .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+                    .bg(theme.chrome.opacity(0.92))
+                    .when(!is_selected && !own.excluded, |el| {
+                        el.opacity(0.0)
+                            .group_hover(row_group.clone(), |st| st.opacity(1.0))
+                    })
+                    .when(busy, |el| {
+                        el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                    })
+                    .when(!busy, |el| {
+                        el.focusable()
+                            .tab_stop(true)
+                            .focus_visible(move |st| {
+                                st.opacity(1.0).border_color(theme_copy.primary)
+                            })
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                exclude_entity.update(cx, |viewer, cx| {
+                                    viewer.scan_toggle_excluded(page, cx);
+                                });
+                            })
+                    })
                     .child(
-                        ui::IconButton::new(
-                            ("scan-page-exclude", page as usize),
-                            if own.excluded {
+                        svg()
+                            .path(if own.excluded {
                                 "ph:eye-slash"
                             } else {
                                 "ph:eye"
-                            },
-                            SharedString::from(exclude_label),
-                        )
-                        .role(Role::Switch)
-                        .pressed(!own.excluded)
-                        .size(s(24.0))
-                        .icon_size(s(tokens::ICON_SIZE_XS))
-                        .border_color(if own.excluded {
-                            warning_color.opacity(0.6)
-                        } else {
-                            theme.border
-                        })
-                        .icon_color(if own.excluded {
-                            warning_color
-                        } else {
-                            theme.muted
-                        })
-                        .disabled(busy)
-                        .on_click(move |_, _, cx| {
-                            exclude_entity.update(cx, |viewer, cx| {
-                                viewer.scan_toggle_excluded(page, cx);
-                            });
-                        }),
+                            })
+                            .size(s(tokens::ICON_SIZE_XS))
+                            .text_color(exclude_ink),
                     );
 
                 div()
                     .id(("scan-page", page as usize))
                     .role(Role::ListItem)
+                    .group(row_group)
                     .aria_label(SharedString::from(aria_parts.join(" · ")))
                     .aria_selected(is_selected)
                     .aria_position_in_set(item.position)
@@ -1199,40 +1223,21 @@ impl Viewer {
                                     let is_selected =
                                         is_leader || viewer.scan.selected.contains(&item.page);
                                     let is_flagged = flagged_set.contains(&item.page);
-                                    // Stable's rounded selection card wraps both thumbnail and caption.
-                                    let card = Bounds::new(
-                                        item.bounds.origin - point(px(6.0), px(6.0)),
-                                        size(
-                                            item.bounds.size.width + px(12.0),
-                                            item.bounds.size.height
-                                                + px(SCAN_RAIL_LABEL_HEIGHT)
-                                                + px(8.0),
-                                        ),
-                                    );
                                     if is_selected {
+                                        let card = Bounds::new(
+                                            item.bounds.origin - point(px(6.0), px(6.0)),
+                                            size(
+                                                item.bounds.size.width + px(12.0),
+                                                item.bounds.size.height
+                                                    + px(SCAN_RAIL_LABEL_HEIGHT + 8.0),
+                                            ),
+                                        );
                                         window.paint_quad(gpui::PaintQuad {
                                             bounds: card,
                                             corner_radii: gpui::Corners::all(px(tokens::RADIUS_MD)),
                                             background: theme_copy.selected.into(),
-                                            border_widths: gpui::Edges::all(px(if is_leader {
-                                                2.0
-                                            } else {
-                                                1.0
-                                            })),
-                                            border_color: if is_leader {
-                                                theme_copy.primary
-                                            } else {
-                                                theme_copy.primary.opacity(0.65)
-                                            },
-                                            border_style: Default::default(),
-                                        });
-                                    } else if is_flagged {
-                                        window.paint_quad(gpui::PaintQuad {
-                                            bounds: card,
-                                            corner_radii: gpui::Corners::all(px(tokens::RADIUS_MD)),
-                                            background: gpui::transparent_black().into(),
-                                            border_widths: gpui::Edges::all(px(1.5)),
-                                            border_color: theme_copy.warning,
+                                            border_widths: Default::default(),
+                                            border_color: gpui::transparent_black(),
                                             border_style: Default::default(),
                                         });
                                     }
@@ -1259,6 +1264,20 @@ impl Viewer {
                                             .is_ok()
                                     {
                                         painted.push(painted_key.clone());
+                                    }
+                                    if is_selected || is_flagged {
+                                        window.paint_quad(gpui::PaintQuad {
+                                            bounds: item.bounds.dilate(px(2.0)),
+                                            corner_radii: gpui::Corners::all(px(tokens::RADIUS_XS)),
+                                            background: gpui::transparent_black().into(),
+                                            border_widths: gpui::Edges::all(px(2.0)),
+                                            border_color: if is_selected {
+                                                theme_copy.primary
+                                            } else {
+                                                theme_copy.warning
+                                            },
+                                            border_style: Default::default(),
+                                        });
                                     }
                                 }
                                 if let Some(bar) = viewer.scan.rail.bar() {
