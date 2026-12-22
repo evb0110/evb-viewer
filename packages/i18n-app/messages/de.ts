@@ -826,6 +826,7 @@ export default {
         send: 'Senden',
         sendSteer: 'Anweisung senden',
         stop: 'Stopp',
+        stopping: 'Wird gestoppt…',
         copyMessage: 'Nachricht kopieren',
         copyMessageCopied: 'Kopiert',
         working: 'Arbeitet',

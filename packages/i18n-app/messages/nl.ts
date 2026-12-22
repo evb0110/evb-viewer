@@ -818,6 +818,7 @@ export default {
         send: 'Verzenden',
         sendSteer: 'Stuur instructie',
         stop: 'Stoppen',
+        stopping: 'Stoppen…',
         copyMessage: 'Bericht kopiëren',
         copyMessageCopied: 'Gekopieerd',
         working: 'Bezig',

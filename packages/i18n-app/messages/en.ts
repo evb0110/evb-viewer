@@ -251,6 +251,7 @@ export default {
         send: 'Send',
         sendSteer: 'Send steer',
         stop: 'Stop',
+        stopping: 'Stopping…',
         copyMessage: 'Copy message',
         copyMessageCopied: 'Copied',
         working: 'Working',
