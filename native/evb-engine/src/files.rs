@@ -60,6 +60,11 @@ impl<'a> Files<'a> {
         Some((self.inputs.first()?, modified))
     }
 
+    #[cfg(not(target_os = "android"))]
+    pub fn tile_scan_file(&self) -> io::Result<File> {
+        self.with_source(0, |file| file.try_clone())
+    }
+
     pub fn input_len(&self, index: usize) -> io::Result<u64> {
         self.with_source(index, |file| Ok(file.metadata()?.len()))
     }

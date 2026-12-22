@@ -27,6 +27,135 @@ use crate::{
 /// T4Options, which says whether Group 3 rows may be two-dimensional.
 const T4_OPTIONS_TAG: u16 = 292;
 
+/// Default frame ceiling for multipage TIFFs, matching the path-backed PDF page ceiling.
+pub const DEFAULT_MAX_TIFF_FRAMES: usize = 200_000;
+
+/// Walks the TIFF/BigTIFF IFD offset chain before decoding to reject cyclic IFDs
+/// immediately and enforce `max_tiff_frames` without decoding a single frame.
+fn verify_tiff_ifd_chain<R: Read + Seek>(
+    reader: &mut R,
+    source_label: &str,
+    max_tiff_frames: usize,
+) -> Result<()> {
+    let file_len = reader.seek(SeekFrom::End(0))?;
+    reader.seek(SeekFrom::Start(0))?;
+    let mut header = [0u8; 8];
+    if reader.read_exact(&mut header).is_err() {
+        reader.seek(SeekFrom::Start(0))?;
+        return Ok(());
+    }
+    let little_endian = match &header[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => {
+            reader.seek(SeekFrom::Start(0))?;
+            return Ok(());
+        }
+    };
+    let read_u16 = |b: [u8; 2]| {
+        if little_endian {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        }
+    };
+    let read_u32 = |b: [u8; 4]| {
+        if little_endian {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        }
+    };
+    let read_u64 = |b: [u8; 8]| {
+        if little_endian {
+            u64::from_le_bytes(b)
+        } else {
+            u64::from_be_bytes(b)
+        }
+    };
+    let version = read_u16([header[2], header[3]]);
+    let (big_tiff, mut next_ifd) = match version {
+        42 => (
+            false,
+            u64::from(read_u32([header[4], header[5], header[6], header[7]])),
+        ),
+        43 => {
+            let mut ext = [0u8; 8];
+            if reader.read_exact(&mut ext).is_err() {
+                reader.seek(SeekFrom::Start(0))?;
+                return Ok(());
+            }
+            (true, read_u64(ext))
+        }
+        _ => {
+            reader.seek(SeekFrom::Start(0))?;
+            return Ok(());
+        }
+    };
+
+    let mut seen = std::collections::HashSet::new();
+    let mut frames = 0usize;
+    while next_ifd != 0 {
+        if !seen.insert(next_ifd) {
+            return Err(format!("TIFF contains a cyclic IFD chain: {source_label}").into());
+        }
+        frames += 1;
+        if frames > max_tiff_frames {
+            return Err(
+                format!("TIFF frame count is capped at {max_tiff_frames}: {source_label}").into(),
+            );
+        }
+        if next_ifd >= file_len || reader.seek(SeekFrom::Start(next_ifd)).is_err() {
+            break;
+        }
+        if big_tiff {
+            let mut count_buf = [0u8; 8];
+            if reader.read_exact(&mut count_buf).is_err() {
+                break;
+            }
+            let entry_count = read_u64(count_buf);
+            let Some(entries_bytes) = entry_count.checked_mul(20) else {
+                break;
+            };
+            let Some(next_pos) = next_ifd
+                .checked_add(8)
+                .and_then(|pos| pos.checked_add(entries_bytes))
+            else {
+                break;
+            };
+            if next_pos.saturating_add(8) > file_len
+                || reader.seek(SeekFrom::Start(next_pos)).is_err()
+            {
+                break;
+            }
+            let mut off_buf = [0u8; 8];
+            if reader.read_exact(&mut off_buf).is_err() {
+                break;
+            }
+            next_ifd = read_u64(off_buf);
+        } else {
+            let mut count_buf = [0u8; 2];
+            if reader.read_exact(&mut count_buf).is_err() {
+                break;
+            }
+            let entry_count = u64::from(read_u16(count_buf));
+            let next_pos = next_ifd + 2 + entry_count * 12;
+            if next_pos.saturating_add(4) > file_len
+                || reader.seek(SeekFrom::Start(next_pos)).is_err()
+            {
+                break;
+            }
+            let mut off_buf = [0u8; 4];
+            if reader.read_exact(&mut off_buf).is_err() {
+                break;
+            }
+            next_ifd = u64::from(read_u32(off_buf));
+        }
+    }
+    reader.seek(SeekFrom::Start(0))?;
+    Ok(())
+}
+
 pub(crate) fn read_tiff_pdf_pages_from_bytes(
     bytes: &[u8],
     max_pixels: u64,
@@ -446,6 +575,9 @@ pub(crate) fn probe_tiff_pdf_peak_bytes_from_bytes(
     max_pixels: u64,
     max_tiff_frames: usize,
 ) -> u64 {
+    if verify_tiff_ifd_chain(&mut Cursor::new(bytes), "in-memory TIFF", max_tiff_frames).is_err() {
+        return 0;
+    }
     let Ok(mut decoder) = Decoder::new(BufReader::new(Cursor::new(bytes))) else {
         return 0;
     };
@@ -496,7 +628,7 @@ pub(crate) fn probe_tiff_pdf_peak_bytes_from_bytes(
 }
 
 pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
-    reader: R,
+    mut reader: R,
     source_label: &str,
     max_pixels: u64,
     default_dpi: Option<u32>,
@@ -506,6 +638,7 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
     >,
     mut on_page: impl FnMut(ImagePage) -> Result<()>,
 ) -> Result<usize> {
+    verify_tiff_ifd_chain(&mut reader, source_label, max_tiff_frames)?;
     let mut decoder = Decoder::new(BufReader::with_capacity(256 * 1024, reader))?;
     let mut page_count = 0;
 

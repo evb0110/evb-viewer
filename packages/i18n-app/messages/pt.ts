@@ -1365,6 +1365,7 @@ export default {
         title: 'Imprimir',
         dialogDescription: 'Escolha que páginas e que esquema imprimir antes de abrir a caixa de diálogo de impressão do sistema.',
         action: 'Imprimir...',
+        printerLabel: 'Impressora',
         scopeLabel: 'Páginas',
         scopeAll: 'Todas as páginas ({count})',
         scopeCurrent: 'Página atual ({page})',
@@ -2571,6 +2572,10 @@ export default {
             workingCopyLostTitle: 'Alterações não guardadas não encontradas',
             workingCopyLostDescription:
                 'As alterações não guardadas em {fileName} estão numa cópia de trabalho que falta ou não pôde ser lida neste computador, por isso o documento foi aberto tal como foi guardado pela última vez. São mantidas para um arranque posterior que encontre a cópia de trabalho.',
+            changedWhileClosedDescription:
+                '{fileName} foi alterado enquanto a aplicação estava fechada. As suas alterações não guardadas são mostradas na nova versão. Verifique se estão no lugar certo e use Guardar como.',
+            changesDoNotFitDescription:
+                '{fileName} foi alterado enquanto a aplicação estava fechada e as suas alterações não guardadas não correspondem às páginas, por isso não são mostradas. São mantidas. Para as recuperar, volte a colocar a versão anterior do ficheiro no seu lugar e reinicie a aplicação.',
         },
         settings: {
             load: 'Não foi possível carregar as definições',
@@ -2611,6 +2616,7 @@ export default {
         rangePlaceholder: 'ex.: 1-3, 7, 10-12',
         invalidRange: 'Introduza um intervalo de páginas válido.',
         selectionTooLarge: 'Esta seleção parcial é demasiado grande. Reduza o intervalo de páginas e tente novamente.',
+        format: 'Formato de imagem',
         exportImagesAction: 'Exportar imagens',
         exportTiffAction: 'Exportar TIFF',
         dialogDescription: 'Escolha que páginas exportar e com que âmbito.',

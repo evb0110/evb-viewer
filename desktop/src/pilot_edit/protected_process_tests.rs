@@ -199,6 +199,7 @@ fn a_protected_pdf_opens_with_its_password_and_the_password_stays_out_of_the_sto
         .unwrap();
     let permit = Arc::new(());
     edits
+        .clone()
         .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
         .unwrap();
     let stores = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("protected");

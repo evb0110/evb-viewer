@@ -268,7 +268,7 @@ impl PilotEdit {
             equalized,
         } = committed;
         let map = Arc::new(map);
-        self.history
+        Arc::make_mut(&mut self.history)
             .record_pages(
                 before,
                 after,
@@ -550,7 +550,7 @@ impl PageTicket {
         }
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("page-operation");
-        let directory = ensure_directory(&mut slot, &document, &source, &revision, false)?;
+        let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
         let expected = directory.state().current.map(|current| current.id);
         let input = document.base(directory)?;
         let (_edited, base) = with_edits(

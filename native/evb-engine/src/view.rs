@@ -452,6 +452,10 @@ impl FileRequestIo for &Host<'_> {
         self.images.clone().unwrap_or_default()
     }
 
+    fn tile_scan_file(&self) -> io::Result<File> {
+        self.document.file.try_clone()
+    }
+
     fn tile_slice<'s>(&self, options: &'s str) -> io::Result<Cow<'s, str>> {
         self.expanded.set(true);
         expand(options, self.interned)

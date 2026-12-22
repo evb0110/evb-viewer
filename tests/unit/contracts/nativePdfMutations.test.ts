@@ -234,11 +234,11 @@ describe('native PDF save packets', () => {
 
     it('preserves markup hints in the markup continuation', () => {
         const markerRect = { left: 0.1, top: 0.2, width: 0.3, height: 0.2 };
-        const hints = Array.from({ length: 513 }, (_, index) => ({
+        const hints = Array.from({ length: PDF_NATIVE_MUTATION_LIMITS.markupGeometryItems + 1 }, (_, index) => ({
             subtype: 'Highlight' as const,
             pageIndex: requirePageIndex(0),
             source: 'editor',
-            appAnnotationId: `highlight-${index}`,
+            appAnnotationId: `h-${index}`,
             markerRect,
             markupGeometry: [markerRect],
         }));
@@ -1243,5 +1243,52 @@ describe('native deletion reports', () => {
                 'mutations',
             ),
         ).toThrow('must contain a valid pageIndex and either a PDF object ref or stableKey');
+    });
+
+    it('admits complex 50,000-point ink shapes and 2,000-quad highlights with long comments', () => {
+        const densePoints = Array.from({ length: 50_000 }, (_, index) => ({
+            x: (index % 100) / 100,
+            y: Math.floor(index / 100) / 1_000,
+        }));
+        const denseQuads = Array.from({ length: 2_000 }, (_, index) => ({
+            left: 0.1,
+            top: (index % 500) / 1_000,
+            width: 0.2,
+            height: 0.001,
+        }));
+        const normalized = normalizePdfNativeMutationSet(
+            {
+                shapes: {
+                    totalPages: 1,
+                    rewriteShapeState: true,
+                    shapes: [
+                        {
+                            ...validShape,
+                            type: 'polyline',
+                            pdfSubtype: 'Ink',
+                            points: [],
+                            strokes: [densePoints],
+                        },
+                    ],
+                    deletedAnnotationIds: [],
+                    deletedStableKeys: [],
+                },
+                markup: {
+                    hints: [
+                        {
+                            subtype: 'Highlight',
+                            pageIndex: 0,
+                            markerRect: { left: 0.1, top: 0, width: 0.2, height: 0.6 },
+                            markupGeometry: denseQuads,
+                            contents: 'x'.repeat(4_096),
+                        },
+                    ],
+                },
+            },
+            'mutations',
+        );
+        expect(normalized.shapes?.shapes[0]?.strokes?.[0]).toHaveLength(50_000);
+        expect(normalized.markup?.hints[0]?.markupGeometry).toHaveLength(2_000);
+        expect(normalized.markup?.hints[0]?.contents).toHaveLength(4_096);
     });
 });

@@ -1363,6 +1363,7 @@ export default {
         dialogDescription:
             "Kies welke pagina's en welke indeling worden afgedrukt voordat het systeemvenster voor afdrukken wordt geopend.",
         action: 'Afdrukken...',
+        printerLabel: 'Printer',
         scopeLabel: "Pagina's",
         scopeAll: "Alle pagina's ({count})",
         scopeCurrent: 'Huidige pagina ({page})',
@@ -2565,6 +2566,10 @@ export default {
             workingCopyLostTitle: 'Niet-opgeslagen wijzigingen niet gevonden',
             workingCopyLostDescription:
                 'De niet-opgeslagen wijzigingen in {fileName} staan in een werkkopie die op deze computer ontbreekt of niet kon worden gelezen, dus het document is geopend zoals het het laatst is opgeslagen. Ze blijven bewaard voor een latere start die de werkkopie vindt.',
+            changedWhileClosedDescription:
+                '{fileName} is gewijzigd terwijl de app gesloten was. Uw niet-opgeslagen wijzigingen staan op de nieuwe versie. Controleer of ze op de juiste plaats staan en gebruik daarna Opslaan als.',
+            changesDoNotFitDescription:
+                '{fileName} is gewijzigd terwijl de app gesloten was en uw niet-opgeslagen wijzigingen passen niet op de pagina’s, dus ze worden niet getoond. Ze blijven bewaard. Zet de eerdere versie van het bestand terug en start de app opnieuw om ze terug te krijgen.',
         },
         settings: {
             load: 'Instellingen konden niet worden geladen',
@@ -2605,6 +2610,7 @@ export default {
         rangePlaceholder: 'bijv. 1-3, 7, 10-12',
         invalidRange: 'Voer een geldig paginabereik in.',
         selectionTooLarge: 'Deze gedeeltelijke selectie is te groot. Verklein het paginabereik en probeer opnieuw.',
+        format: 'Afbeeldingsformaat',
         exportImagesAction: 'Afbeeldingen exporteren',
         exportTiffAction: 'TIFF exporteren',
         dialogDescription: "Kies welke pagina's u wilt exporteren en met welk bereik.",

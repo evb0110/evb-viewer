@@ -1358,6 +1358,7 @@ export default {
         title: 'Imprimir',
         dialogDescription: 'Elija qué páginas y qué diseño imprimir antes de abrir el cuadro de diálogo de impresión del sistema.',
         action: 'Imprimir...',
+        printerLabel: 'Impresora',
         scopeLabel: 'Páginas',
         scopeAll: 'Todas las páginas ({count})',
         scopeCurrent: 'Página actual ({page})',
@@ -2555,6 +2556,10 @@ export default {
             workingCopyLostTitle: 'No se encontraron los cambios sin guardar',
             workingCopyLostDescription:
                 'Los cambios sin guardar de {fileName} están en una copia de trabajo que falta o no se pudo leer en este equipo, así que el documento se abrió tal como se guardó por última vez. Se conservan para un inicio posterior que encuentre la copia de trabajo.',
+            changedWhileClosedDescription:
+                '{fileName} cambió mientras la aplicación estaba cerrada. Tus cambios sin guardar se muestran en la nueva versión. Comprueba que estén en el lugar correcto y usa Guardar como.',
+            changesDoNotFitDescription:
+                '{fileName} cambió mientras la aplicación estaba cerrada y tus cambios sin guardar no encajan en sus páginas, así que no se muestran. Se conservan. Para recuperarlos, vuelve a poner la versión anterior del archivo en su lugar y reinicia la aplicación.',
         },
         settings: {
             load: 'No se pudieron cargar los ajustes',
@@ -2595,6 +2600,7 @@ export default {
         rangePlaceholder: 'p. ej. 1-3, 7, 10-12',
         invalidRange: 'Introduzca un rango de páginas válido.',
         selectionTooLarge: 'Esta selección parcial es demasiado grande. Reduce el rango de páginas e inténtalo de nuevo.',
+        format: 'Formato de imagen',
         exportImagesAction: 'Exportar imágenes',
         exportTiffAction: 'Exportar TIFF',
         dialogDescription: 'Elija qué páginas exportar y con qué alcance.',

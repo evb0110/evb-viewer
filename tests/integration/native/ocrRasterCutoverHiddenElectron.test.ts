@@ -275,9 +275,9 @@ async function buildAnnotatedScanFixture(outputPath: string) {
 
 /**
  * Builds a 2-page fixture with one normal scanned English page and one oversized
- * page (2400x2400 pt => 10,000x10,000 px = 100 MP at 300 DPI, exceeding OCR's
- * 45 MP cap) so page 2 fails per-page cleanly while page 1 succeeds and writes
- * with ZERO `pdftoppm` invocations.
+ * page (500,000x500,000 pt, which exceeds OCR's 45 MP cap even at 1 DPI and so
+ * cannot be scaled down) so page 2 fails per-page cleanly while page 1 succeeds
+ * and writes with ZERO `pdftoppm` invocations.
  */
 async function buildMixedValidAndOversizedFixture(outputPath: string) {
     const pdf = await PDFDocument.create();
@@ -285,9 +285,9 @@ async function buildMixedValidAndOversizedFixture(outputPath: string) {
     const scan1 = await pdf.embedPng(renderScannedTextPng(1650, 900, ['SIBLING PAGE SURVIVES', 'OVERSIZED REFUSAL']));
     page1.drawImage(scan1, { x: 0, y: 0, width: 550, height: 300 });
 
-    const page2 = pdf.addPage([2400, 2400]);
+    const page2 = pdf.addPage([500_000, 500_000]);
     const scan2 = await pdf.embedPng(renderScannedTextPng(200, 200, ['GIANT']));
-    page2.drawImage(scan2, { x: 0, y: 0, width: 2400, height: 2400 });
+    page2.drawImage(scan2, { x: 0, y: 0, width: 500_000, height: 500_000 });
 
     await writeFile(outputPath, await pdf.save({ useObjectStreams: false }));
 }

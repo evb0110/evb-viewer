@@ -223,6 +223,12 @@ fn extract(
         base
     };
     let mut reader = ViewerSourceSession::persistent_decrypting(Source { host, base, len }, len)?;
+    // Visible search and the catalog consume one full page at a time.
+    // OCR probes and appended-box verification retain their existing policy.
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    if matches!(purpose, TextPurpose::VisibleSearch | TextPurpose::Catalog) {
+        reader.use_desktop_limits();
+    }
     let document = reader.execute_reader_query(ReaderQuery::Document, Some(""))?;
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]

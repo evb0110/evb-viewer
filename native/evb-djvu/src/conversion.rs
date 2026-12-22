@@ -45,7 +45,12 @@ impl Default for ConversionOptions {
             subsample: 1,
             preserve_bookmarks: true,
             report_source_text: true,
-            max_output_bytes: i32::MAX as u64,
+            // The PDF xref writes offsets with 10 digits.
+            max_output_bytes: if cfg!(target_arch = "wasm32") {
+                i32::MAX as u64
+            } else {
+                9_999_999_999
+            },
             resumable: true,
         }
     }

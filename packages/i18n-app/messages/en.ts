@@ -1348,6 +1348,7 @@ export default {
         title: 'Print',
         dialogDescription: 'Choose which pages and layout to print before opening the system print dialog.',
         action: 'Print...',
+        printerLabel: 'Printer',
         scopeLabel: 'Pages',
         scopeAll: 'All pages ({count})',
         scopeCurrent: 'Current page ({page})',
@@ -2523,6 +2524,10 @@ export default {
             workingCopyLostTitle: 'Unsaved changes not found',
             workingCopyLostDescription:
                 'The unsaved changes to {fileName} are in a working copy that is missing or could not be read on this computer, so the document opened as last saved. They are kept for a later start that finds the working copy.',
+            changedWhileClosedDescription:
+                '{fileName} changed while the app was closed. Your unsaved changes are shown on the new version. Check that they are in the right place, then use Save As.',
+            changesDoNotFitDescription:
+                '{fileName} changed while the app was closed, and your unsaved changes do not fit its pages, so they are not shown. They are kept. To get them back, put the earlier version of the file in its place and restart the app.',
         },
         settings: {
             load: 'Failed to load settings',
@@ -2562,6 +2567,7 @@ export default {
         rangePlaceholder: 'e.g. 1-3, 7, 10-12',
         invalidRange: 'Enter a valid page range.',
         selectionTooLarge: 'This partial selection is too large to export safely. Narrow the page range and try again.',
+        format: 'Image format',
         exportImagesAction: 'Export Images',
         exportTiffAction: 'Export TIFF',
         dialogDescription: 'Choose which pages to export and in what scope.',

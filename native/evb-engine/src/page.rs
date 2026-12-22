@@ -21,8 +21,29 @@ pub(super) fn image_budget(
 ) -> evb_pdf_tile::ImageBudget {
     // One eighth of the host's allowance. Keep ordinary 24 MP RGBA pictures
     // usable on small hosts and bound replay even on very large hosts.
-    let bytes = memory_mb.unwrap_or(2048).clamp(1024, 8192) * ((1 << 20) / 8);
+    let memory_mb = memory_mb.unwrap_or(2048);
+    let bytes = memory_mb.clamp(1024, 8192) * ((1 << 20) / 8);
+    // A single direct scan can have up to 80M four-component samples,
+    // including an extra predictor byte per row. This is cumulative work.
+    // The scan never occupies that much memory, even at the smallest tier.
     evb_pdf_tile::ImageBudget::new(bytes, cancelled)
+        .with_scan_bytes(320 << 20)
+        .with_cache_bytes(image_cache_bytes(memory_mb))
+}
+
+/// The host supplies its effective job allowance, including any low-memory
+/// setting or cgroup cap. Follow the desktop ledger's tiers. Even the smallest
+/// retains one 300 dpi A4 or Letter RGB plane (~25 MiB) across visible tiles.
+/// This is a ceiling for one prepared page, not a reservation per image.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+fn image_cache_bytes(memory_mb: usize) -> usize {
+    let mib = match memory_mb {
+        ..=2048 => 32,
+        2049..=4096 => 40,
+        4097..=8192 => 48,
+        _ => 64,
+    };
+    mib << 20
 }
 
 struct Stage<'a> {
@@ -55,6 +76,11 @@ impl FileRequestIo for &Stage<'_> {
         image_budget(self.memory_mb, move || {
             cancelled.load(std::sync::atomic::Ordering::Relaxed)
         })
+    }
+
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn tile_scan_file(&self) -> io::Result<std::fs::File> {
+        self.host.files.tile_scan_file()
     }
 
     fn source_len(&self, index: u32) -> io::Result<u64> {
@@ -141,4 +167,26 @@ pub(super) fn execute(
             )?)
         },
     })
+}
+
+#[cfg(all(test, not(any(target_family = "wasm", target_os = "android"))))]
+#[test]
+fn image_cache_follows_the_job_tier_and_retains_a_full_scan() {
+    for (memory, mib) in [
+        (0, 32),
+        (1024, 32),
+        (2048, 32),
+        (2049, 40),
+        (4096, 40),
+        (4097, 48),
+        (8192, 48),
+        (8193, 64),
+        (usize::MAX, 64),
+    ] {
+        let bytes = image_cache_bytes(memory);
+        assert_eq!(bytes, mib << 20);
+        for scan in [2480 * 3508 * 3, 2550 * 3300 * 3] {
+            assert!(bytes >= scan);
+        }
+    }
 }

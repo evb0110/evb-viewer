@@ -1370,6 +1370,7 @@ export default {
         dialogDescription:
             'Wählen Sie aus, welche Seiten und welches Layout gedruckt werden sollen, bevor der Systemdruckdialog geöffnet wird.',
         action: 'Drucken...',
+        printerLabel: 'Drucker',
         scopeLabel: 'Seiten',
         scopeAll: 'Alle Seiten ({count})',
         scopeCurrent: 'Aktuelle Seite ({page})',
@@ -2595,6 +2596,10 @@ export default {
             workingCopyLostTitle: 'Ungespeicherte Änderungen nicht gefunden',
             workingCopyLostDescription:
                 'Die ungespeicherten Änderungen an {fileName} liegen in einer Arbeitskopie, die auf diesem Computer fehlt oder nicht gelesen werden konnte, daher wurde das Dokument im zuletzt gespeicherten Stand geöffnet. Diese Änderungen bleiben für einen späteren Start erhalten, der die Arbeitskopie findet.',
+            changedWhileClosedDescription:
+                '{fileName} wurde geändert, während die App geschlossen war. Ihre ungespeicherten Änderungen werden in der neuen Version angezeigt. Prüfen Sie, ob sie an der richtigen Stelle sind, und verwenden Sie dann „Speichern unter“.',
+            changesDoNotFitDescription:
+                '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen passen nicht zu den Seiten. Sie werden deshalb nicht angezeigt, bleiben aber erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
         },
         settings: {
             load: 'Einstellungen konnten nicht geladen werden',
@@ -2636,6 +2641,7 @@ export default {
         rangePlaceholder: 'z. B. 1-3, 7, 10-12',
         invalidRange: 'Geben Sie einen gültigen Seitenbereich ein.',
         selectionTooLarge: 'Diese Teilauswahl ist zu groß. Grenzen Sie den Seitenbereich ein und versuchen Sie es erneut.',
+        format: 'Bildformat',
         exportImagesAction: 'Bilder exportieren',
         exportTiffAction: 'TIFF exportieren',
         dialogDescription: 'Wählen Sie aus, welche Seiten in welchem Umfang exportiert werden sollen.',
