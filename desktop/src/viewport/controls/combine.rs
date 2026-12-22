@@ -848,9 +848,8 @@ impl Viewer {
         let mut body = div()
             .id("combine-page")
             .flex()
-            .flex_1()
+            .when(layout.side_rail, |d| d.flex_1().min_h_0())
             .min_w_0()
-            .min_h_0()
             .w_full()
             .gap(px(tokens::START_MAIN_GAP * scale))
             .when(!has_files, |d| {
@@ -1007,7 +1006,9 @@ impl Viewer {
                 .flex()
                 .flex_col()
                 .when(layout.side_rail, |d| d.flex_1().min_h_0())
-                .when(!layout.side_rail, |d| d.max_h(px(260.0 * scale)))
+                .when(!layout.side_rail, |d| {
+                    d.max_h(window.viewport_size().height * 0.5)
+                })
                 .overflow_y_scroll()
                 .track_scroll(&page.scroll);
 
@@ -1138,6 +1139,7 @@ impl Viewer {
                     )))
                     .flex()
                     .flex_none()
+                    .when(narrow_header, |d| d.flex_wrap())
                     .items_center()
                     .min_h(px(52.0 * scale))
                     .gap(px(tokens::SPACE_7XL * scale))
@@ -1240,6 +1242,7 @@ impl Viewer {
                             .flex()
                             .flex_none()
                             .items_center()
+                            .when(narrow_header, |d| d.w_full().justify_end())
                             .gap(px(2.0 * scale))
                             .child(up_btn)
                             .child(down_btn)
@@ -1328,6 +1331,7 @@ impl Viewer {
             };
             let mut primary_btn = div()
                 .id("combine-submit")
+                .debug_selector(|| "combine-submit".into())
                 .role(Role::Button)
                 .aria_label(primary_label.clone())
                 .flex()
@@ -1475,10 +1479,8 @@ impl Viewer {
             .id("combine-main")
             .flex()
             .flex_col()
-            .flex_1()
+            .when(layout.side_rail, |d| d.flex_1().min_h_0())
             .min_w_0()
-            .min_h_0()
-            .when(!layout.side_rail, |d| d.overflow_y_scroll())
             .gap(px(tokens::SPACE_7XL * scale))
             .child(body)
             .into_any_element();
@@ -1782,6 +1784,53 @@ mod tests {
             assert_eq!(page.file_names(), vec!["b.pdf", "c.pdf", "a.pdf"]);
         });
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn combine_narrow_window_stacks_the_rail_and_scrolls_to_the_footer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-narrow", cx);
+        let files: Vec<PathBuf> = ["a.pdf", "b.pdf", "c.pdf"].map(|f| dir.join(f)).into();
+        for file in &files {
+            std::fs::write(file, b"%PDF-1.4\n").unwrap();
+        }
+        cx.simulate_resize(gpui::size(px(420.), px(600.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(files, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let rail = cx.debug_bounds("start-rail").unwrap();
+        assert!(rail.size.height > px(3. * 38.), "stacked rail: {rail:?}");
+        let name_row = cx.debug_bounds("combine-row-0").unwrap();
+        assert!(
+            name_row.size.height > px(70.),
+            "wrapped actions: {name_row:?}"
+        );
+        let submit = cx.debug_bounds("combine-submit").unwrap();
+        assert!(
+            submit.bottom() > px(600.),
+            "starts below the fold: {submit:?}"
+        );
+
+        cx.simulate_event(gpui::ScrollEvent {
+            position: rail.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-5000.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let submit = cx.debug_bounds("combine-submit").unwrap();
+        assert!(
+            submit.bottom() <= px(600.),
+            "scrolled into view: {submit:?}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
