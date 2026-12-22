@@ -324,8 +324,11 @@ impl Viewer {
         let scale = active.scale();
         let (id, key, default_icon) = action.descriptor();
         let icon = icon_override.unwrap_or(default_icon);
-        let label = text(cx, key);
-        let shortcut = action.hint();
+        let (label, shortcut) = if action == Action::Menu {
+            (text(cx, "toolbar.moreTools"), String::new())
+        } else {
+            (text(cx, key), action.hint())
+        };
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let control_w = if segmented {
             (control_h * 0.85).round()
@@ -338,14 +341,16 @@ impl Viewer {
         } else {
             tokens::TOOLBAR_BUTTON_RADIUS
         };
-        let ink = toolbar_icon_color(state.selected, theme);
+        let selected = state.selected
+            || (action == Action::Menu && self.controls.dialog_kind() == Some("more-tools"));
+        let ink = toolbar_icon_color(selected, theme);
         let mut button = if icons::svg(icon).is_some() {
             crate::ui::IconButton::new(id, icon, label.clone())
         } else {
             crate::ui::IconButton::custom(id, label.clone(), label.clone())
         }
         .shortcut(shortcut)
-        .selected(state.selected)
+        .selected(selected)
         .disabled(!state.enabled)
         .width(px(control_w))
         .height(px(control_h))
@@ -2661,6 +2666,9 @@ impl Viewer {
         if let Panel::Optimize(optimize) = &dialog.panel {
             return Some(self.optimize_overlay(dialog, optimize, window, cx));
         }
+        if matches!(dialog.panel, Panel::MoreTools(_)) {
+            return Some(self.more_tools_overlay(dialog, window, cx));
+        }
         let (title, rows) = match &dialog.panel {
             Panel::Updates => {
                 let mut rows = update::Command::ALL
@@ -2702,7 +2710,8 @@ impl Viewer {
             | Panel::Output(_)
             | Panel::Password(_)
             | Panel::Unprotected(_)
-            | Panel::Optimize(_) => {
+            | Panel::Optimize(_)
+            | Panel::MoreTools(_) => {
                 unreachable!("rendered above")
             }
         };

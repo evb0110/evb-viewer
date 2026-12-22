@@ -118,7 +118,7 @@ fn icon_svg(name: &str, size: f32, color: gpui::Hsla) -> Option<gpui::Svg> {
 }
 
 impl Viewer {
-    fn document_file_bytes(&self, cx: &App) -> Option<u64> {
+    pub(super) fn document_file_bytes(&self, cx: &App) -> Option<u64> {
         if let Some(doc) = &self.document
             && let Some(bytes) = revision_file_bytes(&doc.revision)
         {

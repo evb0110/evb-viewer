@@ -31,6 +31,7 @@ use std::path::PathBuf;
 
 mod combine;
 mod crop;
+mod more_tools;
 pub(in crate::viewport) mod numbering;
 mod ocr;
 mod optimize;
@@ -134,6 +135,8 @@ enum Panel {
     Unprotected(protected::UnprotectedDialog),
     /// A14 (M18): Optimize PDF.
     Optimize(Box<optimize::OptimizeDialog>),
+    /// Searchable "More tools" directory sheet (`CompactTaskMenu.vue`).
+    MoreTools(Box<more_tools::MoreToolsDialog>),
 }
 
 struct Dialog {
@@ -247,6 +250,7 @@ impl Controls {
             Panel::Crop(_) => "crop",
             Panel::Output(_) => "output",
             Panel::Optimize(_) => "optimize",
+            Panel::MoreTools(_) => "more-tools",
             Panel::ConfirmClose { .. } => "confirm-close",
             _ => "other",
         })
@@ -259,7 +263,7 @@ impl Controls {
             || self.settings_page.is_some()
             || matches!(
                 self.dialog.as_ref().map(|d| &d.panel),
-                Some(Panel::Ocr(_) | Panel::Output(_))
+                Some(Panel::Ocr(_) | Panel::Output(_) | Panel::MoreTools(_))
             )
     }
 
@@ -1343,6 +1347,7 @@ impl Viewer {
             Panel::Password(_) => ("password", self.password_rows()),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
+            Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
             _ => ("other", Vec::new()),
         };
@@ -1873,20 +1878,24 @@ impl Viewer {
                 cx.emit(super::TabEvent::Workspace(action));
             }
             Menu => {
-                let entries = self.app_menu_entries(window, cx);
-                let anchor = match self.controls.app_menu_at.take() {
-                    Some(anchor) => anchor,
-                    None => self.menu_button_anchor(window),
-                };
-                let label = text(cx, "toolbar.appMenu");
-                self.open_menu(
-                    label,
-                    entries,
-                    anchor,
-                    ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH,
-                    window,
-                    cx,
-                );
+                if matches!(source, Origin::Toolbar) {
+                    self.open_more_tools(window, cx);
+                } else {
+                    let entries = self.app_menu_entries(window, cx);
+                    let anchor = match self.controls.app_menu_at.take() {
+                        Some(anchor) => anchor,
+                        None => self.menu_button_anchor(window),
+                    };
+                    let label = text(cx, "toolbar.appMenu");
+                    self.open_menu(
+                        label,
+                        entries,
+                        anchor,
+                        ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH,
+                        window,
+                        cx,
+                    );
+                }
             }
             Close => cx.emit(super::TabEvent::CloseRequested),
         }
@@ -1940,6 +1949,7 @@ impl Viewer {
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
+            Panel::MoreTools(_) => return self.more_tools_activate_row(index, window, cx),
             Panel::ConfirmClose {
                 target,
                 scope,
@@ -2012,6 +2022,7 @@ impl Viewer {
                 Panel::Password(_) => return self.password_key(event, window, cx),
                 Panel::Unprotected(_) => 3,
                 Panel::Optimize(_) => return self.optimize_key(event, window, cx),
+                Panel::MoreTools(_) => return self.more_tools_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
             };
             let selected = dialog.selected;
