@@ -691,6 +691,27 @@ pub struct Viewer {
     search_loading: DelayedLoading,
     review_loading: DelayedLoading,
     scan_loading: DelayedLoading,
+    /// Last complete paged-mode frame (`document_id`, page rects, sharp images)
+    /// so a cold page turn can briefly hold the previous page instead of flashing white.
+    last_complete_frame: Option<(
+        u64,
+        Vec<Bounds<Pixels>>,
+        Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
+    )>,
+    /// Active bounded previous-page hold during a cold paged turn (PR 2).
+    page_turn_hold: Option<PageTurnHold>,
+    page_turn_hold_task: Option<Task<()>>,
+}
+
+/// Bounded hold duration for keeping the previous complete page visible on a
+/// cold paged turn before falling back to a clean numbered paper shell.
+const PAGE_TURN_HOLD_BUDGET: Duration = Duration::from_millis(120);
+
+struct PageTurnHold {
+    document_id: u64,
+    started: Instant,
+    pages: Vec<Bounds<Pixels>>,
+    images: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
 }
 
 /// D44 hysteresis thresholds for entering and leaving fast-motion preview mode
@@ -890,6 +911,9 @@ impl Viewer {
             search_loading: DelayedLoading::default(),
             review_loading: DelayedLoading::default(),
             scan_loading: DelayedLoading::default(),
+            last_complete_frame: None,
+            page_turn_hold: None,
+            page_turn_hold_task: None,
         };
         viewer.tab.id = tab_id;
         cx.on_blur(&viewer.focus, window, |viewer, _, cx| {
@@ -1247,6 +1271,7 @@ impl Viewer {
         self.layout_cache.borrow_mut().clear();
         self.geometry = None;
         self.resize_anchor = None;
+        self.clear_page_turn_hold();
         self.rested = false;
         self.last_input = Instant::now();
         self.attach(cx);
@@ -1853,7 +1878,44 @@ impl Viewer {
         };
         self.geometry = Some(geometry);
         self.resize_anchor = None;
+        self.clear_page_turn_hold();
         self.rested = false;
+    }
+
+    fn clear_page_turn_hold(&mut self) {
+        self.last_complete_frame = None;
+        self.page_turn_hold = None;
+        self.page_turn_hold_task = None;
+    }
+
+    fn sync_page_turn_hold_timer(&mut self, cx: &mut Context<Self>) {
+        let Some(hold) = self.page_turn_hold.as_ref() else {
+            self.page_turn_hold_task = None;
+            return;
+        };
+        if self.page_turn_hold_task.is_some() {
+            return;
+        }
+        let Some(remaining) = PAGE_TURN_HOLD_BUDGET.checked_sub(hold.started.elapsed()) else {
+            return;
+        };
+        if remaining.is_zero() {
+            return;
+        }
+        self.page_turn_hold_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(remaining).await;
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.page_turn_hold_task = None;
+                if viewer
+                    .page_turn_hold
+                    .as_ref()
+                    .is_some_and(|h| h.started.elapsed() >= PAGE_TURN_HOLD_BUDGET)
+                {
+                    viewer.page_turn_hold = None;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn zoom_to(&mut self, zoom: Zoom, focus: (f64, f64)) {
@@ -1878,7 +1940,23 @@ impl Viewer {
         if count == 0 {
             return;
         }
-        self.page = page.clamp(1, count);
+        let target = page.clamp(1, count);
+        if !self.continuous
+            && target != self.page
+            && self.page_turn_hold.is_none()
+            && let Some(doc) = self.document.as_ref()
+            && let Some((doc_id, pages, images)) = self.last_complete_frame.as_ref()
+            && *doc_id == doc.id
+            && !images.is_empty()
+        {
+            self.page_turn_hold = Some(PageTurnHold {
+                document_id: *doc_id,
+                started: Instant::now(),
+                pages: pages.clone(),
+                images: images.clone(),
+            });
+        }
+        self.page = target;
         let geometry = self.layout(self.viewport, self.scale_factor);
         self.scroll =
             geometry.scroll_for_anchor(&Anchor::page_start(self.geometry_page(self.page)), None);
@@ -2002,6 +2080,7 @@ impl Viewer {
         );
         self.geometry = Some(geometry);
         self.resize_anchor = None;
+        self.clear_page_turn_hold();
         self.rested = false;
         true
     }
@@ -2420,6 +2499,7 @@ impl Viewer {
                     ),
                 };
                 self.geometry = Some(geometry);
+                self.clear_page_turn_hold();
                 self.rested = false;
                 if self.zoom == Zoom::FitHeight {
                     // A07: the current row stays wholly framed as the chrome
@@ -2524,6 +2604,7 @@ impl Viewer {
             self.send_requests(cx);
         }
         let frame = self.frame(&placed, bounds, scale_factor);
+        self.sync_page_turn_hold_timer(cx);
         self.last_prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
         frame
     }
@@ -3491,17 +3572,22 @@ impl Viewer {
             })
             .collect();
         let fast_motion = self.fast_motion();
+        let continuous = self.continuous;
         let Some(document) = self.document.as_mut() else {
             return frame;
         };
+        let doc_id = document.id;
         document
             .thumbnail_stand_in_pages
             .retain(|page| page_plans.iter().any(|(placed, _, _)| placed.page == *page));
+        let mut all_complete = !page_plans.is_empty();
+        let mut any_shell_waiting = false;
         for (page, probe, page_keys) in page_plans {
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             let page_bounds = to_logical(x, y, f64::from(page.raster.0), f64::from(page.raster.1));
             frame.pages.push(page_bounds);
             let Some(probe) = probe else {
+                all_complete = false;
                 continue;
             };
             // D33 complete reveal: paint a visible page's sharp raster only as
@@ -3526,13 +3612,17 @@ impl Viewer {
                         .into_iter()
                         .map(|(k, img)| (k.clone(), img.clone()))
                         .collect();
-                    if !already_sharp && !sharp.is_empty() && sharp.len() < page_keys.len() {
-                        document.tiles.counts.partial_visible_tile_frames += 1;
+                    if sharp.len() < page_keys.len() {
+                        all_complete = false;
+                        if !already_sharp && !sharp.is_empty() {
+                            document.tiles.counts.partial_visible_tile_frames += 1;
+                        }
                     }
                     document.thumbnail_stand_in_pages.remove(&page.page);
                     Resolved::Complete(sharp)
                 }
                 PageReveal::StandIns(stand_ins) => {
+                    all_complete = false;
                     if stand_ins
                         .iter()
                         .any(|(k, _)| document.tiles.is_thumbnail(k))
@@ -3549,6 +3639,8 @@ impl Viewer {
                     )
                 }
                 PageReveal::Shell => {
+                    all_complete = false;
+                    any_shell_waiting = true;
                     document.thumbnail_stand_in_pages.remove(&page.page);
                     Resolved::Shell
                 }
@@ -3596,6 +3688,37 @@ impl Viewer {
                         .into();
                     frame.shell_labels.push((page_bounds, label));
                 }
+            }
+        }
+        if all_complete {
+            self.page_turn_hold = None;
+            self.page_turn_hold_task = None;
+            if !continuous && !frame.images.is_empty() {
+                self.last_complete_frame = Some((
+                    doc_id,
+                    frame.pages.clone(),
+                    frame
+                        .images
+                        .iter()
+                        .map(|(b, img, _)| (*b, Arc::clone(img)))
+                        .collect(),
+                ));
+            }
+        } else if !continuous
+            && any_shell_waiting
+            && let Some(hold) = self.page_turn_hold.as_ref()
+        {
+            if hold.document_id == doc_id && hold.started.elapsed() < PAGE_TURN_HOLD_BUDGET {
+                frame.pages = hold.pages.clone();
+                frame.images = hold
+                    .images
+                    .iter()
+                    .map(|(b, img)| (*b, Arc::clone(img), None))
+                    .collect();
+                frame.shell_labels.clear();
+            } else {
+                self.page_turn_hold = None;
+                self.page_turn_hold_task = None;
             }
         }
         frame
@@ -6208,6 +6331,166 @@ mod tests {
             assert!(
                 viewer.ahead.is_empty(),
                 "constrained tier must not prefetch in paged mode"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn cold_paged_turn_holds_previous_page_for_bounded_window_then_shows_numbered_shell_and_swaps_whole(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page_box = PageBox {
+                view_box: [0.0, 0.0, 462.0, 650.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page_box; 40];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.continuous = false;
+            viewer.zoom = Zoom::FitHeight;
+
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1400.), px(1035.)));
+            viewer.jump(1);
+            viewer.prepare(bounds, 2.0, false, cx);
+
+            // Settle page 1 completely so it becomes `last_complete_frame`.
+            let p1_wanted = viewer.planned.clone();
+            assert!(p1_wanted.len() >= 6);
+            let mut gen_id = 1u64;
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                for _ in 0..p1_wanted.len() {
+                    let key = doc
+                        .tiles
+                        .next_visible_request(gen_id, &viewer.ledger)
+                        .expect("p1 visible tile");
+                    assert_eq!(
+                        doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
+                        tiles::Delivery::Ready(key.clone())
+                    );
+                    let img = Arc::new(RenderImage::new([image::Frame::new(
+                        image::RgbaImage::from_pixel(
+                            key.rect[2].clamp(1, 4),
+                            key.rect[3].clamp(1, 4),
+                            image::Rgba([220, 220, 220, 255]),
+                        ),
+                    )]));
+                    doc.tiles.uploaded(&key, img);
+                    gen_id += 1;
+                }
+            }
+            let frame1 = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(frame1.images.len(), p1_wanted.len());
+            assert!(viewer.last_complete_frame.is_some());
+
+            // Jump to cold page 25 (not prefetched) and also plant a cached thumbnail on page 25
+            // to prove a normal page turn NEVER shows a blurred thumbnail stand-in.
+            let thumb25_key = viewer.thumbnail_key_for(24, 128).expect("thumb25 key");
+            let thumb25_img = Arc::new(RenderImage::new([image::Frame::new(
+                image::RgbaImage::from_pixel(4, 4, image::Rgba([100, 100, 100, 255])),
+            )]));
+            viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .tiles
+                .insert_cached_thumbnail(thumb25_key, thumb25_img, &mut viewer.ledger);
+
+            viewer.jump(25);
+            let held_frame = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(
+                held_frame.images.len(),
+                p1_wanted.len(),
+                "within 120 ms hold window, cold page turn must keep showing the previous complete page"
+            );
+            assert!(
+                held_frame.shell_labels.is_empty(),
+                "held previous page must not flash a numbered shell during hold window"
+            );
+            assert!(
+                held_frame.images.iter().all(|(_, _, key)| key.is_none()),
+                "held previous-page images must not report new TileKeys as painted"
+            );
+
+            // Upload only half of page 25's tiles while still inside hold window:
+            // must STILL keep showing the previous page, zero patchwork!
+            let p25_wanted = viewer.planned.clone();
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                for _ in 0..(p25_wanted.len() / 2) {
+                    let key = doc
+                        .tiles
+                        .next_visible_request(gen_id, &viewer.ledger)
+                        .expect("p25 half tile");
+                    assert_eq!(
+                        doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
+                        tiles::Delivery::Ready(key.clone())
+                    );
+                    let img = Arc::new(RenderImage::new([image::Frame::new(
+                        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 200, 200, 255])),
+                    )]));
+                    doc.tiles.uploaded(&key, img);
+                    gen_id += 1;
+                }
+            }
+            let partial_during_hold = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(partial_during_hold.images.len(), p1_wanted.len());
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .counts
+                    .partial_visible_tile_frames,
+                0
+            );
+
+            // Expire the 120 ms hold window while page 25 is still incomplete:
+            // must fall back to a clean numbered shell ("25") — NO blurred stand-in, NO partial tiles!
+            viewer.page_turn_hold.as_mut().unwrap().started =
+                Instant::now() - PAGE_TURN_HOLD_BUDGET - Duration::from_millis(10);
+            let after_hold = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(
+                after_hold.images.is_empty(),
+                "after 120 ms expiry with incomplete target, must show clean shell (no blurred stand-in, no patchwork)"
+            );
+            assert_eq!(
+                after_hold.shell_labels.first().map(|(_, l)| l.as_ref()),
+                Some("25")
+            );
+            assert!(viewer.page_turn_hold.is_none());
+
+            // Upload remaining tiles of page 25 -> whole page swaps in on one frame!
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                while let Some(key) = doc.tiles.next_visible_request(gen_id, &viewer.ledger) {
+                    assert_eq!(
+                        doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
+                        tiles::Delivery::Ready(key.clone())
+                    );
+                    let img = Arc::new(RenderImage::new([image::Frame::new(
+                        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 200, 200, 255])),
+                    )]));
+                    doc.tiles.uploaded(&key, img);
+                    gen_id += 1;
+                }
+            }
+            let complete25 = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(complete25.images.len(), p25_wanted.len());
+            assert!(complete25.shell_labels.is_empty());
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .counts
+                    .partial_visible_tile_frames,
+                0
             );
         });
     }
