@@ -1029,13 +1029,7 @@ impl Viewer {
                 label: menu.name,
                 icon: None,
                 disabled: menu.disabled,
-                entries: if menu.items.iter().any(|item| matches!(item,
-                    gpui::MenuItem::Action { action, .. } if action.as_any().is::<shell::commands::ToggleAnnotations>()
-                )) {
-                    self.command_entries(ANNOTATE_MENU, focus, cx)
-                } else {
-                    menu_rows(menu.items, focus.document, &strings)
-                },
+                entries: menu_rows(menu.items, focus.document, &strings),
             })
             .collect()
     }
@@ -1748,7 +1742,7 @@ impl Viewer {
             .copied()
             .filter_map(|action| {
                 let state = action.state(focus);
-                if !state.enabled && !show_disabled {
+                if !state.enabled && !show_disabled && action != Action::Reader(Command::Save) {
                     return None;
                 }
                 let key = match action {
@@ -2666,6 +2660,10 @@ fn menu_rows(
                 disabled,
                 ..
             } => {
+                // Quick Note stays in the native menu and the toolbar tools list.
+                if action.as_any().is::<shell::commands::QuickNote>() {
+                    continue;
+                }
                 let (choice, shortcut, icon) = if let Some(os_action) = os_action {
                     let shortcut = os_action_hint(os_action);
                     let icon = shell::menu_icons::os_action(os_action);
@@ -2683,7 +2681,20 @@ fn menu_rows(
                         ),
                         None => {
                             let icon = shell::menu_icons::gpui_action(action.as_ref());
-                            (Choice::Dispatch(Dispatch(action)), String::new(), icon)
+                            let shortcut = if action.as_any().is::<shell::commands::Minimize>() {
+                                if cfg!(target_os = "macos") {
+                                    "⌘M"
+                                } else {
+                                    "Ctrl+M"
+                                }
+                            } else {
+                                ""
+                            };
+                            (
+                                Choice::Dispatch(Dispatch(action)),
+                                shortcut.to_owned(),
+                                icon,
+                            )
                         }
                     }
                 };
@@ -2719,6 +2730,61 @@ fn os_action_hint(action: gpui::OsAction) -> String {
         gpui::OsAction::Redo if is_mac => "⇧⌘Z".into(),
         gpui::OsAction::Redo => primary("Y"),
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn window_annotate_menu_shows_panel_and_image_commands(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::tab::tests::editable_tab;
+    use ui::MenuEntry::{Item, Separator, Submenu};
+
+    let (dir, view, cx) = editable_tab("window-annotate", cx);
+    cx.update(|window, cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        let entries = view.read(cx).app_menu_entries(window, cx);
+        let annotate = entries.iter().find_map(|entry| match entry {
+            Submenu { label, entries, .. } if label.as_ref() == strings.text("mobile.annotate") => {
+                Some(entries.as_slice())
+            }
+            _ => None,
+        });
+        let Some([Item(panel), Separator, Item(insert), Item(paste)]) = annotate else {
+            panic!("expected Annotations, separator, Insert Image and Paste Image");
+        };
+        assert_eq!(panel.label.as_ref(), strings.text("toolbar.annotations"));
+        assert_eq!(
+            insert.label.as_ref(),
+            strings.text("menu.insertImageFromFile")
+        );
+        assert_eq!(
+            paste.label.as_ref(),
+            strings.text("menu.pasteImageFromClipboard")
+        );
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn save_options_show_disabled_save_on_a_clean_pdf(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::tab::tests::editable_tab;
+    use ui::MenuEntry::Item;
+
+    let (dir, view, cx) = editable_tab("save-options", cx);
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        let save = Action::Reader(Command::Save);
+        let save_as = Action::Reader(Command::SaveAs);
+        let entries = viewer.command_entries(&[save, save_as], viewer.focus_state(window, cx), cx);
+        let [Item(save_row), Item(save_as_row)] = entries.as_slice() else {
+            panic!("expected both Save and Save As");
+        };
+        assert_eq!(save_row.shortcut.as_ref(), save.hint());
+        assert_eq!(save_as_row.shortcut.as_ref(), save_as.hint());
+        assert!(save_row.disabled);
+        assert!(!save_as_row.disabled);
+    });
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[cfg(test)]
