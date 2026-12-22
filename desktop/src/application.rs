@@ -565,6 +565,9 @@ pub fn run(
         profile = Some(dir);
         owner = Some(instance);
     }
+    let stable_import = profile
+        .as_deref()
+        .map(crate::stable_import::run_sync_default);
     let settings = Settings::load(profile.as_deref());
     let failure = |error| startup::Failure(error, settings.active.strings.clone());
     let recent = crate::workspace::recent::Recent::load(
@@ -603,6 +606,9 @@ pub fn run(
         }
         // M14: windows, tabs, checkpoints and restore. Diagnostic runs keep no session.
         session::install(profile, store, recent, options.clone(), window_size, cx);
+        if let Some(import_outcome) = stable_import {
+            session::set_stable_import(import_outcome, cx);
+        }
         shutdown::install(cx);
         update::observe_session(cx);
         crate::shell::install(cx);

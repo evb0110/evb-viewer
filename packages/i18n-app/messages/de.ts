@@ -2726,4 +2726,14 @@ export default {
         goToPage: 'Zu Seite {page} wechseln',
         goToPageRenderFailed: 'Zu Seite {page} wechseln. Seitenvorschau nicht verfügbar.',
     },
+    stableImport: {
+        title: 'Aus EVB Viewer kopiert',
+        description: 'Übernommen: {items}.',
+        openSettings: 'Einstellungen öffnen',
+        partSettings: 'Einstellungen',
+        partRecentFiles: 'Zuletzt verwendete Dateien',
+        partScanCleanup: 'Scanbereinigung',
+        partAssistantProviders: 'Assistentenkonten',
+        partOcrModels: 'OCR-Modelle',
+    },
 };

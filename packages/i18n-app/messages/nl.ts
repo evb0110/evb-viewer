@@ -2695,4 +2695,14 @@ export default {
         goToPage: 'Ga naar pagina {page}',
         goToPageRenderFailed: 'Ga naar pagina {page}. Paginavoorbeeld niet beschikbaar.',
     },
+    stableImport: {
+        title: 'Gekopieerd uit EVB Viewer',
+        description: 'Geïmporteerd: {items}.',
+        openSettings: 'Instellingen openen',
+        partSettings: 'instellingen',
+        partRecentFiles: 'recente bestanden',
+        partScanCleanup: 'scanopschoning',
+        partAssistantProviders: 'assistentaccounts',
+        partOcrModels: 'OCR-modellen',
+    },
 };

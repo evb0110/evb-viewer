@@ -2690,4 +2690,14 @@ export default {
         goToPage: 'Vai alla pagina {page}',
         goToPageRenderFailed: 'Vai alla pagina {page}. Anteprima della pagina non disponibile.',
     },
+    stableImport: {
+        title: 'Copiato da EVB Viewer',
+        description: 'Importato: {items}.',
+        openSettings: 'Apri impostazioni',
+        partSettings: 'impostazioni',
+        partRecentFiles: 'file recenti',
+        partScanCleanup: 'pulizia delle scansioni',
+        partAssistantProviders: 'account assistente',
+        partOcrModels: 'modelli OCR',
+    },
 };

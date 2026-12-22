@@ -1562,6 +1562,44 @@ impl WorkspaceWindow {
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
+    /// Shows one toast summarizing what the one-time Stable-to-Next profile import copied,
+    /// with an action button to open Settings. Never shown when nothing was copied.
+    pub(super) fn show_stable_import_notice(
+        &mut self,
+        summary: &crate::stable_import::ImportSummary,
+        cx: &mut Context<Self>,
+    ) {
+        let strings = &cx.global::<Settings>().active.strings;
+        let Some((title, description)) = crate::stable_import::format_summary(summary, strings)
+        else {
+            return;
+        };
+        let open_label = strings.text("stableImport.openSettings").to_owned();
+        let weak = cx.weak_entity();
+        let toast_id = "stable-import-notice";
+        let item = ui::ToastItem::new(toast_id, ui::ToastTone::Info, title)
+            .description(description)
+            .lifetime(ui::ToastLifetime::Persistent)
+            .action(
+                ui::ToastAction::new("open-settings", open_label, move |window, cx| {
+                    let _ = weak.update(cx, |workspace, cx| {
+                        workspace.toasts.update(cx, |host, cx| {
+                            host.dismiss(toast_id, window, cx);
+                        });
+                        workspace.dispatch_viewer_action(
+                            Action::Reader(Command::Settings),
+                            Origin::Platform,
+                            window,
+                            cx,
+                        );
+                    });
+                })
+                .primary(),
+            );
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+        cx.notify();
+    }
+
     fn sync_toasts(&self, cx: &mut Context<Self>) {
         let labels = toast_labels(cx);
         let mut items = Vec::new();
