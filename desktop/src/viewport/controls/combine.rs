@@ -26,6 +26,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Role, ScrollHandle,
     SharedString, Window, div, prelude::*, px, relative, svg,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -1474,7 +1475,7 @@ impl Viewer {
                         .h(px(0.0))
                         .overflow_hidden()
                 }))
-                .child(list)
+                .child(list.vertical_scrollbar(&page.scroll))
                 .children(progress_el)
                 .child(options_el)
                 .child(footer);
