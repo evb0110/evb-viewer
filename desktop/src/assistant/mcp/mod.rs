@@ -21,7 +21,8 @@ use std::sync::OnceLock;
 
 const MAX_CHARS_PER_PAGE: usize = 6000;
 const MAX_CHARS_CAP: usize = 30_000;
-const MAX_SEARCH_RESULTS: usize = 200;
+const DEFAULT_SEARCH_RESULTS: usize = 25;
+const MAX_SEARCH_RESULTS: usize = 100;
 
 /// Capabilities this build cannot run, each with the reason a client is given.
 const UNAVAILABLE: &[(&str, &str)] = &[];
@@ -521,69 +522,87 @@ impl Context<'_> {
             .filter(|q| !q.is_empty())
             .ok_or("query is required.")?
             .to_owned();
-        if params.get("useRegex") == Some(&Value::Bool(true)) {
-            return Err(
-                "Regular-expression search is not available in this EVB Viewer build yet.".into(),
-            );
-        }
         let match_case = params.get("matchCase") == Some(&Value::Bool(true));
         let whole_word = params.get("wholeWord") == Some(&Value::Bool(true));
+        let use_regex = params.get("useRegex") == Some(&Value::Bool(true));
+        let search_query = crate::search::Query {
+            text: query.clone(),
+            match_case,
+            whole_word,
+            use_regex,
+        };
+        search_query.admissible().map_err(|key| match key {
+            "searchResults.queryTooLong" => "Search query is too long.".to_owned(),
+            "searchResults.invalidRegex" => "Invalid regular expression.".to_owned(),
+            "searchResults.regexTooComplex" => "Regular expression is too complex.".to_owned(),
+            other => other.to_owned(),
+        })?;
         let limit = params
             .get("maxResults")
             .and_then(Value::as_f64)
             .filter(|n| n.is_finite() && *n >= 1.0)
-            .map_or(50, |n| (n as usize).min(MAX_SEARCH_RESULTS));
-        let mut scope =
+            .map_or(DEFAULT_SEARCH_RESULTS, |n| {
+                (n.trunc() as usize).clamp(1, MAX_SEARCH_RESULTS)
+            });
+        let scope =
             pages::search_pages(params.as_object().unwrap_or(&Map::new()), tab.total_pages)?;
-        if scope.is_empty() {
-            scope = (1..=tab.total_pages.unwrap_or(0)).collect();
+        let scoped_pages: Option<Vec<u32>> =
+            (!scope.is_empty()).then(|| scope.iter().map(|&p| p as u32).collect());
+        let window = self.workspace.search(
+            &tab,
+            search_query,
+            scoped_pages.as_deref(),
+            limit,
+            self.cancel,
+        )?;
+        cancelled(self.cancel)?;
+        let total_available = window.results.len();
+        let tool_truncated = total_available > limit;
+        let results: Vec<Value> = window
+            .results
+            .into_iter()
+            .take(limit)
+            .map(|hit| {
+                json!({
+                    "pageNumber": hit.page_number,
+                    "pageMatchIndex": hit.page_match_index,
+                    "matchIndex": hit.match_index,
+                    "startOffset": hit.start_offset,
+                    "endOffset": hit.end_offset,
+                    "excerpt": {
+                        "prefix": hit.excerpt.prefix,
+                        "suffix": hit.excerpt.suffix,
+                        "before": hit.excerpt.before,
+                        "match": hit.excerpt.matched,
+                        "after": hit.excerpt.after,
+                    },
+                })
+            })
+            .collect();
+        let path = tab.path.as_ref().map(|p| p.to_string_lossy().into_owned());
+        let mut options = json!({
+            "matchCase": match_case,
+            "wholeWord": whole_word,
+            "useRegex": use_regex,
+        });
+        if let Some(pages) = &scoped_pages {
+            options["pages"] = json!(pages);
         }
-        let needle = if match_case {
-            query.clone()
-        } else {
-            query.to_lowercase()
-        };
-        let mut results = Vec::new();
-        let mut total = 0usize;
-        for chunk in scope.chunks(pages::MAX_PAGES) {
-            for (page, text) in self.workspace.read_pages(&tab, chunk, self.cancel)? {
-                let haystack = if match_case {
-                    text.clone()
-                } else {
-                    text.to_lowercase()
-                };
-                for (offset, _) in haystack.match_indices(&needle) {
-                    let end = offset + needle.len();
-                    let boundary = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
-                    if whole_word
-                        && !(boundary(haystack[..offset].chars().next_back())
-                            && boundary(haystack[end..].chars().next()))
-                    {
-                        continue;
-                    }
-                    total += 1;
-                    if results.len() < limit {
-                        let start = haystack[..offset]
-                            .char_indices()
-                            .rev()
-                            .nth(60)
-                            .map_or(0, |(i, _)| i);
-                        let stop = haystack[end..]
-                            .char_indices()
-                            .nth(60)
-                            .map_or(haystack.len(), |(i, _)| end + i);
-                        let excerpt = text.get(start..stop).unwrap_or_default().replace('\n', " ");
-                        results.push(json!({"page": page, "excerpt": excerpt}));
-                    }
-                }
-            }
-            cancelled(self.cancel)?;
-        }
-        Ok(
-            json!({"tabId": tab.tab_id, "query": query, "totalMatches": total,
-            "results": results, "searchedPageCount": scope.len(),
-            "truncated": total > results.len()}),
-        )
+        Ok(json!({
+            "tabId": tab.tab_id,
+            "fileName": tab.file_name,
+            "originalPath": path,
+            "requestedPath": path,
+            "resolvedPdfPath": path,
+            "query": query,
+            "options": options,
+            "results": results,
+            "returnedResults": results.len(),
+            "totalAvailableResults": total_available,
+            "truncated": window.truncated || tool_truncated,
+            "searchTruncated": window.truncated,
+            "toolTruncated": tool_truncated,
+        }))
     }
 }
 
