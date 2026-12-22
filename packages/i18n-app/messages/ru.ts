@@ -2710,4 +2710,14 @@ export default {
         goToPage: 'Перейти на страницу {page}',
         goToPageRenderFailed: 'Перейти на страницу {page}. Предпросмотр страницы недоступен.',
     },
+    stableImport: {
+        title: 'Скопировано из EVB Viewer',
+        description: 'Перенесено: {items}.',
+        openSettings: 'Открыть настройки',
+        partSettings: 'настройки',
+        partRecentFiles: 'недавние файлы',
+        partScanCleanup: 'очистка сканов',
+        partAssistantProviders: 'учётные записи ассистента',
+        partOcrModels: 'модели OCR',
+    },
 };

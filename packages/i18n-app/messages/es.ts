@@ -2645,4 +2645,14 @@ export default {
         goToPage: 'Ir a la página {page}',
         goToPageRenderFailed: 'Ir a la página {page}. Vista previa de la página no disponible.',
     },
+    stableImport: {
+        title: 'Copiado de EVB Viewer',
+        description: 'Se importó: {items}.',
+        openSettings: 'Abrir ajustes',
+        partSettings: 'ajustes',
+        partRecentFiles: 'archivos recientes',
+        partScanCleanup: 'limpieza de escaneos',
+        partAssistantProviders: 'cuentas del asistente',
+        partOcrModels: 'modelos de OCR',
+    },
 };

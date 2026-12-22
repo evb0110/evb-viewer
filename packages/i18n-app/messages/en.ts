@@ -2612,4 +2612,14 @@ export default {
         goToPage: 'Go to page {page}',
         goToPageRenderFailed: 'Go to page {page}. Page preview unavailable.',
     },
+    stableImport: {
+        title: 'Copied from EVB Viewer',
+        description: 'Imported {items}.',
+        openSettings: 'Open Settings',
+        partSettings: 'settings',
+        partRecentFiles: 'recent files',
+        partScanCleanup: 'scan cleanup',
+        partAssistantProviders: 'assistant accounts',
+        partOcrModels: 'OCR models',
+    },
 } as const;
