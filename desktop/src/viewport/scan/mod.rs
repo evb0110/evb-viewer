@@ -684,28 +684,17 @@ impl Viewer {
         self.pages().len().max(1) as u32
     }
 
-    fn scan_run_disabled_reason(&self, cx: &App) -> Option<&'static str> {
-        let no_included = "scanCleanup.runDisabled.noIncludedPages";
-        let Some(shared) = self.shared() else {
-            return Some(no_included);
-        };
-        let document = shared.read(cx);
-        let options = &document.scan.options;
-        let total = self.scan_page_count();
-        let mut overrides = options.page_overrides.range(1..=total);
-        let included = if options.page_override_defaults.excluded {
-            overrides.any(|(_, page)| !page.excluded)
-        } else {
-            total as usize > overrides.filter(|(_, page)| page.excluded).count()
-        };
-        if !included {
-            return Some(no_included);
-        }
-        document
-            .scan
-            .current(document.generation)
-            .filter(|records| records.all_included_pages_blank(options, None))
-            .map(|_| "scanCleanup.runDisabled.allBlank")
+    fn scan_has_included_page(&self, cx: &App) -> bool {
+        self.shared().is_some_and(|shared| {
+            let options = &shared.read(cx).scan.options;
+            let total = self.scan_page_count();
+            let mut overrides = options.page_overrides.range(1..=total);
+            if options.page_override_defaults.excluded {
+                overrides.any(|(_, page)| !page.excluded)
+            } else {
+                total as usize > overrides.filter(|(_, page)| page.excluded).count()
+            }
+        })
     }
 
     fn scan_selected_pages(&self) -> Vec<u32> {
@@ -888,7 +877,7 @@ impl Viewer {
             return false;
         }
         let selected = self.scan.row.min(rows.len() - 1);
-        let can_run = self.scan_run_disabled_reason(cx).is_none();
+        let can_run = self.scan_has_included_page(cx);
         let enabled = |row: &Row| row.enabled && (row.act != Act::CleanUp || can_run);
         let moved = |row: usize| {
             json!({"event": "scan-row", "act": format!("{:?}", rows[row].act), "enabled": enabled(&rows[row]),
@@ -1031,8 +1020,7 @@ impl Viewer {
             .unwrap_or((None, None, false, None, None));
 
         let is_running = running.is_some() || queued;
-        let disabled_reason = self.scan_run_disabled_reason(cx);
-        let can_run = disabled_reason.is_none();
+        let can_run = self.scan_has_included_page(cx);
         let back_label = strings.text("common.back").to_owned();
         let title_text = strings.text("scanCleanup.workspaceTitle").to_owned();
         let hover_bg = theme.hover;
@@ -1351,9 +1339,14 @@ impl Viewer {
                 .map(|k| strings.text(k).to_owned());
             let det_err = matches!(ended, Some(Ended::Failed(_)))
                 .then(|| strings.text("scanCleanup.detectAll.failed").to_owned());
-            let estimate = match disabled_reason {
-                Some(key) => Some(strings.text(key).to_owned()),
-                None => self.scan_output_estimate(cx),
+            let estimate = if can_run {
+                self.scan_output_estimate(cx)
+            } else {
+                Some(
+                    strings
+                        .text("scanCleanup.runDisabled.noIncludedPages")
+                        .to_owned(),
+                )
             };
 
             let mut slot = div()
@@ -2273,7 +2266,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
-                assert!(viewer.scan_run_disabled_reason(cx).is_none());
+                assert!(viewer.scan_has_included_page(cx));
                 let total = viewer.scan_page_count();
                 viewer.scan_edit(
                     |options| {
@@ -2281,7 +2274,7 @@ mod tests {
                     },
                     cx,
                 );
-                assert!(viewer.scan_run_disabled_reason(cx).is_some());
+                assert!(!viewer.scan_has_included_page(cx));
                 viewer.scan_edit(
                     |options| {
                         options.page_overrides.clear();
@@ -2290,9 +2283,9 @@ mod tests {
                     },
                     cx,
                 );
-                assert!(viewer.scan_run_disabled_reason(cx).is_some());
+                assert!(!viewer.scan_has_included_page(cx));
                 viewer.scan_toggle_excluded(1, cx);
-                assert!(viewer.scan_run_disabled_reason(cx).is_none());
+                assert!(viewer.scan_has_included_page(cx));
             });
         });
         let _ = std::fs::remove_dir_all(dir);

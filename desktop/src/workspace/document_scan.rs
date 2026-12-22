@@ -9,6 +9,7 @@ use crate::{
         job::{self, Basis},
         output, preferences,
         review::{Ended, LoadState, PendingOutput, QueuedRun, RunEnd},
+        settings::Options,
     },
 };
 use futures::{StreamExt, channel::oneshot};
@@ -30,11 +31,17 @@ enum Ran {
 }
 
 /// The interface key for why a cleanup failed (`formatScanCleanupErrorByCode`, as far as the engine says).
-fn failure(error: &crate::engine::Error) -> &'static str {
+fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
     match error.code.as_str() {
         "stale" => "scanCleanup.errors.detectionResultsUnavailable",
         "io" => "scanCleanup.errors.io",
         "exited" | "panic" => "scanCleanup.errors.panic",
+        _ if options.skip_blank_pages
+            && !options.preserve_original_quality
+            && error.message == "Scan cleanup produced no output pages" =>
+        {
+            "scanCleanup.runDisabled.allBlank"
+        }
         _ => "scanCleanup.errors.nativeFailure",
     }
 }
@@ -85,9 +92,6 @@ impl SharedDocument {
             return Ok(());
         };
         let options = self.scan.options.clone();
-        if records.all_included_pages_blank(&options, pages.as_deref()) {
-            return Err("scanCleanup.runDisabled.allBlank");
-        }
         let page_count = records.pages.len() as u32;
         let run_pages: Vec<u32> = match &pages {
             Some(subset) => subset
@@ -133,7 +137,7 @@ impl SharedDocument {
                     .map(|made| (made, cleaned.summary, name))
                     .map_err(|_| RunEnd::Failed("scanCleanup.errors.io")),
                 Ok(_) | Err(None) => Err(RunEnd::Stopped),
-                Err(Some(error)) => Err(RunEnd::Failed(failure(&error))),
+                Err(Some(error)) => Err(RunEnd::Failed(failure(&error, &options))),
             };
             // A stop that came while the output was being kept still wins: nothing opens.
             let result = match result {
@@ -623,11 +627,34 @@ impl SharedDocument {
 mod tests {
     use super::*;
     use crate::{
-        scan::settings::{Binarization, LayoutMode, Options, PageLayout},
+        scan::settings::{Binarization, LayoutMode, PageLayout},
         workspace::recent::Recent,
     };
     use gpui::{App, AppContext};
     use std::fs;
+
+    #[test]
+    fn scan_failure_explains_when_blank_filtering_leaves_no_output() {
+        let options = Options {
+            skip_blank_pages: true,
+            ..Default::default()
+        };
+        let no_output =
+            crate::engine::Error::new("failed", "Scan cleanup produced no output pages");
+        assert_eq!(
+            failure(&no_output, &options),
+            "scanCleanup.runDisabled.allBlank"
+        );
+        let other = crate::engine::Error::new("failed", "Other engine failure");
+        assert_eq!(
+            failure(&other, &options),
+            "scanCleanup.errors.nativeFailure"
+        );
+        assert_eq!(
+            failure(&no_output, &Options::default()),
+            "scanCleanup.errors.nativeFailure"
+        );
+    }
 
     fn install_test_session(profile: std::path::PathBuf, cx: &mut App) {
         cx.set_global(crate::shell::settings::Settings::load(None));
