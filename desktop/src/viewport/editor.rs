@@ -1152,16 +1152,6 @@ impl Viewer {
     }
 
     #[cfg(test)]
-    pub(crate) fn settle_close_for_test(&mut self, published: bool, cx: &mut Context<Self>) {
-        self.editor.busy = None;
-        if let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |shared, _| shared.saving = false);
-        }
-        self.sync_loading_delays(cx);
-        self.settle_close(published, cx);
-    }
-
-    #[cfg(test)]
     pub(crate) fn set_editor_feedback_for_test(&mut self, message: impl Into<String>) {
         self.editor.feedback(message);
     }

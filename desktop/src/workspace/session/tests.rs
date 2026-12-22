@@ -3325,16 +3325,30 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
     );
     assert!(cx.read(|cx| shared.read(cx).dirty()));
 
-    // 2. Retry Quit; when the whiteboard save succeeds, quit finishes and closes the workspace.
+    // 2. Retry Quit with a controlled successful publish: quit finishes and closes the workspace.
+    cx.update(|cx| {
+        shared.update(cx, |doc, _| {
+            doc.edits
+                .as_mut()
+                .expect("whiteboard edits")
+                .set_fake_publish_for_test();
+        });
+    });
     cx.update(quit);
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        None,
+        "whiteboard retry auto-save on quit must not show ConfirmClose"
+    );
     assert!(
         cx.read(is_quitting),
         "R02.3: Session.quitting must stay armed on retry while whiteboard save runs"
     );
-    cx.update(|cx| {
-        viewer.update(cx, |v, cx| v.settle_close_for_test(true, cx));
-    });
     cx.run_until_parked();
+    assert!(
+        !cx.read(|cx| shared.read(cx).dirty()),
+        "R02.3: whiteboard save must clear dirty state before finishing quit"
+    );
     assert!(
         cx.read(|cx| workspaces(cx).is_empty()),
         "R02.3: quitting with an unsaved whiteboard must close the workspace after saving"
