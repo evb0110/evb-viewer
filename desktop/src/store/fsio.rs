@@ -313,23 +313,41 @@ fn is_link(meta: &fs::Metadata) -> bool {
 /// link swapped in after that.
 pub fn assert_no_symlink(path: &Path) -> io::Result<()> {
     let path = std::path::absolute(path)?;
+    if let Some(segment) = link_segment(&path)? {
+        return Err(invalid(format!(
+            "Invalid file path: symlink path segment is not allowed ({})",
+            segment.display()
+        )));
+    }
+    Ok(())
+}
+
+fn link_segment(path: &Path) -> io::Result<Option<&Path>> {
     for segment in path
         .ancestors()
         .filter(|segment| segment.parent().is_some())
     {
         match fs::symlink_metadata(segment) {
             Ok(meta) if is_link(&meta) && !is_allowed_system_link(segment) => {
-                return Err(invalid(format!(
-                    "Invalid file path: symlink path segment is not allowed ({})",
-                    segment.display()
-                )));
+                return Ok(Some(segment));
             }
             Ok(_) => {}
             Err(error) if is_missing(&error) => {}
             Err(error) => return Err(error),
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+pub(crate) fn resolve_linked_directory(path: PathBuf) -> io::Result<PathBuf> {
+    let Some(link) = link_segment(&path)? else {
+        return Ok(path);
+    };
+    let resolved = plain(fs::canonicalize(link)?);
+    if path == link {
+        return Ok(resolved);
+    }
+    Ok(resolved.join(path.strip_prefix(link).expect("ancestor")))
 }
 
 /// The spelling a destination is kept under: absolute, with its folder resolved once, so a folder reached
@@ -350,7 +368,9 @@ pub fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
 fn plain(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
-        let text = path.to_string_lossy();
+        let Some(text) = path.to_str() else {
+            return path;
+        };
         if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
             return PathBuf::from(format!(r"\\{rest}"));
         }
