@@ -1676,7 +1676,7 @@ impl Viewer {
         if matches!(
             notice_key,
             Some("annotations.placeHint" | "noteWindow.writeNote" | "noteWindow.saving")
-        ) || (notice_key.is_none() && (raw_message.is_empty() || self.editor.composing()))
+        ) || (notice_key.is_none() && raw_message.is_empty())
         {
             return None;
         }

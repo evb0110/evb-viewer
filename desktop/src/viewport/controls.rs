@@ -628,6 +628,10 @@ impl Viewer {
         Decision::Prompted
     }
 
+    pub(super) fn save_for_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_guarded(protected::Saving::Save, window, cx);
+    }
+
     pub(super) fn confirm_print(
         &mut self,
         prepared: crate::output::Prepared,
@@ -1846,19 +1850,12 @@ impl Viewer {
             } => {
                 let current = self.next_document == *target;
                 if index == 1 && current {
-                    // Save, then close: the close goes on once the Save publishes (`publish`).
+                    // Save, then close: commit any open note draft first, then save before closing.
                     let (scope, changes) = (*scope, changes.clone());
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }
-                    if self.editor.composing() {
-                        // An open note is not saved: finish it first.
-                        self.editor.feedback_key("noteWindow.writeNote");
-                        cx.emit(super::TabEvent::Cancelled(scope));
-                    } else {
-                        self.controls.closing = Some((scope, changes));
-                        self.save_guarded(protected::Saving::Save, window, cx);
-                    }
+                    self.save_and_close(scope, changes, window, cx);
                 } else if index == 2 && current {
                     let event = super::TabEvent::Discarded {
                         scope: *scope,
