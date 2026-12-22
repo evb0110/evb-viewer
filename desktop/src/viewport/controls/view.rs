@@ -4363,11 +4363,6 @@ mod tests {
                         view.update(cx, |viewer, _| viewer.buttons.clear());
                         window.refresh();
                         window.draw(cx).clear(cx);
-                        // Second draw ensures `pane_width` state has updated from `window.viewport_size()`.
-                        view.update(cx, |viewer, _| viewer.buttons.clear());
-                        window.refresh();
-                        window.draw(cx).clear(cx);
-
                         let mut btns: Vec<(&'static str, Bounds<Pixels>)> =
                             view.read(cx).buttons.clone();
                         btns.sort_by(|a, b| {
