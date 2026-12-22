@@ -1,7 +1,7 @@
 //! Scan cleanup thumbnail rail: virtualization, filtering, badges, and page selection.
 
 use super::super::{Placed, Viewer, thumbnails};
-use super::{Act, EditScope, SettingsTab, controls::short_mode_key};
+use super::{EditScope, SettingsTab, controls::short_mode_key};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -633,9 +633,9 @@ impl Viewer {
         .size(s(tokens::CONTROL_HEIGHT_XS))
         .icon_size(s(tokens::ICON_SIZE_XS))
         .disabled(!can_redetect)
-        .on_click(move |_, window, cx| {
+        .on_click(move |_, _, cx| {
             redetect_entity.update(cx, |viewer, cx| {
-                viewer.scan_apply(Act::Detection, 0, window, cx);
+                viewer.scan_toggle_detection(cx);
             });
         });
 

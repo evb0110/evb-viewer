@@ -3,10 +3,9 @@
 //! cleaned page as the engine previews it. The review it edits belongs to the shared document
 //! (`scan::review`), so closing the workspace keeps the choices and the detection.
 //!
-//! Every control is one row of a list the keyboard walks with Up and Down: Left and Right change a
-//! row's value (a choice, a number, an edge of a content box), Enter or Space toggles or activates it,
-//! Control or Command with Z and Shift+Z undo and redo the review's edits, and Escape goes back to
-//! the reader. A content box can also be dragged by an edge, a corner or its inside.
+//! Keyboard focus walks the visible controls directly via Tab, Space and Enter; Control or Command
+//! with Z and Shift+Z undo and redo the review's edits, PageUp and PageDown step pages, and Escape
+//! goes back to the reader. A content box can also be dragged by an edge, a corner or its inside.
 //!
 //! A preview shows the choices it was rendered with; while a newer one renders the older stays,
 //! marked as updating, and a preview of other choices, bytes or detection never replaces a newer one.
@@ -15,11 +14,10 @@ use crate::{
     jobs::Stop,
     ocr::session::fill,
     scan::{
-        findings::FindingAnswer,
         job::{Layout, Summary},
         review::{Ended, RunEnd},
         settings::{
-            Alignment, CopyScope, Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride,
+            Alignment, Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride,
             PictureZoneLayer, Rect,
         },
     },
@@ -65,17 +63,6 @@ pub(super) enum Side {
 }
 
 impl Side {
-    const ALL: [Self; 4] = [Self::Left, Self::Top, Self::Right, Self::Bottom];
-
-    pub(super) fn direction_key(self) -> &'static str {
-        match self {
-            Self::Left => "scanCleanup.preview.resizeDirections.w",
-            Self::Top => "scanCleanup.preview.resizeDirections.n",
-            Self::Right => "scanCleanup.preview.resizeDirections.e",
-            Self::Bottom => "scanCleanup.preview.resizeDirections.s",
-        }
-    }
-
     pub(super) fn margin_key(self) -> &'static str {
         match self {
             Self::Left => "scanCleanup.margins.left",
@@ -92,11 +79,6 @@ pub(super) enum EditScope {
     #[default]
     Page,
     Selected,
-    All,
-}
-
-impl EditScope {
-    const ALL: &[Self] = &[Self::Page, Self::Selected, Self::All];
 }
 
 /// Active zone drawing tool on the Original view (PR-S08).
@@ -108,75 +90,10 @@ pub(super) enum ZoneToolMode {
     Fill,
 }
 
-impl ZoneToolMode {
-    const ALL: &[Self] = &[Self::Off, Self::Picture, Self::Fill];
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ZoneKind {
     Picture,
     Fill,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Act {
-    Back,
-    Undo,
-    Redo,
-    ZoomOut,
-    ZoomReset,
-    ZoomIn,
-    Detection,
-    CleanUp,
-    CleanUpPage,
-    StopRun,
-    Output,
-    Binarization,
-    Layout,
-    ReadingOrder,
-    Crop,
-    SkipBlank,
-    MatchSize,
-    Alignment,
-    Margin(Side),
-    Lossless,
-    Illumination,
-    Dewarp,
-    DewarpDepth,
-    Despeckle,
-    Thickness,
-    ResetDocument,
-    Page,
-    PrevFlagged,
-    NextFlagged,
-    FindingAction(FindingAnswer),
-    PageScope,
-    CopyToScope,
-    Rotation,
-    PageSkew,
-    PageLayout,
-    ManualSplit,
-    PageOutput,
-    Include,
-    PageMargin(Side),
-    ResetPageMargins,
-    PagePlacement(Half),
-    ZoneMode,
-    ZoneLayer,
-    AddZone,
-    ZoneItem(ZoneKind, usize),
-    DeleteZone,
-    ContentBox(Half),
-    Edge(Half, Side),
-    ResetPage,
-}
-
-pub(super) struct Row {
-    pub(super) act: Act,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) label: String,
-    pub(super) value: String,
-    pub(super) enabled: bool,
 }
 
 /// A rectangle in normalized coordinates of the turned page.
@@ -350,7 +267,8 @@ pub(super) struct Workspace {
     settings_width: f32,
     /// Active panel sash resize drag: `(which, pointer_start_x, start_width)`.
     resizing_panel: Option<(PanelResize, f32, f32)>,
-    row: usize,
+    /// Output half highlighted for crop inspection ("Check crop").
+    crop_focus: Option<Half>,
     page: u32,
     /// Active preview mode (`Cleaned` vs `Original`) and temporary Hold-C original peek.
     preview_view_mode: PreviewViewMode,
@@ -379,8 +297,6 @@ pub(super) struct Workspace {
     anchor: Option<u32>,
     /// Active scope for per-page controls.
     scope: EditScope,
-    /// Target scope for "Copy this page's settings to…".
-    copy_scope: CopyScope,
     /// Shown preview (`Arc` shared with `preview_cache` for zero-copy reuse, PR-S13).
     shown: Option<Arc<Rendered>>,
     /// Per-page raw original cache keyed by `(generation, page)` across setting changes (PR-S13).
@@ -434,7 +350,7 @@ impl Default for Workspace {
             page_list_width: PAGE_LIST_DEFAULT,
             settings_width: SETTINGS_WIDTH_DEFAULT,
             resizing_panel: None,
-            row: 0,
+            crop_focus: None,
             page: 0,
             preview_view_mode: PreviewViewMode::Cleaned,
             compare_original_held: false,
@@ -450,7 +366,6 @@ impl Default for Workspace {
             selected: BTreeSet::new(),
             anchor: None,
             scope: EditScope::Page,
-            copy_scope: CopyScope::All,
             shown: None,
             raw_cache: LruCache::new(RAW_CACHE_LIMIT),
             preview_cache: LruCache::new(PREVIEW_CACHE_LIMIT),
@@ -702,18 +617,16 @@ impl Viewer {
         selected
     }
 
-    /// `None` means All pages (`page_override_defaults` + existing overrides); `Some(pages)` means
-    /// those explicit 1-based pages.
-    fn scan_scope_pages(&self) -> Option<Vec<u32>> {
+    /// Explicit 1-based pages edited by the Page tab (`pageTabPageNumbers` in Stable).
+    fn scan_scope_pages(&self) -> Vec<u32> {
         match self.scan.scope {
-            EditScope::All => None,
-            EditScope::Selected => Some(self.scan_selected_pages()),
+            EditScope::Selected => self.scan_selected_pages(),
             EditScope::Page => {
                 let selected = self.scan_selected_pages();
                 if selected.len() >= 2 {
-                    Some(selected)
+                    selected
                 } else {
-                    Some(vec![self.scan.page.clamp(1, self.scan_page_count())])
+                    vec![self.scan.page.clamp(1, self.scan_page_count())]
                 }
             }
         }
@@ -721,23 +634,16 @@ impl Viewer {
 
     /// Effective `PageOverride`s across the active scope for mixed-value display.
     fn scan_scope_overrides(&self, options: &Options) -> Vec<PageOverride> {
-        match self.scan_scope_pages() {
-            Some(pages) => pages.into_iter().map(|p| options.page(p)).collect(),
-            None => {
-                let mut overrides = vec![options.page_override_defaults.clone()];
-                overrides.extend(options.page_overrides.values().cloned());
-                overrides
-            }
-        }
+        self.scan_scope_pages()
+            .into_iter()
+            .map(|p| options.page(p))
+            .collect()
     }
 
     fn scan_edit_scope(&mut self, mut edit: impl FnMut(&mut PageOverride), cx: &mut Context<Self>) {
-        let target = self.scan_scope_pages();
+        let pages = self.scan_scope_pages();
         self.scan_edit(
-            |options| match &target {
-                None => options.edit_all_pages(&mut edit),
-                Some(pages) => options.edit_pages(pages.iter().copied(), &mut edit),
-            },
+            |options| options.edit_pages(pages.iter().copied(), &mut edit),
             cx,
         );
     }
@@ -758,6 +664,7 @@ impl Viewer {
             self.scan.selected_zone = None;
             self.scan.placement_drag = None;
             self.scan.active_placement = None;
+            self.scan.crop_focus = None;
             self.scan.output_bounds.clear();
             self.record(json!({"event": "scan-page", "page": page}));
             cx.notify();
@@ -862,36 +769,9 @@ impl Viewer {
                 _ => {}
             }
         }
-        let rows = self.scan_rows(cx);
-        if rows.is_empty() {
-            return false;
-        }
-        let selected = self.scan.row.min(rows.len() - 1);
-        let can_run = self.scan_has_included_page(cx);
-        let enabled = |row: &Row| row.enabled && (row.act != Act::CleanUp || can_run);
-        let moved = |row: usize| {
-            json!({"event": "scan-row", "act": format!("{:?}", rows[row].act), "enabled": enabled(&rows[row]),
-                "value": rows[row].value})
-        };
         match key {
-            "down" | "up" | "home" | "end" => {
-                self.scan.row = match key {
-                    "down" => (selected + 1) % rows.len(),
-                    "up" => (selected + rows.len() - 1) % rows.len(),
-                    "home" => 0,
-                    _ => rows.len() - 1,
-                };
-                self.record(moved(self.scan.row));
-            }
             "pagedown" => self.scan_page_to(self.scan.page + 1, cx),
             "pageup" => self.scan_page_to(self.scan.page.saturating_sub(1), cx),
-            "left" | "right" if enabled(&rows[selected]) => {
-                let delta = if key == "left" { -1 } else { 1 };
-                self.scan_apply(rows[selected].act, delta, window, cx);
-            }
-            "enter" | "space" if !event.is_held && enabled(&rows[selected]) => {
-                self.scan_apply(rows[selected].act, 0, window, cx);
-            }
             "escape" => self.close_scan(window, cx),
             _ => return false,
         }
@@ -1316,9 +1196,9 @@ impl Viewer {
                         )
                         .size(s(tokens::CONTROL_HEIGHT_XS))
                         .icon_size(s(tokens::ICON_SIZE_XS))
-                        .on_click(move |_, window, cx| {
+                        .on_click(move |_, _, cx| {
                             cancel_det_entity.update(cx, |viewer, cx| {
-                                viewer.scan_apply(Act::Detection, 0, window, cx);
+                                viewer.scan_toggle_detection(cx);
                             });
                         }),
                     )
@@ -1456,8 +1336,8 @@ impl Viewer {
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
                     })
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.scan_apply(Act::StopRun, 0, window, cx);
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.scan_stop_run(cx);
                     }))
                     .child(cancel_label)
             } else {
@@ -1489,8 +1369,8 @@ impl Viewer {
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                viewer.scan_apply(Act::CleanUp, 0, window, cx);
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                viewer.scan_start_run(false, cx);
                             }))
                     })
                     .when(!can_run, |el| {
@@ -1598,7 +1478,7 @@ impl Viewer {
 
     pub(super) fn scan_element(
         &mut self,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.scan.open {
@@ -1607,24 +1487,12 @@ impl Viewer {
         self.shared()?;
         self.scan_refresh_preview(cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
-        let rows = self.scan_rows(cx);
-        if self.scan.row >= rows.len() {
-            self.scan.row = rows.len().saturating_sub(1);
-        }
         let (page_list_w, settings_w) = self.scan_effective_panel_widths();
         self.scan.page_list_width = page_list_w;
         self.scan.settings_width = settings_w;
 
-        let focused = self.scan_focused(window);
-        let crop_focus = rows.get(self.scan.row).and_then(|row| match row.act {
-            Act::ContentBox(half) | Act::Edge(half, _)
-                if focused && window.last_input_was_keyboard() =>
-            {
-                Some(half)
-            }
-            _ => None,
-        });
-        let rail = self.scan_rail(rows, focused, &theme, cx);
+        let crop_focus = self.scan.crop_focus;
+        let rail = self.scan_rail(&theme, cx);
         let pages = self.scan_page_list(&theme, cx);
         let preview = self.scan_preview(&theme, crop_focus, cx);
 
@@ -1787,6 +1655,7 @@ impl Viewer {
                 .bg(theme.chrome)
                 .children(drag_pointer)
                 .child(content)
+                .children(self.scan_menu_layer(cx))
                 .into_any_element(),
         )
     }
@@ -1871,7 +1740,7 @@ fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        controls::{ScopeValue, cycle, resolve_mixed, step_dewarp_depth, step_manual_skew},
+        controls::{ScopeValue, clean_up_pages_label, resolve_mixed},
         overlays::{MIN_BOX, alignment_from_normalized, clamp_split_x, zone_bounds_from_drag},
         preview::{
             PREVIEW_ZOOM_MAX, clamp_preview_pan, clamp_preview_zoom, detail_area,
@@ -1888,10 +1757,6 @@ mod tests {
         findings,
         job::{self, Layout},
         review::PageRunState,
-        settings::{
-            AUTO_DEWARP_DEPTH_MAX, AUTO_DEWARP_DEPTH_MIN, Binarization, MANUAL_SKEW_MAX_DEGREES,
-            MANUAL_SKEW_MIN_DEGREES,
-        },
     };
     use gpui::{Modifiers, MouseMoveEvent, MouseUpEvent, point, size};
 
@@ -1953,22 +1818,6 @@ mod tests {
     }
 
     #[test]
-    fn choices_cycle_both_ways() {
-        assert_eq!(
-            cycle(OutputMode::ALL, OutputMode::Auto, -1),
-            OutputMode::Color
-        );
-        assert_eq!(
-            cycle(OutputMode::ALL, OutputMode::Color, 1),
-            OutputMode::Auto
-        );
-        assert_eq!(
-            cycle(Binarization::ALL, Binarization::Auto, 3),
-            Binarization::Wolf
-        );
-    }
-
-    #[test]
     fn summary_text_reports_removed_accessibility_tags() {
         let strings = crate::shell::catalog::Strings::new(0);
         let summary = Summary {
@@ -2002,20 +1851,6 @@ mod tests {
         );
         assert_eq!(resolve_mixed([90u16, 90, 90]), ScopeValue::Uniform(90));
         assert_eq!(resolve_mixed([0u16, 90]), ScopeValue::Mixed);
-    }
-
-    #[test]
-    fn dewarp_depth_and_manual_skew_step_within_contract_bounds() {
-        assert_eq!(step_dewarp_depth(None, 1), 1.5);
-        assert_eq!(step_dewarp_depth(None, -1), 0.5);
-        assert_eq!(step_dewarp_depth(Some(0.5), -1), AUTO_DEWARP_DEPTH_MIN);
-        assert_eq!(step_dewarp_depth(Some(4.0), 1), AUTO_DEWARP_DEPTH_MAX);
-
-        assert_eq!(step_manual_skew(None, 1), 0.5);
-        assert_eq!(step_manual_skew(None, -1), -0.5);
-        assert_eq!(step_manual_skew(Some(-0.5), 1), 0.0);
-        assert_eq!(step_manual_skew(Some(15.0), 1), MANUAL_SKEW_MAX_DEGREES);
-        assert_eq!(step_manual_skew(Some(-15.0), -1), MANUAL_SKEW_MIN_DEGREES);
     }
 
     #[test]
@@ -2751,18 +2586,17 @@ mod tests {
                     ..Modifiers::default()
                 };
                 // Start on page 1, Ctrl-click page 2 twice: page 2 becomes current, but only page 1
-                // remains in the selection that Act::CleanUpPage executes.
+                // remains in the selection that page cleanup executes.
                 viewer.scan_select_page(2, toggle, cx);
                 viewer.scan_select_page(2, toggle, cx);
                 assert_eq!(viewer.scan.page, 2);
                 assert_eq!(viewer.scan_selected_pages(), vec![1]);
 
-                let rows = viewer.scan_rows(cx);
-                let clean_page_row = rows
-                    .iter()
-                    .find(|row| row.act == Act::CleanUpPage)
-                    .expect("CleanUpPage row");
-                assert_eq!(clean_page_row.label, "Clean up page 1");
+                let strings = &cx.global::<Settings>().active.strings;
+                assert_eq!(
+                    clean_up_pages_label(&viewer.scan_selected_pages(), viewer.scan.page, strings),
+                    "Clean up page 1"
+                );
             });
         });
         let _ = std::fs::remove_dir_all(dir);

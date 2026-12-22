@@ -20,8 +20,6 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
-/// One keyboard step of a content box edge, as a share of the page.
-pub(super) const NUDGE: f64 = 0.005;
 /// How near an edge or corner a press grips it.
 pub(super) const GRIP: f32 = 8.;
 /// How near the spread divider a press grips it.

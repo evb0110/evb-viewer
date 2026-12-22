@@ -33,6 +33,7 @@ macro_rules! choice {
         }
 
         impl $name {
+            #[allow(dead_code)]
             pub const ALL: &[Self] = &[$(Self::$variant),+];
         }
     };
