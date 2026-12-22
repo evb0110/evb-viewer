@@ -1949,6 +1949,9 @@ impl WorkspaceWindow {
                     .find(|tab| self.tabs[tab].read(cx).is_settings_page())
                 {
                     self.activate(&tab, window, cx);
+                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
+                        viewer.update(cx, |v, cx| v.open_settings_page(window, cx));
+                    }
                     return;
                 }
                 if let Some(viewer) = self.active_viewer().cloned()
