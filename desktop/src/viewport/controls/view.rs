@@ -2289,7 +2289,7 @@ impl Viewer {
             .items_center()
             .justify_between()
             .gap(px(tokens::START_RECENT_HEADER_GAP * scale))
-            .pb(px(tokens::SPACE_9XL * scale))
+            .pb(px(tokens::SPACE_MD * scale))
             .child(
                 div()
                     .id("recent-title")
@@ -2873,7 +2873,7 @@ impl Viewer {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .gap(px(tokens::START_MAIN_GAP * scale))
+                .gap(px(tokens::SPACE_9XL * scale))
                 .child(open_panel)
                 .child(recent)
                 .into_any_element();
@@ -3410,6 +3410,8 @@ mod tests {
         let split_large = super::super::settings_page::start_layout(500.0, 1.125);
         assert!(!split_large.side_rail);
         assert!(recent_table_is_compact(split_large.main_width, 1.125));
+        let top_row = super::super::settings_page::start_layout(900.0, 1.0);
+        assert!(!recent_table_is_compact(top_row.main_width, 1.0));
         let wide = super::super::settings_page::start_layout(1440.0, 1.0);
         assert!(wide.side_rail);
         assert!(!recent_table_is_compact(wide.main_width, 1.0));

@@ -2285,15 +2285,17 @@ mod tests {
         assert!(mac.side_rail);
         assert!(mac.two_column_rows);
 
-        // R18.2: Stable's `@container (max-width: 880px)` is inclusive and in CSS px,
-        // independent of UI scale.
+        // The 880 px breakpoint is inclusive and measured inside the pane padding.
         assert!(!start_layout(800.0, 0.90).side_rail);
-        assert!(!start_layout(900.0, 1.0).side_rail);
+        let narrow = start_layout(900.0, 1.0);
+        assert!(!narrow.side_rail);
+        assert!(narrow.two_column_rows);
         assert!(!start_layout(912.0, 1.0).side_rail);
         assert!(start_layout(913.0, 1.0).side_rail);
+        assert!(start_layout(1280.0, 1.0).side_rail);
         assert!(start_layout(1024.0, 1.25).side_rail);
 
-        // 800px window (<= 880px): rail collapses to top row, main stays wide enough for 2 cols.
+        // At 800 px the top row leaves room for two settings columns.
         let medium = start_layout(800.0, 1.0);
         assert!(!medium.side_rail);
         assert!(medium.two_column_rows);
