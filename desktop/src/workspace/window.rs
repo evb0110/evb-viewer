@@ -1522,8 +1522,6 @@ impl WorkspaceWindow {
             ui::ToastLifetime::Failure
         };
         let item = ui::ToastItem::new(toast_id, tone, notice.text.clone())
-            .details(notice.text.clone())
-            .copy_text(notice.text.clone())
             .lifetime(lifetime)
             .on_dismiss(move |_, cx| {
                 let _ = weak.update(cx, |workspace, cx| {

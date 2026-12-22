@@ -68,15 +68,138 @@ fn a_sharing_violation_after_staging_is_identified_only_if_the_original_remains(
 }
 
 #[test]
-fn unrepresentable_selection_is_not_silently_replaced_by_its_bounds() {
+fn markers_accepts_tilted_rtl_rotated_and_cropped_ocr_quads() {
+    // Cropped scanned page: MediaBox 595x842, CropBox [9, 36, 568, 824].
+    let cropped_page = PageBox {
+        view_box: [9., 36., 568., 824.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let crop_w = 568. - 9.;
+    let crop_h = 824. - 36.;
+
+    let tilted_quad =
+        |origin_x: f64, origin_y: f64, width: f64, height: f64, deg: f64| -> [f64; 8] {
+            let rad = deg.to_radians();
+            let (cos, sin) = (rad.cos(), rad.sin());
+            let (ax, ay) = (cos * width, sin * width);
+            let (cx, cy) = (-sin * height, cos * height);
+            [
+                origin_x + cx,
+                origin_y + cy,
+                origin_x + ax + cx,
+                origin_y + ay + cy,
+                origin_x,
+                origin_y,
+                origin_x + ax,
+                origin_y + ay,
+            ]
+        };
+
+    // 1. Tilt of 0.3° and 2° on an offset CropBox.
+    for deg in [0.3_f64, 2.0_f64, -2.0_f64] {
+        let q = tilted_quad(100., 500., 160., 14., deg);
+        let (bounds, lines) = geometry::markers(cropped_page, &[q]).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert!(bounds.valid());
+        assert_eq!(bounds, lines[0]);
+        let xs = [q[0], q[2], q[4], q[6]];
+        let ys = [q[1], q[3], q[5], q[7]];
+        let expected_left = (xs.into_iter().reduce(f64::min).unwrap() - 9.) / crop_w;
+        let expected_right = (xs.into_iter().reduce(f64::max).unwrap() - 9.) / crop_w;
+        let expected_top = (824. - ys.into_iter().reduce(f64::max).unwrap()) / crop_h;
+        let expected_bottom = (824. - ys.into_iter().reduce(f64::min).unwrap()) / crop_h;
+        assert!((bounds.left - expected_left).abs() < 1e-10);
+        assert!((bounds.width - (expected_right - expected_left)).abs() < 1e-10);
+        assert!((bounds.top - expected_top).abs() < 1e-10);
+        assert!((bounds.height - (expected_bottom - expected_top)).abs() < 1e-10);
+    }
+
+    // 2. Mirrored right-to-left (x0 > x1) and reversed corner orders.
+    let rtl = [320., 614., 200., 614., 320., 600., 200., 600.];
+    let (rtl_bounds, rtl_lines) = geometry::markers(cropped_page, &[rtl]).unwrap();
+    assert_eq!(rtl_lines.len(), 1);
+    assert!(rtl_bounds.valid());
+    assert!((rtl_bounds.left - (200. - 9.) / crop_w).abs() < 1e-10);
+    assert!((rtl_bounds.width - 120. / crop_w).abs() < 1e-10);
+
+    // 3. Strongly turned text (90°).
+    let vertical = tilted_quad(300., 400., 120., 14., 90.0);
+    let (vert_bounds, vert_lines) = geometry::markers(cropped_page, &[vertical]).unwrap();
+    assert_eq!(vert_lines.len(), 1);
+    assert!(vert_bounds.valid());
+    assert!((vert_bounds.width - 14. / crop_w).abs() < 1e-10);
+    assert!((vert_bounds.height - 120. / crop_h).abs() < 1e-10);
+
+    // 4. Glyph sticking past the crop edge clips to the crop box; fully-outside and empty quads drop.
+    let past_left_and_top = [2., 832., 80., 832., 2., 810., 80., 810.];
+    let fully_outside = [580., 500., 595., 500., 580., 480., 595., 480.];
+    let empty_quad = [200., 500., 200., 500., 200., 500., 200., 500.];
+    let (clipped_bounds, clipped_lines) = geometry::markers(
+        cropped_page,
+        &[fully_outside, empty_quad, past_left_and_top],
+    )
+    .unwrap();
+    assert_eq!(clipped_lines.len(), 1);
+    assert!(clipped_bounds.valid());
+    assert_eq!(clipped_bounds.left, 0.0);
+    assert_eq!(clipped_bounds.top, 0.0);
+    assert!((clipped_bounds.width - (80. - 9.) / crop_w).abs() < 1e-10);
+    assert!((clipped_bounds.height - (824. - 810.) / crop_h).abs() < 1e-10);
+
+    // 5. Fails with "selection-empty" only when no usable boxes remain.
     let mut session = PilotEdit::new("unused.pdf".into(), None);
-    assert!(session.highlight(0, page(), &[]).is_err());
-    assert!(
-        session
-            .highlight(0, page(), &[[30., 100., 110., 100., 31., 90., 111., 90.]])
-            .is_err()
-    );
+    let err_empty = session.highlight(0, cropped_page, &[]).unwrap_err();
+    assert_eq!(err_empty.code, "selection-empty");
+    let err_outside = session
+        .highlight(0, cropped_page, &[fully_outside, empty_quad])
+        .unwrap_err();
+    assert_eq!(err_outside.code, "selection-empty");
     assert!(!session.undo());
+
+    // 6. All four markup subtypes succeed on tilted + RTL + cropped OCR quads;
+    //    Highlight unions overlapping tilted lines while Underline keeps per-quad rects.
+    let line_1 = tilted_quad(60., 520., 400., 14., 2.0);
+    let line_2 = tilted_quad(60., 504., 400., 14., 2.0);
+    for subtype in ["Highlight", "Underline", "StrikeOut", "Squiggly"] {
+        let mut edits = PilotEdit::new("unused.pdf".into(), None);
+        let id = edits
+            .markup(
+                subtype,
+                0,
+                cropped_page,
+                &[line_1, line_2, rtl],
+                "#ffd400",
+                0.5,
+            )
+            .unwrap();
+        let entity = edits.get(&id).unwrap();
+        let rects: Vec<geometry::Rect> =
+            serde_json::from_value(entity.fields["quadPoints"].clone()).unwrap();
+        assert!(!rects.is_empty());
+        assert!(rects.iter().all(geometry::Rect::valid));
+        if subtype == "Highlight" {
+            for (i, a) in rects.iter().enumerate() {
+                for b in &rects[i + 1..] {
+                    assert!(
+                        !geometry::overlaps(a, b),
+                        "Highlight union must not double-paint overlapping tilted lines"
+                    );
+                }
+            }
+        } else {
+            assert_eq!(
+                rects.len(),
+                3,
+                "{subtype} must keep one marker rect per usable quad"
+            );
+        }
+    }
+
+    // 7. Rect::from_pdf keeps strict bounds validation for notes and labels.
+    assert!(geometry::Rect::from_pdf(cropped_page, [2., 810., 80., 832.]).is_err());
+    assert!(geometry::Rect::from_pdf(cropped_page, [80., 500., 40., 520.]).is_err());
+    assert!(geometry::Rect::from_pdf(cropped_page, [50., 500., 150., 520.]).is_ok());
 }
 
 #[test]

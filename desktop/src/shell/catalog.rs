@@ -94,7 +94,6 @@ impl Strings {
     }
 
     /// The locale's decimal separator (`.` in English, `,` in German/Russian/etc.).
-    #[allow(dead_code)]
     pub fn decimal_separator(&self) -> &'static str {
         self.number_format().decimal
     }
