@@ -36,7 +36,8 @@ const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailedSave {
     Save,
-    SaveAs(Option<PathBuf>),
+    SaveAs { path: PathBuf, fact: Option<String> },
+    PickSaveAs,
     Repair,
 }
 
@@ -591,10 +592,9 @@ impl SharedDocument {
     /// already running.
     pub fn begin_save(
         &mut self,
-        save_as: Option<&Path>,
+        intent: FailedSave,
         revision: &str,
         pages: std::sync::Arc<[crate::layout::PageBox]>,
-        repair: bool,
         cx: &mut Context<Self>,
     ) -> Option<Result<SaveTicket, Error>> {
         if self.saving {
@@ -625,6 +625,11 @@ impl SharedDocument {
                 "OCR is applying its result. Save again in a moment.",
             )));
         }
+        let save_as = match &intent {
+            FailedSave::SaveAs { path, .. } => Some(path.as_path()),
+            FailedSave::Save | FailedSave::Repair => None,
+            FailedSave::PickSaveAs => return None,
+        };
         let optimize_lossless = save_as.is_some()
             && cx
                 .try_global::<crate::shell::settings::Settings>()
@@ -633,18 +638,12 @@ impl SharedDocument {
             save_as,
             revision,
             pages,
-            repair,
+            matches!(intent, FailedSave::Repair),
             optimize_lossless,
         );
         self.saving = ticket.is_ok();
         if self.saving {
-            self.saving_intent = Some(if repair {
-                FailedSave::Repair
-            } else if let Some(path) = save_as {
-                FailedSave::SaveAs(Some(path.to_path_buf()))
-            } else {
-                FailedSave::Save
-            });
+            self.saving_intent = Some(intent);
             self.failed_save = None;
             self.drafts.reset();
         }
@@ -660,7 +659,7 @@ impl SharedDocument {
     ) -> Result<String, Error> {
         self.saving = false;
         let intent = self.saving_intent.take();
-        let save_as = matches!(intent, Some(FailedSave::SaveAs(_)));
+        let save_as = matches!(intent, Some(FailedSave::SaveAs { .. }));
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);

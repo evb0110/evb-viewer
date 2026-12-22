@@ -170,7 +170,12 @@ mod tests {
             let gate = readers.push_open_gate();
             shared.update(cx, |shared, cx| {
                 let ticket = shared
-                    .begin_save(None, "rev-1", vec![PAGE; 4].into(), false, cx)
+                    .begin_save(
+                        crate::workspace::document::FailedSave::Save,
+                        "rev-1",
+                        vec![PAGE; 4].into(),
+                        cx,
+                    )
                     .unwrap()
                     .unwrap();
                 shared.finish_save(ticket.run(), cx).unwrap();

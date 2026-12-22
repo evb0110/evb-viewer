@@ -4877,13 +4877,13 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
     let pages: std::sync::Arc<[crate::layout::PageBox]> = std::sync::Arc::from([page]);
     cx.update(|cx| {
         shared.update(cx, |doc, cx| {
-            let first = doc.begin_save(None, &revision, pages.clone(), false, cx);
+            let first = doc.begin_save(document::FailedSave::Save, &revision, pages.clone(), cx);
             assert!(
                 matches!(first, Some(Ok(_))),
                 "first Save on shared document starts"
             );
             assert!(
-                doc.begin_save(None, &revision, pages.clone(), false, cx)
+                doc.begin_save(document::FailedSave::Save, &revision, pages.clone(), cx)
                     .is_none(),
                 "second view cannot start a concurrent Save on the same SharedDocument"
             );
@@ -5127,7 +5127,15 @@ fn saved_as(
     cx.update(|cx| {
         let ticket = shared
             .update(cx, |doc, cx| {
-                doc.begin_save(Some(&b), &revision, [page].into(), false, cx)
+                doc.begin_save(
+                    document::FailedSave::SaveAs {
+                        path: b.clone(),
+                        fact: None,
+                    },
+                    &revision,
+                    [page].into(),
+                    cx,
+                )
             })
             .unwrap()
             .unwrap();

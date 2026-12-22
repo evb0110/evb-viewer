@@ -1,4 +1,4 @@
-use super::{Action, Command, NoteDraft, PilotEdit, Tool};
+use super::{Action, Command, FailedSave, NoteDraft, PilotEdit, Tool};
 use crate::shell::commands::Origin;
 use crate::viewport::tab::tests::{PAGE, editable_tab, linked};
 use std::fs;
@@ -86,7 +86,7 @@ fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
             // 1. Clean save (no-op) must not leave a stuck notice.
-            viewer.publish(None, false, cx);
+            viewer.publish(FailedSave::Save, cx);
             assert_eq!(
                 viewer.editor.notice, None,
                 "clean save must not leave status.allSaved stuck in editor.notice"
@@ -131,7 +131,13 @@ fn retry_after_failed_save_as_retries_copy_and_never_writes_original_or_reports_
     // Case 1: clean document A, Save As to copy B fails; retry must retry copy B, not clear failure as saved.
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
-            viewer.publish(Some(copy_path.clone()), false, cx);
+            viewer.publish(
+                FailedSave::SaveAs {
+                    path: copy_path.clone(),
+                    fact: None,
+                },
+                cx,
+            );
         });
     });
     cx.run_until_parked();
@@ -167,7 +173,13 @@ fn retry_after_failed_save_as_retries_copy_and_never_writes_original_or_reports_
                 )
                 .unwrap();
             viewer.commit_edits(edits, cx);
-            viewer.publish(Some(copy_path.clone()), false, cx);
+            viewer.publish(
+                FailedSave::SaveAs {
+                    path: copy_path.clone(),
+                    fact: None,
+                },
+                cx,
+            );
         });
     });
     cx.run_until_parked();
@@ -184,6 +196,28 @@ fn retry_after_failed_save_as_retries_copy_and_never_writes_original_or_reports_
     );
     cx.run_until_parked();
     let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn retry_after_failed_save_as_prompts_before_replacing_a_new_file(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("failed-save-as-new-file", cx);
+    let path = dir.join("copy.pdf");
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| view.read(cx).shared().unwrap().read(cx).save_failed()));
+    assert!(!path.exists());
+    fs::write(&path, b"new file").unwrap();
+
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    assert_eq!(fs::read(&path).unwrap(), b"new file");
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(fs::read(&path).unwrap(), b"new file");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 fn sticky(text: &str) -> NoteDraft {
