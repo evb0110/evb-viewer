@@ -795,8 +795,16 @@ impl Viewer {
         // This view is the one in front; its state is the one the menu shows.
         context.has_window = true;
         context.focus = self.focus_state(window, cx);
-        context.text_field_focused =
-            context.text_field_focused || window.is_action_available(&crate::field::Cut, cx);
+        context.text_edit = crate::field::focused_edit_state(window, cx)
+            .or_else(|| {
+                self.password_can_paste()
+                    .then_some(crate::field::EditState {
+                        can_cut: false,
+                        can_copy: false,
+                        can_paste: true,
+                    })
+            })
+            .or(context.text_edit);
         let focus = context.focus;
         shell::menus::build(context, &strings)
             .into_iter()
@@ -2253,8 +2261,7 @@ fn menu_rows(
             } => {
                 let (choice, shortcut, icon) = if let Some(os_action) = os_action {
                     let shortcut = os_action_hint(os_action);
-                    let icon = Action::from_gpui_action(action.as_ref())
-                        .map_or("", shell::menu_icons::icon);
+                    let icon = shell::menu_icons::os_action(os_action);
                     (Choice::Dispatch(Dispatch(action)), shortcut, icon)
                 } else {
                     match Action::from_gpui_action(action.as_ref()) {
@@ -2267,7 +2274,10 @@ fn menu_rows(
                             command.hint(),
                             shell::menu_icons::icon(command),
                         ),
-                        None => (Choice::Dispatch(Dispatch(action)), String::new(), ""),
+                        None => {
+                            let icon = shell::menu_icons::gpui_action(action.as_ref());
+                            (Choice::Dispatch(Dispatch(action)), String::new(), icon)
+                        }
                     }
                 };
                 let mut row = ui::MenuItem::new(choice, name)
