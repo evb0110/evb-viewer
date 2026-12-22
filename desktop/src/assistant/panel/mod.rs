@@ -28,9 +28,9 @@ use crate::{
     viewport::Viewer,
 };
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Entity, FocusHandle, Focusable, KeyBinding,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role as A11y,
-    ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
+    AnyElement, App, AppContext, ClickEvent, Entity, Focusable, KeyBinding, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role as A11y, ScrollHandle,
+    SharedString, Window, actions, div, prelude::*, px,
 };
 
 actions!(
@@ -86,6 +86,7 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         picker_search,
         picker_state,
         expanded_image: None,
+        dismissed_banner: None,
         instance: None,
         copied: None,
     };
@@ -196,10 +197,11 @@ pub(super) fn focus_composer(owner: &DocumentTab, window: &mut Window, cx: &mut 
 }
 
 /// A labelled control: a tab stop that runs `act` on click, Enter or Space.
+#[cfg(test)]
 pub(super) fn control(
     id: &'static str,
     label: String,
-    focus: &FocusHandle,
+    focus: &gpui::FocusHandle,
     theme: Theme,
     body: AnyElement,
     act: impl Fn(&mut Window, &mut App) + Clone + 'static,
@@ -343,9 +345,6 @@ pub fn mount(
         .as_ref()
         .and_then(|(key, _)| assistant.chats.as_ref().and_then(|c| c.get(key)));
     let instance_id = runtime::selected_for(&owner, cx).unwrap_or_default();
-    let instance_name = Some(&instance_id)
-        .and_then(|id| assistant.instances.as_ref()?.iter().find(|i| &i.id == id))
-        .map(|i| i.display_name.clone());
     let has_messages = conversation.is_some_and(|c| !c.messages.is_empty());
     let conversation_status = conversation.map(|c| c.status.clone());
     let secret_rows: Vec<AnyElement> = assistant
@@ -364,6 +363,7 @@ pub fn mount(
     let panel_copied = panel.copied;
     let popover_entity = panel.popover.clone();
     let expanded_image = panel.expanded_image;
+    let dismissed_banner = panel.dismissed_banner.clone();
     let pasted: Vec<(u64, String, std::sync::Arc<gpui::Image>)> = panel
         .images
         .iter()
@@ -379,6 +379,7 @@ pub fn mount(
 
     let messages = timeline::render_timeline(
         &owner,
+        target.clone(),
         key.as_ref().map(|(k, _)| k),
         has_document,
         state.file_name.as_deref(),
@@ -397,13 +398,16 @@ pub fn mount(
         .unwrap_or_else(|| text(cx, "assistant.title"));
     let header_el = header::render_header(
         &owner,
+        target.clone(),
         target.viewer.clone(),
         heading,
+        has_document,
+        buttons[1].clone(),
         buttons[3].clone(),
         theme,
         cx,
     );
-    let tools_el = header::render_tools(&owner, target.clone(), instance_name, &buttons, theme, cx);
+    let banner_el = header::render_provider_banner(&owner, dismissed_banner.as_deref(), theme, cx);
     let lightbox_el = composer::render_lightbox(&owner, &pasted, expanded_image, theme, window, cx);
 
     let persisted_width = cx.global::<Settings>().active.assistant_width as f32;
@@ -542,7 +546,7 @@ pub fn mount(
                     .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
                     .on_action(|_: &PanelPrevious, window, cx| window.focus_prev(cx))
                     .child(header_el)
-                    .child(tools_el)
+                    .when_some(banner_el, |el, banner| el.child(banner))
                     .children(secret_rows)
                     .child(messages)
                     .child(composer_el),

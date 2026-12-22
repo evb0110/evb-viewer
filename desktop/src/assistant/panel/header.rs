@@ -1,15 +1,21 @@
-//! Panel header, provider switcher bar, new-chat action, and secret fields.
-use super::{Target, control, key_of, secret_control, set_open, text};
+//! Single-row panel header, dismissible `AssistantProviderBanner`, new-chat
+//! action, and secret fields matching Stable's `AgentAssistantPanel.vue` and
+//! `AssistantProviderBanner.vue`.
+use super::{Target, key_of, secret_control, selected_instance, set_open, text};
 use crate::{
     assistant::{
         chat::DocumentTab,
-        runtime::{self, Assistant},
+        runtime::{self, Assistant, Catalog},
         secrets::Secret,
     },
-    shell::theme::Theme,
+    shell::theme::{KeyboardControl, Theme},
+    ui::{IconButton, TooltipExt as _, tokens},
     viewport::Viewer,
 };
-use gpui::{AnyElement, App, Entity, FocusHandle, Role as A11y, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, KeyDownEvent, Role as A11y,
+    SharedString, Window, div, prelude::*, px, svg,
+};
 use std::rc::Rc;
 
 pub(super) fn new_chat(target: &Target, cx: &mut App) {
@@ -18,10 +24,15 @@ pub(super) fn new_chat(target: &Target, cx: &mut App) {
     {
         chats.discard(&key);
     }
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
+        panel.copied = None;
+        panel.error = None;
+    }
     runtime::trace(cx);
     cx.refresh_windows();
 }
 
+#[cfg(test)]
 pub(super) fn next_instance(owner: &DocumentTab, cx: &mut App) {
     runtime::load_instances(cx);
     let current = runtime::selected_for(owner, cx);
@@ -44,6 +55,25 @@ pub(super) fn next_instance(owner: &DocumentTab, cx: &mut App) {
     let next = enabled[at].clone();
     runtime::select_instance(owner, next, cx);
     runtime::trace(cx);
+    cx.refresh_windows();
+}
+
+pub(super) fn dismiss_banner(owner: &DocumentTab, status_key: String, cx: &mut App) {
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
+        panel.dismissed_banner = Some(status_key);
+    }
+    cx.refresh_windows();
+}
+
+pub(super) fn refresh_status(owner: &DocumentTab, cx: &mut App) {
+    runtime::load_instances(cx);
+    if let Some(instance) = selected_instance(owner, cx) {
+        // Clear any failed/ready catalog entry so Refresh re-probes cleanly.
+        cx.global_mut::<Assistant>().catalogs.remove(&instance.id);
+        runtime::probe(&instance, cx);
+    } else {
+        runtime::probe_enabled(cx);
+    }
     cx.refresh_windows();
 }
 
@@ -110,41 +140,74 @@ pub(super) fn secret_row(
         .into_any_element()
 }
 
+/// Stable's single-row panel header: leading `ph:chat-circle-dots`, truncated
+/// document title with tooltip, New chat (`ph:plus`), and Close (`ph:x`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_header(
     owner: &DocumentTab,
+    target: Rc<Target>,
     close_viewer: Entity<Viewer>,
     heading: String,
+    has_document: bool,
+    new_chat_focus: FocusHandle,
     close_focus: FocusHandle,
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
     let close_target = owner.clone();
+    let new_target = target;
     div()
+        .id("assistant-header")
+        .flex_none()
         .flex()
         .items_center()
-        .justify_between()
-        .px_2()
-        .py_1()
+        .min_w_0()
+        .gap(px(tokens::SPACE_3XL))
+        .px(px(tokens::SPACE_9XL))
+        .py(px(tokens::SPACE_3XL))
         .border_b_1()
         .border_color(theme.border)
+        .child(
+            svg()
+                .path("ph:chat-circle-dots")
+                .size(px(tokens::ICON_SIZE_MD))
+                .flex_none()
+                .text_color(theme.primary),
+        )
         .child(
             div()
                 .id("assistant-heading")
                 .role(A11y::Heading)
-                .aria_label(heading.clone())
+                .aria_label(SharedString::from(heading.clone()))
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(heading),
+                .text_size(px(tokens::TEXT_SIZE_BODY))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .child(heading.clone())
+                .app_tooltip(SharedString::from(heading), ""),
         )
         .child(
-            crate::ui::IconButton::new("assistant-close", "ph:x", text(cx, "assistant.close"))
-                .size(px(28.))
-                .icon_size(px(18.))
-                .icon_color(theme.primary)
-                .hover_bg(theme.selected)
+            IconButton::new(
+                "assistant-new-chat",
+                "ph:plus",
+                text(cx, "assistant.newChat"),
+            )
+            .size(px(tokens::CONTROL_HEIGHT_XS))
+            .icon_size(px(tokens::ICON_SIZE_XS))
+            .icon_color(theme.muted)
+            .hover_bg(theme.hover)
+            .disabled(!has_document)
+            .focus_handle(new_chat_focus)
+            .on_click(move |_, _, cx| new_chat(&new_target, cx)),
+        )
+        .child(
+            IconButton::new("assistant-close", "ph:x", text(cx, "assistant.close"))
+                .size(px(tokens::CONTROL_HEIGHT_XS))
+                .icon_size(px(tokens::ICON_SIZE_XS))
+                .icon_color(theme.muted)
+                .hover_bg(theme.hover)
                 .focus_handle(close_focus)
                 .on_click(move |_, window, cx| {
                     set_open(&close_target, Some(&close_viewer), false, window, cx)
@@ -153,53 +216,210 @@ pub(super) fn render_header(
         .into_any_element()
 }
 
-pub(super) fn render_tools(
+/// Dismissible provider status strip/banner matching Stable's `AssistantProviderBanner.vue`.
+pub(super) fn render_provider_banner(
     owner: &DocumentTab,
-    target: Rc<Target>,
-    instance_name: Option<String>,
-    buttons: &[FocusHandle],
+    dismissed: Option<&str>,
     theme: Theme,
     cx: &App,
-) -> AnyElement {
-    let provider_label = format!(
-        "{}: {}",
-        text(cx, "assistant.provider"),
-        instance_name
-            .clone()
-            .unwrap_or_else(|| text(cx, "assistant.instanceMissing"))
-    );
-    let new_target = target;
-    let provider_owner = owner.clone();
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .px_2()
-        .py_1()
-        .child(control(
-            "assistant-provider",
-            provider_label,
-            &buttons[0],
-            theme,
-            div()
-                .text_xs()
-                .child(instance_name.unwrap_or_default())
-                .into_any_element(),
-            move |_, cx| next_instance(&provider_owner, cx),
-        ))
-        .child(
-            crate::ui::IconButton::new(
-                "assistant-new-chat",
-                "ph:plus",
-                text(cx, "assistant.newChat"),
+) -> Option<AnyElement> {
+    let assistant = cx.global::<Assistant>();
+    let instance = selected_instance(owner, cx);
+
+    enum BannerKind {
+        Checking {
+            label: String,
+        },
+        Alert {
+            title: String,
+            body: String,
+            status_key: String,
+        },
+    }
+
+    let kind = match instance {
+        None => {
+            let body = assistant
+                .instances_error
+                .clone()
+                .unwrap_or_else(|| text(cx, "assistant.instanceMissing"));
+            let status_key = format!("missing:{body}");
+            if dismissed == Some(status_key.as_str()) {
+                return None;
+            }
+            BannerKind::Alert {
+                title: text(cx, "assistant.title"),
+                body,
+                status_key,
+            }
+        }
+        Some(ref inst) if !inst.enabled => {
+            let body = text(cx, "assistant.instanceDisabled");
+            let status_key = format!("{}:disabled", inst.id);
+            if dismissed == Some(status_key.as_str()) {
+                return None;
+            }
+            BannerKind::Alert {
+                title: inst.display_name.clone(),
+                body,
+                status_key,
+            }
+        }
+        Some(ref inst) => match assistant.catalogs.get(&inst.id) {
+            Some(Catalog::Checking) => BannerKind::Checking {
+                label: inst.display_name.clone(),
+            },
+            Some(Catalog::Failed(why)) => {
+                let status_key = format!("{}:failed:{why}", inst.id);
+                if dismissed == Some(status_key.as_str()) {
+                    return None;
+                }
+                BannerKind::Alert {
+                    title: inst.display_name.clone(),
+                    body: why.clone(),
+                    status_key,
+                }
+            }
+            Some(Catalog::Ready(_)) | None => return None,
+        },
+    };
+
+    let refresh_owner = owner.clone();
+    match kind {
+        BannerKind::Checking { label } => {
+            let checking_text = text(cx, "assistant.checkingInstance").replace("{label}", &label);
+            Some(
+                div()
+                    .id("assistant-provider-banner")
+                    .role(A11y::Status)
+                    .flex_none()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(tokens::SPACE_LG))
+                    .mx(px(tokens::SPACE_9XL))
+                    .mt(px(tokens::SPACE_9XL))
+                    .py(px(tokens::SPACE_SM))
+                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                    .text_color(theme.muted)
+                    .child(
+                        svg()
+                            .path("ph:circle-notch")
+                            .size(px(tokens::ICON_SIZE_XS))
+                            .flex_none()
+                            .text_color(theme.muted),
+                    )
+                    .child(checking_text)
+                    .child(
+                        IconButton::new(
+                            "assistant-banner-refresh",
+                            "ph:arrows-clockwise",
+                            text(cx, "assistant.refresh"),
+                        )
+                        .size(px(tokens::CONTROL_HEIGHT_XS))
+                        .icon_size(px(tokens::ICON_SIZE_XS))
+                        .icon_color(theme.muted)
+                        .hover_bg(theme.hover)
+                        .on_click(move |_, _, cx| refresh_status(&refresh_owner, cx)),
+                    )
+                    .into_any_element(),
             )
-            .size(px(28.))
-            .icon_size(px(18.))
-            .icon_color(theme.primary)
-            .hover_bg(theme.selected)
-            .focus_handle(buttons[1].clone())
-            .on_click(move |_, _, cx| new_chat(&new_target, cx)),
-        )
-        .into_any_element()
+        }
+        BannerKind::Alert {
+            title,
+            body,
+            status_key,
+        } => {
+            let dismiss_owner = owner.clone();
+            let refresh_label = text(cx, "assistant.refresh");
+            let refresh_key_owner = owner.clone();
+            Some(
+                div()
+                    .id("assistant-provider-banner")
+                    .role(A11y::Alert)
+                    .flex_none()
+                    .min_w_0()
+                    .mx(px(tokens::SPACE_9XL))
+                    .mt(px(tokens::SPACE_9XL))
+                    .p(px(tokens::SPACE_9XL))
+                    .rounded(px(tokens::RADIUS_3XL))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.elevated)
+                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                    .text_color(theme.text)
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens::SPACE_LG))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(tokens::SPACE_SM))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                IconButton::new(
+                                    "assistant-banner-dismiss",
+                                    "ph:x",
+                                    text(cx, "assistant.dismissStatus"),
+                                )
+                                .size(px(tokens::CONTROL_HEIGHT_XS))
+                                .icon_size(px(tokens::ICON_SIZE_XS))
+                                .icon_color(theme.muted)
+                                .hover_bg(theme.hover)
+                                .on_click(move |_, _, cx| {
+                                    dismiss_banner(&dismiss_owner, status_key.clone(), cx);
+                                }),
+                            ),
+                    )
+                    .child(div().whitespace_normal().text_color(theme.text).child(body))
+                    .child(
+                        div().flex().items_center().child(
+                            div()
+                                .id("assistant-banner-refresh-btn")
+                                .role(A11y::Button)
+                                .aria_label(SharedString::from(refresh_label.clone()))
+                                .keyboard_control(theme)
+                                .flex()
+                                .items_center()
+                                .gap(px(tokens::SPACE_SM))
+                                .px(px(tokens::SPACE_3XL))
+                                .py(px(tokens::SPACE_SM))
+                                .rounded(px(tokens::RADIUS_SM))
+                                .cursor_pointer()
+                                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                .text_color(theme.text)
+                                .hover(move |s| s.bg(theme.hover))
+                                .on_click(move |_: &ClickEvent, _, cx| {
+                                    refresh_status(&refresh_owner, cx);
+                                })
+                                .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                        && !event.keystroke.modifiers.modified()
+                                    {
+                                        refresh_status(&refresh_key_owner, cx);
+                                        cx.stop_propagation();
+                                    }
+                                })
+                                .child(
+                                    svg()
+                                        .path("ph:arrows-clockwise")
+                                        .size(px(tokens::ICON_SIZE_XS))
+                                        .text_color(theme.muted),
+                                )
+                                .child(refresh_label),
+                        ),
+                    )
+                    .into_any_element(),
+            )
+        }
+    }
 }

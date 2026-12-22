@@ -167,6 +167,39 @@ pub(super) fn send_preset(
     deliver(target, outgoing, window, cx);
 }
 
+/// Resends the latest user message in this conversation without touching the
+/// composer's unsent draft, matching Stable's `retry()`.
+pub(super) fn retry_last(target: &Target, window: &mut Window, cx: &mut App) {
+    let Some((key, _)) = key_of(target, cx) else {
+        return;
+    };
+    let Some(last_user) = cx
+        .global::<Assistant>()
+        .chats
+        .as_ref()
+        .and_then(|chats| chats.get(&key))
+        .and_then(|chat| {
+            chat.messages
+                .iter()
+                .rev()
+                .find(|m| m.role == crate::assistant::chat::Role::User)
+                .map(|m| m.text.clone())
+        })
+    else {
+        return;
+    };
+    let Some(instance) = selected_instance(&target.owner, cx).filter(|i| i.enabled) else {
+        return;
+    };
+    let outgoing = Outgoing {
+        shown: last_user.clone(),
+        text: last_user,
+        images: Vec::new(),
+        settings: runtime::settings_for(&target.owner, &instance, cx),
+    };
+    deliver(target, outgoing, window, cx);
+}
+
 static NEXT_IMAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Ctrl+V with an image on the clipboard attaches it; text pastes as before.

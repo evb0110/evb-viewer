@@ -1,14 +1,60 @@
 //! Conversation transcript timeline, markdown rendering, copy, and live status.
-use super::{secret_control, text};
+use super::{Target, composer, picker, secret_control, text};
 use crate::{
     assistant::{
-        chat::{Conversation, DocumentTab, Key, Message, Role, Status},
+        chat::{Conversation, DocumentTab, Key, Message, Notice, Role, Status},
         runtime::{Assistant, CopiedTarget},
     },
-    shell::{catalog::Strings, theme::Theme},
+    shell::{
+        catalog::Strings,
+        settings::Settings,
+        theme::{KeyboardControl, Theme},
+    },
+    ui::tokens,
 };
-use gpui::{AnyElement, App, Role as A11y, ScrollHandle, SharedString, div, prelude::*};
-use std::sync::Arc;
+use gpui::{
+    AnyElement, App, ClickEvent, FontWeight, KeyDownEvent, Role as A11y, ScrollHandle,
+    SharedString, div, prelude::*, px, rgba, svg,
+};
+use std::{rc::Rc, sync::Arc};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ErrorAction {
+    ChangeModel,
+    Retry,
+}
+
+/// Classifies a `Notice` into a timeline error card (with Change model or Retry)
+/// vs a neutral status notice (`assistant.interrupted`, future `freshContext`).
+pub(super) fn classify_error_notice(notice: &Notice, rendered: &str) -> Option<ErrorAction> {
+    if !notice.key.starts_with("dialogs.agentAssistant.") {
+        return None;
+    }
+    if matches!(
+        notice.key,
+        "dialogs.agentAssistant.nodeMissing"
+            | "dialogs.agentAssistant.codexMissing"
+            | "dialogs.agentAssistant.claudeMissing"
+            | "dialogs.agentAssistant.piMissing"
+            | "dialogs.agentAssistant.instanceUnavailable"
+    ) {
+        return Some(ErrorAction::ChangeModel);
+    }
+    let lower = rendered.to_lowercase();
+    if lower.contains("model_not_found")
+        || lower.contains("no such file or directory")
+        || lower.contains("not installed")
+        || (lower.contains("model")
+            && (lower.contains("not supported")
+                || lower.contains("unavailable")
+                || lower.contains("not found")
+                || lower.contains("unknown")))
+    {
+        Some(ErrorAction::ChangeModel)
+    } else {
+        Some(ErrorAction::Retry)
+    }
+}
 
 pub(super) fn busy_status_text(status: &Status, tool: Option<&str>, cx: &App) -> String {
     if matches!(status, Status::Stopping) {
@@ -159,6 +205,7 @@ fn copy_message_by_index(owner: &DocumentTab, key: Option<Key>, index: usize, cx
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_timeline(
     owner: &DocumentTab,
+    target: Rc<Target>,
     key: Option<&Key>,
     has_document: bool,
     file_name: Option<&str>,
@@ -170,16 +217,19 @@ pub(super) fn render_timeline(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
+    let dark = cx.global::<Settings>().active.dark;
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
     let mut messages = div()
         .id("assistant-messages")
         .role(A11y::Log)
-        .aria_label(SharedString::from(text(cx, "assistant.title")))
+        .aria_label(SharedString::from(text(cx, "assistant.conversation")))
         .flex_1()
         .min_h_0()
         .flex()
         .flex_col()
         .gap_2()
-        .p_2()
+        .px(px(tokens::SPACE_9XL))
+        .py(px(tokens::SPACE_12XL))
         .overflow_y_scroll()
         .track_scroll(scroll);
     match conversation.filter(|c| !c.messages.is_empty()) {
@@ -188,9 +238,13 @@ pub(super) fn render_timeline(
                 let name = file_name.unwrap_or_default();
                 (
                     text(cx, "assistant.emptyDocumentTitle"),
-                    strings
-                        .text("assistant.emptyDocumentDescriptionNamed")
-                        .replace("{name}", name),
+                    if name.is_empty() {
+                        text(cx, "assistant.emptyDocumentDescription")
+                    } else {
+                        strings
+                            .text("assistant.emptyDocumentDescriptionNamed")
+                            .replace("{name}", name)
+                    },
                 )
             } else {
                 (
@@ -200,23 +254,29 @@ pub(super) fn render_timeline(
             };
             messages = messages.child(
                 div()
+                    .id("assistant-empty-state")
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap_2()
-                    .py_6()
-                    .px_2()
+                    .gap(px(tokens::SPACE_3XL))
+                    .py(px(tokens::SPACE_16XL))
                     .text_center()
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_family(crate::ui::display_font(cx))
+                            .text_size(px(tokens::TEXT_SIZE_TITLE_LG))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(theme.text)
                             .child(title),
                     )
                     .child(
                         div()
-                            .text_sm()
+                            .mb(px(tokens::SPACE_3XL))
+                            .text_size(px(tokens::TEXT_SIZE_BODY))
+                            .line_height(px(
+                                (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_TEXT).round()
+                            ))
                             .text_color(theme.muted)
                             .whitespace_normal()
                             .child(body),
@@ -226,10 +286,162 @@ pub(super) fn render_timeline(
         }
         Some(conversation) => {
             for (index, message) in conversation.messages.iter().enumerate() {
+                if message.role == Role::Notice {
+                    let rendered = message
+                        .notice
+                        .as_ref()
+                        .map_or_else(|| message.text.clone(), |n| n.render(strings));
+                    if let Some(action) = message
+                        .notice
+                        .as_ref()
+                        .and_then(|n| classify_error_notice(n, &rendered))
+                    {
+                        let (btn_label, btn_icon) = match action {
+                            ErrorAction::ChangeModel => {
+                                (text(cx, "assistant.changeModel"), "ph:caret-up-down")
+                            }
+                            ErrorAction::Retry => (
+                                text(cx, "assistant.turnRetry"),
+                                "ph:arrow-counter-clockwise",
+                            ),
+                        };
+                        let act_owner = owner.clone();
+                        let act_target = target.clone();
+                        let key_owner = owner.clone();
+                        let key_target = target.clone();
+                        messages = messages.child(
+                            div()
+                                .id(("assistant-error", index))
+                                .role(A11y::Alert)
+                                .aria_label(SharedString::from(rendered.clone()))
+                                .mb(px(tokens::SPACE_12XL))
+                                .px(px(tokens::SPACE_9XL))
+                                .py(px(tokens::SPACE_3XL))
+                                .rounded(px(tokens::RADIUS_2XL))
+                                .border_1()
+                                .border_color(theme.error.opacity(0.28))
+                                .bg(theme.error.opacity(0.08))
+                                .flex()
+                                .flex_col()
+                                .gap(px(tokens::SPACE_LG))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(tokens::SPACE_3XL))
+                                        .child(
+                                            svg()
+                                                .path("ph:warning-circle")
+                                                .size(px(tokens::ICON_SIZE_MD))
+                                                .flex_none()
+                                                .mt(px(tokens::SPACE_XS))
+                                                .text_color(theme.error),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                                .text_color(theme.text)
+                                                .whitespace_normal()
+                                                .child(rendered),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .pl(px(tokens::ICON_SIZE_MD + tokens::SPACE_3XL))
+                                        .flex()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .id(("assistant-error-action", index))
+                                                .role(A11y::Button)
+                                                .aria_label(SharedString::from(btn_label.clone()))
+                                                .keyboard_control(theme)
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(tokens::SPACE_SM))
+                                                .px(px(tokens::SPACE_3XL))
+                                                .py(px(tokens::SPACE_SM))
+                                                .rounded(px(tokens::RADIUS_SM))
+                                                .bg(rgba(palette.bg_muted))
+                                                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                                .text_color(theme.text)
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(theme.hover))
+                                                .on_click(move |_: &ClickEvent, window, cx| {
+                                                    match action {
+                                                        ErrorAction::ChangeModel => {
+                                                            picker::open_picker(
+                                                                &act_owner, window, cx,
+                                                            );
+                                                        }
+                                                        ErrorAction::Retry => {
+                                                            composer::retry_last(
+                                                                &act_target,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    }
+                                                })
+                                                .on_key_down(
+                                                    move |event: &KeyDownEvent, window, cx| {
+                                                        if matches!(
+                                                            event.keystroke.key.as_str(),
+                                                            "enter" | "space"
+                                                        ) && !event
+                                                            .keystroke
+                                                            .modifiers
+                                                            .modified()
+                                                        {
+                                                            match action {
+                                                                ErrorAction::ChangeModel => {
+                                                                    picker::open_picker(
+                                                                        &key_owner, window, cx,
+                                                                    );
+                                                                }
+                                                                ErrorAction::Retry => {
+                                                                    composer::retry_last(
+                                                                        &key_target,
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                }
+                                                            }
+                                                            cx.stop_propagation();
+                                                        }
+                                                    },
+                                                )
+                                                .child(
+                                                    svg()
+                                                        .path(btn_icon)
+                                                        .size(px(tokens::ICON_SIZE_XS))
+                                                        .text_color(theme.muted),
+                                                )
+                                                .child(btn_label),
+                                        ),
+                                ),
+                        );
+                    } else {
+                        messages = messages.child(
+                            div()
+                                .id(("assistant-notice", index))
+                                .role(A11y::Status)
+                                .aria_label(SharedString::from(rendered.clone()))
+                                .py(px(tokens::SPACE_3XL))
+                                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                .text_color(theme.muted)
+                                .whitespace_normal()
+                                .child(rendered),
+                        );
+                    }
+                    continue;
+                }
                 let (who, color) = match message.role {
                     Role::User => (text(cx, "assistant.roleUser"), theme.text),
                     Role::Assistant => (text(cx, "assistant.roleAssistant"), theme.text),
-                    Role::Notice => (String::new(), theme.warning),
+                    Role::Notice => unreachable!(),
                 };
                 let notice_body = message.notice.as_ref().map(|n| n.render(strings));
                 let has_text = notice_body

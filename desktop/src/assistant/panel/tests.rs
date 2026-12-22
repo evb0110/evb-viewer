@@ -1016,3 +1016,115 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
         assert_eq!(cx.global::<Assistant>().panels[&owner].expanded_image, None);
     });
 }
+
+#[test]
+fn error_notice_classification_matches_stable() {
+    use super::timeline::{ErrorAction, classify_error_notice};
+    use crate::assistant::chat::Notice;
+
+    // Track A's nodeMissing and install/model failures offer Change model.
+    let node_missing = Notice::new(
+        "dialogs.agentAssistant.nodeMissing",
+        &[("provider", "Codex")],
+    );
+    assert_eq!(
+        classify_error_notice(&node_missing, "Node.js is required to run Codex."),
+        Some(ErrorAction::ChangeModel)
+    );
+    let codex_missing = Notice::new("dialogs.agentAssistant.codexMissing", &[]);
+    assert_eq!(
+        classify_error_notice(&codex_missing, "Codex not found"),
+        Some(ErrorAction::ChangeModel)
+    );
+    let model_err = Notice::new(
+        "dialogs.agentAssistant.providerReported",
+        &[("provider", "Codex"), ("detail", "model_not_found: gpt-99")],
+    );
+    assert_eq!(
+        classify_error_notice(&model_err, "Codex reported: model_not_found: gpt-99"),
+        Some(ErrorAction::ChangeModel)
+    );
+
+    // Transient provider failures offer Retry.
+    let transient = Notice::new(
+        "dialogs.agentAssistant.providerReported",
+        &[("provider", "Codex"), ("detail", "HTTP 503 overloaded")],
+    );
+    assert_eq!(
+        classify_error_notice(&transient, "Codex reported: HTTP 503 overloaded"),
+        Some(ErrorAction::Retry)
+    );
+
+    // Non-error status notices render as muted notices, not error cards.
+    let interrupted = Notice::new("assistant.interrupted", &[]);
+    assert_eq!(classify_error_notice(&interrupted, "Interrupted"), None);
+}
+
+#[gpui::test]
+fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext) {
+    use super::header::{dismiss_banner, render_provider_banner};
+    use crate::assistant::{
+        providers::{Driver, Instance},
+        runtime::Catalog,
+    };
+
+    cx.update(|cx| {
+        cx.set_global(Settings::load(None));
+        crate::ui::install(cx);
+        runtime::install_with(None, false, Vec::new(), cx);
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.instances = Some(vec![Instance {
+            id: "codex".into(),
+            driver: Driver::Codex,
+            display_name: "Codex".into(),
+            enabled: true,
+            binary_path: None,
+            home_path: None,
+            launch_args: None,
+            launch_args_secret: false,
+            launch_args_blob: false,
+            environment: Vec::new(),
+            custom_models: Vec::new(),
+            hidden_models: Vec::new(),
+        }]);
+        assistant.selected = Some("codex".into());
+    });
+
+    let owner = DocumentTab {
+        tab: "tab-banner".into(),
+        document: Some(1),
+    };
+    cx.update(|cx| {
+        ensure(&owner, cx);
+        let theme = Theme::new(false);
+
+        // Checking state renders compact status strip.
+        cx.global_mut::<Assistant>()
+            .catalogs
+            .insert("codex".into(), Catalog::Checking);
+        assert!(render_provider_banner(&owner, None, theme, cx).is_some());
+
+        // Failed state renders alert card until dismissed for that exact status key.
+        cx.global_mut::<Assistant>()
+            .catalogs
+            .insert("codex".into(), Catalog::Failed("CLI exited".into()));
+        assert!(render_provider_banner(&owner, None, theme, cx).is_some());
+        dismiss_banner(&owner, "codex:failed:CLI exited".into(), cx);
+        let dismissed = cx.global::<Assistant>().panels[&owner]
+            .dismissed_banner
+            .clone();
+        assert!(render_provider_banner(&owner, dismissed.as_deref(), theme, cx).is_none());
+
+        // A new failure detail causes the banner to reappear.
+        cx.global_mut::<Assistant>()
+            .catalogs
+            .insert("codex".into(), Catalog::Failed("Different error".into()));
+        assert!(render_provider_banner(&owner, dismissed.as_deref(), theme, cx).is_some());
+
+        // Ready state hides the banner.
+        cx.global_mut::<Assistant>()
+            .catalogs
+            .insert("codex".into(), Catalog::Ready(Vec::new()));
+        assert!(render_provider_banner(&owner, None, theme, cx).is_none());
+    });
+}

@@ -51,6 +51,8 @@ pub struct Panel {
     pub picker_state: super::panel::PickerState,
     /// Index into `images` when the full-window image lightbox is open.
     pub expanded_image: Option<usize>,
+    /// Status key of the provider banner the user dismissed (reappears on status change).
+    pub dismissed_banner: Option<String>,
     /// The provider instance this tab shows; `None` follows the default.
     pub instance: Option<String>,
     /// Last copied transcript message or code block for "Copied" feedback (W39).
