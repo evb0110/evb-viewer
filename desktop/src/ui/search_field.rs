@@ -298,6 +298,7 @@ impl RenderOnce for FieldFrame {
             .relative()
             .flex_1()
             .min_w_0()
+            .h_full()
             .flex()
             .items_center()
             .when(is_empty && !self.placeholder.is_empty(), |el| {
@@ -315,6 +316,19 @@ impl RenderOnce for FieldFrame {
                 )
             })
             .child(self.field.clone());
+        #[cfg(target_os = "linux")]
+        let input_area = {
+            let paste_field = self.field.clone();
+            input_area.on_mouse_down(MouseButton::Middle, move |event, window, cx| {
+                if !disabled {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    paste_field.update(cx, |field, cx| {
+                        field.paste_primary_at(event.position, window, cx);
+                    });
+                }
+            })
+        };
 
         frame = frame.child(input_area);
 

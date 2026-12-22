@@ -295,10 +295,23 @@ impl Viewer {
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
-            })
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+            });
+        #[cfg(target_os = "linux")]
+        let editor = {
+            let paste_field = field.clone();
+            editor.on_mouse_down(MouseButton::Middle, move |event, window, cx| {
+                window.prevent_default();
                 cx.stop_propagation();
+                paste_field.update(cx, |field, cx| {
+                    field.paste_primary_at(event.position, window, cx);
+                });
             })
+        };
+        #[cfg(not(target_os = "linux"))]
+        let editor = editor.on_mouse_down(MouseButton::Middle, |_, _, cx| {
+            cx.stop_propagation();
+        });
+        let editor = editor
             .child(field.clone())
             .child(div().absolute().inset_0().border_1().border_color(border));
         let mut layer = div().absolute().inset_0().child(editor);
