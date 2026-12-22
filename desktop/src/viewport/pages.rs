@@ -594,17 +594,7 @@ impl Viewer {
                 cx.spawn(async move |this, cx| {
                     let written = task.await;
                     let _ = this.update(cx, |viewer, cx| {
-                        match written {
-                            Ok(path) => {
-                                let name = path
-                                    .file_name()
-                                    .map(|name| name.to_string_lossy().into_owned())
-                                    .unwrap_or_default();
-                                viewer.editor.feedback(name);
-                                viewer.record(json!({"event": "pages-extracted"}));
-                            }
-                            Err(error) => viewer.page_op_failed("extract", &error, cx),
-                        }
+                        viewer.finish_extract_pages(written, cx);
                         cx.notify();
                     });
                 })
@@ -614,6 +604,17 @@ impl Viewer {
         })
         .detach();
         cx.notify();
+    }
+
+    pub(super) fn finish_extract_pages(
+        &mut self,
+        written: Result<std::path::PathBuf, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        match written {
+            Ok(path) => self.extracted_pages_saved(path, cx),
+            Err(error) => self.page_op_failed("extract", &error, cx),
+        }
     }
 }
 
@@ -707,5 +708,40 @@ mod tests {
             BTreeSet::from([4, 5, 6]),
             "the anchor followed too"
         );
+    }
+
+    #[gpui::test]
+    fn extracted_pages_success_shows_success_toast_not_error(cx: &mut gpui::TestAppContext) {
+        use crate::ui::ToastTone;
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.editor.feedback_key("pageOps.operationInProgress");
+            let saved = std::env::temp_dir().join("extracted-p2.pdf");
+            viewer.finish_extract_pages(Ok(saved), cx);
+            let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
+            assert!(
+                !toasts.iter().any(|t| t.tone == ToastTone::Error),
+                "successful page extraction must not emit an Error toast: {:?}",
+                toasts
+                    .iter()
+                    .map(|t| (&t.id, t.tone, &t.title))
+                    .collect::<Vec<_>>()
+            );
+            let success = toasts
+                .iter()
+                .find(|t| t.tone == ToastTone::Success)
+                .expect("successful page extraction must emit a Success toast");
+            assert!(
+                success.title.contains("extracted-p2.pdf"),
+                "success toast must include extracted filename: {}",
+                success.title
+            );
+            assert!(
+                success
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "export-reveal-in-folder"),
+                "success toast must offer Show in folder"
+            );
+        });
     }
 }
