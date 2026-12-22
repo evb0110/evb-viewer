@@ -206,13 +206,18 @@ pub fn start(start: Start, events: Events) -> Result<Codex, String> {
             let response = rpc
                 .request("thread/start", params, CONTROL)
                 .inspect_err(|_| rpc.stop())?;
-            response["thread"]["id"]
+            let id = response["thread"]["id"]
                 .as_str()
+                .filter(|id| !id.is_empty())
                 .map(str::to_owned)
                 .ok_or_else(|| {
                     rpc.stop();
                     "Codex did not start a conversation.".to_owned()
-                })?
+                })?;
+            if start.resume.is_some() {
+                let _ = events.send(Event::FreshContext);
+            }
+            id
         }
     };
     let _ = events.send(Event::Resumable(thread_id.clone()));

@@ -31,6 +31,7 @@ use std::path::PathBuf;
 
 mod combine;
 mod crop;
+mod equalize;
 mod more_tools;
 pub(in crate::viewport) mod numbering;
 mod ocr;
@@ -125,6 +126,8 @@ enum Panel {
     Ocr(Box<ocr::OcrDialog>),
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
+    /// D49 (Next only): Make Pages the Same Size.
+    Equalize(Box<equalize::EqualizeDialog>),
     Output(Box<output::OutputDialog>),
     PrintConfirm {
         prepared: Box<crate::output::Prepared>,
@@ -208,6 +211,8 @@ pub(super) struct Controls {
     combine_page: Option<combine::CombinePage>,
     /// Task Manager rendered as a page inside this tab.
     task_manager_page: Option<task_manager_page::TaskManagerPage>,
+    /// Completion toast state for D49 Make Pages the Same Size.
+    equalize_notice: Option<equalize::EqualizeNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     /// Persistent focus handle for the status-bar update control so keyboard
@@ -240,6 +245,7 @@ impl Controls {
             settings_page: None,
             combine_page: None,
             task_manager_page: None,
+            equalize_notice: None,
             recent_search: None,
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
@@ -268,6 +274,7 @@ impl Controls {
         Some(match &self.dialog.as_ref()?.panel {
             Panel::Ocr(_) => "ocr",
             Panel::Crop(_) => "crop",
+            Panel::Equalize(_) => "equalize",
             Panel::Output(_) => "output",
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
@@ -283,7 +290,7 @@ impl Controls {
             || self.settings_page.is_some()
             || matches!(
                 self.dialog.as_ref().map(|d| &d.panel),
-                Some(Panel::Ocr(_) | Panel::Output(_) | Panel::MoreTools(_))
+                Some(Panel::Ocr(_) | Panel::Output(_) | Panel::MoreTools(_) | Panel::Equalize(_))
             )
     }
 
@@ -385,7 +392,7 @@ impl Viewer {
             || self.controls.picker
             || self.controls.closing.is_some()
             || self.editor.busy()
-            || self.editor.composing()
+            || self.has_unsaved_note(cx)
             || self.editor.image.is_some()
             || self.exporting()
             || self.converting()
@@ -692,7 +699,9 @@ impl Viewer {
                 let edits = shared.edits.as_ref()?;
                 (!survives && edits.dirty()).then_some((shared.key, edits.generation()))
             }),
-            note: self.note_draft(cx).map(|note| (self.tab.id.clone(), note)),
+            note: self
+                .unsaved_note_draft(cx)
+                .map(|note| (self.tab.id.clone(), note)),
         };
         if answers.covers(&changes) {
             return Decision::Ready;
@@ -702,11 +711,10 @@ impl Viewer {
         // `close_answers`, `Session.restarting`) alive while the save runs, so
         // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
-        if self.is_whiteboard()
-            && changes.document.is_some()
-            && changes.note.is_none()
-            && !self.editor.composing()
-        {
+        if self.is_whiteboard() && changes.document.is_some() && changes.note.is_none() {
+            if self.editor.composing() {
+                self.cancel_note(window, cx);
+            }
             self.controls.closing = Some((scope, changes));
             self.save_guarded(protected::Saving::Save, window, cx);
             return if self.controls.closing.is_some() {
@@ -1128,6 +1136,7 @@ impl Viewer {
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
                 // Closing the dialog stops its run: nothing it made opens.
                 Panel::Optimize(dialog) => dialog.stop(),
+                Panel::Equalize(dialog) => dialog.stop(),
                 _ => {}
             }
             cx.notify();
@@ -1461,6 +1470,7 @@ impl Viewer {
         let (kind, rows): (&str, Vec<String>) = match &dialog.panel {
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
+            Panel::Equalize(_) => ("equalize", self.equalize_rows()),
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows()),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
@@ -1948,6 +1958,10 @@ impl Viewer {
                 let dialog = crop::CropDialog::new(targets, self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);
             }
+            EqualizePageSizes => {
+                let targets = pages.unwrap_or_else(|| self.page_targets());
+                self.equalize_open(targets, window, cx);
+            }
             RotatePagesClockwise | RotatePagesCounterclockwise => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
@@ -2071,6 +2085,7 @@ impl Viewer {
                 }
             }
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
+            Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
@@ -2143,6 +2158,33 @@ impl Viewer {
                 Panel::PrintConfirm { queues, .. } => 1 + queues.len().max(1),
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
+                Panel::Equalize(_) => {
+                    if key == "escape" && !m.modified() && !event.is_held {
+                        let running = matches!(
+                            self.controls.dialog.as_ref().map(|d| &d.panel),
+                            Some(Panel::Equalize(eq)) if eq.is_running()
+                        );
+                        if running {
+                            if let Some(Dialog {
+                                panel: Panel::Equalize(eq),
+                                ..
+                            }) = &mut self.controls.dialog
+                            {
+                                eq.stop();
+                            }
+                            cx.notify();
+                        } else {
+                            self.dismiss(window, cx);
+                        }
+                    } else if key == "tab" && !m.control && !m.platform && !m.alt {
+                        if m.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }
+                    return true;
+                }
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
                 Panel::Unprotected(_) => 3,
@@ -2378,9 +2420,13 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
         };
         let note = control("annotations.createNotes");
         assert_eq!(note["description"], text(cx, "annotations.placeHint"));
-        assert_eq!(note["selected"], true);
+        assert_eq!(note["toggled"], "True");
         for button in ["zoom.handTool", "zoom.textSelect", "mobile.annotate"] {
-            assert_eq!(control(button)["selected"], false);
+            let state = control(button);
+            assert!(
+                state["toggled"] == "False" || state["selected"] == false,
+                "{button} must be off: {state}"
+            );
         }
     });
     let _ = std::fs::remove_dir_all(dir);

@@ -180,7 +180,7 @@ pub(crate) const UPDATE_RESTART_REOPEN_TIMEOUT: std::time::Duration =
 #[derive(Clone, Debug, PartialEq)]
 struct WorkSnapshot {
     documents: BTreeMap<u64, (bool, u64, u64)>,
-    tabs: BTreeMap<String, (bool, Option<crate::pilot_edit::NoteDraft>)>,
+    tabs: BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
 }
 
 impl WorkSnapshot {
@@ -1180,7 +1180,7 @@ struct Restore {
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
-    checkpoints.remove_unedited_prepared();
+    checkpoints.remove_leftovers();
     let claim = checkpoints.plan_claim()?;
     let mut recovered = BTreeMap::new();
     let mut kept_originals = Vec::new();

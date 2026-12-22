@@ -417,11 +417,12 @@ pub(crate) fn decode_jpeg_to_bgra(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// Picks the next uncached 1-based page outward from `anchor`, returning `None`
-/// once every page in `1..=page_count` is cached.
+/// once every page in `1..=page_count` is cached or skipped by the caller.
 pub(crate) fn next_missing_page(
     anchor: usize,
     page_count: usize,
     cached: &HashSet<u32>,
+    skip: impl Fn(u32) -> bool,
 ) -> Option<u32> {
     if page_count == 0 || cached.len() >= page_count {
         return None;
@@ -431,6 +432,7 @@ pub(crate) fn next_missing_page(
         if let Some(forward) = center.checked_add(dist)
             && forward <= page_count
             && !cached.contains(&(forward as u32))
+            && !skip(forward as u32)
         {
             return Some(forward as u32);
         }
@@ -438,6 +440,7 @@ pub(crate) fn next_missing_page(
             && let Some(backward) = center.checked_sub(dist)
             && backward >= 1
             && !cached.contains(&(backward as u32))
+            && !skip(backward as u32)
         {
             return Some(backward as u32);
         }
@@ -565,15 +568,16 @@ mod tests {
     #[test]
     fn next_missing_page_expands_outward_from_anchor() {
         let mut cached = HashSet::new();
-        assert_eq!(next_missing_page(5, 8, &cached), Some(5));
+        assert_eq!(next_missing_page(5, 8, &cached, |_| false), Some(5));
+        assert_eq!(next_missing_page(5, 8, &cached, |page| page == 5), Some(6));
         cached.insert(5);
-        assert_eq!(next_missing_page(5, 8, &cached), Some(6));
+        assert_eq!(next_missing_page(5, 8, &cached, |_| false), Some(6));
         cached.insert(6);
-        assert_eq!(next_missing_page(5, 8, &cached), Some(4));
+        assert_eq!(next_missing_page(5, 8, &cached, |_| false), Some(4));
         for p in 1..=8 {
             cached.insert(p);
         }
-        assert_eq!(next_missing_page(5, 8, &cached), None);
+        assert_eq!(next_missing_page(5, 8, &cached, |_| false), None);
     }
 
     #[test]

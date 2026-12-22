@@ -8,6 +8,7 @@
 //! Nothing is bundled and no Node runtime ships.
 pub mod claude;
 pub mod codex;
+mod home;
 pub mod pi;
 mod rpc;
 
@@ -77,6 +78,7 @@ struct StoredInstance {
     enabled: bool,
     binary_path: Option<String>,
     home_path: Option<String>,
+    shadow_home_path: Option<String>,
     launch_args: Option<String>,
     launch_args_secret: Option<bool>,
     launch_args_encrypted: Option<String>,
@@ -114,6 +116,7 @@ pub struct Instance {
     pub enabled: bool,
     pub binary_path: Option<PathBuf>,
     pub home_path: Option<PathBuf>,
+    pub shadow_home_path: Option<PathBuf>,
     pub launch_args: Option<String>,
     pub launch_args_secret: bool,
     pub launch_args_blob: bool,
@@ -132,6 +135,7 @@ impl Instance {
             enabled: true,
             binary_path: None,
             home_path: None,
+            shadow_home_path: None,
             launch_args: None,
             launch_args_secret: false,
             launch_args_blob: false,
@@ -171,6 +175,10 @@ impl Instance {
                 .map(PathBuf::from),
             home_path: stored
                 .home_path
+                .filter(|p| !p.trim().is_empty())
+                .map(PathBuf::from),
+            shadow_home_path: stored
+                .shadow_home_path
                 .filter(|p| !p.trim().is_empty())
                 .map(PathBuf::from),
             launch_args: (!secret_args).then_some(stored.launch_args).flatten(),
@@ -306,6 +314,8 @@ pub enum Blocked {
     Missing,
     MissingNode,
     Disabled,
+    /// A configured account directory cannot be used. Never borrow another login.
+    Home(&'static str),
     /// A secret field needs a new value; nothing was started.
     Reauthorize(String),
     /// Secure storage refused or is absent; offer repair.
@@ -442,6 +452,17 @@ impl Launch {
     }
 }
 
+fn set_env(env: &mut Vars, name: &str, value: OsString) {
+    env.retain(|(key, _)| {
+        if cfg!(windows) {
+            !key.eq_ignore_ascii_case(name)
+        } else {
+            key != name
+        }
+    });
+    env.push((name.into(), value));
+}
+
 /// Everything one launch needs, with secrets resolved through D15.
 pub fn prepare(
     instance: &Instance,
@@ -481,26 +502,9 @@ pub fn prepare(
         } else {
             entry.name.clone()
         };
-        env.retain(|(k, _)| {
-            if cfg!(windows) {
-                !k.eq_ignore_ascii_case(&key)
-            } else {
-                k != key.as_str()
-            }
-        });
-        env.push((key.into(), value.into()));
+        set_env(&mut env, &key, value.into());
     }
-    if let Some(home) = &instance.home_path {
-        let key = match instance.driver {
-            Driver::Codex => Some("CODEX_HOME"),
-            Driver::Claude => Some("CLAUDE_CONFIG_DIR"),
-            Driver::Pi => None,
-        };
-        if let Some(key) = key {
-            env.retain(|(k, _)| k != key);
-            env.push((key.into(), home.clone().into()));
-        }
-    }
+    home::apply(instance, shell, &mut env)?;
     let cli = launch(instance, env).ok_or(Blocked::Missing)?;
     if cli.missing_node() {
         return Err(Blocked::MissingNode);
@@ -586,6 +590,8 @@ pub trait Session: Send {
 /// owns the channel; the chat drops it once that conversation is gone.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// Codex could not resume the old thread and has opened a new one.
+    FreshContext,
     /// The provider's own resumable id: a Codex thread or a Claude session.
     Resumable(String),
     Delta {

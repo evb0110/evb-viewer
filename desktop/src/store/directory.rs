@@ -36,6 +36,8 @@ const COPY_BYTES: usize = 4 * 1024 * 1024;
 pub enum Source<'a> {
     /// Copied from a file outside the store (cloned where the system can).
     Path(&'a Path),
+    /// As `Path`, refused where the disk would copy the bytes instead of sharing them.
+    Clone(&'a Path),
     #[allow(
         dead_code,
         reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
@@ -44,10 +46,6 @@ pub enum Source<'a> {
     /// Written by the caller into the created file.
     Writer(&'a mut dyn FnMut(&mut File) -> io::Result<()>),
     /// A file the caller wrote on the store's volume and gives up.
-    #[allow(
-        dead_code,
-        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
-    )]
     Move(&'a Path),
 }
 
@@ -358,6 +356,11 @@ impl DocumentDirectory {
             return Err(StoreError::Invalid(format!(
                 "invalid document directory id: {id}"
             )));
+        }
+        if store.refused.contains(id) {
+            return Err(StoreError::Refused(
+                "the working copy failed inspection and stays as it is".into(),
+            ));
         }
         let dir = store.root.join(DOCUMENTS_DIR).join(id);
         let names = fsio::list(&dir)?;
@@ -862,13 +865,81 @@ impl DocumentDirectory {
         Ok(Some(current))
     }
 
-    /// The destination holds the baseline's bytes under other metadata, `fact`.
+    /// The destination holds the baseline's bytes under other metadata, `fact`. The revisions that hold
+    /// those bytes keep naming them.
     pub fn rebaseline(&mut self, fact: String) -> Result<(), StoreError> {
         self.admit()?;
-        self.commit(Manifest {
-            baseline: Some(fact),
-            ..self.manifest.clone()
-        })
+        let mut next = self.manifest.clone();
+        let before = next.baseline.replace(fact.clone());
+        let held = |witness: &Option<String>| witness::same(witness.as_deref(), before.as_deref());
+        for revision in next.current.iter_mut().chain(
+            next.history
+                .iter_mut()
+                .filter_map(HistoryRevision::as_file_mut),
+        ) {
+            if held(&revision.witness) {
+                revision.witness = Some(fact.clone());
+            }
+        }
+        for revision in &mut next.history {
+            if let HistoryRevision::Destination { witness, .. } = revision
+                && witness::same(Some(witness), before.as_deref())
+            {
+                *witness = fact.clone();
+            }
+        }
+        self.commit(next)
+    }
+
+    /// The store's own copy of the bytes the baseline names, if it keeps one: the version the
+    /// destination had when it was opened or last saved.
+    pub fn baseline_copy(&self) -> Option<ReadLease> {
+        let manifest = &self.manifest;
+        let copy = manifest
+            .current
+            .iter()
+            .chain(manifest.history.iter().filter_map(HistoryRevision::as_file))
+            .find(|revision| {
+                witness::same(revision.witness.as_deref(), manifest.baseline.as_deref())
+            })?;
+        Some(self.leases.acquire(&self.dir, &copy.file, copy.length))
+    }
+
+    /// Gives the document a private copy of its destination where the disk can share the bytes.
+    /// Fails where it cannot, and when the destination no longer holds the baseline.
+    pub fn clone_destination(&mut self) -> Result<(), StoreError> {
+        self.admit()?;
+        if self.manifest.current.is_some() {
+            return Ok(());
+        }
+        let name = format!("r1.{}", self.manifest.ext);
+        let created = self
+            .create_from_destination(&name, false, true)?
+            .ok_or_else(|| StoreError::Invalid("the destination changed".into()))?;
+        self.commit_first(name, created).map(drop)
+    }
+
+    /// As `clone_destination`, with a copy of the baseline's bytes the caller made at `copy_path`.
+    pub fn adopt_copy(&mut self, copy: &Path) -> Result<(), StoreError> {
+        self.admit()?;
+        if self.manifest.current.is_some() {
+            return Ok(());
+        }
+        let name = format!("r1.{}", self.manifest.ext);
+        let created = Created {
+            witness: self.manifest.baseline.clone(),
+            ..self.create_revision_file(&name, Source::Move(copy), false)?
+        };
+        self.commit_first(name, created).map(drop)
+    }
+
+    /// A name in the directory for a copy still being written, one that recovery removes.
+    pub fn copy_path(&self) -> PathBuf {
+        self.path(&format!(
+            "r1.{}.{}.tmp",
+            self.manifest.ext,
+            fsio::random_uuid()
+        ))
     }
 
     /// Protects the signed original at `path`: from now on a plain Save needs Save As, and Save As refuses it.
@@ -889,6 +960,13 @@ impl DocumentDirectory {
     pub fn remove(self) -> Result<(), StoreError> {
         fsio::remove(&self.dir)?;
         signed::clear(&self.root, &self.id);
+        Ok(())
+    }
+
+    /// `remove` for a directory no view holds, without settling or checking it first.
+    pub fn remove_leftover(store: &Store, id: &str) -> Result<(), StoreError> {
+        fsio::remove(&store.root().join(DOCUMENTS_DIR).join(id))?;
+        signed::clear(store.root(), id);
         Ok(())
     }
 
@@ -1239,7 +1317,7 @@ impl DocumentDirectory {
             return Ok(());
         }
         let name = format!("r1.{}", manifest.ext);
-        let Ok(Some(created)) = self.create_from_destination(&name, false) else {
+        let Ok(Some(created)) = self.create_from_destination(&name, false, false) else {
             return Ok(());
         };
         let revision = HistoryRevision::File(Revision {
@@ -1277,9 +1355,14 @@ impl DocumentDirectory {
             )));
         }
         let name = format!("r1.{}", self.manifest.ext);
-        let Some(created) = self.create_from_destination(&name, as_it_is)? else {
+        let Some(created) = self.create_from_destination(&name, as_it_is, false)? else {
             return Ok(None);
         };
+        self.commit_first(name, created).map(Some)
+    }
+
+    /// Makes the file `name`, the destination's bytes, revision 1.
+    fn commit_first(&mut self, name: String, created: Created) -> Result<Revision, StoreError> {
         let text_identity = match created.witness {
             None => Some(manifest::mint_text_identity()),
             Some(_) => {
@@ -1296,8 +1379,12 @@ impl DocumentDirectory {
             current: Some(current.clone()),
             ..self.manifest.clone()
         };
-        self.commit(next)?;
-        Ok(Some(current))
+        let result = self.commit(next);
+        if self.manifest.current.is_none() {
+            let _ = fsio::remove(&self.dir.join(&current.file));
+        }
+        result?;
+        Ok(current)
     }
 
     /// A revision file copied from the destination, with the baseline as its witness while the destination
@@ -1307,6 +1394,7 @@ impl DocumentDirectory {
         &mut self,
         name: &str,
         as_it_is: bool,
+        clone_only: bool,
     ) -> Result<Option<Created>, StoreError> {
         let destination = PathBuf::from(self.manifest.destination.clone().unwrap_or_default());
         let baseline = self.manifest.baseline.clone();
@@ -1314,7 +1402,12 @@ impl DocumentDirectory {
         if !as_it_is && !witness::same(before.as_deref(), baseline.as_deref()) {
             return Ok(None);
         }
-        let created = self.create_revision_file(name, Source::Path(&destination), false)?;
+        let source = if clone_only {
+            Source::Clone(&destination)
+        } else {
+            Source::Path(&destination)
+        };
+        let created = self.create_revision_file(name, source, false)?;
         let discard = |this: &Self| {
             let _ = fsio::remove(&this.dir.join(name));
         };
@@ -1692,6 +1785,10 @@ impl DocumentDirectory {
                 Source::Move(file) => move_into_store(file, &path)?,
                 Source::Path(file) => {
                     fsio::copy_new_working(file, &path)?;
+                    open_rw(&path)?.sync_all()?;
+                }
+                Source::Clone(file) => {
+                    fsio::clone_new_working(file, &path)?;
                     open_rw(&path)?.sync_all()?;
                 }
                 Source::Bytes(bytes) => {

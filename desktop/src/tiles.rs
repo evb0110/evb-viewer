@@ -269,6 +269,9 @@ pub struct Counts {
     pub partial_visible_tile_frames: u64,
 }
 
+/// Prior raster identity selected as a stand-in group (`(revision, appearance, rotation, scale, raster)`).
+type StandInGroup<'a> = (&'a str, u64, u16, u64, (u32, u32));
+
 #[derive(Debug)]
 pub struct Tiles<I> {
     entries: HashMap<TileKey, Entry<I>>,
@@ -278,6 +281,10 @@ pub struct Tiles<I> {
     rail_in_flight: VecDeque<(TileKey, u64, Instant)>,
     /// Consecutive thumbnail render failures per key (capped at `THUMBNAIL_MAX_ATTEMPTS`, SB-T4).
     rail_failures: HashMap<TileKey, u8>,
+    /// Permanent reader refusals survive scrolling out of view. One key covers
+    /// the whole raster, including rectangles that have never been requested.
+    refusals: HashMap<u32, Vec<TileKey>>,
+    replan: bool,
     /// Retired tiles waiting for a frame painted without them.
     draining: Vec<(Option<I>, Lease, u64)>,
     /// The wanted visible keys in priority order (viewport tiles, then visible rail thumbnails).
@@ -300,6 +307,8 @@ impl<I> Default for Tiles<I> {
             in_flight: VecDeque::new(),
             rail_in_flight: VecDeque::new(),
             rail_failures: HashMap::new(),
+            refusals: HashMap::new(),
+            replan: false,
             draining: Vec::new(),
             plan: Vec::new(),
             rail_plan: Vec::new(),
@@ -342,12 +351,23 @@ impl<I> Tiles<I> {
     /// viewport read-ahead (`ahead`, provisional and bounded by combined headroom).
     pub fn plan_with_rail(
         &mut self,
-        wanted: Vec<TileKey>,
-        rail_visible: Vec<TileKey>,
-        rail_overscan: Vec<TileKey>,
-        ahead: Vec<TileKey>,
+        mut wanted: Vec<TileKey>,
+        mut rail_visible: Vec<TileKey>,
+        mut rail_overscan: Vec<TileKey>,
+        mut ahead: Vec<TileKey>,
         ledger: &mut Ledger,
     ) {
+        self.replan = false;
+        if !self.refusals.is_empty() {
+            for keys in [
+                &mut wanted,
+                &mut rail_visible,
+                &mut rail_overscan,
+                &mut ahead,
+            ] {
+                keys.retain(|key| !self.refused(key));
+            }
+        }
         for entry in self.entries.values_mut() {
             entry.wanted = false;
             entry.ahead = false;
@@ -699,12 +719,32 @@ impl<I> Tiles<I> {
             .iter()
             .map(|(_, lease, _)| lease.cpu().saturating_add(lease.gpu()))
             .sum::<u64>();
+        // R05.1: protect only the single winning stand-in group per wanted
+        // raster (the exact group `stand_ins` displays), so superseded
+        // intermediate zoom rasters shed immediately under budget pressure.
+        let mut active_stand_in_groups: Vec<(u64, u32, StandInGroup<'_>)> = Vec::new();
+        let mut seen_probes: Vec<&TileKey> = Vec::new();
+        for wanted in target_plan {
+            if seen_probes.iter().any(|probe| probe.same_raster(wanted)) {
+                continue;
+            }
+            seen_probes.push(wanted);
+            if let Some(group) = self.best_stand_in_group(wanted) {
+                active_stand_in_groups.push((wanted.document, wanted.page, group));
+            }
+        }
         let is_stand_in = |key: &TileKey, entry: &Entry<I>| {
             !entry.thumbnail
-                && target_plan.iter().any(|wanted| {
-                    key.document == wanted.document
-                        && key.page == wanted.page
-                        && !key.same_raster(wanted)
+                && active_stand_in_groups.iter().any(|&(doc, page, group)| {
+                    key.document == doc
+                        && key.page == page
+                        && (
+                            key.revision.as_ref(),
+                            key.appearance,
+                            key.rotation,
+                            key.scale,
+                            key.raster,
+                        ) == group
                 })
         };
         let mut retained: Vec<(bool, bool, u64, TileKey)> = self
@@ -897,18 +937,48 @@ impl<I> Tiles<I> {
         expired
     }
 
-    /// Clears thumbnail failure counts for one specific page so an explicit row
-    /// Retry does not reset unrelated failed pages (SB-T4, R07.6).
+    pub fn refused(&self, key: &TileKey) -> bool {
+        self.refusals
+            .get(&key.page)
+            .is_some_and(|keys| keys.iter().any(|old| old.same_raster(key)))
+    }
+
+    pub fn refuse(&mut self, key: TileKey) {
+        if !self.refused(&key) {
+            self.refusals.entry(key.page).or_default().push(key);
+            self.replan = true;
+        }
+    }
+
+    /// Refusal and Retry change demand even when the viewport has not moved.
+    pub fn needs_plan(&self) -> bool {
+        self.replan
+    }
+
+    /// Explicit Retry affects only this page, including its rail preview.
+    pub fn retry_page(&mut self, page: u32) {
+        self.refusals.remove(&page);
+        self.replan = true;
+    }
+
     pub fn retry_failed_thumbnail(&mut self, page: u32) {
+        self.retry_page(page);
         self.rail_failures.retain(|key, _| key.page != page);
     }
 
-    /// Whether `key` has reached the consecutive thumbnail failure limit (3 attempts, SB-T4).
+    /// A permanent refusal is final on the first answer. Other failures keep
+    /// the consecutive thumbnail failure limit (3 attempts, SB-T4).
     pub fn thumbnail_failed(&self, key: &TileKey) -> bool {
-        self.rail_failures
-            .get(key)
-            .copied()
-            .is_some_and(|count| count >= THUMBNAIL_MAX_ATTEMPTS)
+        self.refused(key)
+            || self
+                .rail_failures
+                .get(key)
+                .copied()
+                .is_some_and(|count| count >= THUMBNAIL_MAX_ATTEMPTS)
+    }
+
+    pub fn still_wanted(&self, key: &TileKey) -> bool {
+        self.entries.get(key).is_some_and(|entry| entry.wanted)
     }
 
     /// The view process replies in send order. A tile reply carries no
@@ -1323,17 +1393,13 @@ impl<I> Tiles<I> {
         }
     }
 
-    /// Painted tiles of the same `(document, page)` from a prior scale,
-    /// rotation, appearance, or adopted revision (V-R07, V-R08, ED-14, D33).
-    /// Returns only the single best prior raster group so multiple generations
-    /// never stack on top of each other. Excludes sidebar thumbnails (D31/R09).
-    pub fn stand_ins<'a>(
-        &'a self,
-        page: &'a TileKey,
-    ) -> impl Iterator<Item = (&'a TileKey, &'a I)> {
-        type Group<'a> = (&'a str, u64, u16, u64, (u32, u32));
+    /// Selects the single winning prior raster group for `page` (highest paint
+    /// frame, then matching revision/rotation/appearance, then largest raster
+    /// area). Shared by [`Self::stand_ins`] and [`Self::shed_to_target`] so
+    /// eviction protects only the group actually displayed (R05.1).
+    fn best_stand_in_group<'a>(&'a self, page: &TileKey) -> Option<StandInGroup<'a>> {
         type Rank = (u64, bool, bool, bool, u64);
-        let mut best_group: Option<(Group<'a>, Rank)> = None;
+        let mut best_group: Option<(StandInGroup<'a>, Rank)> = None;
         for (key, entry) in &self.entries {
             if entry.thumbnail
                 || !matches!(
@@ -1346,7 +1412,7 @@ impl<I> Tiles<I> {
             {
                 continue;
             }
-            let group: Group<'a> = (
+            let group: StandInGroup<'a> = (
                 key.revision.as_ref(),
                 key.appearance,
                 key.rotation,
@@ -1368,7 +1434,18 @@ impl<I> Tiles<I> {
                 best_group = Some((group, rank));
             }
         }
-        let chosen = best_group.map(|(group, _)| group);
+        best_group.map(|(group, _)| group)
+    }
+
+    /// Painted tiles of the same `(document, page)` from a prior scale,
+    /// rotation, appearance, or adopted revision (V-R07, V-R08, ED-14, D33).
+    /// Returns only the single best prior raster group so multiple generations
+    /// never stack on top of each other. Excludes sidebar thumbnails (D31/R09).
+    pub fn stand_ins<'a>(
+        &'a self,
+        page: &'a TileKey,
+    ) -> impl Iterator<Item = (&'a TileKey, &'a I)> {
+        let chosen = self.best_stand_in_group(page);
         let mut tiles = Vec::new();
         if let Some((rev, app, rot, scale, raster)) = chosen {
             for (key, entry) in &self.entries {
@@ -1665,6 +1742,8 @@ impl<I> Tiles<I> {
         self.plan.clear();
         self.rail_plan.clear();
         self.rail_failures.clear();
+        self.refusals.clear();
+        self.replan = false;
         self.ahead.clear();
     }
 
@@ -2808,6 +2887,45 @@ mod tests {
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);
         assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn refusal_matches_the_raster_not_the_rectangle_and_survives_rail_scrolling() {
+        let mut tiles = Tiles::<u32>::default();
+        let mut ledger = ledger();
+        let thumb = key(1, 2, 0.4, 0);
+        let other = key(1, 3, 0.4, 0);
+        tiles.refuse(thumb.clone());
+        tiles.refuse(other.clone());
+        assert!(tiles.refused(&key(1, 2, 0.4, 512)));
+        assert!(!tiles.refused(&TileKey {
+            appearance: 1,
+            ..thumb.clone()
+        }));
+        assert!(!tiles.refused(&TileKey {
+            revision: "r2".into(),
+            ..thumb.clone()
+        }));
+        assert!(!tiles.refused(&key(1, 2, 0.8, 0)));
+        let rail = |tiles: &mut Tiles<u32>, ledger: &mut Ledger| {
+            tiles.plan_with_rail(
+                vec![],
+                vec![thumb.clone(), other.clone()],
+                vec![],
+                vec![],
+                ledger,
+            );
+        };
+        rail(&mut tiles, &mut ledger);
+        assert_eq!(tiles.next_rail_request(11, &ledger), None);
+        assert!(tiles.at_rest() && ledger.is_empty());
+        tiles.plan(Vec::new(), &mut ledger);
+        rail(&mut tiles, &mut ledger);
+        assert!(tiles.thumbnail_failed(&thumb));
+        tiles.retry_failed_thumbnail(2);
+        rail(&mut tiles, &mut ledger);
+        assert_eq!(tiles.next_rail_request(12, &ledger), Some(thumb));
+        assert!(tiles.thumbnail_failed(&other));
     }
 
     /// SB-T4 + §7 Second review: a larger committed thumbnail bucket satisfies a
@@ -4007,6 +4125,134 @@ mod tests {
         next.close(&mut ledger);
         next.frame_painted(&mut ledger);
         next.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn rapid_zoom_burst_sheds_superseded_stand_in_groups_and_keeps_active_group_whole() {
+        // Constrained 1 GB tier (96 MiB combined share): 16 tiles per zoom = 16 MiB CPU + 16 MiB GPU = 32 MiB.
+        // Without R05.1, 8 zoom steps would protect all older rasters as stand-ins and exhaust the 96 MiB share.
+        // With R05.1, only the single winning stand-in group is protected; older zoom steps shed immediately.
+        let mut ledger = Ledger::new(Policy::CONSTRAINED);
+        let mut tiles = Tiles::<u32>::default();
+        let zoom_tiles = |scale: u64| -> Vec<TileKey> {
+            grid(2048, 2048, [0, 0, 2048, 2048], 512)
+                .into_iter()
+                .map(|rect| TileKey {
+                    document: 1,
+                    revision: Arc::from("r1"),
+                    appearance: 0,
+                    page: 1,
+                    rotation: 0,
+                    scale,
+                    raster: (2048, 2048),
+                    rect,
+                })
+                .collect()
+        };
+
+        let mut next_gen = 1u64;
+        let mut last_settled_scale = 0u64;
+        for step in 1..=8u64 {
+            let scale = 1000 + step * 100;
+            let wanted = zoom_tiles(scale);
+            let probe = TileKey {
+                rect: [0, 0, 0, 0],
+                ..wanted[0].clone()
+            };
+            tiles.plan(wanted.clone(), &mut ledger);
+            // Every wanted tile must be admitted (never starved by superseded stand-ins).
+            assert_eq!(
+                tiles.missing(),
+                0,
+                "zoom step {step} must reserve all visible tiles without starvation"
+            );
+            if step > 1 {
+                // Before the new zoom finishes, the previous zoom's stand-in group must survive whole.
+                let PageReveal::StandIns(stand_ins) = tiles.reveal_page(&probe, &wanted) else {
+                    panic!(
+                        "zoom step {step} must keep winning stand-in group instead of flashing blank"
+                    );
+                };
+                assert_eq!(
+                    stand_ins.len(),
+                    wanted.len(),
+                    "zoom step {step} winning stand-in group must remain complete"
+                );
+                assert!(
+                    stand_ins.iter().all(|(k, _)| k.scale == last_settled_scale),
+                    "zoom step {step} must display the most recent painted raster ({last_settled_scale})"
+                );
+            }
+            // Complete and paint this zoom step, then advance two frames to drain retired older rasters.
+            settle(&mut tiles, &mut ledger, next_gen);
+            next_gen += 100;
+            tiles.frame_painted(&mut ledger);
+            last_settled_scale = scale;
+
+            // Older superseded zoom rasters must shed once budget pressure hits (never
+            // accumulating all 8 zoom steps): active (32 MiB) + winning stand-in (32 MiB)
+            // + <=16 MiB spare headroom <= 80 MiB, and scales >=3 steps old are 100% gone.
+            if step >= 4 {
+                let old_scale = 1000 + (step - 3) * 100;
+                assert!(
+                    !tiles.entries.keys().any(|k| k.scale == old_scale),
+                    "step {step} must have fully evicted superseded scale {old_scale}"
+                );
+            }
+            assert!(
+                ledger.used() <= 80 << 20,
+                "step {step} exceeded bounded zoom burst footprint: used={} MiB / share={} MiB",
+                ledger.used() >> 20,
+                ledger.share() >> 20
+            );
+            assert!(ledger.used() <= ledger.share());
+        }
+
+        // Also test quick zoom bursts where step 2 is ready/painted, then a larger step 3
+        // (24 tiles = 24 MiB CPU, 48 MiB headroom) is planned without settling:
+        // shortfall = 64 + 24 + 48 - 96 = 40 MiB > 32 MiB, so ALL of step 1 sheds immediately
+        // while step 2 (the single winning stand-in group) survives whole.
+        let s1 = zoom_tiles(2000);
+        tiles.plan(s1.clone(), &mut ledger);
+        settle(&mut tiles, &mut ledger, next_gen);
+        next_gen += 100;
+        let s2 = zoom_tiles(2100);
+        tiles.plan(s2.clone(), &mut ledger);
+        settle(&mut tiles, &mut ledger, next_gen);
+        let s3: Vec<TileKey> = grid(2048, 3072, [0, 0, 2048, 3072], 512)
+            .into_iter()
+            .map(|rect| TileKey {
+                document: 1,
+                revision: Arc::from("r1"),
+                appearance: 0,
+                page: 1,
+                rotation: 0,
+                scale: 2200,
+                raster: (2048, 3072),
+                rect,
+            })
+            .collect();
+        tiles.plan(s3.clone(), &mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        let probe_s3 = TileKey {
+            rect: [0, 0, 0, 0],
+            ..s3[0].clone()
+        };
+        let PageReveal::StandIns(shown) = tiles.reveal_page(&probe_s3, &s3) else {
+            panic!("step 3 must keep step 2 stand-ins");
+        };
+        assert_eq!(shown.len(), s2.len());
+        assert!(shown.iter().all(|(k, _)| k.scale == 2100));
+        assert!(
+            !tiles.entries.keys().any(|k| k.scale == 2000),
+            "superseded scale 2000 must be evicted while active stand-in 2100 survives"
+        );
+
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
         assert!(ledger.is_empty());
     }
 }

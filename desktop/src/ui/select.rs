@@ -879,6 +879,7 @@ mod tests {
             picked,
         });
         let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.simulate_accessibility_activation();
         cx.refresh().unwrap();
         cx.run_until_parked();
 
@@ -903,44 +904,14 @@ mod tests {
                 "en",
                 "Down alone must not commit selection before Enter"
             );
-            if let Some(tree) = window.debug_a11y_tree_json() {
-                let parsed: serde_json::Value = serde_json::from_str(&tree).unwrap();
-                fn find_role<'a>(
-                    node: &'a serde_json::Value,
-                    role: &str,
-                ) -> Option<&'a serde_json::Value> {
-                    if node.get("role").and_then(|v| v.as_str()) == Some(role) {
-                        return Some(node);
-                    }
-                    node.get("children")
-                        .and_then(|v| v.as_array())?
-                        .iter()
-                        .find_map(|c| find_role(c, role))
-                }
-                fn find_by_id<'a>(
-                    node: &'a serde_json::Value,
-                    target: &serde_json::Value,
-                ) -> Option<&'a serde_json::Value> {
-                    if node.get("id") == Some(target) {
-                        return Some(node);
-                    }
-                    node.get("children")
-                        .and_then(|v| v.as_array())?
-                        .iter()
-                        .find_map(|c| find_by_id(c, target))
-                }
-                let listbox = find_role(&parsed, "ListBox").expect("open ListBox in a11y tree");
-                let active_id = listbox
-                    .get("active_descendant")
-                    .expect("ListBox must expose active_descendant for the highlighted option");
-                let active_node = find_by_id(&parsed, active_id)
-                    .expect("active_descendant node must exist in a11y tree");
-                assert_eq!(
-                    active_node.get("name").and_then(|v| v.as_str()),
-                    Some("Deutsch"),
-                    "Down must move active_descendant to Deutsch before Enter"
-                );
-            }
+            // The highlight is what a screen reader follows; "en" stays selected.
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let active = tree["active_descendant_focus"].as_str().unwrap();
+            let active = &tree["nodes"][active]["aria"];
+            assert_eq!(active["role"], "ListBoxOption", "{tree}");
+            assert_eq!(active["label"], "Deutsch");
+            assert_eq!(active["selected"], false);
         });
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();

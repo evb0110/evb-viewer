@@ -350,6 +350,8 @@ pub struct WorkspaceWindow {
     subscriptions: HashMap<String, Vec<Subscription>>,
     options: Options,
     close_answers: Confirmations,
+    /// Tabs one command still has to close; the first is asking about unsaved work.
+    closing_tabs: VecDeque<String>,
     checkpoint_due: bool,
     checkpoint_scheduled: bool,
     last_written: Option<Vec<u8>>,
@@ -587,6 +589,7 @@ impl WorkspaceWindow {
             subscriptions: HashMap::new(),
             options,
             close_answers: Confirmations::default(),
+            closing_tabs: VecDeque::new(),
             checkpoint_due: false,
             checkpoint_scheduled: false,
             last_written: None,
@@ -1096,7 +1099,7 @@ impl WorkspaceWindow {
     ) {
         let linked = self
             .active_viewer()
-            .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
+            .is_some_and(|viewer| viewer.read(cx).shared().is_some());
         let action = match (direction, linked) {
             (Direction::Right, true) => Action::SplitRight,
             (Direction::Right, false) => Action::NewPaneRight,
@@ -1176,15 +1179,37 @@ impl WorkspaceWindow {
         let Some(index) = pane_tabs.iter().position(|t| t == &tab) else {
             return;
         };
-        let closing: Vec<String> = pane_tabs
+        let closing: VecDeque<String> = pane_tabs
             .into_iter()
             .enumerate()
             .filter(|(i, _)| if others { *i != index } else { *i > index })
             .map(|(_, t)| t)
             .collect();
-        // An unsaved tab asks first and comes to the front to ask.
-        for other in closing {
-            self.close_tab(&other, window, cx);
+        self.closing_tabs = closing;
+        self.close_next(window, cx);
+    }
+
+    /// Closes the remaining tabs of Close Others or Close Tabs to the Right. An unsaved one comes to
+    /// the front to ask and stays first in the list; the rest wait for its answer.
+    fn close_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(tab) = self.closing_tabs.front().cloned() {
+            if self.try_close_tab(&tab, &Confirmations::default(), window, cx) == Decision::Prompted
+            {
+                return;
+            }
+            self.closing_tabs.pop_front();
+        }
+    }
+
+    /// The question in `tab` is settled, whatever the answer: go on with the tabs waiting for it.
+    fn close_answered(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .closing_tabs
+            .front()
+            .is_some_and(|asking| asking == tab)
+        {
+            self.closing_tabs.pop_front();
+            self.close_next(window, cx);
         }
     }
 
@@ -1859,7 +1884,9 @@ impl WorkspaceWindow {
                 Scope::Tab => {
                     let mut answers = Confirmations::default();
                     answers.record(changes);
-                    self.try_close_tab(tab, &answers, window, cx);
+                    if self.try_close_tab(tab, &answers, window, cx) != Decision::Prompted {
+                        self.close_answered(tab, window, cx);
+                    }
                 }
                 Scope::Window => {
                     self.close_answers.record(changes);
@@ -1874,7 +1901,7 @@ impl WorkspaceWindow {
                 Scope::Quit => session::cancel_quit(cx),
                 Scope::UpdateRestart => session::cancel_update_restart(cx),
                 Scope::Window => self.close_answers = Confirmations::default(),
-                Scope::Tab => {}
+                Scope::Tab => self.close_answered(tab, window, cx),
             },
             TabEvent::Ready { ok } => {
                 let ok = *ok;
@@ -2185,7 +2212,7 @@ impl WorkspaceWindow {
             .active
             .as_deref()
             .and_then(|tab| self.tabs.get(tab))
-            .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
+            .is_some_and(|viewer| viewer.read(cx).shared().is_some());
         let strings = cx.global::<Settings>().active.strings.clone();
         let mut entries: Vec<ui::MenuEntry<SplitChoice>> = Vec::new();
         let directions = [
@@ -2706,7 +2733,7 @@ impl WorkspaceWindow {
         &self,
         cx: &App,
         documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64)>,
-        tabs: &mut std::collections::BTreeMap<String, (bool, Option<crate::pilot_edit::NoteDraft>)>,
+        tabs: &mut std::collections::BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
     ) {
         for (id, viewer) in &self.tabs {
             let viewer = viewer.read(cx);
@@ -2718,8 +2745,7 @@ impl WorkspaceWindow {
                     .map_or(0, crate::pilot_edit::PilotEdit::generation);
                 documents.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
             }
-            let note = viewer.note_draft(cx);
-            tabs.insert(id.clone(), (viewer.is_composing(), note));
+            tabs.insert(id.clone(), viewer.unsaved_note_draft(cx));
         }
     }
 
@@ -4040,7 +4066,7 @@ impl WorkspaceWindow {
             let linked = self
                 .tabs
                 .get(&dragged.tab)
-                .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
+                .is_some_and(|viewer| viewer.read(cx).shared().is_some());
             self.split_pane(pane, direction, linked, window, cx);
             return;
         }
@@ -4347,6 +4373,7 @@ impl Render for WorkspaceWindow {
             commands::RotatePagesClockwise => Action::RotatePagesClockwise,
             commands::RotatePagesCounterclockwise => Action::RotatePagesCounterclockwise,
             commands::Crop => Action::Reader(Command::Crop),
+            commands::EqualizePageSizes => Action::EqualizePageSizes,
             commands::NumberPages => Action::NumberPages,
             commands::ExtractPages => Action::ExtractPages,
             commands::DeletePages => Action::DeletePages,

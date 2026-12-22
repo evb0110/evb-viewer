@@ -62,6 +62,8 @@ mod search;
 pub mod selection;
 mod session;
 mod shell;
+#[cfg_attr(not(test), allow(dead_code))]
+mod stable_import;
 mod store;
 #[allow(dead_code)]
 mod task_manager;
