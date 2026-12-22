@@ -763,3 +763,84 @@ fn dismiss_offer_clears_ready_state_after_download() {
     assert_eq!(app.state(), &State::Idle);
     assert!(app.check().is_some());
 }
+
+#[test]
+fn cancel_check_aborts_in_flight_download_and_removes_partial() {
+    let payload = vec![0x3c_u8; 2 * 1024 * 1024];
+    let server = Server::new();
+    server.set(
+        LATEST,
+        Response::ok(r#"{"release":{"tag":"next-v0.1.631-nightly.20261220.2"}}"#).header(
+            "Set-Cookie",
+            &format!("evb_release_cohort={COHORT}; Secure"),
+        ),
+    );
+    let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(&payload));
+    let metadata = format!(
+        "version: 0.1.631-nightly.20261220.2\nfiles:\n  - url: {ARTIFACT}\n    sha512: {digest}\n    size: {}\npath: {ARTIFACT}\nsha512: {digest}\n",
+        payload.len()
+    );
+    let asset = |name: &str, bytes: &[u8]| {
+        let path = format!(
+            "/gh/evb0110/evb-viewer/releases/download/next-v0.1.631-nightly.20261220.2/{name}"
+        );
+        let target = format!("/assets/{name}");
+        server.redirect(&path, 302, &target);
+        server.set(&target, Response::ok(bytes));
+        serde_json::json!({
+            "name": name, "size": bytes.len(), "state": "uploaded",
+            "digest": format!("sha256:{}", Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>()),
+            "browser_download_url": format!("{}{path}", server.origin),
+        })
+    };
+    let record = serde_json::json!({
+        "tag_name": "next-v0.1.631-nightly.20261220.2", "draft": false, "prerelease": true,
+        "assets": [asset("next-win-x64.yml", metadata.as_bytes()), asset(ARTIFACT, &payload)],
+    });
+    server.set(
+        "/api/repos/evb0110/evb-viewer/releases/tags/next-v0.1.631-nightly.20261220.2",
+        Response::ok(record.to_string()),
+    );
+
+    let probe = Probe::new();
+    let mut app = probe.start(&server, "0.1.630");
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (cancelled_tx, cancelled_rx) = std::sync::mpsc::channel();
+    let max_percent = Arc::new(AtomicUsize::new(0));
+    let max_percent_worker = max_percent.clone();
+    let mut signaled = false;
+
+    let download = app
+        .download(move |progress| {
+            max_percent_worker.fetch_max(usize::from(progress.percent), Ordering::SeqCst);
+            if !signaled {
+                signaled = true;
+                let _ = started_tx.send(());
+                let _ = cancelled_rx.recv();
+            }
+        })
+        .unwrap();
+
+    let worker = std::thread::spawn(move || download.run());
+    started_rx.recv().unwrap();
+    assert!(app.cancel_check());
+    assert_eq!(app.state(), &State::Idle);
+    cancelled_tx.send(()).unwrap();
+
+    let completion = worker.join().unwrap();
+    assert!(matches!(completion.result, Ok(Done::Cancelled)));
+    assert_eq!(app.finish(completion), Event::Stale);
+    assert!(
+        max_percent.load(Ordering::SeqCst) < 100,
+        "cancelled download must abort before reading 100% of bytes"
+    );
+    assert!(
+        !probe.dir.join(format!("{ARTIFACT}.partial")).exists(),
+        ".partial file must be cleaned up when cancelled"
+    );
+    assert!(!probe.dir.join(ARTIFACT).exists());
+    probe.uncharged();
+}

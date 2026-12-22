@@ -186,6 +186,15 @@ impl TileCache {
             rect: (!retain).then_some(upright),
         };
         let page = page()?;
+        if retain {
+            // Make room first, so the old images and the new one are never
+            // held together.
+            let mut retained = self.retained_bytes() + bytes;
+            while retained > self.budget && !self.entries.is_empty() {
+                let (_, evicted) = self.entries.remove(0);
+                retained -= evicted.map_or(0, |r| r.bytes.len());
+            }
+        }
         self.decodes += 1;
         let raster = render(page, &options)?.map(Arc::new);
         if !retain {
@@ -194,11 +203,6 @@ impl TileCache {
                 raster,
                 origin: (upright.x, upright.y),
             }));
-        }
-        let mut retained = self.retained_bytes() + raster.as_ref().map_or(0, |r| r.bytes.len());
-        while retained > self.budget && !self.entries.is_empty() {
-            let (_, evicted) = self.entries.remove(0);
-            retained -= evicted.map_or(0, |r| r.bytes.len());
         }
         self.entries.push((key, raster.clone()));
         Ok(raster.map(whole))

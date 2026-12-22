@@ -275,13 +275,17 @@ pub enum Refusal {
     /// Another process holds the staging directory.
     Busy,
     Storage(String),
+    /// The caller cancelled the operation.
+    Cancelled,
 }
 
 impl Refusal {
     pub fn disposition(&self) -> Disposition {
         match self {
             Self::UnsupportedTarget(_) | Self::UnsupportedTrustPath(_) => Disposition::Unsupported,
-            Self::Unavailable(_) | Self::Busy | Self::Storage(_) => Disposition::Retry,
+            Self::Unavailable(_) | Self::Busy | Self::Storage(_) | Self::Cancelled => {
+                Disposition::Retry
+            }
             Self::Metadata(_)
             | Self::Integrity(_)
             | Self::Withdrawn { .. }
@@ -315,6 +319,7 @@ impl fmt::Display for Refusal {
             Self::Publisher(reason) => write!(formatter, "publisher refused: {reason}"),
             Self::Busy => formatter.write_str("another update is using the staging directory"),
             Self::Storage(reason) => write!(formatter, "staging failed: {reason}"),
+            Self::Cancelled => formatter.write_str("update cancelled"),
         }
     }
 }

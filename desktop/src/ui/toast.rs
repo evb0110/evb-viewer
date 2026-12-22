@@ -14,10 +14,10 @@ use crate::shell::{
 };
 use crate::ui::{tokens, tooltip::TooltipExt as _};
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, BoxShadow, ClickEvent, ClipboardItem, Context,
-    Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div,
-    point, prelude::FluentBuilder as _, px, rgba,
+    AnyElement, App, AppContext as _, BoxShadow, ClickEvent, ClipboardItem, Context, Entity,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred, div, point,
+    prelude::FluentBuilder as _, px, rgba,
 };
 use gpui_component::{Icon, Sizable as _, Size};
 use std::{
@@ -650,7 +650,7 @@ fn popup_shadows(dark: bool) -> Vec<BoxShadow> {
 }
 
 impl Render for ToastHost {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.entries.is_empty() {
             return div().size_0().into_any_element();
         }
@@ -1020,15 +1020,14 @@ impl Render for ToastHost {
             )
         });
 
-        let viewport = window.viewport_size();
-        let position = point(
-            (viewport.width - px(tokens::TOAST_EDGE_GUTTER)).max(px(tokens::TOAST_EDGE_GUTTER)),
-            (viewport.height - px(tokens::STATUSBAR_HEIGHT + tokens::TOAST_STATUSBAR_GAP))
-                .max(px(tokens::TOAST_EDGE_GUTTER)),
-        );
-
+        let scale = cx.global::<Settings>().active.scale();
+        let bottom = (tokens::STATUSBAR_HEIGHT * scale).round() + tokens::TOAST_STATUSBAR_GAP;
         let stack = div()
             .id("toast-stack")
+            .debug_selector(|| "toast-stack".to_owned())
+            .absolute()
+            .right(px(tokens::TOAST_EDGE_GUTTER))
+            .bottom(px(bottom))
             .flex()
             .flex_col()
             .items_end()
@@ -1040,15 +1039,9 @@ impl Render for ToastHost {
             .children(cards)
             .children(dismiss_all);
 
-        deferred(
-            anchored()
-                .position(position)
-                .anchor(Anchor::BottomRight)
-                .snap_to_window_with_margin(px(tokens::TOAST_EDGE_GUTTER))
-                .child(stack),
-        )
-        .with_priority(TOAST_PRIORITY)
-        .into_any_element()
+        deferred(stack)
+            .with_priority(TOAST_PRIORITY)
+            .into_any_element()
     }
 }
 
