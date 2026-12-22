@@ -3457,6 +3457,9 @@ impl Viewer {
                     matrix,
                     width: key.rect[2],
                     height: key.rect[3],
+                    // A fast-motion preview is of a page about to be drawn.
+                    preview: document.tiles.is_thumbnail(&key)
+                        && !self.fast_motion_previews.contains(&key),
                     slice: document
                         .changed_pages
                         .get(&key.page)
@@ -3733,6 +3736,7 @@ impl Viewer {
             matrix,
             width,
             height,
+            preview: true,
             slice: slice.clone(),
         };
         if document

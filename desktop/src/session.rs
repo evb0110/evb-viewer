@@ -21,6 +21,8 @@ pub struct TileRequest {
     pub matrix: [f64; 6],
     pub width: u32,
     pub height: u32,
+    /// A thumbnail: the engine keeps the pages it has prepared instead.
+    pub preview: bool,
     pub slice: Value,
 }
 
@@ -163,6 +165,7 @@ impl Session {
             width: tile.width,
             height: tile.height,
             opaque: true,
+            preview: tile.preview,
             slice: tile.slice,
         };
         self.send_pipelined(&request)
@@ -196,6 +199,7 @@ impl Session {
             height: tile.height,
             // The viewport paints pages on white.
             opaque: true,
+            preview: tile.preview,
             slice: tile.slice,
         };
         self.send(tile.generation, &request)

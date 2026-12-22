@@ -9,7 +9,7 @@ mod djvu;
 use crate::{djvu_read::DjvuReadTask, Result};
 use evb_native_support::{NativeError, NativeErrorCode, NativeErrorEnvelope};
 use evb_pdf_page_ops::{
-    release_prepared_tile_page, FileOperation, FileReport, FileRequest, FileRequestIo,
+    release_prepared_tile_pages, FileOperation, FileReport, FileRequest, FileRequestIo,
     FileRequestRunner,
 };
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,9 @@ enum Request {
         width: u32,
         height: u32,
         opaque: bool,
+        /// A thumbnail, which must not displace a page the viewer draws.
+        #[serde(default)]
+        preview: bool,
         slice: Box<RawValue>,
     },
     Read {
@@ -147,6 +150,7 @@ struct TilePayload<'a> {
     opaque: bool,
     matrix: [f64; 6],
     revision: &'a str,
+    preview: bool,
     slice: &'a RawValue,
 }
 
@@ -253,6 +257,7 @@ impl View {
                 };
                 self.djvu_opens += u64::from(djvu.is_some());
                 let (session, opened) = djvu.unzip();
+                release_prepared_tile_pages();
                 self.djvu = session;
                 self.memory_mb = memory_mb;
                 self.document = Some(document);
@@ -282,6 +287,7 @@ impl View {
                 width,
                 height,
                 opaque,
+                preview,
                 slice,
             } => {
                 let document = self.document()?;
@@ -291,6 +297,7 @@ impl View {
                     opaque,
                     matrix,
                     revision: &document.revision,
+                    preview,
                     slice: &slice,
                 })?;
                 // The executor enforces the pixel limits before it writes.
@@ -299,7 +306,8 @@ impl View {
                 let images = crate::page::image_budget(self.memory_mb, move || {
                     generation < cancelled.load(Ordering::Acquire)
                 });
-                let host = Host::new(document, &self.interned, size, Some(images));
+                let mut host = Host::new(document, &self.interned, size, Some(images));
+                host.pages_bytes = crate::page::image_cache_bytes(self.memory_mb.unwrap_or(2048));
                 host.execute(FileOperation::RenderPageTile, &[page], payload.as_slice())?;
                 let pixels = host.sink.into_inner();
                 if pixels.len() != size {
@@ -347,7 +355,7 @@ impl View {
                 Ok((Reply::Interned { digest }, Vec::new()))
             }
             Request::Release => {
-                release_prepared_tile_page();
+                release_prepared_tile_pages();
                 self.interned.clear();
                 if let Some(session) = &mut self.djvu {
                     session.release();
@@ -407,6 +415,7 @@ struct Host<'a> {
     sink: RefCell<Vec<u8>>,
     limit: usize,
     images: Option<evb_pdf_tile::ImageBudget>,
+    pages_bytes: usize,
     expanded: Cell<bool>,
 }
 
@@ -423,6 +432,7 @@ impl<'a> Host<'a> {
             sink: RefCell::new(Vec::new()),
             limit,
             images,
+            pages_bytes: 0,
             expanded: Cell::new(false),
         }
     }
@@ -446,6 +456,10 @@ impl<'a> Host<'a> {
 impl FileRequestIo for &Host<'_> {
     fn tile_source(&self) -> Option<(&str, SystemTime)> {
         Some((&self.document.path, self.document.modified))
+    }
+
+    fn tile_pages_bytes(&self) -> usize {
+        self.pages_bytes
     }
 
     fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {

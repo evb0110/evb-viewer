@@ -999,6 +999,7 @@ mod tests {
                     matrix: [1., 0., 0., 1., 0., 0.],
                     width: 1,
                     height: 1,
+                    preview: false,
                     slice: json!({"intent":"display"}),
                 },
                 Vec::new(),
