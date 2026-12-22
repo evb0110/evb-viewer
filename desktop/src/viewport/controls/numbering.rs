@@ -92,9 +92,13 @@ impl SidebarNumbering {
             .map(format_range)
             .unwrap_or_default();
         let range_label = text(cx, "pageNumbering.pageRange");
-        let range = cx.new(|cx| Field::inline_search(&initial_range, range_label, cx));
+        let range = cx.new(|cx| Field::inline_search(&initial_range, range_label, cx).compact());
         let prefix_label = text(cx, "pageNumbering.prefix");
-        let prefix = cx.new(|cx| Field::prefix(prefix_label, cx).with_inline_style());
+        let prefix = cx.new(|cx| {
+            Field::prefix(prefix_label, cx)
+                .with_inline_style()
+                .compact()
+        });
         let style_locale_marker = text(cx, STYLES[0].1);
         let style_select = Select::new(style_options(cx), Some(0), cx);
 
@@ -268,6 +272,75 @@ impl Numbering {
 
 fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
+}
+
+/// Stable's `AppInputNumber`: minus, the value, plus. `enabled` is for minus and plus, and `step`
+/// hears `true` for plus.
+pub(in crate::viewport) fn stepper(
+    id: &'static str,
+    label: &str,
+    value: u32,
+    enabled: [bool; 2],
+    theme: Theme,
+    scale: f32,
+    step: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let step = std::rc::Rc::new(step);
+    let button = |up: bool| {
+        let (suffix, sign, icon) = if up {
+            ("inc", "+", "ph:plus")
+        } else {
+            ("dec", "-", "ph:minus")
+        };
+        let enabled = enabled[usize::from(up)];
+        let step = step.clone();
+        div()
+            .id(SharedString::from(format!("{id}-{suffix}")))
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("{label} {sign}")))
+            .keyboard_control(theme)
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(28. * scale))
+            .h_full()
+            .when(enabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.hover))
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default()
+                    })
+                    .on_click(move |_: &ClickEvent, window, cx| step(up, window, cx))
+            })
+            .child(
+                gpui::svg()
+                    .path(icon)
+                    .size(px(ui::tokens::CONTROL_ICON_SM * scale))
+                    .text_color(if enabled { theme.text } else { theme.dimmed }),
+            )
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .h(px(ui::tokens::CONTROL_HEIGHT_XS * scale))
+        .rounded(px(ui::tokens::CONTROL_RADIUS))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.overlay)
+        .child(button(false))
+        .child(
+            div()
+                .flex_1()
+                .text_center()
+                .text_xs()
+                .text_color(theme.text)
+                .child(value.to_string()),
+        )
+        .child(button(true))
 }
 
 impl Viewer {
@@ -603,100 +676,33 @@ impl Viewer {
 
         let start_label = text(cx, "pageNumbering.startAt");
         let start_value = state.start;
-        let dec_disabled = prefix_only || start_value <= 1;
-        let start_stepper = div()
-            .id("sidebar-numbering-start")
-            .flex()
-            .items_center()
-            .justify_between()
-            .h(px(ui::tokens::CONTROL_HEIGHT_XS * scale))
-            .rounded(px(ui::tokens::CONTROL_RADIUS))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.overlay)
-            .when(prefix_only, |s| s.opacity(ui::tokens::OPACITY_DISABLED))
-            .child(
-                div()
-                    .id("sidebar-numbering-start-dec")
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!("{start_label} -")))
-                    .keyboard_control(theme)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(28. * scale))
-                    .h_full()
-                    .text_xs()
-                    .text_color(if dec_disabled {
-                        theme.dimmed
-                    } else {
-                        theme.text
-                    })
-                    .when(!dec_disabled, |btn| {
-                        btn.cursor_pointer()
-                            .hover(move |s| s.bg(theme.hover))
-                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                if let Some(state) = viewer
-                                    .tab
-                                    .sidebar
-                                    .as_mut()
-                                    .and_then(|s| s.numbering.as_mut())
-                                {
-                                    state.start = state.start.saturating_sub(1).max(1);
-                                    cx.notify();
-                                }
-                            }))
-                    })
-                    .child("−"),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .text_center()
-                    .text_xs()
-                    .text_color(theme.text)
-                    .child(start_value.to_string()),
-            )
-            .child(
-                div()
-                    .id("sidebar-numbering-start-inc")
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!("{start_label} +")))
-                    .keyboard_control(theme)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(28. * scale))
-                    .h_full()
-                    .text_xs()
-                    .text_color(if prefix_only {
-                        theme.dimmed
-                    } else {
-                        theme.text
-                    })
-                    .when(!prefix_only, |btn| {
-                        btn.cursor_pointer()
-                            .hover(move |s| s.bg(theme.hover))
-                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                if let Some(state) = viewer
-                                    .tab
-                                    .sidebar
-                                    .as_mut()
-                                    .and_then(|s| s.numbering.as_mut())
-                                {
-                                    state.start = state.start.saturating_add(1);
-                                    cx.notify();
-                                }
-                            }))
-                    })
-                    .child("+"),
-            );
+        let entity = cx.entity();
+        let start_stepper = stepper(
+            "sidebar-numbering-start",
+            &start_label,
+            start_value,
+            [!prefix_only && start_value > 1, !prefix_only],
+            theme,
+            scale,
+            move |up, _, cx| {
+                entity.update(cx, |viewer, cx| {
+                    if let Some(state) = viewer
+                        .tab
+                        .sidebar
+                        .as_mut()
+                        .and_then(|s| s.numbering.as_mut())
+                    {
+                        state.start = if up {
+                            state.start.saturating_add(1)
+                        } else {
+                            state.start.saturating_sub(1).max(1)
+                        };
+                        cx.notify();
+                    }
+                });
+            },
+        )
+        .when(prefix_only, |s| s.opacity(ui::tokens::OPACITY_DISABLED));
 
         let field_group = |label: String, control: AnyElement| {
             div()

@@ -1606,6 +1606,8 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
+        let scale = active.scale();
+        let doc_pages = doc.pages.len() as u32;
         let opening_page = doc
             .edits
             .as_ref()
@@ -1671,8 +1673,8 @@ impl Viewer {
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if open { theme.primary } else { theme.text })
                                         .truncate()
                                         .child(
@@ -1766,37 +1768,26 @@ impl Viewer {
                                         )
                                     }),
                             )
-                            .child(
-                                div()
-                                    .id("sidebar-opening-page-set")
-                                    .role(Role::Button)
-                                    .keyboard_control(theme)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .text_xs()
-                                    .text_color(theme.text)
-                                    .hover(move |s| s.bg(theme.hover))
-                                    .cursor_pointer()
-                                    .child(format!(
-                                        "{} ({})",
-                                        strings.text("pageNumbering.openingPage"),
-                                        self.page
-                                    ))
-                                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                        viewer.run_action(
-                                            Action::SetOpeningPage,
-                                            Origin::Toolbar,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
+                            .child({
+                                let total = doc_pages;
+                                let shown = opening_page.unwrap_or(1);
+                                let entity = cx.entity();
+                                super::controls::numbering::stepper(
+                                    "sidebar-opening-page",
+                                    strings.text("pageNumbering.openingPage"),
+                                    shown,
+                                    [shown > 1, shown < total],
+                                    theme,
+                                    scale,
+                                    move |up, _, cx| {
+                                        let next = if up { shown + 1 } else { shown - 1 };
+                                        entity.update(cx, |viewer, cx| {
+                                            // Stored from zero; page 1 is the default.
+                                            viewer.set_opening_page(Some(next - 1), cx)
+                                        });
+                                    },
+                                )
+                            })
                             .flex_none()
                             .px_1(),
                     )

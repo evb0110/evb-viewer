@@ -379,7 +379,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(TEXT_SIZE_BODY_SM * scale))
+                    .text_size(px(if self.compact {
+                        FONT_SIZE_XS
+                    } else {
+                        TEXT_SIZE_BODY_SM
+                    } * scale))
                     .text_color(if is_placeholder {
                         theme.dimmed
                     } else {

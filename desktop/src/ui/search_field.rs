@@ -13,7 +13,7 @@
 use super::{
     tokens::{
         CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
-        FONT_SIZE_SM, OPACITY_DISABLED, SPACE_3XL, SPACE_3XS, SPACE_6XL, SPACE_SM,
+        FONT_SIZE_SM, FONT_SIZE_XS, OPACITY_DISABLED, SPACE_3XL, SPACE_3XS, SPACE_6XL, SPACE_SM,
     },
     tooltip::TooltipExt as _,
 };
@@ -317,7 +317,11 @@ impl RenderOnce for FieldFrame {
                         .flex()
                         .items_center()
                         .overflow_hidden()
-                        .text_size(px(FONT_SIZE_SM * scale))
+                        .text_size(px(if self.height < CONTROL_HEIGHT_SM {
+                            FONT_SIZE_XS
+                        } else {
+                            FONT_SIZE_SM
+                        } * scale))
                         .text_color(theme.dimmed)
                         .whitespace_nowrap()
                         .child(self.placeholder.clone()),
