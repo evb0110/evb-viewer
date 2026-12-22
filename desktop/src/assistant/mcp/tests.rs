@@ -829,3 +829,43 @@ fn read_pages_reports_full_text_length_and_truncated_when_page_exceeds_max_chars
         "hasText must reflect the full page text even if the prefix is whitespace"
     );
 }
+
+#[test]
+fn page_resource_refuses_pages_outside_the_document() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    let cancel = Cancel::default();
+    let id = identity();
+    let cx = Context {
+        identity: &id,
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &cancel,
+    };
+
+    let last = call(
+        &cx,
+        "resources/read",
+        json!({"uri": "evb://document/tab-a/page/4"}),
+    );
+    assert_eq!(last["result"]["contents"][0]["text"], "tab-a page 4 at r1");
+
+    let beyond = call(
+        &cx,
+        "resources/read",
+        json!({"uri": "evb://document/tab-a/page/99"}),
+    );
+    assert_eq!(beyond["error"]["code"], -32603);
+    assert!(
+        beyond["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Page 99 is outside the document")
+    );
+
+    let zero = call(
+        &cx,
+        "resources/read",
+        json!({"uri": "evb://document/tab-a/page/0"}),
+    );
+    assert_eq!(zero["error"]["code"], -32603);
+}
