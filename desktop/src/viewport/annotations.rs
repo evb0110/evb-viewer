@@ -1124,6 +1124,73 @@ fn marker_points(value: Option<&Value>) -> Vec<[f64; 2]> {
         .unwrap_or_default()
 }
 
+/// Whether a shape's path closes back to its starting point and accepts a fill.
+/// Shared by the pending-annotation painter and the eraser/click hit-tester so
+/// imported PDF `Polygon` annotations keep their closing edge and fill while edited.
+pub(super) fn shape_is_closed(entity: &Entity) -> bool {
+    let tool = entity.fields["tool"].as_str().unwrap_or("rectangle");
+    matches!(tool, "rectangle" | "circle" | "polygon")
+        || entity.fields.get("pdfSubtype").and_then(Value::as_str) == Some("Polygon")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArrowKind {
+    Open,
+    Closed,
+}
+
+fn parse_arrow_style(style: Option<&str>, default_closed: bool) -> Option<ArrowKind> {
+    match style {
+        Some(s) if s.eq_ignore_ascii_case("closedarrow") => Some(ArrowKind::Closed),
+        Some(s) if s.eq_ignore_ascii_case("openarrow") => Some(ArrowKind::Open),
+        Some(_) => None,
+        None if default_closed => Some(ArrowKind::Closed),
+        None => None,
+    }
+}
+
+/// Computes start and end arrowheads matching Stable's `PdfShapeAnnotation.vue`.
+fn line_arrowheads(
+    entity: &Entity,
+    a: Point<Pixels>,
+    b: Point<Pixels>,
+    width: f32,
+) -> Vec<(ArrowKind, [Point<Pixels>; 3])> {
+    let tool = entity.fields["tool"].as_str().unwrap_or("");
+    let start_style = parse_arrow_style(
+        entity.fields.get("lineStartStyle").and_then(Value::as_str),
+        false,
+    );
+    let end_style = parse_arrow_style(
+        entity.fields.get("lineEndStyle").and_then(Value::as_str),
+        tool == "arrow",
+    );
+    let mut out = Vec::new();
+    for (kind, tip, other) in [(start_style, a, b), (end_style, b, a)] {
+        let Some(kind) = kind else {
+            continue;
+        };
+        let (dx, dy) = (f32::from(tip.x - other.x), f32::from(tip.y - other.y));
+        let length = dx.hypot(dy);
+        if length <= 0.001 {
+            continue;
+        }
+        let head = (length * 0.4).min((width * 10.).max(6.));
+        let half = head * 0.35;
+        let (ux, uy) = (dx / length, dy / length);
+        let left = point(
+            tip.x - px(ux * head + uy * half),
+            tip.y - px(uy * head - ux * half),
+        );
+        let right = point(
+            tip.x - px(ux * head - uy * half),
+            tip.y - px(uy * head + ux * half),
+        );
+        out.push((kind, [left, tip, right]));
+    }
+    out
+}
+
 /// One pending annotation in the style its writer will give it, clipped to its page.
 fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32, dark: bool) {
     let Some(placed) = Placed::of(doc, entity) else {
@@ -1253,7 +1320,7 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
                 opacity * alpha,
             ));
             let tool = entity.fields["tool"].as_str().unwrap_or("rectangle");
-            let closed = matches!(tool, "rectangle" | "circle");
+            let closed = shape_is_closed(entity);
             for path in placed.shape_paths(entity) {
                 if closed && let Some(fill_ink) = color(entity.fields.get("fill"), opacity * alpha)
                 {
@@ -1263,23 +1330,11 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
                 if matches!(tool, "line" | "arrow")
                     && let [a, b] = path[..]
                 {
-                    let end = entity.fields.get("lineEndStyle").and_then(Value::as_str);
-                    let arrow = match end {
-                        Some(style) => style.contains("Arrow"),
-                        None => tool == "arrow",
-                    };
-                    if arrow {
-                        let (dx, dy) = (f32::from(b.x - a.x), f32::from(b.y - a.y));
-                        let length = (dx * dx + dy * dy).sqrt().max(1.);
-                        let (ux, uy) = (dx / length, dy / length);
-                        let head = (width * 4.).max(8.);
-                        let wing = |sign: f32| {
-                            point(
-                                b.x - px(head * ux - sign * head * 0.5 * uy),
-                                b.y - px(head * uy + sign * head * 0.5 * ux),
-                            )
-                        };
-                        fill(window, &[b, wing(1.), wing(-1.)], ink);
+                    for (kind, tri) in line_arrowheads(entity, a, b, width) {
+                        match kind {
+                            ArrowKind::Closed => fill(window, &tri, ink),
+                            ArrowKind::Open => stroke_path(window, &tri, width, false, ink),
+                        }
                     }
                 }
             }
@@ -1421,5 +1476,84 @@ mod tests {
         let bounds = selection_handle_bounds(point(px(100.0), px(50.0)));
         assert_eq!(bounds.origin, point(px(95.0), px(45.0)));
         assert_eq!(bounds.size, gpui::size(px(10.0), px(10.0)));
+    }
+
+    #[test]
+    fn imported_polygons_close_and_fill_and_lines_honor_both_open_and_closed_arrowheads() {
+        let make = |fields: Value| -> Entity {
+            serde_json::from_value(json!({
+                "kind": "shape",
+                "identity": {"id": "s1"},
+                "pageIndex": 0,
+                "revision": 1,
+                "persistedRevision": 1,
+                "deleted": false,
+            }))
+            .map(|mut entity: Entity| {
+                entity.fields = fields.as_object().unwrap().clone();
+                entity
+            })
+            .unwrap()
+        };
+
+        let polygon = make(json!({
+            "tool": "draw",
+            "pdfSubtype": "Polygon",
+            "fill": "#22c55e",
+            "strokes": [[{"x": 0.1, "y": 0.1}, {"x": 0.3, "y": 0.1}, {"x": 0.2, "y": 0.3}]],
+        }));
+        let polyline = make(json!({
+            "tool": "draw",
+            "pdfSubtype": "PolyLine",
+            "strokes": [[{"x": 0.1, "y": 0.1}, {"x": 0.3, "y": 0.1}, {"x": 0.2, "y": 0.3}]],
+        }));
+        let ink = make(json!({"tool": "draw"}));
+        let rect = make(json!({"tool": "rectangle"}));
+        let circle = make(json!({"tool": "circle"}));
+        assert!(shape_is_closed(&polygon));
+        assert!(shape_is_closed(&rect));
+        assert!(shape_is_closed(&circle));
+        assert!(!shape_is_closed(&polyline));
+        assert!(!shape_is_closed(&ink));
+
+        let a = point(px(100.0), px(200.0));
+        let b = point(px(300.0), px(200.0));
+
+        // Open arrow at start, closed arrow at end.
+        let both = make(json!({
+            "tool": "line",
+            "lineStartStyle": "openArrow",
+            "lineEndStyle": "closedArrow",
+        }));
+        let heads = line_arrowheads(&both, a, b, 2.0);
+        assert_eq!(heads.len(), 2);
+        assert_eq!(heads[0].0, ArrowKind::Open);
+        assert_eq!(heads[0].1[1], a);
+        assert!(heads[0].1[0].x > a.x && heads[0].1[2].x > a.x);
+        assert_eq!(heads[1].0, ArrowKind::Closed);
+        assert_eq!(heads[1].1[1], b);
+        assert!(heads[1].1[0].x < b.x && heads[1].1[2].x < b.x);
+
+        // Open arrow only on an `arrow` tool must stay Open, not Closed.
+        let open_end = make(json!({
+            "tool": "arrow",
+            "lineStartStyle": "none",
+            "lineEndStyle": "openArrow",
+        }));
+        let heads = line_arrowheads(&open_end, a, b, 2.0);
+        assert_eq!(heads.len(), 1);
+        assert_eq!(heads[0].0, ArrowKind::Open);
+        assert_eq!(heads[0].1[1], b);
+
+        // Default `arrow` without explicit `lineEndStyle` draws a single Closed end arrow.
+        let default_arrow = make(json!({"tool": "arrow"}));
+        let heads = line_arrowheads(&default_arrow, a, b, 2.0);
+        assert_eq!(heads.len(), 1);
+        assert_eq!(heads[0].0, ArrowKind::Closed);
+        assert_eq!(heads[0].1[1], b);
+
+        // Plain line with no arrow styles draws zero arrowheads.
+        let plain_line = make(json!({"tool": "line"}));
+        assert!(line_arrowheads(&plain_line, a, b, 2.0).is_empty());
     }
 }

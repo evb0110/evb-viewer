@@ -45,7 +45,9 @@ pub use kinds::{AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS};
 pub use ocr::{Adopted, OcrBasis};
 mod metadata;
 mod pages;
-pub use pages::{Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name};
+pub use pages::{
+    EqualizeOutcome, EqualizePage, Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name,
+};
 mod protected;
 pub use protected::{Secret, Unlock, opens_prepared};
 #[cfg(test)]
@@ -486,10 +488,33 @@ impl NoteDraft {
     }
 
     pub(crate) fn style_changed(&self, saved: &Entity) -> bool {
-        self.style.iter().any(|(key, value)| match key.as_str() {
-            "fontSize" => saved.fields.get(key).and_then(Value::as_f64) != value.as_f64(),
-            _ => saved.fields.get(key) != Some(value),
-        })
+        self.style
+            .iter()
+            .any(|(key, value)| field_differs(saved.fields.get(key), Some(value), key))
+    }
+
+    /// Whether this draft represents an unsaved change relative to `saved`:
+    /// - a new draft (`saved` is `None`) counts as unsaved only when it has
+    ///   non-whitespace text;
+    /// - a draft editing an existing sticky note or markup comment counts as
+    ///   unsaved whenever its text (including emptying it to `""`), style, or
+    ///   place differs from `saved`;
+    /// - a draft editing an existing FreeText label counts as unsaved when it
+    ///   has non-whitespace text and its text, style, or place differs from
+    ///   `saved`.
+    pub(crate) fn has_unsaved_changes(&self, saved: Option<&Entity>) -> bool {
+        let Some(saved) = saved else {
+            return !self.text.trim().is_empty();
+        };
+        if !self.sticky_note() && self.text.trim().is_empty() {
+            return false;
+        }
+        let base_changed = ["color", "fontSize", "rect", "position"]
+            .iter()
+            .any(|&key| field_differs(saved.fields.get(key), self.base.fields.get(key), key));
+        self.style_changed(saved)
+            || base_changed
+            || Self::editing(saved).is_none_or(|original| original.text != self.text)
     }
 
     /// A sticky note placed with its icon's top left at PDF point `at` of `page`, in `color`.
@@ -568,6 +593,20 @@ impl NoteDraft {
 
 /// Compositions belong to the stable tab, including through a transfer.
 pub type NoteDrafts = std::collections::BTreeMap<String, NoteDraft>;
+
+fn field_differs(saved: Option<&Value>, draft: Option<&Value>, key: &str) -> bool {
+    match key {
+        "fontSize" => saved.and_then(Value::as_f64) != draft.and_then(Value::as_f64),
+        "rect" | "position" => match (
+            saved.and_then(|v| serde_json::from_value::<geometry::Rect>(v.clone()).ok()),
+            draft.and_then(|v| serde_json::from_value::<geometry::Rect>(v.clone()).ok()),
+        ) {
+            (Some(a), Some(b)) => a != b,
+            _ => saved != draft,
+        },
+        _ => saved != draft,
+    }
+}
 
 fn ensure_directory<'a>(
     slot: &'a mut Option<DocumentDirectory>,

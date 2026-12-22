@@ -1,16 +1,20 @@
 import AppKit
 import Vision
 
-private func errorVisible(_ image: CGImage) throws -> Bool {
+private func errorVisible(_ image: CGImage, ext: String) throws -> Bool {
   let request = VNRecognizeTextRequest()
   request.recognitionLanguages = ["en-US"]
   request.recognitionLevel = .accurate
-  request.regionOfInterest = CGRect(x: 0, y: 0.6, width: 1, height: 0.4)
+  // Vision uses a bottom-left origin. Open failures appear in the lower-right toast.
+  request.regionOfInterest = CGRect(x: 0.5, y: 0, width: 0.5, height: 0.4)
   try VNImageRequestHandler(cgImage: image).perform([request])
   let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
     separator: " ")
-  return text.localizedCaseInsensitiveContains("cannot open")
-    || text.localizedCaseInsensitiveContains("failed to open file")
+  let message = ext == "pdf"
+    ? "The file is damaged or is not a supported document"
+    : "This DjVu document is incomplete or damaged"
+  return text.localizedCaseInsensitiveContains(message)
+    && text.localizedCaseInsensitiveContains("broken.\(ext)")
 }
 
 // Compare the complete content area, including the toolbar. Title-bar
@@ -82,7 +86,7 @@ extension Milestone {
           let image = try await viewer.capture(label)
           let ok =
             try broken
-            ? errorVisible(image) : content(image, width: width, height: height) == reference
+            ? errorVisible(image, ext: ext) : content(image, width: width, height: height) == reference
           print("first-frame \(label) pass=\(ok)")
           if !ok { failed.append(label) }
         }
