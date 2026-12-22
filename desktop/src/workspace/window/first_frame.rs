@@ -56,12 +56,15 @@ const UNFIXED: &[Unfixed] = &[
         "the tab strip scrolls to the shown tab a frame late",
         |_, b| b[1] + b[3] <= 41.,
     ),
-    ("scan cleanup measures its own width", |name, _| {
-        ["open scan cleanup", "resize with scan cleanup"].contains(&name)
-    }),
     ("page list rows come a frame late", |name, _| {
         name.contains("sidebar")
-            || ["resize with an uneven split", "interface size"].contains(&name)
+            || [
+                "resize with an uneven split",
+                "interface size",
+                "open scan cleanup",
+                "resize with scan cleanup",
+            ]
+            .contains(&name)
     }),
 ];
 
