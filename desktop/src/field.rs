@@ -210,6 +210,7 @@ pub struct Field {
     bare: bool,
     font_size: f32,
     line_height: f32,
+    visible_lines: usize,
     align: TextAlign,
     font_family: Option<&'static str>,
 }
@@ -304,9 +305,25 @@ impl Field {
         field
     }
 
-    /// The containing note window or label row reserves the space for its own controls.
+    /// The containing note window reserves the space for its own controls.
     pub(crate) fn set_note_width(&mut self, available: Pixels) {
         self.width = (f32::from(available) - 12.).max(1.);
+    }
+
+    /// A FreeText field occupies the content area inside the PDF label.
+    pub(crate) fn set_label_layout(&mut self, content: gpui::Size<Pixels>, em: f32, ink: Hsla) {
+        self.bare = true;
+        self.width = f32::from(content.width).max(1.);
+        self.font_size = em;
+        self.line_height = 1.35 * em;
+        self.visible_lines = (f32::from(content.height) / self.line_height)
+            .round()
+            .max(1.) as usize;
+        self.ink = ink;
+    }
+
+    fn inline_label(&self) -> bool {
+        self.bare && matches!(self.mode, Mode::Draft | Mode::Pending)
     }
 
     pub fn search(text: &str, cx: &mut Context<Self>) -> Self {
@@ -419,6 +436,10 @@ impl Field {
             bare: false,
             font_size: FONT_SIZE,
             line_height: LINE_HEIGHT,
+            visible_lines: match mode {
+                Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix => 1,
+                _ => VISIBLE_LINES,
+            },
             align: TextAlign::Left,
             font_family: None,
         }
@@ -467,6 +488,8 @@ impl Field {
             bare: self.bare,
             font_size: self.font_size,
             line_height: self.line_height,
+            visible_lines: self.visible_lines,
+            ink: self.ink,
             align: self.align,
             font_family: self.font_family,
             ..Self::new(self.focus_handle.clone(), self.mode, self.width)
@@ -821,8 +844,8 @@ impl Field {
     fn first_visible(&self, layout: &Layout<Piece>) -> usize {
         let caret = layout.line_for(self.head, self.affinity);
         self.first_line.clamp(
-            (caret + 1).saturating_sub(VISIBLE_LINES),
-            caret.min(layout.lines.len().saturating_sub(VISIBLE_LINES)),
+            (caret + 1).saturating_sub(self.visible_lines),
+            caret.min(layout.lines.len().saturating_sub(self.visible_lines)),
         )
     }
 
@@ -839,7 +862,7 @@ impl Field {
     }
 
     fn horizontal_scroll(&self, layout: &Layout<Piece>, bounds: Bounds<Pixels>) -> f32 {
-        if !self.bare {
+        if !self.bare || self.inline_label() {
             return 0.0;
         }
         let visible = f32::from(bounds.size.width).max(1.0);
@@ -1307,7 +1330,9 @@ impl Render for Field {
             .is_a11y_active()
             .then(|| Rc::new(accessibility::Text::default()));
         let colors = colors(active_theme(cx));
-        self.ink = colors.text;
+        if !self.inline_label() {
+            self.ink = colors.text;
+        }
         let focused = self.focus_handle.is_focused(window);
         div()
             .id(id)
@@ -1660,15 +1685,7 @@ impl Element for FieldElement {
         } else {
             style.size.width = px(field.width).into();
         }
-        let lines = if matches!(
-            field.mode,
-            Mode::Page | Mode::Zoom | Mode::Search | Mode::Prefix
-        ) {
-            1
-        } else {
-            VISIBLE_LINES
-        };
-        style.size.height = px(field.line_height * lines as f32).into();
+        style.size.height = px(field.line_height * field.visible_lines as f32).into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -1710,6 +1727,11 @@ impl Element for FieldElement {
         let focus_handle = field.focus_handle.clone();
         let selection = field.selection();
         let line_height = field.line_height;
+        let caret_color = if field.inline_label() {
+            field.ink
+        } else {
+            colors(active_theme(cx)).caret
+        };
         let scroll_x = field.horizontal_scroll(layout, bounds);
         let caret = layout.caret(field.head, field.affinity);
         window.handle_input(
@@ -1718,7 +1740,7 @@ impl Element for FieldElement {
             cx,
         );
         let line_top = |line| bounds.top() + px(line_y(line, self.first_line, line_height));
-        let visible = self.first_line..self.first_line + VISIBLE_LINES;
+        let visible = self.first_line..self.first_line + field.visible_lines;
         for (line, left, right) in layout.selection_rects(&selection) {
             if !visible.contains(&line) {
                 continue;
@@ -1736,7 +1758,7 @@ impl Element for FieldElement {
             .iter()
             .enumerate()
             .skip(self.first_line)
-            .take(VISIBLE_LINES)
+            .take(field.visible_lines)
         {
             for run in &line.runs {
                 for part in &run.payload.parts {
@@ -1759,7 +1781,7 @@ impl Element for FieldElement {
                     ),
                     size(px(2.0), px(line_height)),
                 ),
-                colors(active_theme(cx)).caret,
+                caret_color,
             ));
         }
         let layout = layout.clone();

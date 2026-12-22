@@ -93,6 +93,20 @@ fn nudge(page: PageBox, key: &str, shift: bool) -> Option<(f64, f64)> {
 }
 
 impl Document {
+    pub(super) fn label_bounds(
+        &self,
+        note: &NoteDraft,
+        rect: Rect,
+    ) -> Option<(gpui::Bounds<Pixels>, f32)> {
+        let placed = Placed::of(self, note.annotation())?;
+        let mut frame = Frame::of(note.annotation(), placed.page)?;
+        frame.rect = rect;
+        Some((
+            placement::enclosing(frame_corners(&placed, frame)),
+            placed.scale(),
+        ))
+    }
+
     /// The top right of the annotation as painted, including the view rotation.
     pub(super) fn note_anchor(&self, draft: &NoteDraft) -> Option<Point<Pixels>> {
         let placed = Placed {
@@ -532,7 +546,8 @@ impl Viewer {
             .as_ref()
             .map_or(&[][..], |s| s.ids.as_slice());
         for entity in edits.note_icons().chain(edits.overlays()) {
-            if erasing.contains(&entity.identity.id)
+            if self.editor.editing_label() == Some(entity.identity.id.as_str())
+                || erasing.contains(&entity.identity.id)
                 || (carry.is_some() && self.editor.selected.contains(&entity.identity.id))
             {
                 continue;
@@ -551,7 +566,10 @@ impl Viewer {
             .image
             .iter()
             .chain(self.editor.selected.iter().filter_map(|id| edits.get(id)))
-            .filter(|entity| !erasing.contains(&entity.identity.id))
+            .filter(|entity| {
+                self.editor.editing_label() != Some(entity.identity.id.as_str())
+                    && !erasing.contains(&entity.identity.id)
+            })
         {
             let handles = self.editor.image.is_some() || self.editor.selected.len() == 1;
             let Some(carry) = carry else {
@@ -570,7 +588,7 @@ impl Viewer {
             }
             outline(window, doc, &moved, handles);
         }
-        if let Some((number, rect)) = self.label_preview(window, cx)
+        if let Some((number, rect)) = self.label_preview()
             && let Some(placement) = doc.text.placement(number)
         {
             let placed = Placed {
@@ -639,7 +657,7 @@ const SELECTION: Hsla = Hsla {
     a: 1.0,
 };
 
-fn color(value: Option<&Value>, alpha: f32) -> Option<Hsla> {
+pub(super) fn color(value: Option<&Value>, alpha: f32) -> Option<Hsla> {
     let [r, g, b] = kinds::rgb(value)?;
     let mut color: Hsla = gpui::rgb(u32::from_be_bytes([0, r, g, b])).into();
     color.a = alpha;

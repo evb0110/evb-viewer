@@ -820,14 +820,201 @@ fn placing_a_label_waits_for_the_drag_width_before_editing(cx: &mut gpui::TestAp
     cx.read(|cx| assert!(!view.read(cx).editor.composing()));
     cx.simulate_mouse_up(q, Left, Modifiers::none());
     cx.read(|cx| assert!(view.read(cx).editor.composing()));
+    cx.run_until_parked();
+    let empty = cx.debug_bounds("label-editor").expect("editor on the page");
     cx.simulate_input("Drag-sized label");
+    cx.run_until_parked();
+    let frame = cx.debug_bounds("label-editor").expect("editor on the page");
+    assert_eq!(p, at(&view, cx, 0.15, 0.2), "the editor moved the page");
+    assert!((frame.left() - p.x).abs() < px(1.) && (frame.top() - p.y).abs() < px(1.));
+    assert!((frame.right() - q.x).abs() < px(1.));
+    cx.simulate_click(frame.center(), Modifiers::none());
     cx.read(|cx| {
         assert_eq!(
             view.read(cx).note_draft(cx).unwrap().text,
             "Drag-sized label"
         )
     });
+    cx.simulate_keystrokes("end");
+    for _ in 0..6 {
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("line");
+    }
+    cx.run_until_parked();
+    let taller = cx.debug_bounds("label-editor").unwrap();
+    let text = cx.read(|cx| view.read(cx).note_draft(cx).unwrap().text);
+    assert_eq!(text, "Drag-sized label\nline\nline\nline\nline\nline\nline");
+    assert!((taller.size.width - frame.size.width).abs() < px(1.));
+    // The first sentence may itself wrap. Each additional line adds 1.35 em.
+    let six_lines = empty.size.height * (6. * 1.35 / 1.65);
+    assert!((taller.size.height - frame.size.height - six_lines).abs() < px(3.));
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scroll_by(0., 38.);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let moved = cx.debug_bounds("label-editor").unwrap();
+    assert!(moved.top() < taller.top());
+    assert!((moved.top() - at(&view, cx, 0.15, 0.2).y).abs() < px(1.));
     clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn inline_label_replaces_only_the_edited_appearance_until_escape(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("inline-label-reopen", cx);
+    cx.simulate_accessibility_activation();
+    let start = at(&view, cx, 0.2, 0.15);
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let row = serde_json::from_value(json!({
+                "kind":"text-box","identity":{"id":"caption","pdfRef":"42 0 R"},
+                "pageIndex":0,"revision":1,"persistedRevision":1,"deleted":false,
+                "text":"Original","fontSize":14,"color":"#111827","rotation":0,
+                "rect":{"left":0.2,"top":0.15,"width":0.5,"height":0.06}
+            }))
+            .unwrap();
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.import(vec![row], "rev-1").unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.editor.select(Some("caption".into()));
+            assert!(viewer.edit_selected(window, cx));
+        });
+    });
+    cx.run_until_parked();
+    let frame = cx.debug_bounds("label-editor").unwrap();
+    assert_eq!(at(&view, cx, 0.2, 0.15), start, "reopening moved the page");
+    assert!(
+        (frame.left() - start.x).abs() < px(1.) && (frame.top() - start.y).abs() < px(1.),
+        "page anchor {start:?}, editor {frame:?}"
+    );
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let tree = window.debug_a11y_tree_json().unwrap();
+        assert!(tree.contains("note-field") && tree.contains("Original"));
+        assert!(!tree.contains("note-commit"));
+        let document = view.read(cx).document.as_ref().unwrap();
+        let slice = &document.changed_pages[&1].0;
+        assert_eq!(slice["edits"]["entries"][0]["action"], "delete");
+        assert_eq!(slice["edits"]["entries"][0]["id"], "42R");
+    });
+    cx.simulate_input(" draft");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("label-editor").is_none());
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+        assert_eq!(edits.get("caption").unwrap().fields["text"], "Original");
+        assert!(viewer.note_draft(cx).is_none());
+    });
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn closing_the_tab_asks_before_committing_an_inline_label(cx: &mut gpui::TestAppContext) {
+    use crate::workspace::close::{Confirmations, Decision, Scope};
+
+    let (dir, view, cx) = editable_tab("label-close", cx);
+    cx.update(|window, _| window.activate_window());
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
+    cx.run_until_parked();
+    cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
+    cx.simulate_input("Still editing");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(
+            view.read(cx)
+                .editor
+                .draft_focus(cx)
+                .unwrap()
+                .is_focused(window)
+        );
+        view.update(cx, |viewer, cx| {
+            assert_eq!(
+                viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
+                Decision::Prompted
+            );
+        })
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.dialog_kind(), Some("confirm-close"));
+        assert_eq!(viewer.editor.feedback_state(), (None, ""));
+        assert!(!viewer.editor.busy());
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.dialog_kind(), None);
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Still editing");
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| view.read(cx).editor.composing()));
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_refused_draft_keeps_its_text_and_shows_the_error_without_a_strip(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("draft-refusal", cx);
+    for tool in [Tool::Text, Tool::Note] {
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(tool, cx)));
+        cx.run_until_parked();
+        cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
+        cx.simulate_input("Keep this draft");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.feedback("Could not save this draft");
+                assert_eq!(viewer.note_draft(cx).unwrap().text, "Keep this draft");
+                assert!(
+                    viewer
+                        .collect_toasts("tab-1", &cx.entity(), cx)
+                        .iter()
+                        .any(|item| item.title.as_ref() == "Could not save this draft"),
+                    "{tool:?} has no visible error"
+                );
+                viewer.cancel_note(window, cx);
+            })
+        });
+        cx.run_until_parked();
+        clean(&view, cx);
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn inline_label_escape_discards_text_and_an_empty_click_away_closes_without_history(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("inline-label-cancel", cx);
+    for typed in [false, true] {
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
+        cx.run_until_parked();
+        cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).editor.composing()));
+        if typed {
+            cx.simulate_input("never commit this");
+            cx.simulate_keystrokes("escape");
+        } else {
+            cx.simulate_click(at(&view, cx, 0.8, 0.22), Modifiers::none());
+        }
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| view.read(cx).editor.composing()));
+        clean(&view, cx);
+    }
     let _ = fs::remove_dir_all(dir);
 }
 

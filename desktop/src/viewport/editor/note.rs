@@ -58,17 +58,17 @@ impl Viewer {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        self.editor
-            .draft
-            .as_ref()
-            .filter(|draft| draft.note.sticky_note())?;
+        let sticky = self.editor.draft.as_ref()?.note.sticky_note();
         let view = cx.entity();
         Some(
-            container_query(move |_, _, cx| {
+            container_query(move |_, window, cx| {
                 view.update(cx, |viewer, cx| {
-                    viewer
-                        .floating_note(cx)
-                        .unwrap_or_else(|| div().into_any_element())
+                    if sticky {
+                        viewer.floating_note(cx)
+                    } else {
+                        viewer.inline_label(window, cx)
+                    }
+                    .unwrap_or_else(|| div().into_any_element())
                 })
             })
             .absolute()
