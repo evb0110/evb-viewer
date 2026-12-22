@@ -421,19 +421,12 @@ fn fold_label(text: &str) -> String {
         .collect()
 }
 
-/// Every query word appears somewhere in a row's labels and choices.
+/// Every query word appears somewhere in the section or shortcut labels.
 pub(super) fn matches_query(query: &str, haystacks: &[&str]) -> bool {
     let text = fold_label(&haystacks.join(" "));
     fold_label(query)
         .split_whitespace()
         .all(|word| text.contains(word))
-}
-
-/// `matches_query` over a row's own labels plus the choices its select offers.
-fn matches_choices<T>(query: &str, labels: &[&str], choices: &[SelectOption<T>]) -> bool {
-    let mut haystacks = labels.to_vec();
-    haystacks.extend(choices.iter().map(|option| option.label.as_ref()));
-    matches_query(query, &haystacks)
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -829,7 +822,10 @@ impl Viewer {
         let t = |key: &'static str| text(cx, key);
 
         if let Some(error_key) = settings.error {
-            let error_message = t(error_key);
+            let error_message = t(match error_key {
+                "errors.settings.storageUnavailable" => "errors.settings.load",
+                key => key,
+            });
             let retry_label = t("common.retry");
             let main = div()
                 .flex()
@@ -851,11 +847,8 @@ impl Viewer {
                         .flex()
                         .flex_col()
                         .items_center()
-                        .justify_center()
-                        .flex_1()
                         .w_full()
-                        .gap(px(tokens::SPACE_3XL * scale))
-                        .pb(px(tokens::SPACE_12XL * scale))
+                        .gap(px(tokens::SPACE_9XL * scale))
                         .child(
                             svg()
                                 .path("ph:warning-circle")
@@ -1204,6 +1197,7 @@ impl Viewer {
         let section_band = |id: &'static str, title: String, rows: Vec<AnyElement>| {
             div()
                 .id(id)
+                .debug_selector(move || id.to_owned())
                 .flex()
                 .flex_col()
                 .gap(px(if id == "settings-section-about" {
@@ -1234,14 +1228,31 @@ impl Viewer {
 
         // 1. General
         let general_title = t("settings.general");
-        let mut general_rows: Vec<AnyElement> = Vec::new();
         let theme_label = t("settings.theme");
         let light_label = t("settings.themeLight");
         let dark_label = t("settings.themeDark");
-        if matches_query(
-            &query,
-            &[&general_title, &theme_label, &light_label, &dark_label],
-        ) {
+        let lang_label = t("settings.language");
+        let scale_label = t("settings.uiScale");
+        let title_bar_label = t("settings.systemTitleBar");
+        let author_label = t("settings.author");
+        let author_desc = t("settings.authorDescription");
+        let scale_choices = UI_SCALE_KEYS.map(&t);
+        let locales = language_options();
+        let mut general_labels = vec![
+            general_title.as_str(),
+            &theme_label,
+            &light_label,
+            &dark_label,
+            &lang_label,
+            &scale_label,
+            &title_bar_label,
+            &author_label,
+            &author_desc,
+        ];
+        general_labels.extend(scale_choices.iter().map(String::as_str));
+        general_labels.extend(locales.iter().map(|option| option.label.as_ref()));
+        if matches_query(&query, &general_labels) {
+            let mut general_rows: Vec<AnyElement> = Vec::new();
             let control = ui::SegmentedControl::new(
                 "settings-theme",
                 theme_label.clone(),
@@ -1260,21 +1271,12 @@ impl Viewer {
             })
             .into_any_element();
             general_rows.push(form_row(theme_label, control, None));
-        }
 
-        let lang_label = t("settings.language");
-        if matches_choices(&query, &[&general_title, &lang_label], &language_options()) {
             let control = ui::select(&page.language, "settings-language", lang_label.clone(), cx)
                 .disabled(!editable)
                 .into_any_element();
             general_rows.push(form_row(lang_label, control, None));
-        }
 
-        let scale_label = t("settings.uiScale");
-        let scale_choices = UI_SCALE_KEYS.map(&t);
-        let mut scale_haystacks = vec![general_title.as_str(), &scale_label];
-        scale_haystacks.extend(scale_choices.iter().map(String::as_str));
-        if matches_query(&query, &scale_haystacks) {
             let current_scale_idx = scale_index(active.scale_id());
             let options = UI_SCALE_KEYS
                 .iter()
@@ -1295,10 +1297,7 @@ impl Viewer {
             })
             .into_any_element();
             general_rows.push(form_row(scale_label, control, None));
-        }
 
-        let title_bar_label = t("settings.systemTitleBar");
-        if matches_query(&query, &[&general_title, &title_bar_label]) {
             general_rows.push(switch_row(
                 ui::Switch::new("settings-system-title-bar", active.system_title_bar)
                     .size(SwitchSize::Sm)
@@ -1311,11 +1310,7 @@ impl Viewer {
                     }),
                 true,
             ));
-        }
 
-        let author_label = t("settings.author");
-        let author_desc = t("settings.authorDescription");
-        if matches_query(&query, &[&general_title, &author_label, &author_desc]) {
             let author_control = div()
                 .w_full()
                 .min_w_0()
@@ -1335,9 +1330,7 @@ impl Viewer {
                 )
                 .into_any_element();
             general_rows.push(form_row(author_label, author_control, Some(author_desc)));
-        }
 
-        if !general_rows.is_empty() {
             sections.push(section_band(
                 "settings-section-general",
                 general_title,
@@ -1347,22 +1340,45 @@ impl Viewer {
 
         // 2. Viewer Defaults
         let viewer_title = t("settings.viewerDefaults");
-        let mut viewer_rows: Vec<AnyElement> = Vec::new();
-
         let zoom_label = t("settings.defaultZoom");
-        if matches_choices(&query, &[&viewer_title, &zoom_label], &zoom_options(cx)) {
+        let view_mode_label = t("settings.defaultViewMode");
+        let scroll_label = t("settings.defaultScrollMode");
+        let remember_label = t("settings.rememberDocumentView");
+        let color_label = t("settings.defaultAnnotationColor");
+        let mem_label = t("settings.tabMemoryPolicy");
+        let viewer_options = zoom_options(cx)
+            .into_iter()
+            .map(|option| option.label)
+            .chain(view_mode_options(cx).into_iter().map(|option| option.label))
+            .chain(
+                scroll_mode_options(cx)
+                    .into_iter()
+                    .map(|option| option.label),
+            )
+            .chain(
+                tab_memory_options(cx)
+                    .into_iter()
+                    .map(|option| option.label),
+            )
+            .collect::<Vec<_>>();
+        let mut viewer_labels = vec![
+            viewer_title.as_str(),
+            &zoom_label,
+            &view_mode_label,
+            &scroll_label,
+            &remember_label,
+            &color_label,
+            &mem_label,
+        ];
+        viewer_labels.extend(viewer_options.iter().map(AsRef::as_ref));
+        if matches_query(&query, &viewer_labels) {
+            let mut viewer_rows: Vec<AnyElement> = Vec::new();
+
             let control = ui::select(&page.zoom, "settings-default-zoom", zoom_label.clone(), cx)
                 .disabled(!editable)
                 .into_any_element();
             viewer_rows.push(form_row(zoom_label, control, None));
-        }
 
-        let view_mode_label = t("settings.defaultViewMode");
-        if matches_choices(
-            &query,
-            &[&viewer_title, &view_mode_label],
-            &view_mode_options(cx),
-        ) {
             let control = ui::select(
                 &page.view_mode,
                 "settings-default-view-mode",
@@ -1372,14 +1388,7 @@ impl Viewer {
             .disabled(!editable)
             .into_any_element();
             viewer_rows.push(form_row(view_mode_label, control, None));
-        }
 
-        let scroll_label = t("settings.defaultScrollMode");
-        if matches_choices(
-            &query,
-            &[&viewer_title, &scroll_label],
-            &scroll_mode_options(cx),
-        ) {
             let control = ui::select(
                 &page.scroll_mode,
                 "settings-default-scroll-mode",
@@ -1389,10 +1398,7 @@ impl Viewer {
             .disabled(!editable)
             .into_any_element();
             viewer_rows.push(form_row(scroll_label, control, None));
-        }
 
-        let remember_label = t("settings.rememberDocumentView");
-        if matches_query(&query, &[&viewer_title, &remember_label]) {
             viewer_rows.push(switch_row(
                 ui::Switch::new("settings-remember-view", active.remember_view)
                     .size(SwitchSize::Sm)
@@ -1408,10 +1414,7 @@ impl Viewer {
                     }),
                 true,
             ));
-        }
 
-        let color_label = t("settings.defaultAnnotationColor");
-        if matches_query(&query, &[&viewer_title, &color_label]) {
             let selected_ix = SWATCHES
                 .iter()
                 .position(|swatch| active.default_annotation_color.eq_ignore_ascii_case(swatch));
@@ -1503,14 +1506,7 @@ impl Viewer {
                 );
             }
             viewer_rows.push(form_row(color_label, row.into_any_element(), None));
-        }
 
-        let mem_label = t("settings.tabMemoryPolicy");
-        if matches_choices(
-            &query,
-            &[&viewer_title, &mem_label],
-            &tab_memory_options(cx),
-        ) {
             let control = ui::select(
                 &page.tab_memory,
                 "settings-tab-memory",
@@ -1520,9 +1516,7 @@ impl Viewer {
             .disabled(!editable)
             .into_any_element();
             viewer_rows.push(form_row(mem_label, control, None));
-        }
 
-        if !viewer_rows.is_empty() {
             sections.push(section_band(
                 "settings-section-viewer",
                 viewer_title,
@@ -1532,11 +1526,21 @@ impl Viewer {
 
         // 3. PDF Save As
         let save_title = t("settings.pdfSaveAs");
-        let mut save_rows: Vec<AnyElement> = Vec::new();
         let opt_label = t("settings.optimizePdfOnSaveAs");
         let opt_desc = t("settings.optimizePdfOnSaveAsDescription");
-        if matches_query(&query, &[&save_title, &opt_label, &opt_desc]) {
-            save_rows.push(switch_with_help(
+        let unenc_label = t("settings.suppressUnencryptedSaveNotice");
+        let unenc_desc = t("settings.suppressUnencryptedSaveNoticeDescription");
+        if matches_query(
+            &query,
+            &[
+                &save_title,
+                &opt_label,
+                &opt_desc,
+                &unenc_label,
+                &unenc_desc,
+            ],
+        ) {
+            let optimize = switch_with_help(
                 ui::Switch::new("settings-optimize-save-as", active.optimize_pdf_on_save_as)
                     .size(SwitchSize::Sm)
                     .label(opt_label)
@@ -1550,12 +1554,8 @@ impl Viewer {
                         }
                     }),
                 opt_desc,
-            ));
-        }
-        let unenc_label = t("settings.suppressUnencryptedSaveNotice");
-        let unenc_desc = t("settings.suppressUnencryptedSaveNoticeDescription");
-        if matches_query(&query, &[&save_title, &unenc_label, &unenc_desc]) {
-            save_rows.push(switch_with_help(
+            );
+            let unencrypted = switch_with_help(
                 ui::Switch::new(
                     "settings-suppress-unencrypted",
                     active.suppress_unencrypted_save_notice,
@@ -1572,19 +1572,31 @@ impl Viewer {
                     }
                 }),
                 unenc_desc,
+            );
+            sections.push(section_band(
+                "settings-section-save",
+                save_title,
+                vec![optimize, unencrypted],
             ));
-        }
-        if !save_rows.is_empty() {
-            sections.push(section_band("settings-section-save", save_title, save_rows));
         }
 
         // 4. Pen Tablet
         let pen_title = t("settings.penTablet");
-        let mut pen_rows: Vec<AnyElement> = Vec::new();
         let pen_mode_label = t("annotations.penTabletMode");
         let pen_mode_desc = t("annotations.penTabletModeDescription");
-        if matches_query(&query, &[&pen_title, &pen_mode_label, &pen_mode_desc]) {
-            pen_rows.push(switch_with_help(
+        if matches_query(
+            &query,
+            &[
+                &pen_title,
+                &pen_mode_label,
+                &pen_mode_desc,
+                &t("settings.penPressure"),
+                &t("settings.penPressureOff"),
+                &t("settings.penPressureNormal"),
+                &t("settings.penPressureStrong"),
+            ],
+        ) {
+            let mode_row = switch_with_help(
                 ui::Switch::new("settings-pen-tablet-mode", active.pen_tablet_mode)
                     .size(SwitchSize::Sm)
                     .label(pen_mode_label)
@@ -1595,10 +1607,12 @@ impl Viewer {
                         }
                     }),
                 pen_mode_desc,
+            );
+            sections.push(section_band(
+                "settings-section-pen",
+                pen_title,
+                vec![mode_row],
             ));
-        }
-        if !pen_rows.is_empty() {
-            sections.push(section_band("settings-section-pen", pen_title, pen_rows));
         }
 
         // 5. Performance
@@ -1606,11 +1620,7 @@ impl Viewer {
         let perf_intro = t("settings.performanceDescription");
         let perf_label = t("settings.performanceMode");
         let perf_desc = t("settings.performanceModeDescription");
-        if matches_choices(
-            &query,
-            &[&perf_title, &perf_intro, &perf_label, &perf_desc],
-            &performance_mode_options(cx),
-        ) {
+        if matches_query(&query, &[&perf_title, &perf_intro, &perf_label, &perf_desc]) {
             let control = ui::select(
                 &page.performance_mode,
                 "settings-performance-mode",
@@ -1689,17 +1699,10 @@ impl Viewer {
         // 6. Updates (direct distribution builds only; matches SettingsUpdatesPanel.vue)
         let updates_title = t("settings.updates");
         let check_updates_label = t("settings.checkForUpdates");
-        let download_updates_label = t("updates.downloadAction");
-        let install_updates_label = t("updates.installAction");
         if update::supported(cx)
             && matches_query(
                 &query,
-                &[
-                    &updates_title,
-                    &check_updates_label,
-                    &download_updates_label,
-                    &install_updates_label,
-                ],
+                &[&updates_title, &check_updates_label, &t("updates.channel")],
             )
         {
             let checking = update::is_checking(cx);
@@ -2079,13 +2082,16 @@ impl Viewer {
                 div()
                     .w_full()
                     .max_w(px(tokens::CONTENT_WIDTH_SM * scale))
-                    .child(ui::search_field(
-                        &page.search,
-                        "settings-search",
-                        t("settings.search"),
-                        t("search.clearSearchLabel"),
-                        cx,
-                    )),
+                    .child(
+                        ui::search_field(
+                            &page.search,
+                            "settings-search",
+                            t("settings.search"),
+                            t("search.clearSearchLabel"),
+                            cx,
+                        )
+                        .icon_size(tokens::TOOLBAR_ICON_SIZE),
+                    ),
             );
 
         let mut bands = div()
@@ -2440,7 +2446,34 @@ mod tests {
     }
 
     #[gpui::test]
-    fn settings_load_failure_shows_centered_retry_and_recovers_ui(cx: &mut gpui::TestAppContext) {
+    fn settings_search_preserves_all_rows_in_matching_sections(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("settings-section-search", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        open_on_empty_tab(&view, cx);
+        for (query, section) in [
+            ("zoom", "settings-section-viewer"),
+            ("dark", "settings-section-general"),
+            ("password", "settings-section-save"),
+        ] {
+            let full_height = cx.debug_bounds(section).unwrap().size.height;
+            cx.simulate_input(query);
+            cx.run_until_parked();
+            let result = cx
+                .debug_bounds(section)
+                .unwrap_or_else(|| panic!("{query} should show {section}"));
+            assert_eq!(
+                result.size.height, full_height,
+                "{query} should show every row"
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn settings_load_failure_shows_top_retry_and_recovers_ui(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("settings-retry-ui", cx);
         let profile = tempfile::tempdir().unwrap();
         let file = profile.path().join("settings.json");
@@ -2449,10 +2482,10 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1024.), px(900.)));
         open_on_empty_tab(&view, cx);
 
-        assert!(
-            cx.debug_bounds("settings-page-error").is_some(),
-            "load failure must render the in-place error state"
-        );
+        let error = cx.debug_bounds("settings-page-error").unwrap();
+        let content = cx.debug_bounds("settings-page").unwrap();
+        assert!(error.top() - content.top() < px(100.));
+        cx.update(|_, cx| assert!(!cx.global::<Settings>().active.dark));
         let retry_bounds = cx
             .debug_bounds("settings-page-retry")
             .expect("load failure must render the Retry button");
