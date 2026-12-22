@@ -18,6 +18,57 @@ use std::collections::BTreeSet;
 /// Materialization cap matching Stable `PRINT_PAGE_RANGE_MATERIALIZATION_LIMIT`.
 const MAX_MATERIALIZED_PAGES: usize = 100_000;
 
+/// Effective-pixel cap for DjVu direct-raster PDF conversion, matching Stable
+/// `DJVU_PDF_DIRECT_CONVERSION_EFFECTIVE_PIXEL_LIMIT` (`djvuConversionPolicy.ts`, R08.4).
+const DJVU_DIRECT_EFFECTIVE_PIXEL_LIMIT: u128 = 8_000_000_000;
+const DJVU_FALLBACK_PAGE_AREA_SQ_IN: f64 = 8.5 * 11.0;
+const DJVU_DEFAULT_SOURCE_DPI: u32 = 300;
+
+fn djvu_source_pixels(
+    pages: &[crate::layout::PageBox],
+    page_count: u32,
+    source_dpi: Option<u32>,
+) -> u128 {
+    let sum: u128 = pages
+        .iter()
+        .filter_map(|page| {
+            let w = page.view_box[2];
+            let h = page.view_box[3];
+            (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0)
+                .then_some((w.trunc() as u128).saturating_mul(h.trunc() as u128))
+        })
+        .sum();
+    if sum > 0 {
+        return sum;
+    }
+    let count = f64::from(page_count.max(1));
+    let dpi = f64::from(source_dpi.unwrap_or(DJVU_DEFAULT_SOURCE_DPI).max(1));
+    (count * dpi * dpi * DJVU_FALLBACK_PAGE_AREA_SQ_IN).round() as u128
+}
+
+fn djvu_effective_pixels(source_pixels: u128, subsample: u32) -> u128 {
+    let s = u128::from(subsample.max(1));
+    let denom = s * s;
+    source_pixels.div_ceil(denom)
+}
+
+fn djvu_recommended_direct_subsample(source_pixels: u128) -> u32 {
+    [1u32, 2, 4]
+        .into_iter()
+        .find(|&s| djvu_effective_pixels(source_pixels, s) <= DJVU_DIRECT_EFFECTIVE_PIXEL_LIMIT)
+        .unwrap_or(4)
+}
+
+fn djvu_direct_preset_allowed(source_pixels: u128, preset: Conversion) -> bool {
+    if preset.is_compact() {
+        return true;
+    }
+    let subsample = preset.subsample();
+    let recommended = djvu_recommended_direct_subsample(source_pixels);
+    subsample >= recommended
+        || djvu_effective_pixels(source_pixels, subsample) <= DJVU_DIRECT_EFFECTIVE_PIXEL_LIMIT
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Row {
     Close,
@@ -68,6 +119,7 @@ pub(super) struct OutputDialog {
     has_bookmarks: bool,
     file_name: String,
     source_dpi: Option<u32>,
+    djvu_source_pixels: u128,
     _range_change: gpui::Subscription,
     _range_focus: gpui::Subscription,
 }
@@ -466,9 +518,16 @@ impl Viewer {
         } else {
             Row::Selected
         };
-        let (source_dpi, has_bookmarks) = match self.document.as_ref().map(|doc| &doc.source) {
-            Some(super::Source::Djvu(djvu)) => (djvu.source_dpi, !djvu.outline.is_empty()),
-            _ => (None, false),
+        let (source_dpi, has_bookmarks, djvu_pixels) = match self.document.as_ref() {
+            Some(doc) => match &doc.source {
+                super::Source::Djvu(djvu) => (
+                    djvu.source_dpi,
+                    !djvu.outline.is_empty(),
+                    djvu_source_pixels(&doc.pages, total, djvu.source_dpi),
+                ),
+                _ => (None, false, 0),
+            },
+            None => (None, false, 0),
         };
         let file_name = self
             .shared()
@@ -507,6 +566,7 @@ impl Viewer {
             has_bookmarks,
             file_name,
             source_dpi,
+            djvu_source_pixels: djvu_pixels,
             _range_change: range_change,
             _range_focus: range_focus,
         };
@@ -544,6 +604,11 @@ impl Viewer {
             ..
         }) = &mut self.controls.dialog
         {
+            if matches!(dialog.target, Target::File(Format::Pdf))
+                && !djvu_direct_preset_allowed(dialog.djvu_source_pixels, preset)
+            {
+                return;
+            }
             if !preset.is_compact() {
                 dialog.advanced_open = true;
             }
@@ -608,18 +673,21 @@ impl Viewer {
                 }
             }
             Row::Conversion => {
-                d.conversion = chooser::step(
-                    &[
-                        Conversion::CompactSmall,
-                        Conversion::CompactBalanced,
-                        Conversion::CompactArchival,
-                        Conversion::Original,
-                        Conversion::Half,
-                        Conversion::Quarter,
-                    ],
-                    d.conversion,
-                    delta,
-                );
+                let allowed: Vec<Conversion> = [
+                    Conversion::CompactSmall,
+                    Conversion::CompactBalanced,
+                    Conversion::CompactArchival,
+                    Conversion::Original,
+                    Conversion::Half,
+                    Conversion::Quarter,
+                ]
+                .into_iter()
+                .filter(|&preset| {
+                    !matches!(d.target, Target::File(Format::Pdf))
+                        || djvu_direct_preset_allowed(d.djvu_source_pixels, preset)
+                })
+                .collect();
+                d.conversion = chooser::step(&allowed, d.conversion, delta);
                 if !d.conversion.is_compact() {
                     d.advanced_open = true;
                 }
@@ -634,6 +702,12 @@ impl Viewer {
             }
             Row::Close | Row::Cancel => self.dismiss(window, cx),
             Row::Apply => {
+                if matches!(d.target, Target::File(Format::Pdf))
+                    && !djvu_direct_preset_allowed(d.djvu_source_pixels, d.conversion)
+                {
+                    cx.notify();
+                    return;
+                }
                 let Some(pages) = d.pages(cx) else {
                     if d.scope == Row::Range {
                         window.focus(&d.field.focus_handle(cx), cx);
@@ -717,7 +791,9 @@ impl Viewer {
         let print = matches!(d.target, Target::Print(_));
         let djvu = matches!(d.target, Target::File(Format::Pdf));
         let selected_pages = d.pages(cx);
-        let can_apply = selected_pages.is_some();
+        let conversion_allowed =
+            !djvu || djvu_direct_preset_allowed(d.djvu_source_pixels, d.conversion);
+        let can_apply = selected_pages.is_some() && conversion_allowed;
         let show_range_error = d.range_has_syntax_error(cx);
 
         let max_body_height = (f32::from(window.viewport_size().height) - 180.0).max(160.0);
@@ -1045,8 +1121,11 @@ impl Viewer {
                             .whitespace_normal()
                             .child(s.text("djvu.convertDialog.advancedRasterHint").to_owned()),
                     );
+                let recommended_direct = djvu_recommended_direct_subsample(d.djvu_source_pixels);
                 for (idx, preset) in Conversion::DIRECT_ALL.into_iter().enumerate() {
-                    let selected = d.conversion == preset;
+                    let allowed = djvu_direct_preset_allowed(d.djvu_source_pixels, preset);
+                    let selected = d.conversion == preset && allowed;
+                    let is_recommended_direct = allowed && preset.subsample() == recommended_direct;
                     let dpi_suffix = d.source_dpi.map(|dpi| {
                         let out_dpi = (dpi / preset.subsample()).max(1);
                         format!(" · {out_dpi} {}", s.text("common.unitDpi"))
@@ -1056,26 +1135,35 @@ impl Viewer {
                         s.text(preset.label()),
                         dpi_suffix.unwrap_or_default()
                     );
-                    let desc = s.text(preset.description()).to_owned();
-                    direct_group = direct_group.child(
-                        div()
-                            .id(("djvu-direct-preset", idx))
-                            .role(Role::Button)
-                            .aria_label(SharedString::from(title_line.clone()))
-                            .aria_selected(selected)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(if selected {
-                                theme.primary
-                            } else {
-                                theme.border
-                            })
-                            .when(selected, |el| el.bg(theme.selected))
-                            .px_3()
-                            .py_1p5()
+                    let desc = if allowed {
+                        s.text(preset.description()).to_owned()
+                    } else {
+                        format!(
+                            "{} · {}",
+                            s.text(preset.description()),
+                            s.text("djvu.convertDialog.directDisabledReason")
+                        )
+                    };
+                    let mut row = div()
+                        .id(("djvu-direct-preset", idx))
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(title_line.clone()))
+                        .aria_selected(selected)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(if selected {
+                            theme.primary
+                        } else {
+                            theme.border
+                        })
+                        .when(selected, |el| el.bg(theme.selected))
+                        .px_3()
+                        .py_1p5();
+                    if allowed {
+                        row = row
                             .cursor_pointer()
                             .hover(move |el| el.bg(theme.selected))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -1083,19 +1171,49 @@ impl Viewer {
                             })
                             .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                                 viewer.set_conversion_preset(preset, cx);
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(div().text_sm().child(title_line))
-                                    .child(div().text_xs().text_color(theme.muted).child(desc)),
-                            )
-                            .child(div().text_color(theme.primary).child(if selected {
+                            }));
+                    } else {
+                        row = row.opacity(0.5);
+                    }
+                    direct_group = direct_group.child(
+                        row.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().text_sm().child(title_line))
+                                        .when(is_recommended_direct, |el| {
+                                            el.child(
+                                                div()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(theme.primary)
+                                                    .text_color(theme.chrome)
+                                                    .text_xs()
+                                                    .child(recommended_word.clone()),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted)
+                                        .whitespace_normal()
+                                        .child(desc),
+                                ),
+                        )
+                        .child(
+                            div().text_color(theme.primary).child(if selected {
                                 "✓"
                             } else {
                                 ""
-                            })),
+                            }),
+                        ),
                     );
                 }
                 presets = presets.child(direct_group);
@@ -1644,5 +1762,35 @@ mod tests {
             assert_eq!(dialog.scope, Row::All);
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// R08.4: Large-volume DjVu direct-raster options respect Stable's 8 billion
+    /// effective-pixel cap (`djvuConversionPolicy.ts`).
+    #[test]
+    fn djvu_direct_raster_policy_blocks_oversized_subsamples_matching_stable() {
+        let page = crate::layout::PageBox {
+            view_box: [0.0, 0.0, 2000.0, 4000.0],
+            rotation: 0,
+            user_unit: 72.0 / 300.0,
+        };
+        let pages_1000 = vec![page; 1000];
+        let px_1000 = djvu_source_pixels(&pages_1000, 1000, Some(300));
+        assert_eq!(px_1000, 8_000_000_000);
+        assert_eq!(djvu_recommended_direct_subsample(px_1000), 1);
+        assert!(djvu_direct_preset_allowed(px_1000, Conversion::Original));
+        assert!(djvu_direct_preset_allowed(px_1000, Conversion::Half));
+        assert!(djvu_direct_preset_allowed(px_1000, Conversion::Quarter));
+
+        let pages_1001 = vec![page; 1001];
+        let px_1001 = djvu_source_pixels(&pages_1001, 1001, Some(300));
+        assert_eq!(px_1001, 8_008_000_000);
+        assert_eq!(djvu_recommended_direct_subsample(px_1001), 2);
+        assert!(!djvu_direct_preset_allowed(px_1001, Conversion::Original));
+        assert!(djvu_direct_preset_allowed(px_1001, Conversion::Half));
+        assert!(djvu_direct_preset_allowed(px_1001, Conversion::Quarter));
+        assert!(djvu_direct_preset_allowed(
+            px_1001,
+            Conversion::CompactArchival
+        ));
     }
 }
