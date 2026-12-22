@@ -56,6 +56,38 @@ fn px(metadata: &serde_json::Value, key: &str) -> f64 {
 }
 
 #[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn converting_a_blank_scan_reports_no_output_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let basis = Basis {
+        input: dir.path().join("blank.pdf"),
+        generation: 0,
+    };
+    std::fs::write(&basis.input, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let options = Options {
+        skip_blank_pages: true,
+        ..Default::default()
+    };
+    let records = detect(&basis, &options);
+    let result = job::convert(
+        &jobs::app().unwrap(),
+        1,
+        job::Cleanup {
+            basis: &basis,
+            options: &options,
+            records: &records,
+            pages: None,
+        },
+        &Stop::default(),
+        &mut |_, _| {},
+    );
+    let Err(Some(error)) = result else {
+        panic!("expected the engine to report no output pages");
+    };
+    assert_eq!(error.message, "Scan cleanup produced no output pages");
+}
+
+#[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_SCAN_CHECK_DIR"]
 fn detection_reads_every_page_and_the_preview_uses_its_records() {
     let basis = fixture("two-pages.pdf");
