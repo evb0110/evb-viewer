@@ -1610,10 +1610,9 @@ impl Viewer {
             self.generation += 1;
             self.planned = visible.clone();
         }
-        let retry = self
-            .document
-            .as_ref()
-            .is_some_and(|document| document.tiles.missing() > 0 || self.ledger.over_share());
+        let retry = self.document.as_ref().is_some_and(|document| {
+            document.tiles.needs_plan() || document.tiles.missing() > 0 || self.ledger.over_share()
+        });
         if changed || retry || overscan != self.rail_overscan {
             self.rail_overscan = overscan.clone();
             if let Some(document) = self.document.as_mut() {

@@ -34,6 +34,9 @@ pub struct PageSize {
     pub height_points: f64,
     pub rotation: i64,
     pub user_unit: f64,
+    /// True when the page dictionary carries a non-empty `/VP` measurement viewport.
+    #[serde(default)]
+    pub has_viewport: bool,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -160,6 +163,52 @@ pub fn run(inputs: &[&Path], scratch: &Scratch, job: Value) -> Result<Outcome, E
     Ok(Outcome {
         output: outcome.output,
         report: outcome.report,
+    })
+}
+
+/// Runs one durable job through `evb-engine run`, reporting progress and killing
+/// the engine promptly when `cancelled` becomes `true`.
+pub fn run_cancellable(
+    inputs: &[&Path],
+    scratch: &Scratch,
+    job: Value,
+    cancelled: &std::sync::atomic::AtomicBool,
+    mut on_progress: impl FnMut(u32, u32),
+) -> Result<Outcome, Error> {
+    use std::sync::atomic::Ordering;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(Error::new("cancelled", "Cancelled"));
+    }
+    let (sender, events) = mpsc::channel();
+    let process = RunProcess::spawn(&engine_path()?, inputs, &scratch.0, &job, move |event| {
+        let _ = sender.send(event);
+    })?;
+    let result = loop {
+        if cancelled.load(Ordering::Relaxed) {
+            let _ = process.kill();
+            return Err(Error::new("cancelled", "Cancelled"));
+        }
+        match events.recv_timeout(Duration::from_millis(40)) {
+            Ok(RunEvent::Progress { completed, total }) => {
+                on_progress(completed, total);
+            }
+            Ok(RunEvent::Finished(result)) => break result,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break Err(Error::new("exited", "the engine ended without a reply"));
+            }
+        }
+    };
+    // A `run` engine exits after its result. Letting it, rather than closing
+    // the job under it, also lets the Windows launcher exit cleanly.
+    match &result {
+        Ok(_) => process.finish(RUN_EXIT_TIMEOUT)?,
+        Err(_) => process.kill()?,
+    }
+    let result = result?;
+    Ok(Outcome {
+        output: result.output.map(|name| scratch.0.join(name)),
+        report: result.report,
     })
 }
 
@@ -1096,13 +1145,22 @@ mod tests {
         assert_eq!(sizes.page_count, 4);
         assert_eq!(sizes.pages[1].height_points, 1008.0);
 
-        // Optional future/engine fields (such as D49's `hasViewport`) decode cleanly without error.
-        let with_extra = NOLDEKE.replace(
+        // `hasViewport` decodes into `PageSize::has_viewport` (D49), and unknown future fields
+        // decode cleanly without error.
+        let with_viewport = NOLDEKE.replace(
             r#""pageNumber":2,"#,
             r#""pageNumber":2,"hasViewport":true,"#,
         );
-        let sizes_extra = parse_page_sizes_reply(with_extra.as_bytes()).unwrap();
-        assert_eq!(sizes_extra, sizes);
+        let sizes_viewport = parse_page_sizes_reply(with_viewport.as_bytes()).unwrap();
+        assert!(sizes_viewport.pages[1].has_viewport);
+        let mut expected_viewport = parse_page_sizes_reply(NOLDEKE.as_bytes()).unwrap();
+        expected_viewport.pages[1].has_viewport = true;
+        assert_eq!(sizes_viewport, expected_viewport);
+
+        let with_unknown =
+            NOLDEKE.replace(r#""pageNumber":2,"#, r#""pageNumber":2,"futureFlag":true,"#);
+        let sizes_unknown = parse_page_sizes_reply(with_unknown.as_bytes()).unwrap();
+        assert_eq!(sizes_unknown, sizes);
     }
 
     #[test]

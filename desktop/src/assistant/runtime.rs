@@ -901,6 +901,7 @@ pub fn probe(instance: &Instance, cx: &mut App) {
             Err(providers::Blocked::MissingNode) => {
                 Err(super::chat::Notice::missing_node(instance.driver).render(&strings))
             }
+            Err(providers::Blocked::Home(key)) => Err(strings.text(key).to_owned()),
             Err(blocked) => Err(format!("{blocked:?}")),
         };
         let id = instance.id;
