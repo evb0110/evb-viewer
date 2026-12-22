@@ -17,11 +17,11 @@ use std::{
     time::Duration,
 };
 
+use super::limits::{MAX_MESSAGE_BYTES as MAX_MESSAGE, TOOL_CALL_TIMEOUT as TIMEOUT};
+
 const SUFFIX: &str = "app.asar/scripts/evb-mcp-proxy.mjs";
 const DEFAULT_PORT: &str = "38672";
-const TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_BATCH: usize = 32;
-const MAX_MESSAGE: usize = 8 << 20;
 
 /// The exact legacy invocation: `ELECTRON_RUN_AS_NODE=1` and one argument
 /// that names the old proxy script inside an `app.asar`.

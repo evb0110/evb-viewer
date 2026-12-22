@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const MAX_LINE: usize = 8 << 20;
+pub const MAX_LINE: usize = super::limits::MAX_PROVIDER_LINE;
 const STDERR_TAIL: usize = 4096;
 
 pub enum Line {

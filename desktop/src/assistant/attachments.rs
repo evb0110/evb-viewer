@@ -13,6 +13,7 @@ pub const MAX_BYTES: usize = 10 * 1024 * 1024;
 pub const SIZE_LABEL: &str = "10 MB";
 const MAX_EDGE: u32 = 8_192;
 const MAX_PIXELS: u64 = 20_000_000;
+const MAX_MEGAPIXELS: u64 = MAX_PIXELS / 1_000_000;
 /// `ASSISTANT_IMAGE_ONLY_PROMPT`, sent when a message has only images.
 pub const IMAGE_ONLY_PROMPT: &str = "Please answer using the attached image.";
 
@@ -28,6 +29,11 @@ pub struct Attachment {
 pub enum Refused {
     Unsupported(String),
     TooLarge(String),
+    DimensionsTooLarge {
+        name: String,
+        width: u32,
+        height: u32,
+    },
     Limit,
     ReadFailed(String),
 }
@@ -43,6 +49,17 @@ impl Refused {
                 .text("assistant.imageTooLarge")
                 .replace("{name}", name)
                 .replace("{size}", SIZE_LABEL),
+            Self::DimensionsTooLarge {
+                name,
+                width,
+                height,
+            } => strings
+                .text("assistant.imageDimensionsTooLarge")
+                .replace("{name}", name)
+                .replace("{width}", &width.to_string())
+                .replace("{height}", &height.to_string())
+                .replace("{maxPixels}", &MAX_MEGAPIXELS.to_string())
+                .replace("{maxEdge}", &MAX_EDGE.to_string()),
             Self::Limit => strings
                 .text("assistant.imageAttachmentLimit")
                 .replace("{count}", &MAX_IMAGES.to_string()),
@@ -71,19 +88,20 @@ pub fn admit(
     if existing >= MAX_IMAGES {
         return Err(Refused::Limit);
     }
-    let fits = image::ImageReader::new(std::io::Cursor::new(&bytes))
+    let Some((w, h)) = image::ImageReader::new(std::io::Cursor::new(&bytes))
         .with_guessed_format()
         .ok()
         .and_then(|r| r.into_dimensions().ok())
-        .is_some_and(|(w, h)| {
-            w > 0
-                && h > 0
-                && w <= MAX_EDGE
-                && h <= MAX_EDGE
-                && u64::from(w) * u64::from(h) <= MAX_PIXELS
-        });
-    if !fits {
+        .filter(|&(w, h)| w > 0 && h > 0)
+    else {
         return Err(Refused::ReadFailed(name));
+    };
+    if w > MAX_EDGE || h > MAX_EDGE || u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err(Refused::DimensionsTooLarge {
+            name,
+            width: w,
+            height: h,
+        });
     }
     Ok(Attachment {
         id,
@@ -136,9 +154,40 @@ mod tests {
             admit(0, 1, "bad".into(), "image/png", b"not a png".to_vec()),
             Err(Refused::ReadFailed("bad".into()))
         );
+        let wide_err =
+            admit(0, 1, "wide.png".into(), "image/png", png(MAX_EDGE + 1, 1)).unwrap_err();
         assert_eq!(
-            admit(0, 1, "wide".into(), "image/png", png(MAX_EDGE + 1, 1)),
-            Err(Refused::ReadFailed("wide".into()))
+            wide_err,
+            Refused::DimensionsTooLarge {
+                name: "wide.png".into(),
+                width: MAX_EDGE + 1,
+                height: 1,
+            }
         );
+
+        // Real PNG declaring 5000x4001 (20.005 MP > 20 MP, <= 8192 edge, ~30 KB compressed).
+        let mut big_mp = Vec::new();
+        image::GrayImage::new(5000, 4001)
+            .write_to(
+                &mut std::io::Cursor::new(&mut big_mp),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let mp_err = admit(0, 1, "photo.png".into(), "image/png", big_mp).unwrap_err();
+        assert_eq!(
+            mp_err,
+            Refused::DimensionsTooLarge {
+                name: "photo.png".into(),
+                width: 5000,
+                height: 4001,
+            }
+        );
+        let en = crate::shell::catalog::Strings::new(crate::shell::catalog::language("en"));
+        let msg = mp_err.render(&en);
+        assert!(msg.contains("photo.png"));
+        assert!(msg.contains("5000×4001"));
+        assert!(msg.contains("20 MP"));
+        assert!(msg.contains("8192 px"));
+        assert!(!msg.contains("Could not read"));
     }
 }

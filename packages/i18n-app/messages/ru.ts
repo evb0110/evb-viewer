@@ -300,6 +300,7 @@ export default {
         removeImageAttachment: 'Удалить {name}',
         imageUnsupported: '{name} не является изображением.',
         imageTooLarge: '{name} превышает лимит {size}.',
+        imageDimensionsTooLarge: '{name} ({width}×{height}) превышает лимит размера изображения {maxPixels} МП / {maxEdge} пикс.',
         imageAttachmentLimit: 'Можно прикрепить до {count} изображений в одном сообщении.',
         imageReadFailed: 'Не удалось прочитать {name}.',
         previewImage: 'Просмотреть {name}',

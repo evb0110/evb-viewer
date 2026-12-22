@@ -5,8 +5,11 @@
 //! engine reader.
 use super::{
     http::Cancel,
+    limits::{JOB_DISPATCH_TIMEOUT as JOB_TIMEOUT, READ_TIMEOUT, SAVE_TIMEOUT},
     mcp::{DIALOG, PASSIVE, VISUAL},
-    workspace::{Command, Guard, Kind, Outcome, PaneView, TabView, Workspace, WorkspaceView},
+    workspace::{
+        Command, Guard, Kind, Outcome, PaneView, SearchWindow, TabView, Workspace, WorkspaceView,
+    },
 };
 use crate::{
     viewport::agent::{Poll, Run, Wait},
@@ -20,10 +23,6 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-
-const JOB_TIMEOUT: Duration = Duration::from_secs(30);
-const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub type Job = Box<dyn FnOnce(&mut App) + Send>;
 /// Each tab's id and the bytes its view reads at which engine revision.
@@ -482,11 +481,11 @@ impl Workspace for Bridge {
         tab: &TabView,
         query: crate::search::Query,
         pages: Option<&[u32]>,
-        limit: usize,
+        range: std::ops::Range<usize>,
         cancel: &Cancel,
-    ) -> Result<crate::search::Window, String> {
+    ) -> Result<SearchWindow, String> {
         let (worker, events) = self.search_subscription(tab, cancel)?;
-        run_search(worker, events, query, pages, limit, cancel)
+        run_search(worker, events, query, pages, range, cancel)
     }
 }
 
@@ -615,9 +614,9 @@ fn run_search(
     mut events: futures::channel::mpsc::UnboundedReceiver<crate::search::Event>,
     query: crate::search::Query,
     pages: Option<&[u32]>,
-    limit: usize,
+    range: std::ops::Range<usize>,
     cancel: &Cancel,
-) -> Result<crate::search::Window, String> {
+) -> Result<SearchWindow, String> {
     let allowed: Option<std::collections::BTreeSet<u32>> =
         pages.map(|list| list.iter().copied().collect());
     let max_page = allowed
@@ -626,7 +625,7 @@ fn run_search(
     let mut results = Vec::new();
     let mut offset = 0usize;
     let mut generation = 0u64;
-    let mut page_count;
+    let mut total_available = 0;
     let mut search_truncated = false;
     loop {
         generation += 1;
@@ -658,7 +657,6 @@ fn run_search(
                 Err(_) => std::thread::sleep(Duration::from_millis(20)),
             }
         };
-        page_count = window.page_count;
         let window_len = window.results.len();
         let mut past_scope = false;
         for hit in window.results {
@@ -673,9 +671,12 @@ fn run_search(
             {
                 continue;
             }
-            results.push(hit);
+            if total_available >= range.start {
+                results.push(hit);
+            }
+            total_available += 1;
         }
-        if results.len() > limit {
+        if total_available > range.end {
             search_truncated = window.truncated;
             break;
         }
@@ -684,11 +685,10 @@ fn run_search(
         }
         offset += window_len;
     }
-    Ok(crate::search::Window {
+    Ok(SearchWindow {
         results,
+        total_available,
         truncated: search_truncated,
-        page_count,
-        coverage: None,
     })
 }
 
@@ -898,7 +898,7 @@ mod tests {
                 ..Default::default()
             },
             Some(&[1]),
-            25,
+            0..25,
             &cancel,
         )
         .expect("ligature search should succeed");
@@ -916,7 +916,7 @@ mod tests {
                 ..Default::default()
             },
             None,
-            25,
+            0..25,
             &cancel,
         )
         .expect("regex search should succeed");

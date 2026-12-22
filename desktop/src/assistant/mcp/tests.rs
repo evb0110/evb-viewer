@@ -46,9 +46,13 @@ fn the_contract_matches_the_typescript_server_exactly() {
         workspace: &fake,
         cancel: &cancel,
     };
+    let mut expected_tools: Vec<Value> = serde_json::from_value(golden["tools"].clone()).unwrap();
+    let mut expected_capabilities: Vec<Value> =
+        serde_json::from_value(golden["capabilities"].clone()).unwrap();
+    super::apply_next_schema_additions(&mut expected_tools, &mut expected_capabilities);
     assert_eq!(
         call(&external, "tools/list", json!({}))["result"]["tools"],
-        golden["tools"]
+        Value::Array(expected_tools)
     );
     let scopes = Scopes::default();
     let internal = Context {
@@ -134,7 +138,7 @@ fn the_contract_matches_the_typescript_server_exactly() {
         .as_array()
         .unwrap()
         .iter()
-        .zip(golden["capabilities"].as_array().unwrap())
+        .zip(expected_capabilities.iter())
     {
         for key in [
             "id",
@@ -953,4 +957,109 @@ fn search_uses_stable_hit_fields_regex_and_25_100_result_limits() {
             .unwrap()
             .contains("too complex")
     );
+}
+
+#[test]
+fn read_pages_and_search_paginate_completely_with_offsets() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    fake.page_texts
+        .lock()
+        .unwrap()
+        .insert(1, "αβγδεζηθικ".into());
+    fake.page_texts
+        .lock()
+        .unwrap()
+        .insert(2, "hit-1 hit-2 hit-3 hit-4 hit-5".into());
+    let cancel = Cancel::default();
+    let id = identity();
+    let cx = Context {
+        identity: &id,
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &cancel,
+    };
+
+    // Page text continuation with charOffset reconstructs full multibyte page verbatim.
+    let mut assembled = String::new();
+    let mut next_char_offset = Some(0u64);
+    while let Some(offset) = next_char_offset {
+        let res = tool(
+            &cx,
+            "evb_read_document_pages",
+            json!({"tabId": "tab-a", "pages": [1], "maxCharsPerPage": 4, "charOffset": offset}),
+        );
+        let page = &res["structuredContent"]["pages"][0];
+        assert_eq!(page["charOffset"], offset);
+        assert_eq!(page["textLength"], 10);
+        assembled.push_str(page["text"].as_str().unwrap());
+        next_char_offset = page["nextCharOffset"].as_u64();
+        assert_eq!(page["truncated"], next_char_offset.is_some());
+    }
+    assert_eq!(assembled, "αβγδεζηθικ");
+
+    // Offset beyond page end returns empty slice with truncated=false and nextCharOffset=null.
+    let past_end = tool(
+        &cx,
+        "evb_read_document_pages",
+        json!({"tabId": "tab-a", "pages": [1], "maxCharsPerPage": 4, "charOffset": 50}),
+    );
+    let page = &past_end["structuredContent"]["pages"][0];
+    assert_eq!(page["text"], "");
+    assert_eq!(page["charOffset"], 10);
+    assert_eq!(page["returnedChars"], 0);
+    assert_eq!(page["truncated"], false);
+    assert!(page["nextCharOffset"].is_null());
+
+    // Search continuation with offset yields every match with zero silent cuts.
+    let mut collected = Vec::new();
+    let mut next_offset = Some(0u64);
+    while let Some(offset) = next_offset {
+        let res = tool(
+            &cx,
+            "evb_search_document",
+            json!({"tabId": "tab-a", "pages": [2], "query": "hit", "maxResults": 2, "offset": offset}),
+        );
+        let body = &res["structuredContent"];
+        assert_eq!(body["totalAvailableResults"], 5);
+        assert_eq!(body["offset"], offset);
+        for item in body["results"].as_array().unwrap() {
+            collected.push(item["startOffset"].as_u64().unwrap());
+        }
+        next_offset = body["nextOffset"].as_u64();
+        assert_eq!(body["truncated"], next_offset.is_some());
+    }
+    assert_eq!(collected, [0, 6, 12, 18, 24]);
+
+    // Next-only schema additions also validate through evb_read_action capability dispatch.
+    let via_read_action = tool(
+        &cx,
+        "evb_read_action",
+        json!({
+            "tabId": "tab-a",
+            "id": "document.read_pages",
+            "input": {"pages": [1], "maxCharsPerPage": 4, "charOffset": 4}
+        }),
+    );
+    assert_eq!(
+        via_read_action["structuredContent"]["pages"][0]["text"],
+        "εζηθ"
+    );
+    let via_search_action = tool(
+        &cx,
+        "evb_read_action",
+        json!({
+            "tabId": "tab-a",
+            "id": "document.search",
+            "input": {"pages": [2], "query": "hit", "maxResults": 2, "offset": 3}
+        }),
+    );
+    assert_eq!(via_search_action["structuredContent"]["offset"], 3);
+    assert_eq!(
+        via_search_action["structuredContent"]["results"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(via_search_action["structuredContent"]["nextOffset"].is_null());
 }

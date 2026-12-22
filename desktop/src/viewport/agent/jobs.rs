@@ -3,6 +3,7 @@
 //! the command the toolbar or menu runs; one that goes on after its step answers through a `Wait`.
 use super::{Run, Viewer, Wait, later};
 use crate::{
+    assistant::limits::{CAPTURE_TIMEOUT, OCR_TIMEOUT, PAGE_OP_TIMEOUT, SAVE_TIMEOUT},
     ocr::{
         chooser::{PageRange, Policy, Preprocessing, Quality, Segmentation},
         registry,
@@ -13,12 +14,7 @@ use crate::{
 };
 use gpui::{App, Context, Window};
 use serde_json::{Map, Value, json};
-use std::time::Duration;
 
-const PAGE_OP_TIMEOUT: Duration = Duration::from_secs(600);
-const SAVE_TIMEOUT: Duration = Duration::from_secs(600);
-const OCR_TIMEOUT: Duration = Duration::from_secs(4 * 3600);
-const CAPTURE_TIMEOUT: Duration = Duration::from_secs(90);
 /// The longer side of a captured full page, in pixels.
 const CAPTURE_EDGE: f64 = 1600.0;
 const REPLACE_ALL_UNACKNOWLEDGED: &str = "replace-all OCR requires replaceAllAcknowledged=true";

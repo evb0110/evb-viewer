@@ -865,6 +865,7 @@ export default {
         removeImageAttachment: 'Remover {name}',
         imageUnsupported: '{name} não é uma imagem.',
         imageTooLarge: '{name} excede o limite de {size}.',
+        imageDimensionsTooLarge: '{name} ({width}×{height}) excede o limite de dimensões da imagem de {maxPixels} MP / {maxEdge} px.',
         imageAttachmentLimit: 'Pode anexar até {count} imagens por mensagem.',
         imageReadFailed: 'Não foi possível ler {name}.',
         previewImage: 'Pré-visualizar {name}',
