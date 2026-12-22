@@ -1575,7 +1575,7 @@ impl Viewer {
             Panel::Crop(_) => ("crop", Vec::new()),
             Panel::Equalize(_) => ("equalize", self.equalize_rows()),
             Panel::Output(dialog) => ("output", dialog.ids()),
-            Panel::Password(_) => ("password", self.password_rows()),
+            Panel::Password(_) => ("password", self.password_rows(cx)),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
@@ -1712,7 +1712,7 @@ impl Viewer {
     /// into the password dialog's field when open, else pastes an image into
     /// the document.
     pub(crate) fn handle_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.password_paste(cx) {
+        if self.password_paste(window, cx) {
             return;
         }
         self.platform(Action::PasteImage, window, cx);
@@ -2300,6 +2300,7 @@ impl Viewer {
                         (selected + 1) % len
                     };
                     dialog.scroll.scroll_to_item(dialog.selected);
+                    window.focus(&dialog.focus, cx);
                     cx.notify();
                 }
                 "space" | "enter" if !event.is_held => self.activate_row(selected, 1, window, cx),
