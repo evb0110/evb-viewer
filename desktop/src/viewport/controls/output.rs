@@ -11,7 +11,11 @@ use crate::{
         djvu_convert::{self, DjvuConvertInfo, PageMetric, SizeEstimate, SourceEstimate},
     },
     shell::{catalog::Strings, settings::Settings, theme::Theme},
-    ui::{self, Select, SelectChanged, SelectOption, tokens},
+    ui::{
+        self, Badge, BadgeSize, BadgeTone, BadgeVariant, CaretSide, Checkbox, CheckboxSize,
+        Disclosure, RadioCard, RadioCardGroup, RadioCardVariant, Select, SelectChanged,
+        SelectOption, tokens,
+    },
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton,
@@ -284,7 +288,7 @@ impl OutputDialog {
                 } else {
                     "export.scopeAll"
                 })
-                .replace("{count}", &self.total.to_string()),
+                .replace("{count}", &s.format_uint(u64::from(self.total))),
             Row::Current => s
                 .text(if print {
                     "print.scopeCurrent"
@@ -298,7 +302,7 @@ impl OutputDialog {
                 } else {
                     "export.scopeSelected"
                 })
-                .replace("{count}", &self.selection.len().to_string()),
+                .replace("{count}", &s.format_uint(self.selection.len() as u64)),
             Row::Range => s
                 .text(if print {
                     "print.scopeRange"
@@ -508,17 +512,17 @@ impl OutputDialog {
         match self.scope {
             Row::All => s
                 .text("export.summaryAll")
-                .replace("{count}", &self.total.to_string()),
+                .replace("{count}", &s.format_uint(u64::from(self.total))),
             Row::Current => s
                 .text("export.summaryCurrent")
                 .replace("{page}", &self.current_caption),
             Row::Selected => s
                 .text("export.summarySelected")
-                .replace("{count}", &self.selection.len().to_string()),
+                .replace("{count}", &s.format_uint(self.selection.len() as u64)),
             Row::Range => match self.pages(cx) {
                 Some(pages) => s
                     .text("export.summaryRange")
-                    .replace("{count}", &pages.len().to_string()),
+                    .replace("{count}", &s.format_uint(pages.len() as u64)),
                 None => s.text("export.summaryRangeHint").to_owned(),
             },
             _ => String::new(),
@@ -1215,18 +1219,13 @@ impl Viewer {
 
         let scale = settings.active.scale();
         let pad = |value: f32| px(value * scale);
-        let max_body_height = (f32::from(window.viewport_size().height) - 180.0).max(160.0);
         let mut body = div()
             .id("output-rows")
             .role(Role::Group)
             .flex()
             .flex_col()
-            .flex_1()
+            .flex_none()
             .gap(pad(tokens::SPACE_12XL))
-            .min_h_0()
-            .max_h(px(max_body_height))
-            .overflow_y_scroll()
-            .track_scroll(&dialog.scroll)
             .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
                 viewer.choose_row(Row::Apply, 1, window, cx)
             }))
@@ -1238,14 +1237,18 @@ impl Viewer {
         // source resolution DPI) + error alert with Retry button.
         if djvu {
             let pages_text = if let Some(info) = &d.djvu_info {
-                info.page_count.to_string()
+                s.format_uint(u64::from(info.page_count))
             } else if d.djvu_info_loading {
                 s.text("common.loading").to_owned()
             } else {
                 "-".to_owned()
             };
             let dpi_text = if let Some(info) = &d.djvu_info {
-                format!("{} {}", info.source_dpi, s.text("common.unitDpi"))
+                format!(
+                    "{} {}",
+                    s.format_uint(u64::from(info.source_dpi)),
+                    s.text("common.unitDpi")
+                )
             } else if d.djvu_info_loading {
                 s.text("common.loading").to_owned()
             } else {
@@ -1461,6 +1464,11 @@ impl Viewer {
                 .flex_col()
                 .flex_none()
                 .gap(pad(tokens::SPACE_3XL))
+                .when(djvu, |el| {
+                    el.pt(pad(tokens::SPACE_12XL))
+                        .border_t_1()
+                        .border_color(theme.border)
+                })
                 .child(scope)
                 .child(range),
         );
@@ -1483,145 +1491,54 @@ impl Viewer {
             body = body.children(summary.take());
         }
 
-        // DjVu Convert dialog: 3 compact presets + Recommended badge, collapsible Advanced raster,
-        // and Preserve Bookmarks toggle.
+        // DjVu Convert dialog: shared RadioCardGroup (table variant), Disclosure for
+        // Advanced raster presets with lazy size estimates, and shared Checkbox for bookmarks.
         if djvu {
             let method_label = s.text("djvu.convertDialog.method").to_owned();
             let recommended_word = s.text("djvu.convertDialog.recommended").to_owned();
             let size_note = s
                 .text("djvu.convertDialog.sourceDetailCompactSizeNote")
                 .to_owned();
-            let mut presets = div()
-                .id("djvu-compact-presets")
-                .role(Role::Group)
-                .aria_label(SharedString::from(method_label.clone()))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .pt_1()
-                .border_t_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted)
-                        .child(method_label),
-                );
-            for (idx, preset) in Conversion::COMPACT_ALL.into_iter().enumerate() {
-                let selected = d.conversion == preset;
-                let label = s.text(preset.label()).to_owned();
-                let desc = format!("{} · {size_note}", s.text(preset.description()));
-                presets = presets.child(
-                    div()
-                        .id(("djvu-compact-preset", idx))
-                        .role(Role::Button)
-                        .aria_label(SharedString::from(label.clone()))
-                        .aria_selected(selected)
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(if selected {
-                            theme.primary
-                        } else {
-                            theme.border
-                        })
-                        .when(selected, |el| el.bg(theme.selected))
-                        .px_3()
-                        .py_1p5()
-                        .cursor_pointer()
-                        .hover(move |el| el.bg(theme.selected))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                            viewer.set_conversion_preset(preset, cx);
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(div().font_weight(FontWeight::MEDIUM).child(label))
-                                        .when(preset == Conversion::CompactBalanced, |el| {
-                                            el.child(
-                                                div()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .bg(theme.primary)
-                                                    .text_color(theme.chrome)
-                                                    .text_xs()
-                                                    .child(recommended_word.clone()),
-                                            )
-                                        }),
-                                )
-                                .child(div().text_color(theme.primary).child(if selected {
-                                    "✓"
-                                } else {
-                                    ""
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted)
-                                .whitespace_normal()
-                                .child(desc),
-                        ),
-                );
-            }
+
+            let compact_cards: Vec<RadioCard<Conversion>> = Conversion::COMPACT_ALL
+                .into_iter()
+                .map(|preset| {
+                    let mut card = RadioCard::new(preset, s.text(preset.label()).to_owned())
+                        .description(format!("{}\n{size_note}", s.text(preset.description())));
+                    if preset == Conversion::CompactBalanced {
+                        card = card.badge(
+                            Badge::new(recommended_word.clone())
+                                .tone(BadgeTone::Primary)
+                                .variant(BadgeVariant::Subtle)
+                                .size(BadgeSize::Xs),
+                        );
+                    }
+                    card
+                })
+                .collect();
+            let compact_entity = cx.entity();
+            let compact_group = RadioCardGroup::new(
+                "djvu-compact-presets",
+                method_label,
+                compact_cards,
+                d.conversion.is_compact().then_some(d.conversion),
+            )
+            .variant(RadioCardVariant::Table)
+            .on_change(move |preset, _, cx| {
+                compact_entity.update(cx, |viewer, cx| {
+                    viewer.set_conversion_preset(preset, cx);
+                });
+            });
 
             let adv_label = s.text("djvu.convertDialog.advancedRaster").to_owned();
-            let adv_toggle = div()
-                .id("djvu-advanced-toggle")
-                .role(Role::Button)
-                .aria_label(SharedString::from(adv_label.clone()))
-                .aria_selected(d.advanced_open)
-                .flex()
-                .items_center()
-                .gap_2()
-                .rounded_md()
-                .px_2()
-                .py_1()
-                .cursor_pointer()
-                .hover(move |el| el.bg(theme.selected))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.choose_row(Row::AdvancedRaster, 1, window, cx);
-                }))
-                .child(if d.advanced_open { "▾" } else { "▸" })
-                .child(div().text_sm().text_color(theme.muted).child(adv_label));
-            presets = presets.child(adv_toggle);
-
-            if d.advanced_open {
-                let mut direct_group = div()
-                    .id("djvu-direct-presets")
-                    .debug_selector(|| "djvu-direct-presets".into())
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .pl_3()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted)
-                            .whitespace_normal()
-                            .child(s.text("djvu.convertDialog.advancedRasterHint").to_owned()),
-                    );
-                let source = djvu_source.unwrap_or_else(|| d.djvu_source_estimate(cx));
-                let eff_pages = d.djvu_effective_page_count(cx);
-                let total_pages = d.djvu_info.as_ref().map_or(d.total, |info| info.page_count);
-                let recommended_direct =
-                    djvu_convert::recommended_direct_subsample(eff_pages, source);
-                let base_dpi = d.djvu_source_dpi();
-                for (idx, preset) in Conversion::DIRECT_ALL.into_iter().enumerate() {
+            let source = djvu_source.unwrap_or_else(|| d.djvu_source_estimate(cx));
+            let eff_pages = d.djvu_effective_page_count(cx);
+            let total_pages = d.djvu_info.as_ref().map_or(d.total, |info| info.page_count);
+            let recommended_direct = djvu_convert::recommended_direct_subsample(eff_pages, source);
+            let base_dpi = d.djvu_source_dpi();
+            let direct_cards: Vec<RadioCard<Conversion>> = Conversion::DIRECT_ALL
+                .into_iter()
+                .map(|preset| {
                     let sub = preset.subsample();
                     let estimate = d
                         .djvu_estimates
@@ -1631,141 +1548,127 @@ impl Viewer {
                     let allowed = djvu_convert::preset_allowed(source, preset);
                     let estimate_loading = d.djvu_estimates_loading && estimate.is_none();
                     let disabled = !allowed || d.djvu_estimates_loading;
-                    let selected = d.conversion == preset && allowed;
-                    let is_recommended_direct = allowed && sub == recommended_direct;
                     let out_dpi = estimate
                         .map(|e| e.resulting_dpi)
                         .or_else(|| base_dpi.map(|dpi| djvu_convert::resulting_dpi(dpi, sub)));
-                    let dpi_suffix =
-                        out_dpi.map(|dpi| format!(" {dpi} {}", s.text("common.unitDpi")));
-                    let title_line = format!(
-                        "{}{}",
-                        s.text(preset.label()),
-                        dpi_suffix.unwrap_or_default()
-                    );
-                    let secondary = if !allowed {
-                        Some(s.text("djvu.convertDialog.directDisabledReason").to_owned())
+                    let title_line = match out_dpi {
+                        Some(dpi) => format!(
+                            "{} · {} {}",
+                            s.text(preset.label()),
+                            s.format_uint(u64::from(dpi)),
+                            s.text("common.unitDpi")
+                        ),
+                        None => s.text(preset.label()).to_owned(),
+                    };
+                    let mut card = RadioCard::new(preset, title_line)
+                        .description(s.text(preset.description()).to_owned())
+                        .disabled(disabled);
+                    if allowed && sub == recommended_direct {
+                        card = card.badge(
+                            Badge::new(recommended_word.clone())
+                                .tone(BadgeTone::Neutral)
+                                .variant(BadgeVariant::Subtle)
+                                .size(BadgeSize::Xs),
+                        );
+                    }
+                    if !allowed {
+                        card = card.disabled_reason(
+                            s.text("djvu.convertDialog.directDisabledReason").to_owned(),
+                        );
                     } else if estimate_loading {
-                        Some(s.text("djvu.convertDialog.estimating").to_owned())
+                        card = card.size_text(s.text("djvu.convertDialog.estimating").to_owned());
                     } else if let Some(est) = estimate {
                         let bytes = est.bytes_for_pages(eff_pages, total_pages);
-                        (bytes > 0).then(|| format!("~{}", s.format_bytes(bytes)))
-                    } else {
-                        None
-                    };
-                    let mut row = div()
-                        .id(("djvu-direct-preset", idx))
-                        .debug_selector(move || format!("djvu-direct-preset-{idx}"))
-                        .role(Role::Button)
-                        .aria_label(SharedString::from(title_line.clone()))
-                        .aria_selected(selected)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(if selected {
-                            theme.primary
-                        } else {
-                            theme.border
-                        })
-                        .when(selected, |el| el.bg(theme.selected))
-                        .px_3()
-                        .py_1p5();
-                    if !disabled {
-                        row = row
-                            .cursor_pointer()
-                            .hover(move |el| el.bg(theme.selected))
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                                viewer.set_conversion_preset(preset, cx);
-                            }));
-                    } else {
-                        row = row.opacity(tokens::OPACITY_DISABLED);
+                        if bytes > 0 {
+                            card = card.size_text(format!("~{}", s.format_bytes(bytes)));
+                        }
                     }
-                    direct_group = direct_group.child(
-                        row.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(div().text_sm().child(title_line))
-                                        .when(is_recommended_direct, |el| {
-                                            el.child(
-                                                div()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .bg(theme.selected)
-                                                    .text_color(theme.text)
-                                                    .text_xs()
-                                                    .child(recommended_word.clone()),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted)
-                                        .whitespace_normal()
-                                        .child(s.text(preset.description()).to_owned()),
-                                )
-                                .children(secondary.map(|note| {
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted)
-                                        .whitespace_normal()
-                                        .child(note)
-                                })),
-                        )
-                        .child(
-                            div().text_color(theme.primary).child(if selected {
-                                "✓"
-                            } else {
-                                ""
-                            }),
-                        ),
-                    );
-                }
-                presets = presets.child(direct_group);
-            }
+                    card
+                })
+                .collect();
+            let direct_entity = cx.entity();
+            let direct_group = RadioCardGroup::new(
+                "djvu-direct-presets",
+                adv_label.clone(),
+                direct_cards,
+                (!d.conversion.is_compact()).then_some(d.conversion),
+            )
+            .variant(RadioCardVariant::Table)
+            .hide_legend(true)
+            .on_change(move |preset, _, cx| {
+                direct_entity.update(cx, |viewer, cx| {
+                    viewer.set_conversion_preset(preset, cx);
+                });
+            });
+
+            let adv_entity = cx.entity();
+            let disclosure = Disclosure::new(
+                "djvu-advanced-toggle",
+                adv_label,
+                d.advanced_open,
+                move |open, _, cx| {
+                    adv_entity.update(cx, |viewer, cx| viewer.set_advanced_open(open, cx));
+                },
+            )
+            .caret_side(CaretSide::Leading)
+            .child(
+                div()
+                    .id("djvu-direct-presets-wrap")
+                    .debug_selector(|| "djvu-direct-presets".into())
+                    .flex()
+                    .flex_col()
+                    .gap(pad(tokens::SPACE_LG))
+                    .pt(pad(tokens::SPACE_SM))
+                    .child(
+                        div()
+                            .text_size(pad(tokens::FONT_SIZE_XS))
+                            .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
+                            .text_color(theme.muted)
+                            .whitespace_normal()
+                            .child(s.text("djvu.convertDialog.advancedRasterHint").to_owned()),
+                    )
+                    .child(direct_group),
+            );
+
+            let presets = div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(pad(tokens::SPACE_3XL))
+                .pt(pad(tokens::SPACE_12XL))
+                .border_t_1()
+                .border_color(theme.border)
+                .child(compact_group)
+                .child(div().pt(pad(tokens::SPACE_MD)).child(disclosure));
 
             let bm_label = s.text("djvu.convertDialog.preserveBookmarks").to_owned();
             let bm_available = d.djvu_info.as_ref().is_some_and(|info| info.has_bookmarks);
             let bm_checked = d.bookmarks && bm_available;
+            let bm_entity = cx.entity();
             let bm_row = div()
                 .id("djvu-preserve-bookmarks")
                 .debug_selector(|| "djvu-preserve-bookmarks".into())
-                .role(Role::CheckBox)
-                .aria_label(SharedString::from(bm_label.clone()))
-                .aria_selected(bm_checked)
-                .flex()
-                .items_center()
-                .justify_between()
-                .rounded_md()
-                .px_3()
-                .py_1p5()
+                .flex_none()
+                .pt(pad(tokens::SPACE_SM))
                 .when(!bm_available, |el| el.invisible())
-                .when(bm_available, |el| {
-                    el.cursor_pointer()
-                        .hover(move |el| el.bg(theme.selected))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                            viewer.choose_row(Row::Bookmarks, 1, window, cx);
-                        }))
-                })
-                .child(div().text_sm().child(bm_label))
                 .child(
-                    div()
-                        .text_color(theme.primary)
-                        .child(if bm_checked { "✓" } else { "" }),
+                    Checkbox::new("djvu-preserve-bookmarks-cb", bm_checked)
+                        .label(bm_label)
+                        .size(CheckboxSize::Md)
+                        .disabled(!bm_available)
+                        .on_change(move |checked, _, cx| {
+                            bm_entity.update(cx, |viewer, cx| {
+                                if let Some(Dialog {
+                                    panel: Panel::Output(out),
+                                    ..
+                                }) = &mut viewer.controls.dialog
+                                    && out.has_bookmarks
+                                {
+                                    out.bookmarks = checked;
+                                    cx.notify();
+                                }
+                            });
+                        }),
                 );
             body = body.child(presets).child(bm_row);
         }
@@ -1799,12 +1702,18 @@ impl Viewer {
             );
         }
         if !djvu {
+            let narrow_summary = window.viewport_size().width < px(27.0 * tokens::FONT_SIZE_BASE);
             body = body.children(summary.take().map(|summary_el| {
                 div()
                     .flex_none()
                     .pt(pad(tokens::SPACE_9XL))
                     .border_t_1()
                     .border_color(theme.border)
+                    .when(narrow_summary, |el| {
+                        el.min_h(pad(tokens::TEXT_SIZE_BODY_SM
+                            * tokens::LINE_HEIGHT_XS
+                            * 2.0))
+                    })
                     .child(summary_el)
             }));
         }
@@ -2387,7 +2296,7 @@ mod tests {
         }
 
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("djvu-convert-lazy", cx);
-        cx.simulate_resize(size(px(1024.), px(800.)));
+        cx.simulate_resize(size(px(1024.), px(1200.)));
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
 
@@ -2423,15 +2332,66 @@ mod tests {
             "bookmarks row height must not change when metadata resolves"
         );
 
-        // Expanding Advanced lazily runs the background estimator once.
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.choose_row(Row::AdvancedRaster, 1, window, cx)
-            });
-        });
+        // Clicking Track H's Disclosure trigger lazily runs the background estimator once.
+        let adv_trigger = cx
+            .debug_bounds("djvu-advanced-toggle-trigger")
+            .expect("Disclosure trigger for Advanced raster");
+        cx.simulate_click(adv_trigger.center(), Modifiers::none());
         cx.run_until_parked();
         assert_eq!(est_calls.load(Ordering::SeqCst), 1);
         assert!(cx.debug_bounds("djvu-direct-presets").is_some());
+
+        // Clicking a compact RadioCard and an allowed direct RadioCard updates conversion;
+        // clicking the blocked Full Quality card (1001 pages > 8B px) is ignored.
+        let compact_small = cx
+            .debug_bounds("djvu-compact-presets-0")
+            .expect("Compact small RadioCard");
+        cx.simulate_click(compact_small.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Some(Dialog {
+                panel: Panel::Output(out),
+                ..
+            }) = &view.read(cx).controls.dialog
+            else {
+                panic!("djvu dialog open");
+            };
+            assert_eq!(out.conversion, Conversion::CompactSmall);
+        });
+
+        let direct_full_blocked = cx
+            .debug_bounds("djvu-direct-presets-0")
+            .expect("Blocked direct Full Quality RadioCard");
+        cx.simulate_click(direct_full_blocked.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Some(Dialog {
+                panel: Panel::Output(out),
+                ..
+            }) = &view.read(cx).controls.dialog
+            else {
+                panic!("djvu dialog open");
+            };
+            assert_eq!(
+                out.conversion,
+                Conversion::CompactSmall,
+                "blocked direct preset must not be selectable"
+            );
+        });
+
+        let direct_half = cx
+            .debug_bounds("djvu-direct-presets-1")
+            .expect("Allowed direct Half RadioCard");
+        cx.simulate_click(direct_half.center(), Modifiers::none());
+        cx.run_until_parked();
+
+        // Clicking Track H's Checkbox toggles preserve_bookmarks.
+        let bm_cb = cx
+            .debug_bounds("djvu-preserve-bookmarks-cb-box")
+            .expect("Bookmarks checkbox box");
+        cx.simulate_click(bm_cb.center(), Modifiers::none());
+        cx.run_until_parked();
+
         cx.read(|cx| {
             let Some(Dialog {
                 panel: Panel::Output(out),
@@ -2441,12 +2401,46 @@ mod tests {
                 panic!("djvu dialog open");
             };
             assert_eq!(out.djvu_estimates.len(), 3);
+            assert_eq!(out.conversion, Conversion::Half);
+            assert!(!out.bookmarks);
             assert!(!out.djvu_preset_allowed(Conversion::Original, cx));
             assert!(out.djvu_preset_allowed(Conversion::Half, cx));
             assert!(out.djvu_preset_allowed(Conversion::Quarter, cx));
             // Keep Next's page range in DjVu Convert:
             assert!(out.rows().contains(&Row::Range));
         });
+
+        // Header and footer remain inside viewport on narrow (480x640) at 125% UI scale
+        // across all 9 locales.
+        cx.update(|_, cx| {
+            cx.set_global(Settings::load(Some(&dir)));
+            Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(4), cx);
+            assert!((cx.global::<Settings>().active.scale() - 1.25).abs() < 1e-4);
+        });
+        cx.simulate_resize(size(px(480.), px(640.)));
+        for locale_idx in 0..9 {
+            cx.update(|_, cx| {
+                Settings::set_preference(
+                    crate::shell::settings::PreferenceEdit::Locale(locale_idx),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            let footer_cancel = cx
+                .debug_bounds("dialog-button-0")
+                .expect("footer cancel visible on narrow 125%");
+            let footer_apply = cx
+                .debug_bounds("dialog-button-1")
+                .expect("footer convert visible on narrow 125%");
+            assert!(
+                footer_cancel.bottom() <= px(640.),
+                "locale {locale_idx}: footer cancel clipped below 640px"
+            );
+            assert!(
+                footer_apply.bottom() <= px(640.),
+                "locale {locale_idx}: footer convert clipped below 640px"
+            );
+        }
 
         *TEST_DJVU_HOOKS.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(dir);
