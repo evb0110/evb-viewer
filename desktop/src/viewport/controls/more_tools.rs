@@ -26,7 +26,7 @@ use icu_normalizer::DecomposingNormalizerBorrowed;
 const SHEET_WIDTH: f32 = 464.0;
 const SHEET_HEIGHT: f32 = 720.0;
 /// What the dialog frame takes of its height around the body.
-const SHEET_CHROME: f32 = 113.0;
+const SHEET_CHROME: f32 = 100.0;
 /// Stable's compact shell (`COMPACT_SHELL_MEDIA_QUERY`) and its touch row height.
 const COMPACT_WIDTH: f32 = 640.0;
 const COMPACT_ROW_HEIGHT: f32 = 56.0;
