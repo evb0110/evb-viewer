@@ -2101,7 +2101,7 @@ impl Viewer {
         {
             self.wheel.zoom(Instant::now());
             self.dismiss_note_tooltip(cx);
-        self.cancel_reveal();
+            self.cancel_reveal();
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
             cx.notify();
         }

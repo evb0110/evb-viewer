@@ -358,10 +358,8 @@ impl Viewer {
             return None;
         }
         let half = px(tokens::NOTE_ANCHOR_SIZE * 0.5);
-        let marker_bounds = Bounds::from_corners(
-            center - point(half, half),
-            center + point(half, half),
-        );
+        let marker_bounds =
+            Bounds::from_corners(center - point(half, half), center + point(half, half));
         let contents = entity
             .fields
             .get("contents")
@@ -1380,7 +1378,10 @@ mod tests {
             cx.run_until_parked();
             cx.read(|cx| {
                 let v = view.read(cx);
-                assert!(!v.editor.composing(), "Shift-click must not open note (hand={hand})");
+                assert!(
+                    !v.editor.composing(),
+                    "Shift-click must not open note (hand={hand})"
+                );
                 assert_eq!(v.editor.selected, vec![note_id.clone()]);
             });
 
@@ -1393,7 +1394,10 @@ mod tests {
             });
             cx.read(|cx| {
                 let v = view.read(cx);
-                assert!(v.editor.composing(), "Space must open selected note (hand={hand})");
+                assert!(
+                    v.editor.composing(),
+                    "Space must open selected note (hand={hand})"
+                );
             });
             let existing_card = note_window_json(&existing_tree);
             assert!(
@@ -1671,8 +1675,16 @@ mod tests {
             );
             let before_scroll = cx.read(|cx| view.read(cx).scroll);
             cx.simulate_mouse_down(pt, MouseButton::Left, Modifiers::none());
-            cx.simulate_mouse_move(pt + point(px(0.), px(-40.)), MouseButton::Left, Modifiers::none());
-            cx.simulate_mouse_up(pt + point(px(0.), px(-40.)), MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(
+                pt + point(px(0.), px(-40.)),
+                MouseButton::Left,
+                Modifiers::none(),
+            );
+            cx.simulate_mouse_up(
+                pt + point(px(0.), px(-40.)),
+                MouseButton::Left,
+                Modifiers::none(),
+            );
             cx.run_until_parked();
             cx.read(|cx| {
                 let v = view.read(cx);
@@ -1748,7 +1760,11 @@ mod tests {
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            ("n_long".to_owned(), "n_rtl".to_owned(), "n_empty".to_owned())
+            (
+                "n_long".to_owned(),
+                "n_rtl".to_owned(),
+                "n_empty".to_owned(),
+            )
         });
 
         let pin_of = |id: &str, cx: &mut VisualTestContext| {

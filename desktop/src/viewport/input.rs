@@ -260,7 +260,8 @@ impl Viewer {
                 } else if viewer.area_armed || modifier {
                     viewer.input("area-start", json!({}));
                     viewer.drag = Some(Drag::Area(event.position, event.position));
-                } else if viewer.hand && on_note_marker
+                } else if viewer.hand
+                    && on_note_marker
                     && viewer.annotation_pointer(event.position, event.click_count, window, cx)
                 {
                     viewer.input("annotation-carry", json!({}));
@@ -451,7 +452,10 @@ impl Viewer {
         let Some(area) = &self.page_hitbox else {
             return;
         };
-        if self.document.is_none() || self.capture.active() || self.area_armed || self.drag.is_some()
+        if self.document.is_none()
+            || self.capture.active()
+            || self.area_armed
+            || self.drag.is_some()
         {
             return;
         }
