@@ -1602,6 +1602,8 @@ export default {
             notAccepted: 'Codex heeft het bericht niet aangenomen.',
             secureStorageUnavailable:
                 'Veilige opslag voor inloggegevens is op dit systeem niet beschikbaar, dus EVB Viewer kan geen geheime waarde opslaan.',
+            secretNotRemoved:
+                'De wijziging is opgeslagen, maar het oude geheim kon niet uit de veilige opslag voor inloggegevens worden verwijderd.',
             secretMissing: '{label}: het geheim {name} is niet ingesteld. Voer het opnieuw in bij Instellingen.',
             secretUnreadable:
                 '{label}: het geheim {name} kon op deze computer niet worden ontsleuteld. Voer het opnieuw in bij Instellingen.',

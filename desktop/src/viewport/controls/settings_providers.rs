@@ -449,12 +449,14 @@ impl AssistantSettingsState {
         cx.notify();
     }
 
+    /// Whether the file has the change, which an error about its clean-up does not undo.
     fn saved(&mut self, result: Result<(), Refused>, cx: &mut Context<Self>) -> bool {
+        let saved = matches!(result, Ok(()) | Err(Refused::SecretNotRemoved));
         self.error = result
             .err()
             .map(|error| error.render(&cx.global::<Settings>().active.strings));
         cx.notify();
-        self.error.is_none()
+        saved
     }
 
     /// Changes the shown instance.

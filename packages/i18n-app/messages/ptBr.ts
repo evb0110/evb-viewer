@@ -1601,6 +1601,8 @@ export default {
             notAccepted: 'O Codex não aceitou a mensagem.',
             secureStorageUnavailable:
                 'O armazenamento seguro de credenciais não está disponível neste sistema, então o EVB Viewer não pode salvar um valor secreto.',
+            secretNotRemoved:
+                'A alteração foi salva, mas não foi possível remover o segredo antigo do armazenamento seguro de credenciais.',
             secretMissing: '{label}: o segredo {name} não está definido. Insira-o novamente nas Configurações.',
             secretUnreadable:
                 '{label}: não foi possível descriptografar o segredo {name} neste computador. Insira-o novamente nas Configurações.',

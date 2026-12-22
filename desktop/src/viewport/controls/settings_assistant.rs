@@ -3418,6 +3418,7 @@ mod tests {
             "dialogs.agentAssistant.claudeMissing",
             "dialogs.agentAssistant.piMissing",
             "dialogs.agentAssistant.secureStorageUnavailable",
+            "dialogs.agentAssistant.secretNotRemoved",
             "dialogs.agentAssistant.secretUnreadable",
             "dialogs.agentAssistant.argsUnreadable",
         ];

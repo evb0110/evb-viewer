@@ -31,6 +31,8 @@ pub fn env_field(name: &str) -> String {
 pub enum Refused {
     Notice(Notice),
     Io(String),
+    /// The file has the change, but the credential store kept a removed secret.
+    SecretNotRemoved,
 }
 
 impl Refused {
@@ -42,6 +44,9 @@ impl Refused {
         match self {
             Self::Notice(notice) => notice.render(strings),
             Self::Io(why) => format!("providers.json: {why}"),
+            Self::SecretNotRemoved => strings
+                .text("dialogs.agentAssistant.secretNotRemoved")
+                .to_owned(),
         }
     }
 }
@@ -420,12 +425,13 @@ fn save(
     );
     write(profile, &file)?;
     let kept = secret_fields(instance);
+    let mut result = Ok(());
     for field in before.map(secret_fields).unwrap_or_default() {
-        if !kept.contains(&field) {
-            secrets.revoke(&instance.id, &field)?;
+        if !kept.contains(&field) && secrets.revoke(&instance.id, &field).is_err() {
+            result = Err(Refused::SecretNotRemoved);
         }
     }
-    Ok(())
+    result
 }
 
 /// Adds an instance (`createInstance`).
@@ -496,5 +502,5 @@ pub fn remove(profile: &Path, secrets: &Store, id: &str) -> Result<(), Refused> 
         .expect("read checks it")
         .remove(index);
     write(profile, &file)?;
-    Ok(secrets.forget(id)?)
+    secrets.forget(id).map_err(|_| Refused::SecretNotRemoved)
 }

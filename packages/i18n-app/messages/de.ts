@@ -1614,6 +1614,8 @@ export default {
             notAccepted: 'Codex hat die Nachricht nicht angenommen.',
             secureStorageUnavailable:
                 'Auf diesem System ist kein sicherer Speicher für Zugangsdaten verfügbar, daher kann EVB Viewer keinen geheimen Wert speichern.',
+            secretNotRemoved:
+                'Die Änderung wurde gespeichert, aber das alte Geheimnis konnte nicht aus dem sicheren Speicher für Zugangsdaten entfernt werden.',
             secretMissing: '{label}: Das Geheimnis {name} ist nicht gesetzt. Geben Sie es in den Einstellungen erneut ein.',
             secretUnreadable:
                 '{label}: Das Geheimnis {name} konnte auf diesem Computer nicht entschlüsselt werden. Geben Sie es in den Einstellungen erneut ein.',

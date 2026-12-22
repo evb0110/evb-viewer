@@ -1581,6 +1581,7 @@ export default {
             noThread: 'Codex did not return a conversation thread.',
             notAccepted: 'Codex did not accept the message.',
             secureStorageUnavailable: 'Secure credential storage is unavailable on this system, so EVB Viewer cannot save a secret value.',
+            secretNotRemoved: 'The change was saved, but the old secret could not be removed from secure credential storage.',
             secretMissing: '{label}: the secret {name} is not set. Enter it again in Settings.',
             secretUnreadable: '{label}: the secret {name} could not be decrypted on this computer. Enter it again in Settings.',
             argsUnreadable: '{label}: the launch arguments could not be decrypted on this computer. Enter them again in Settings.',

@@ -546,6 +546,41 @@ fn secret_values_stay_out_of_the_file_and_go_with_their_provider() {
     assert_eq!(left[0]["id"], "gemini");
 }
 
+/// The credential service refuses the clean-up after the file was written.
+#[test]
+fn a_removed_secret_the_service_keeps_is_reported_and_removed_later() {
+    use crate::assistant::secrets::double::Mode;
+    let files = Files::new(OWN);
+    let key = store::env_field("KEY");
+    let values = [(key.as_str(), "value-1"), (store::LAUNCH_ARGS, "value-2")];
+    files
+        .edit("codex", &values, |i| i.launch_args_secret = true)
+        .unwrap();
+    *files.memory.mode.lock().unwrap() = Mode::FailWrites;
+    let refused = files.edit("codex", &[], |i| {
+        i.environment.retain(|e| e.name != "KEY");
+        i.launch_args_secret = false;
+    });
+    assert_eq!(refused, Err(store::Refused::SecretNotRemoved));
+    assert!(!files.text().contains("KEY") && !files.text().contains("launchArgs"));
+    // Neither value can be used, though the service still has both.
+    for field in [key.as_str(), store::LAUNCH_ARGS] {
+        assert_eq!(files.secrets.get("codex", field, false), Secret::Revoked);
+    }
+    assert_eq!(files.stored().len(), 2);
+
+    // A new value of the field takes the old one along, and Reset the rest.
+    *files.memory.mode.lock().unwrap() = Mode::Normal;
+    files.secrets.set("codex", &key, "value-3").unwrap();
+    assert_eq!(files.stored().len(), 2);
+    *files.memory.mode.lock().unwrap() = Mode::FailWrites;
+    let refused = store::remove(files.dir.path(), &files.secrets, "codex");
+    assert_eq!(refused, Err(store::Refused::SecretNotRemoved));
+    *files.memory.mode.lock().unwrap() = Mode::Normal;
+    files.secrets.forget("codex").unwrap();
+    assert!(files.stored().is_empty());
+}
+
 #[test]
 fn the_writer_checks_what_stables_does() {
     let files = Files::new(OWN);
