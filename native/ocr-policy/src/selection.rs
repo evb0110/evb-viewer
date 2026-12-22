@@ -113,9 +113,6 @@ pub fn classify(text: &str, v: &Visibility, languages: &[String]) -> Classificat
             ForeignHiddenOcr
         };
     }
-    if v.foreign() {
-        return ForeignHiddenOcr;
-    }
     let n: usize = text
         .chars()
         .filter(|&c| !c.is_whitespace() && c != '\u{feff}')
@@ -123,6 +120,9 @@ pub fn classify(text: &str, v: &Visibility, languages: &[String]) -> Classificat
         .sum();
     if n == 0 {
         return NoText;
+    }
+    if v.foreign() {
+        return ForeignHiddenOcr;
     }
     if v.painted_text
         && !v.hidden_text

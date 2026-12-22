@@ -39,7 +39,7 @@ fn existing_text_selection_by_policy() {
             "empty foreign OCR",
             Some(""),
             json!({"hiddenText": true}),
-            [true, false, true],
+            [true, true, true],
         ),
         (
             "foreign OCR without probe",
