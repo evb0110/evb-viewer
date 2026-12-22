@@ -585,6 +585,18 @@ pub fn close_updates_dialog(cx: &mut App) {
     }
 }
 
+/// Opens Settings at About in the front workspace window.
+pub fn show_about(cx: &mut App) {
+    with_front_window(cx, |cx| {
+        if let Some(handle) = front(cx) {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                window.activate_window();
+                workspace.show_about(window, cx);
+            });
+        }
+    });
+}
+
 /// A duplicate normally focuses its document. Reopening from a dirty split
 /// asks for the disk copy while the other pane keeps showing the edits.
 pub fn present(opened: Opened, cx: &mut App) {

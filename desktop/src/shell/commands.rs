@@ -998,6 +998,69 @@ impl Action {
     }
 }
 
+/// Settings' shortcut reference, read from the live keymap so it cannot drift
+/// from what the keys do: each command's label key and its primary keys, in
+/// binding order.
+pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
+    let mac = cfg!(target_os = "macos");
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    let mut rows: Vec<(&'static str, Vec<String>)> = Vec::new();
+    for binding in keymap.bindings() {
+        if binding.meta() != Some(APP_BINDINGS_META) {
+            continue;
+        }
+        let action = binding.action().as_any();
+        // The text-aware Edit actions are named for what they do in a field.
+        let label = if action.is::<field::Cut>() {
+            "menu.cut"
+        } else if action.is::<field::Copy>() {
+            "menu.copy"
+        } else if action.is::<field::Paste>() {
+            "menu.paste"
+        } else if action.is::<field::SelectAll>() {
+            "menu.selectAll"
+        } else if let Some(command) = Action::from_gpui_action(binding.action()) {
+            command.descriptor().1
+        } else {
+            continue;
+        };
+        if rows.iter().any(|(known, _)| *known == label) {
+            continue;
+        }
+        let Some(stroke) = binding.keystrokes().first() else {
+            continue;
+        };
+        let modifiers = stroke.modifiers();
+        let mut keys: Vec<String> = [
+            (modifiers.control, if mac { "⌃" } else { "Ctrl" }),
+            (modifiers.alt, if mac { "⌥" } else { "Alt" }),
+            (modifiers.shift, if mac { "⇧" } else { "Shift" }),
+            (modifiers.platform, if mac { "⌘" } else { "Super" }),
+        ]
+        .into_iter()
+        .filter(|(held, _)| *held)
+        .map(|(_, name)| name.to_owned())
+        .collect();
+        keys.push(match stroke.key() {
+            "left" => "←".to_owned(),
+            "right" => "→".to_owned(),
+            "tab" => if mac { "⇥" } else { "Tab" }.to_owned(),
+            "enter" => if mac { "↩" } else { "Enter" }.to_owned(),
+            "-" => "−".to_owned(),
+            key => {
+                let mut chars = key.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default()
+            }
+        });
+        rows.push((label, keys));
+    }
+    rows
+}
+
 /// Binds every application shortcut in GPUI's keymap (`Workspace` context) so
 /// native menus display Stable's key equivalents and keyboard shortcuts take
 /// the exact same action dispatch path as menus (C4, W31, W32).

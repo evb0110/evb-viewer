@@ -3133,3 +3133,38 @@ fn hidden_tab_does_not_report_stall_when_settings_opens_or_tab_is_backgrounded(
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("help-about");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("open.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![page; 2]);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+
+    cx.update(show_about);
+    cx.run_until_parked();
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    handle
+        .update(cx, |workspace, _, cx| {
+            let (active, tabs) = workspace.agent_tabs();
+            assert_eq!(tabs.len(), 2, "the document tab stays");
+            let active = active.unwrap();
+            let viewer = tabs.into_iter().find(|(id, ..)| *id == active).unwrap().3;
+            assert!(viewer.read(cx).is_settings_page());
+        })
+        .unwrap();
+}
