@@ -34,6 +34,10 @@ impl Grant {
         self.source.size == 0
     }
 
+    pub(crate) fn fact(&self) -> String {
+        self.source.fact()
+    }
+
     pub fn same_document(&self, other: &Grant) -> bool {
         if self.source.ino == 0 || other.source.ino == 0 {
             return self.path == other.path;

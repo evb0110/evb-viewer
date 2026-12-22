@@ -2641,6 +2641,7 @@ export default {
         rangePlaceholder: 'z. B. 1-3, 7, 10-12',
         invalidRange: 'Geben Sie einen gültigen Seitenbereich ein.',
         selectionTooLarge: 'Diese Teilauswahl ist zu groß. Grenzen Sie den Seitenbereich ein und versuchen Sie es erneut.',
+        format: 'Bildformat',
         exportImagesAction: 'Bilder exportieren',
         exportTiffAction: 'TIFF exportieren',
         dialogDescription: 'Wählen Sie aus, welche Seiten in welchem Umfang exportiert werden sollen.',
