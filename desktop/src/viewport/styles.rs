@@ -182,6 +182,17 @@ pub(super) struct Turn {
 
 impl Viewer {
     pub(super) fn style_controls(&self, cx: &gpui::App) -> Option<Controls> {
+        if let Some(note) = self.editor.label_draft() {
+            let size = note.label_field("fontSize")?.as_f64()?;
+            return Some(Controls {
+                target: Target::Selected,
+                read_only: false,
+                has_color: true,
+                steppers: vec![(SELECTED_TEXT_SIZE, Current::new(size), None)],
+                fill: None,
+                turn: None,
+            });
+        }
         if let Some(image) = &self.editor.image {
             let frame = Frame::of(
                 image,
@@ -396,7 +407,10 @@ impl Viewer {
 
     /// A stepper's press: the selected annotation's field, else the tool's default, one step on.
     pub(super) fn step_style(&mut self, control: &'static str, cx: &mut Context<Self>) {
-        if self.editor.image.is_none() && self.editor.blocked() {
+        if self.editor.image.is_none()
+            && self.editor.blocked()
+            && self.editor.label_draft().is_none()
+        {
             return;
         }
         let Some(controls) = self.style_controls(cx) else {
@@ -454,6 +468,10 @@ impl Viewer {
     }
 
     fn restyle(&mut self, field: &'static str, value: Value, cx: &mut Context<Self>) {
+        if self.editor.composing() {
+            self.restyle_label(field, value, cx);
+            return;
+        }
         let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
             return;
         };

@@ -424,7 +424,10 @@ pub(super) fn encode(
         let id = note.base.identity.id.clone();
         // An editor reopened on an annotation the history holds edits its current revision.
         let held = edits.get(&id);
-        let entity = portable(held.cloned().unwrap_or_else(|| (*note.base).clone()));
+        let mut entity = portable(held.cloned().unwrap_or_else(|| (*note.base).clone()));
+        // A v3 editor's TextBox entity is its proposal, not a history entry.
+        // Older builds reject extra fields on the editor and its geometry.
+        entity.fields.extend(note.style.clone());
         let mut draft = json!({
             "kind": entity.kind, "annotationId": id,
             "canonicalRevision": entity.revision, "text": note.text,
@@ -434,10 +437,8 @@ pub(super) fn encode(
             draft["geometry"] = entity.fields["rect"].clone();
         }
         drafts.push(draft);
-        if entities
-            .iter()
-            .any(|known: &Entity| known.identity.id == id)
-        {
+        if let Some(known) = entities.iter_mut().find(|known| known.identity.id == id) {
+            *known = entity;
             continue;
         }
         // A new annotation lists every field; a saved one the editor reopened lists none.
@@ -786,6 +787,25 @@ pub(crate) fn decode(
         }
         let page = page(entity.page_index)
             .ok_or("Cannot locate an annotation in the recovered document")?;
+        let mut style = Map::new();
+        if editor.is_some() && entity.kind == Kind::TextBox {
+            // The working bytes supply a reopened label's committed style.
+            // An unusable draft colour or size must not cost the user their text.
+            for (key, valid, fallback) in [
+                ("color", hex(entity.fields.get("color")), Value::Null),
+                (
+                    "fontSize",
+                    finite(entity.fields.get("fontSize")).is_some_and(|n| n > 0.),
+                    json!(14.),
+                ),
+            ] {
+                if !valid {
+                    entity.fields.insert(key.into(), fallback);
+                } else if entity.identity.pdf_ref.is_some() {
+                    style.insert(key.into(), entity.fields[key].clone());
+                }
+            }
+        }
         validate(&entity, editor.as_ref(), page)?;
         if let Some(editor) = editor {
             let owner = editor.owner_tab_id.unwrap_or_else(|| tab.to_owned());
@@ -808,6 +828,7 @@ pub(crate) fn decode(
                 owner,
                 NoteDraft {
                     base: entity.into(),
+                    style,
                     text: editor.text,
                     generation: editor.generation,
                 },

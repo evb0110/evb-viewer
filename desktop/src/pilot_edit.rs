@@ -215,6 +215,7 @@ pub struct PilotEdit {
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
 pub struct PreparedNote {
     entity: Entity,
+    style: serde_json::Map<String, Value>,
     /// The layout box before fitting additional lines, if the shaper grew it.
     grew_from: Option<geometry::Rect>,
     appearance: Arc<Appearance>,
@@ -282,6 +283,8 @@ pub struct NoteDraft {
     // The entity is only a proposal until the user accepts the field.
     // Its identity and appearance survive typing, transfer and recovery.
     base: Arc<Entity>,
+    // Only the properties changed in this editor join the text command.
+    style: serde_json::Map<String, Value>,
     generation: u64,
     pub text: String,
 }
@@ -318,6 +321,7 @@ impl NoteDraft {
                 }),
             )),
             generation: 0,
+            style: Default::default(),
             text: String::new(),
         }
     }
@@ -336,6 +340,21 @@ impl NoteDraft {
 
     pub(crate) fn set_box_rect(&mut self, rect: geometry::Rect) {
         Arc::make_mut(&mut self.base).fields["rect"] = json!(rect);
+    }
+
+    pub(crate) fn label_field(&self, key: &str) -> Option<&Value> {
+        self.style.get(key).or_else(|| self.base.fields.get(key))
+    }
+
+    pub(crate) fn restyle_label(&mut self, key: &str, value: Value) {
+        self.style.insert(key.into(), value);
+    }
+
+    pub(crate) fn style_changed(&self, saved: &Entity) -> bool {
+        self.style.iter().any(|(key, value)| match key.as_str() {
+            "fontSize" => saved.fields.get(key).and_then(Value::as_f64) != value.as_f64(),
+            _ => saved.fields.get(key) != Some(value),
+        })
     }
 
     /// A sticky note placed with its icon's top left at PDF point `at` of `page`, in `color`.
@@ -362,6 +381,7 @@ impl NoteDraft {
                 }),
             )),
             generation: 0,
+            style: Default::default(),
             text: String::new(),
         })
     }
@@ -376,6 +396,7 @@ impl NoteDraft {
         Some(Self {
             text: entity.fields.get(key)?.as_str()?.to_owned(),
             base: Arc::new(entity.clone()),
+            style: Default::default(),
             generation: 0,
         })
     }
@@ -971,19 +992,22 @@ impl PilotEdit {
             return Err(Error::new("free-text", "Enter text for this FreeText note"));
         }
         let mut note = Arc::unwrap_or_clone(draft.base);
-        let changed = note.fields["text"] != draft.text;
+        let changed = note.fields["text"] != draft.text || !draft.style.is_empty();
         if changed {
             note.fields.remove("recoveryData");
         }
         note.fields.insert("text".into(), draft.text.into());
-        preview(note, page, changed)
+        note.fields.extend(draft.style.clone());
+        let mut prepared = preview(note, page, changed)?;
+        prepared.style = draft.style;
+        Ok(prepared)
     }
 
     /// Adds a checked note to the history the document holds now, or changes the label it edits.
     pub fn accept_note(&mut self, note: PreparedNote) -> Result<(), Error> {
         let id = note.entity.identity.id.clone();
         if let Some(current) = self.get(&id) {
-            let mut patch = serde_json::Map::new();
+            let mut patch = note.style;
             patch.insert("text".into(), note.entity.fields["text"].clone());
             if let Some(before) = note.grew_from {
                 if kinds::bounds(current) != Some(before) {
@@ -1569,6 +1593,7 @@ fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNo
         .collect();
     Ok(PreparedNote {
         entity: note,
+        style: Default::default(),
         grew_from,
         appearance: Arc::new(Appearance { digest, document }),
         bytes,

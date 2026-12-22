@@ -861,11 +861,7 @@ fn placing_a_label_waits_for_the_drag_width_before_editing(cx: &mut gpui::TestAp
     let _ = fs::remove_dir_all(dir);
 }
 
-#[gpui::test]
-fn inline_label_replaces_only_the_edited_appearance_until_escape(cx: &mut gpui::TestAppContext) {
-    let (dir, view, cx) = editable_tab("inline-label-reopen", cx);
-    cx.simulate_accessibility_activation();
-    let start = at(&view, cx, 0.2, 0.15);
+fn reopen_label(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
             let row = serde_json::from_value(json!({
@@ -883,6 +879,14 @@ fn inline_label_replaces_only_the_edited_appearance_until_escape(cx: &mut gpui::
         });
     });
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn inline_label_replaces_only_the_edited_appearance_until_escape(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("inline-label-reopen", cx);
+    cx.simulate_accessibility_activation();
+    let start = at(&view, cx, 0.2, 0.15);
+    reopen_label(&view, cx);
     let frame = cx.debug_bounds("label-editor").unwrap();
     assert_eq!(at(&view, cx, 0.2, 0.15), start, "reopening moved the page");
     assert!(
@@ -1128,6 +1132,73 @@ fn style_button(view: &Entity<Viewer>, cx: &mut VisualTestContext, id: &str) {
         .unwrap_or_else(|| panic!("missing {id}"));
     cx.simulate_click(button, Modifiers::none());
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn inline_label_style_keeps_the_draft_focused_and_escape_discards_every_change(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("label-style-cancel", cx);
+    open_annotations_panel(&view, cx);
+    reopen_label(&view, cx);
+    cx.simulate_input(" draft");
+    for (id, input) in [
+        ("style-color-custom", "#a1b2c3"),
+        ("style-width-input", "21"),
+    ] {
+        style_button(&view, cx, id);
+        cx.simulate_input(input);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.editor.draft_focus(cx).unwrap().is_focused(window));
+            assert_eq!(viewer.note_draft(cx).unwrap().text, "Original draft");
+        });
+    }
+    style_button(&view, cx, "style-width-more");
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        let saved = &edits.get("caption").unwrap().fields;
+        assert_eq!(saved["fontSize"], 14);
+        assert_eq!(saved["color"], "#111827");
+        assert!(!edits.can_undo());
+        assert_eq!(viewer.current_color(cx), Some("#a1b2c3"));
+        assert_eq!(viewer.style_controls(cx).unwrap().steppers[0].1.value, 22.);
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.read(|cx| view.read(cx).note_draft(cx).is_none()));
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn inline_label_style_resizes_a_new_label_without_changing_the_text_tool(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("label-style-new", cx);
+    open_annotations_panel(&view, cx);
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
+    cx.run_until_parked();
+    cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
+    cx.simulate_input("Caption");
+    cx.run_until_parked();
+    let before = cx.debug_bounds("label-editor").unwrap();
+    let defaults = cx.read(|cx| cx.global::<Settings>().active.annotation_styles.clone());
+    style_button(&view, cx, "style-width-input");
+    cx.simulate_input("32");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let after = cx.debug_bounds("label-editor").unwrap();
+    assert!(after.size.height > before.size.height && after.size.width > before.size.width);
+    cx.read(|cx| assert_eq!(cx.global::<Settings>().active.annotation_styles, defaults));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[gpui::test]

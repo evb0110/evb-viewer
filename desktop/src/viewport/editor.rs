@@ -410,6 +410,9 @@ impl Viewer {
     }
 
     pub(super) fn current_color<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a str> {
+        if let Some(note) = self.editor.label_draft() {
+            return note.label_field("color")?.as_str();
+        }
         if self.editor.tool.is_some() || self.editor.selected.is_empty() {
             return Some(match self.editor.tool {
                 Some(tool) => self.tool_style(tool.action(), cx).0,
@@ -432,6 +435,10 @@ impl Viewer {
 
     /// Recolour this selection, set the armed tool's colour, or set the default for unarmed markup.
     pub(super) fn pick_color(&mut self, color: &str, cx: &mut Context<Self>) {
+        if self.editor.composing() {
+            self.restyle_label("color", json!(color), cx);
+            return;
+        }
         if self.editor.blocked() {
             return;
         }
@@ -823,15 +830,16 @@ impl Viewer {
         let Some(draft) = &self.editor.draft else {
             return true;
         };
-        let saved = self
-            .document
-            .as_ref()
-            .and_then(|doc| doc.edits.as_ref()?.get(draft.note.id()))
-            .and_then(NoteDraft::editing)
-            .map(|note| note.text)
-            .unwrap_or_default();
         let text = draft.field.read(cx).text();
-        text.trim().is_empty() || text == saved
+        text.trim().is_empty()
+            || self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.edits.as_ref()?.get(draft.note.id()))
+                .is_some_and(|saved| {
+                    !draft.note.style_changed(saved)
+                        && NoteDraft::editing(saved).is_some_and(|note| note.text == text)
+                })
     }
 
     /// Escape cancels an inline label. The floating note window keeps changed text.
@@ -924,8 +932,8 @@ impl Viewer {
         let mut note = draft.note.clone();
         let (id, number) = (doc.id, note.page());
         let page = doc.pages[number - 1];
-        if let Some(label) = draft.label {
-            note.set_box_rect(label.layout(label.fit(draft.field.read(cx), window)));
+        if let Some(rect) = draft.new_label_rect(window, cx) {
+            note.set_box_rect(rect);
         }
         let field = draft.field.clone();
         let submitted = if discard_comment && note.markup_comment() {

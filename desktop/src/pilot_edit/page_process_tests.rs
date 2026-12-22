@@ -816,6 +816,38 @@ fn label_write_restores_both_painted_forms_after_edit_save_undo_save() {
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_commits_style_and_text_together_and_undo_restores_both() {
+    let mut doc = check("styled-label", 1);
+    let pages = boxes(&doc);
+    doc.edits
+        .free_text(0, pages[0], [10., 50., 180., 80.], 14., "Before")
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let mut doc = check_pdf("styled-label-reopened", |path| {
+        fs::copy(&doc.source, path).unwrap();
+    });
+    let original = doc.edits.live().next().unwrap().clone();
+    let mut draft = super::NoteDraft::editing(&original).unwrap();
+    draft.text = "After".into();
+    draft.restyle_label("fontSize", serde_json::json!(22.));
+    draft.restyle_label("color", serde_json::json!("#123456"));
+    doc.edits
+        .accept_note(PilotEdit::prepare_note(draft, pages[0]).unwrap())
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
+    assert_eq!(saved.fields["text"], "After");
+    assert_eq!(saved.fields["fontSize"].as_f64(), Some(22.));
+    assert_eq!(saved.fields["color"], "#123456");
+    assert!(doc.edits.undo() && !doc.edits.can_undo());
+    let undone = doc.edits.get(&original.identity.id).unwrap();
+    for field in ["text", "color", "fontSize", "rect"] {
+        assert_eq!(undone.fields[field], original.fields[field]);
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn label_write_grows_a_reopened_box_at_the_chosen_type_size() {
     let mut doc = check_pdf("long-label", |path| {
         write_pdf(
