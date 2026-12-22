@@ -23,16 +23,21 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// The engine's ceiling for a password, in UTF-8 bytes (`PDF_DECRYPT_PASSWORD_MAX_BYTES`).
-pub(super) const MAX_PASSWORD_BYTES: usize = 1024;
+pub const MAX_PASSWORD_BYTES: usize = 4_095;
 
 /// A typed password. Its bytes are wiped when it is dropped; it has no `Debug` or `Display`.
 #[derive(Default)]
 pub struct Secret(String);
 
 impl Secret {
-    pub fn push(&mut self, text: &str) {
+    /// Appends `text` if it fits within `MAX_PASSWORD_BYTES`, returning `false` without
+    /// mutating the password when it would exceed the limit.
+    pub fn push(&mut self, text: &str) -> bool {
         if self.0.len() + text.len() <= MAX_PASSWORD_BYTES {
             self.0.push_str(text);
+            true
+        } else {
+            false
         }
     }
 
@@ -233,5 +238,21 @@ pub(super) fn repaired_copy(
             "validation",
             "The repaired PDF did not pass its validity check, so nothing was written.",
         )),
+    }
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    #[test]
+    fn secret_accepts_up_to_4095_bytes_and_signals_overflow() {
+        let mut secret = Secret::default();
+        assert!(secret.push(&"a".repeat(2_000)));
+        assert_eq!(secret.chars(), 2_000);
+        assert!(secret.push(&"b".repeat(2_095)));
+        assert_eq!(secret.chars(), MAX_PASSWORD_BYTES);
+        assert!(!secret.push("x"));
+        assert_eq!(secret.chars(), MAX_PASSWORD_BYTES);
     }
 }

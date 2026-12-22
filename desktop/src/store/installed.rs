@@ -2,7 +2,7 @@
 //! profile. Follow packages/node-runtime/appTempNamespace.ts exactly. The
 //! profile comes from a live Instance, never a command-line argument.
 mod inspection;
-mod space;
+pub(super) mod space;
 #[cfg(test)]
 mod tests;
 use super::{drill, fsio, guard, witness};
@@ -18,7 +18,6 @@ use std::{
 const OWNER: &str = ".evb-app-temp-owner.json";
 
 /// Available bytes on the volume holding `path` (or its nearest existing ancestor).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn available_space(path: &Path) -> io::Result<u64> {
     space::available(path)
 }

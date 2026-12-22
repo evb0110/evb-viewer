@@ -587,6 +587,14 @@ impl ToastHost {
     }
 
     #[cfg(test)]
+    pub fn item_for_test(&self, id: &str) -> Option<&ToastItem> {
+        self.entries
+            .iter()
+            .find(|entry| entry.item.id.as_ref() == id)
+            .map(|entry| &entry.item)
+    }
+
+    #[cfg(test)]
     pub fn ids(&self) -> Vec<SharedString> {
         self.entries
             .iter()

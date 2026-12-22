@@ -992,15 +992,26 @@ impl RenderOnce for NumberFieldElement {
             ));
         }
 
+        let area_id = format!("{}-input-area", self.id);
         let input_area = div()
+            .debug_selector(move || area_id.clone())
             .relative()
             .flex()
             .flex_1()
             .min_w_0()
+            .h_full()
             .items_center()
             .when(self.steppers, |el| el.justify_center())
             .overflow_hidden()
-            .child(div().flex_1().min_w_0().child(field))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(field),
+            )
             .when(is_empty && self.placeholder.is_some(), |el| {
                 el.child(
                     div()

@@ -50,7 +50,7 @@ const SECOND_BATCH: usize = 256;
 const MAX_BATCH: usize = 1024;
 const PROGRESS_STRIDE: u32 = 64;
 const RECORD_WRITER_CAPACITY: usize = 64 * 1024;
-const DJVU_TIMEOUT: Duration = Duration::from_secs(30);
+const DJVU_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn pdf_batch_size(batch_index: usize, following: bool) -> u32 {
     match batch_index {

@@ -377,11 +377,11 @@ impl Candidate {
             && self.optimized as f64 / self.original as f64 > 0.98
     }
 
-    /// The pages a comparison offers: the sample page first, then the changed ones, else every page up to
-    /// 500 (`previewPageNumbers`).
+    /// The pages a comparison offers: the sample page first, then the changed ones, else every page
+    /// (`previewPageNumbers`).
     pub fn preview_pages(&self, sample: Option<u32>) -> Vec<u32> {
         let mut pages = if self.changed_pages.is_empty() {
-            (1..=self.pages.min(500)).collect()
+            (1..=self.pages).collect()
         } else {
             self.changed_pages.clone()
         };
@@ -600,5 +600,25 @@ mod tests {
             copy_name(Path::new("/books/Scan.PDF")),
             "Scan-optimized.pdf"
         );
+    }
+
+    #[test]
+    fn preview_pages_includes_all_pages_beyond_500() {
+        let dir = crate::store::testing::scratch("optimize-preview-pages");
+        let candidate = Candidate {
+            output: jobs::Output::for_test(&dir),
+            original: 2_000,
+            optimized: 1_000,
+            optimized_pages: 2_000,
+            pages: 2_000,
+            choice: Choice::Preset(0),
+            lossy_work: false,
+            changed_pages: Vec::new(),
+        };
+        let pages = candidate.preview_pages(Some(1_200));
+        assert_eq!(pages.len(), 2_000);
+        assert_eq!(pages[0], 1_200);
+        assert!(pages.contains(&2_000));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

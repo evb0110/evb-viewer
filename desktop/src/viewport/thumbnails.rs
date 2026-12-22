@@ -1208,7 +1208,7 @@ impl Viewer {
             return;
         };
         let (key, items): ((u64, u64), Option<&[serde_json::Value]>) = match &document.source {
-            Source::Djvu(view) => ((document.id, 0), Some(view.outline.as_slice())),
+            Source::Djvu(view) => ((document.id, 0), view.outline.as_deref().map(Vec::as_slice)),
             Source::Pdf(_) => {
                 let Some(edits) = document.edits.as_ref() else {
                     self.rail.section_cache = None;
