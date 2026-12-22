@@ -707,6 +707,7 @@ impl Viewer {
             .inset_0()
             .top(px(top_inset))
             .bottom(px(bottom_inset))
+            .right(self.assistant_pane_width)
             .overflow_hidden()
             .py(px(START_PANE_PADDING.0 * scale))
             .px(px(START_PANE_PADDING.1 * scale))
