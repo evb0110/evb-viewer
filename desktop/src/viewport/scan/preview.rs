@@ -47,8 +47,6 @@ pub(super) const PREVIEW_ZOOM_STEP: f32 = 0.25;
 /// Double-click zoom target when toggling out of Fit.
 const PREVIEW_ZOOM_DOUBLE_CLICK: f32 = 2.0;
 /// Number of recent base-preview `MatchedSizeReview` entries kept per document generation.
-const MATCHED_SIZE_REVIEWS_KEPT: usize = 8;
-
 /// Active pointer pan gesture on a zoomed preview stage.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PanDrag {
@@ -63,52 +61,6 @@ pub(super) struct PreviewUiState {
     pub(super) stage_bounds: Option<Bounds<Pixels>>,
     pub(super) cleaned_cutter: Option<CutterLine>,
     pub(super) error_details_open: bool,
-    pub(super) size_review_generation: u64,
-    pub(super) matched_size_reviews: Vec<(String, job::MatchedSizeReview)>,
-}
-
-impl PreviewUiState {
-    pub(super) fn record_matched_size_review(
-        &mut self,
-        generation: u64,
-        signature: String,
-        review: job::MatchedSizeReview,
-    ) {
-        if !review.settled {
-            return;
-        }
-        if self.size_review_generation != generation {
-            self.size_review_generation = generation;
-            self.matched_size_reviews.clear();
-        }
-        if let Some(idx) = self
-            .matched_size_reviews
-            .iter()
-            .position(|(sig, _)| *sig == signature)
-        {
-            self.matched_size_reviews.remove(idx);
-        }
-        self.matched_size_reviews.push((signature, review));
-        while self.matched_size_reviews.len() > MATCHED_SIZE_REVIEWS_KEPT {
-            self.matched_size_reviews.remove(0);
-        }
-    }
-
-    pub(super) fn matched_size_review(
-        &self,
-        generation: u64,
-        signature: &str,
-    ) -> Option<&job::MatchedSizeReview> {
-        if self.size_review_generation != generation {
-            return None;
-        }
-        self.matched_size_reviews
-            .iter()
-            .rev()
-            .find(|(sig, _)| sig == signature)
-            .map(|(_, review)| review)
-            .filter(|review| review.settled)
-    }
 }
 
 fn next_picture_layer(layer: PictureZoneLayer) -> PictureZoneLayer {
@@ -662,11 +614,15 @@ impl Viewer {
                             .raw_cache
                             .insert((generation, page), raw.clone());
                         if let Some(size_review) = cleaned.matched_size_review {
-                            viewer.scan.preview_ui.record_matched_size_review(
-                                generation,
-                                review_sig,
-                                size_review,
-                            );
+                            shared.update(cx, |document, cx| {
+                                if document.scan.record_matched_size_review(
+                                    generation,
+                                    review_sig,
+                                    size_review,
+                                ) {
+                                    cx.notify();
+                                }
+                            });
                         }
                         let outputs: Vec<Value> = cleaned
                             .outputs
@@ -1372,27 +1328,10 @@ impl Viewer {
             return None;
         }
         let shared = self.shared()?;
-        let (generation, records, acknowledged) = {
+        let jump = {
             let doc = shared.read(cx);
-            (
-                doc.generation,
-                doc.scan.current(doc.generation).cloned(),
-                doc.scan.acknowledged_size_pages.clone(),
-            )
+            doc.scan.size_warnings(doc.generation).jump()?
         };
-        let sig = job::matched_size_signature(options);
-        // Prefer the fresh base-preview review for the current matched-size signature;
-        // fall back to detection's review only while its matched-size signature still matches.
-        let review = self
-            .scan
-            .preview_ui
-            .matched_size_review(generation, &sig)
-            .or_else(|| {
-                records
-                    .as_deref()
-                    .and_then(|r| r.matched_size_review_for(options))
-            })?;
-        let jump = findings::resolve_size_review_jump(review, options, &acknowledged)?;
         let active = &cx.global::<Settings>().active;
         let dark = active.dark;
         let scale = active.scale();

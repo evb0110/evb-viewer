@@ -12,7 +12,8 @@
 //! while the file stays open in its tab keeps both hand changes and Undo; closing the document
 //! drops them. Nobody reaches an annotation's undo from the cleanup workspace.
 use super::{
-    job::{Basis, Records, Summary},
+    findings::{SizeWarnings, size_outlier_key},
+    job::{Basis, MatchedSizeReview, Records, Summary, matched_size_signature},
     preferences,
     settings::{Options, PageOverride},
 };
@@ -28,6 +29,8 @@ use std::{
 
 /// Review edits kept for undo, as the text review keeps 100.
 const UNDO_LIMIT: usize = 100;
+/// Settled matched-size reviews kept across recent option signatures (matching Stable).
+const MATCHED_SIZE_REVIEWS_KEPT: usize = 8;
 
 /// A detection that runs.
 pub struct Detecting {
@@ -225,8 +228,14 @@ pub struct Review {
     /// A cleanup run waiting for detection to finish before starting (PR-S04).
     pub queued_run: Option<QueuedRun>,
     pub ran: Option<RunEnd>,
-    /// Pages whose matched-size finding was explicitly acknowledged ("Keep this size", PR-S05).
-    pub acknowledged_size_pages: BTreeSet<u32>,
+    /// Document generation that `matched_size_reviews` and `size_warnings` were built for.
+    size_review_generation: u64,
+    /// Settled matched-size reviews from detection and base previews, keyed by signature.
+    matched_size_reviews: Vec<(String, MatchedSizeReview)>,
+    /// Measured outlier keys explicitly acknowledged ("Keep this size").
+    pub acknowledged_size_keys: BTreeSet<String>,
+    /// Cached page-indexed size warnings for the current options, reviews, and acknowledgments.
+    size_warnings: Arc<SizeWarnings>,
     /// A finished cleanup's output, until a view of this document hands it to its window.
     pub output: Option<PendingOutput>,
     /// This document is a cleanup's output: what the run reported, until the reader dismisses it.
@@ -255,8 +264,10 @@ impl Review {
         let Some(delta) = EditDelta::from_pair(&before, &self.options) else {
             return false;
         };
-        if before.match_page_size != self.options.match_page_size {
-            self.acknowledged_size_pages.clear();
+        if before.match_page_size != self.options.match_page_size
+            || before.crop != self.options.crop
+        {
+            self.acknowledged_size_keys.clear();
         }
         self.processed_pages.clear();
         self.undo.push(delta);
@@ -264,6 +275,7 @@ impl Review {
             self.undo.remove(0);
         }
         self.redo.clear();
+        self.rebuild_size_warnings();
         true
     }
 
@@ -282,6 +294,7 @@ impl Review {
         delta.undo(&mut self.options);
         self.processed_pages.clear();
         self.redo.push(delta);
+        self.rebuild_size_warnings();
         true
     }
 
@@ -292,6 +305,7 @@ impl Review {
         delta.redo(&mut self.options);
         self.processed_pages.clear();
         self.undo.push(delta);
+        self.rebuild_size_warnings();
         true
     }
 
@@ -304,7 +318,9 @@ impl Review {
     pub fn moved(&mut self, map: &PageMap) {
         Self::remap_options(&mut self.options, map);
         self.forget_history();
-        self.acknowledged_size_pages.clear();
+        self.matched_size_reviews.clear();
+        self.acknowledged_size_keys.clear();
+        self.rebuild_size_warnings();
     }
 
     fn remap_options(options: &mut Options, map: &PageMap) {
@@ -329,6 +345,7 @@ impl Review {
         for delta in &mut self.redo {
             delta.rebase_on_loaded(&loaded);
         }
+        self.rebuild_size_warnings();
     }
 
     /// Whether there are edits that have not reached disk yet and the store loaded cleanly.
@@ -427,12 +444,90 @@ impl Review {
         let detecting = self.detecting.take().expect("checked above");
         match result {
             Ok(records) => {
+                if let Some(review) = records.matched_size_review.clone().filter(|r| r.settled) {
+                    self.insert_matched_size_review(
+                        records.basis.generation,
+                        records.matched_size_signature.clone(),
+                        review,
+                    );
+                }
                 self.records = Some(Arc::new(records));
-                self.acknowledged_size_pages.clear();
+                self.rebuild_size_warnings();
             }
             Err(ended) => self.ended = Some((detecting.basis, detecting.detection, ended)),
         }
         true
+    }
+
+    fn insert_matched_size_review(
+        &mut self,
+        generation: u64,
+        signature: String,
+        review: MatchedSizeReview,
+    ) {
+        if !review.settled {
+            return;
+        }
+        if self.size_review_generation != generation {
+            self.size_review_generation = generation;
+            self.matched_size_reviews.clear();
+        }
+        if let Some(idx) = self
+            .matched_size_reviews
+            .iter()
+            .position(|(sig, _)| *sig == signature)
+        {
+            self.matched_size_reviews.remove(idx);
+        }
+        self.matched_size_reviews.push((signature, review));
+        while self.matched_size_reviews.len() > MATCHED_SIZE_REVIEWS_KEPT {
+            self.matched_size_reviews.remove(0);
+        }
+    }
+
+    fn rebuild_size_warnings(&mut self) {
+        if !self.options.match_page_size {
+            self.size_warnings = Arc::new(SizeWarnings::default());
+            return;
+        }
+        let sig = matched_size_signature(&self.options);
+        let review = self
+            .matched_size_reviews
+            .iter()
+            .rev()
+            .find(|(s, _)| *s == sig)
+            .map(|(_, review)| review)
+            .filter(|review| review.settled);
+        self.size_warnings = Arc::new(SizeWarnings::build(
+            review,
+            &self.options,
+            &self.acknowledged_size_keys,
+        ));
+    }
+
+    /// Records a settled matched-size review from a fresh base preview for `generation` and
+    /// `signature`, refreshing the shared warning projection once.
+    pub fn record_matched_size_review(
+        &mut self,
+        generation: u64,
+        signature: String,
+        review: MatchedSizeReview,
+    ) -> bool {
+        if !review.settled {
+            return false;
+        }
+        self.insert_matched_size_review(generation, signature, review);
+        self.rebuild_size_warnings();
+        true
+    }
+
+    /// Cached page-indexed size warnings for `generation` and the current options.
+    pub fn size_warnings(&self, generation: u64) -> Arc<SizeWarnings> {
+        if self.size_review_generation == generation {
+            self.size_warnings.clone()
+        } else {
+            Arc::new(SizeWarnings::default())
+        }
     }
 
     pub fn queue_run(&mut self, queued: QueuedRun) {
@@ -448,8 +543,22 @@ impl Review {
         self.queued_run.take().is_some()
     }
 
-    pub fn acknowledge_size_page(&mut self, page: u32) -> bool {
-        self.acknowledged_size_pages.insert(page)
+    /// Acknowledges `page`'s current measured matched-size outlier(s) ("Keep this size").
+    pub fn acknowledge_size_page(&mut self, generation: u64, page: u32) -> bool {
+        let warnings = self.size_warnings(generation);
+        let Some(review) = warnings.review.as_ref() else {
+            return false;
+        };
+        let mut changed = false;
+        for entry in review.entries.iter().filter(|e| e.page == page) {
+            changed |= self
+                .acknowledged_size_keys
+                .insert(size_outlier_key(entry, review));
+        }
+        if changed {
+            self.rebuild_size_warnings();
+        }
+        changed
     }
 
     /// Stops the running detection. It settles as stopped, so it waits to be asked again.
@@ -685,5 +794,176 @@ mod tests {
         assert!(review.edit(|o| o.crop = !o.crop));
         assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
         assert_eq!(review.page_run_state(4, false), PageRunState::Idle);
+    }
+
+    #[test]
+    fn size_warnings_are_cached_unified_keyed_by_measurement_and_survive_manual_crop() {
+        use crate::scan::{
+            findings,
+            job::{Layout, MatchedSizeEntry, PageRecord, SizeReviewAxes, SizeReviewRole},
+            settings::Half,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_record = |page: u32| PageRecord {
+            page,
+            layout: Layout::Single,
+            confidence: 0.95,
+            recommended: None,
+            reason: None,
+            rotation: 0,
+            content: Default::default(),
+            cut: None,
+            conflict: false,
+            cohort_conflict: None,
+            decision_basis: None,
+            text_axis_sideways: false,
+            suggested_keep_half: None,
+        };
+        let make_entry = |page: u32, role: SizeReviewRole, w: f64, h: f64| MatchedSizeEntry {
+            page,
+            half: Half::Full,
+            axes: SizeReviewAxes::Width,
+            role,
+            width_points: w,
+            height_points: h,
+        };
+
+        let mut review = Review::default();
+        review.edit(|o| o.layout_mode = LayoutMode::ForceSingle);
+
+        // Initial settled detection flags pages 1 and 20 at target 111.8 x 133.9 pt.
+        let initial_size_review = MatchedSizeReview {
+            settled: true,
+            total_count: 2,
+            target_width_points: Some(111.7506),
+            target_height_points: Some(133.92),
+            entries: vec![
+                make_entry(1, SizeReviewRole::SetsSize, 111.7506, 133.92),
+                make_entry(20, SizeReviewRole::FittedToCanvas, 224.0221, 94.08),
+            ],
+            ..Default::default()
+        };
+        let det_serial = review.begin(basis(1), 20).serial;
+        let records = Records::for_test(
+            dir.path(),
+            basis(1),
+            review.options.detection_signature(),
+            (1..=20).map(make_record).collect(),
+        )
+        .with_matched_size_review(&review.options, initial_size_review);
+        assert!(review.settle(det_serial, Ok(records)));
+
+        // R6.4: repeated reads return the exact same cached Arc without recomputing.
+        let w1 = review.size_warnings(1);
+        let w2 = review.size_warnings(1);
+        assert!(Arc::ptr_eq(&w1, &w2));
+        assert_eq!(
+            findings::flagged_pages(20, review.current(1).map(Arc::as_ref), &review.options, &w1),
+            vec![1, 20]
+        );
+        assert_eq!(w1.jump().map(|j| j.page), Some(1));
+
+        // R6.2: "Keep this size" acknowledges page 20 for target 111.8 x 133.9 pt.
+        assert!(review.acknowledge_size_page(1, 20));
+        let w_acked = review.size_warnings(1);
+        assert!(w_acked.entry_for(20).is_none());
+        assert_eq!(
+            findings::flagged_pages(
+                20,
+                review.current(1).map(Arc::as_ref),
+                &review.options,
+                &w_acked
+            ),
+            vec![1]
+        );
+
+        // Exclude page 1: old detection review no longer matches signature (empty warnings).
+        assert!(review.edit(|o| o.edit_page(1, |p| p.excluded = true)));
+        assert!(review.size_warnings(1).by_page.is_empty());
+
+        // R6.1 + R6.2: fresh base preview settles with a NEW target (100 x 99 pt) -> page 20
+        // asks again consistently across badge, count, jump banner, and Page tab.
+        let excluded_sig = matched_size_signature(&review.options);
+        let excluded_review = MatchedSizeReview {
+            settled: true,
+            total_count: 1,
+            target_width_points: Some(100.0),
+            target_height_points: Some(99.0),
+            entries: vec![make_entry(
+                20,
+                SizeReviewRole::FittedToCanvas,
+                224.0221,
+                94.08,
+            )],
+            ..Default::default()
+        };
+        assert!(review.record_matched_size_review(1, excluded_sig, excluded_review));
+        let w_new = review.size_warnings(1);
+        assert!(w_new.entry_for(20).is_some());
+        assert_eq!(w_new.jump().map(|j| j.page), Some(20));
+        assert_eq!(
+            findings::flagged_pages(
+                20,
+                review.current(1).map(Arc::as_ref),
+                &review.options,
+                &w_new
+            ),
+            vec![20]
+        );
+
+        // Control: undoing back to target 111.8 x 133.9 retains page 20's original acknowledgment.
+        assert!(review.undo());
+        let w_revisited = review.size_warnings(1);
+        assert!(w_revisited.entry_for(20).is_none());
+        assert_eq!(
+            findings::flagged_pages(
+                20,
+                review.current(1).map(Arc::as_ref),
+                &review.options,
+                &w_revisited
+            ),
+            vec![1]
+        );
+
+        // Redo back to excluded page 1, then draw a manual crop on page 20 that is STILL too wide.
+        assert!(review.redo());
+        assert!(review.edit(|o| {
+            o.edit_page(20, |p| {
+                p.manual_content_boxes.full = Some(Rect {
+                    rotation_degrees: 0,
+                    x_normalized: 0.05,
+                    y_normalized: 0.1,
+                    width_normalized: 0.85,
+                    height_normalized: 0.5,
+                });
+            });
+        }));
+        // Stale pre-crop warning drops immediately.
+        assert!(review.size_warnings(1).by_page.is_empty());
+
+        // R6.3: fresh settled base preview for the cropped page is NOT hidden by the manual box.
+        let cropped_sig = matched_size_signature(&review.options);
+        let cropped_review = MatchedSizeReview {
+            settled: true,
+            total_count: 1,
+            target_width_points: Some(100.0),
+            target_height_points: Some(99.0),
+            entries: vec![make_entry(20, SizeReviewRole::FittedToCanvas, 205.4, 108.0)],
+            ..Default::default()
+        };
+        assert!(review.record_matched_size_review(1, cropped_sig, cropped_review));
+        let w_cropped = review.size_warnings(1);
+        assert!(w_cropped.entry_for(20).is_some());
+        assert_eq!(w_cropped.jump().map(|j| j.page), Some(20));
+        assert_eq!(
+            findings::flagged_pages(
+                20,
+                review.current(1).map(Arc::as_ref),
+                &review.options,
+                &w_cropped
+            ),
+            vec![20]
+        );
     }
 }

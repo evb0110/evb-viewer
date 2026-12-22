@@ -846,9 +846,11 @@ mod tests {
                     |options| options.edit_page(1, |page| page.excluded = true),
                     cx,
                 );
-                doc.scan.acknowledged_size_pages.insert(1);
+                doc.scan
+                    .acknowledged_size_keys
+                    .insert("1:full:SetsSize:Width:700.0:800.0:700.0:800.0".into());
                 doc.commit_moved(map.clone(), cx);
-                assert!(doc.scan.acknowledged_size_pages.is_empty());
+                assert!(doc.scan.acknowledged_size_keys.is_empty());
                 assert!(doc.scan.options.page(3).excluded);
                 assert!(!doc.scan.options.page(1).excluded);
                 doc.commit_moved(map.invert(), cx);

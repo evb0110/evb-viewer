@@ -8,8 +8,7 @@ use crate::{
     scan::{
         findings::{self, FindingAnswer},
         job::{
-            Layout, MatchedSizeEntry, MatchedSizeReview, PageRecord, SizeReviewAxes,
-            SizeReviewRole, matched_size_signature,
+            Layout, MatchedSizeEntry, MatchedSizeReview, PageRecord, SizeReviewAxes, SizeReviewRole,
         },
         settings::{
             AUTO_DEWARP_DEPTH_MAX, AUTO_DEWARP_DEPTH_MIN, Alignment, Binarization, CopyScope,
@@ -2148,7 +2147,10 @@ impl Viewer {
             FindingAnswer::KeepThisSize => {
                 if let Some(shared) = self.shared().cloned() {
                     shared.update(cx, |document, cx| {
-                        if document.scan.acknowledge_size_page(page) {
+                        if document
+                            .scan
+                            .acknowledge_size_page(document.generation, page)
+                        {
                             cx.notify();
                         }
                     });
@@ -2358,21 +2360,11 @@ impl Viewer {
         let matched_size_summary = options
             .match_page_size
             .then(|| {
-                let sig = matched_size_signature(options);
-                let review = self.shared().and_then(|shared| {
+                let warnings = self.shared().map(|shared| {
                     let doc = shared.read(cx);
-                    self.scan
-                        .preview_ui
-                        .matched_size_review(doc.generation, &sig)
-                        .cloned()
-                        .or_else(|| {
-                            doc.scan
-                                .current(doc.generation)
-                                .and_then(|r| r.matched_size_review_for(options))
-                                .cloned()
-                        })
+                    doc.scan.size_warnings(doc.generation)
                 })?;
-                matched_size_summary_from_review(&review, strings)
+                matched_size_summary_from_review(warnings.review.as_ref()?, strings)
             })
             .flatten();
 
@@ -3415,34 +3407,20 @@ impl Viewer {
         let scope_overrides = self.scan_scope_overrides(options);
         let defaults = &options.page_override_defaults;
 
-        let (current_record, current_size, size_acked, run_active) =
-            if let Some(shared) = self.shared() {
-                let doc = shared.read(cx);
-                let review = &doc.scan;
-                let records = review.current(doc.generation);
-                let record = records.and_then(|r| r.page(page)).cloned();
-                let sig = matched_size_signature(options);
-                let size = options
-                    .match_page_size
-                    .then(|| {
-                        self.scan
-                            .preview_ui
-                            .matched_size_review(doc.generation, &sig)
-                            .and_then(|rev| rev.entry_for(page))
-                            .filter(|entry| {
-                                !page_override.excluded
-                                    && page_override.manual_content_boxes.get(entry.half).is_none()
-                            })
-                            .or_else(|| records.and_then(|r| r.size_review_for(page, options)))
-                            .cloned()
-                    })
-                    .flatten();
-                let acked = review.acknowledged_size_pages.contains(&page);
-                let running = review.run.is_some() || review.has_queued_run();
-                (record, size, acked, running)
-            } else {
-                (None, None, false, false)
-            };
+        let (current_record, current_size, run_active) = if let Some(shared) = self.shared() {
+            let doc = shared.read(cx);
+            let review = &doc.scan;
+            let records = review.current(doc.generation);
+            let record = records.and_then(|r| r.page(page)).cloned();
+            let size = review
+                .size_warnings(doc.generation)
+                .entry_for(page)
+                .cloned();
+            let running = review.run.is_some() || review.has_queued_run();
+            (record, size, running)
+        } else {
+            (None, None, false)
+        };
 
         let mut root = div()
             .flex()
@@ -3490,7 +3468,6 @@ impl Viewer {
                 current_record.as_ref(),
                 &page_override,
                 current_size.as_ref(),
-                size_acked,
             );
             if !current_findings.is_empty() {
                 root = root.child(self.scan_findings_card(

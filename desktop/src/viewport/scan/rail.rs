@@ -249,20 +249,19 @@ impl Viewer {
 
     pub(super) fn scan_rail_displayed(&self, cx: &App) -> (Vec<u32>, Vec<u32>) {
         let total = self.scan_page_count();
-        let (records, options, acknowledged_sizes, detecting) = self
+        let (records, options, size_warnings, detecting) = self
             .shared()
             .map(|shared| {
                 let document = shared.read(cx);
                 (
                     document.scan.current(document.generation).cloned(),
                     document.scan.options.clone(),
-                    document.scan.acknowledged_size_pages.clone(),
+                    document.scan.size_warnings(document.generation),
                     document.scan.detecting.is_some(),
                 )
             })
             .unwrap_or_default();
-        let flagged =
-            findings::flagged_pages(total, records.as_deref(), &options, &acknowledged_sizes);
+        let flagged = findings::flagged_pages(total, records.as_deref(), &options, &size_warnings);
         let filtered = self.scan.rail.needs_review_only && (!flagged.is_empty() || detecting);
         let displayed = scan_rail_displayed_pages(total, &flagged, filtered, self.scan.page);
         (displayed, flagged)
@@ -592,14 +591,14 @@ impl Viewer {
         };
         let s = move |v: f32| px(v * scale);
 
-        let (records, options, acknowledged_sizes, detecting, running) = self
+        let (records, options, size_warnings, detecting, running) = self
             .shared()
             .map(|shared| {
                 let document = shared.read(cx);
                 (
                     document.scan.current(document.generation).cloned(),
                     document.scan.options.clone(),
-                    document.scan.acknowledged_size_pages.clone(),
+                    document.scan.size_warnings(document.generation),
                     document.scan.detecting.is_some(),
                     document.scan.run.is_some() || document.scan.has_queued_run(),
                 )
@@ -773,21 +772,13 @@ impl Viewer {
                 .map(|item| {
                     let page = item.page;
                     let record = records.as_ref().and_then(|r| r.page(page));
-                    let size_review = options
-                        .match_page_size
-                        .then(|| records.as_ref().and_then(|r| r.size_review(page)))
-                        .flatten();
+                    let size_review = size_warnings.entry_for(page);
                     let own = options.page(page);
                     let run_state = viewer
                         .shared()
                         .map(|shared| shared.read(cx).scan.page_run_state(page, own.excluded))
                         .unwrap_or(PageRunState::Idle);
-                    let page_findings = findings::page_findings(
-                        record,
-                        &own,
-                        size_review,
-                        acknowledged_sizes.contains(&page),
-                    );
+                    let page_findings = findings::page_findings(record, &own, size_review);
                     let flagged = !page_findings.is_empty();
                     let customized = options.page_overrides.contains_key(&page);
                     let is_leader = page == viewer.scan.page;

@@ -207,13 +207,6 @@ impl MatchedSizeReview {
                 .and_then(MatchedSizeDriver::from_value),
         })
     }
-
-    pub fn entry_for(&self, page: u32) -> Option<&MatchedSizeEntry> {
-        self.entries
-            .iter()
-            .filter(|entry| entry.page == page)
-            .min_by_key(|entry| entry.role.rank())
-    }
 }
 
 /// What the review shows of one page's detection record.
@@ -370,43 +363,6 @@ impl Records {
 
     pub fn page(&self, page: u32) -> Option<&PageRecord> {
         self.pages.get(page.checked_sub(1)? as usize)
-    }
-
-    pub fn size_review(&self, page: u32) -> Option<&MatchedSizeEntry> {
-        self.matched_size_review
-            .as_ref()
-            .filter(|review| review.settled)
-            .and_then(|review| review.entry_for(page))
-    }
-
-    /// The detection-time matched-size review only while `options` still matches the
-    /// `matched_size_signature` it was measured under (manual crops, exclusions, margin or output
-    /// changes invalidate the detection-time review so stale `"sets the page width"` findings
-    /// clear immediately).
-    pub fn matched_size_review_for(&self, options: &Options) -> Option<&MatchedSizeReview> {
-        if !options.match_page_size {
-            return None;
-        }
-        if !self.matched_size_signature.is_empty()
-            && self.matched_size_signature != matched_size_signature(options)
-        {
-            return None;
-        }
-        self.matched_size_review
-            .as_ref()
-            .filter(|review| review.settled)
-    }
-
-    /// `page`'s detection-time matched-size entry if it is still valid for `options` and `page`
-    /// is neither excluded nor manually cropped on that half.
-    pub fn size_review_for(&self, page: u32, options: &Options) -> Option<&MatchedSizeEntry> {
-        let own = options.page(page);
-        if own.excluded {
-            return None;
-        }
-        self.matched_size_review_for(options)
-            .and_then(|review| review.entry_for(page))
-            .filter(|entry| own.manual_content_boxes.get(entry.half).is_none())
     }
 
     /// The `review` a preview or a run sends with the records: the calibration only while it was
@@ -1165,7 +1121,12 @@ mod tests {
         });
         let review = MatchedSizeReview::from_value(&review_json).unwrap();
         assert!(review.settled);
-        let entry = review.entry_for(3).unwrap();
+        let warnings = crate::scan::findings::SizeWarnings::build(
+            Some(&review),
+            &Options::default(),
+            &Default::default(),
+        );
+        let entry = warnings.entry_for(3).unwrap();
         assert_eq!(entry.role, SizeReviewRole::SetsSize);
         assert_eq!(entry.axes, SizeReviewAxes::Both);
         assert_eq!(entry.half, Half::Full);
@@ -1295,38 +1256,8 @@ mod tests {
     }
 
     #[test]
-    fn matched_size_review_invalidates_after_manual_crop_or_exclusion() {
-        let dir = std::env::temp_dir().join(format!("evb-scan-size-sig-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn matched_size_signature_changes_after_manual_crop_or_exclusion() {
         let options = Options::default();
-        let review = MatchedSizeReview {
-            settled: true,
-            total_count: 1,
-            entries: vec![MatchedSizeEntry {
-                page: 2,
-                half: Half::Full,
-                axes: SizeReviewAxes::Width,
-                role: SizeReviewRole::SetsSize,
-                width_points: 700.0,
-                height_points: 800.0,
-            }],
-            ..Default::default()
-        };
-        let records = Records::for_test(
-            &dir,
-            Basis {
-                input: dir.join("scan.pdf"),
-                generation: 1,
-                file_revision: None,
-            },
-            options.detection_signature(),
-            Vec::new(),
-        )
-        .with_matched_size_review(&options, review);
-
-        assert!(records.size_review_for(2, &options).is_some());
-
-        // Editing a manual crop changes matched_size_signature and clears the stale width finding.
         let mut cropped = options.clone();
         cropped.edit_page(2, |page| {
             page.manual_content_boxes.full = Some(Rect {
@@ -1341,15 +1272,12 @@ mod tests {
             matched_size_signature(&cropped),
             matched_size_signature(&options)
         );
-        assert!(records.size_review_for(2, &cropped).is_none());
 
-        // Excluding the page also clears the stale finding.
         let mut excluded = options.clone();
         excluded.edit_page(2, |page| page.excluded = true);
-        assert!(records.size_review_for(2, &excluded).is_none());
-
-        // Undoing back to the measured options restores the detection-time review.
-        assert!(records.size_review_for(2, &options).is_some());
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_ne!(
+            matched_size_signature(&excluded),
+            matched_size_signature(&options)
+        );
     }
 }
