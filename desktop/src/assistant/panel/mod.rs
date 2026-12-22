@@ -149,26 +149,34 @@ pub(super) struct Target {
     pub viewer: Entity<Viewer>,
 }
 
-pub(super) fn key_of(target: &Target, cx: &App) -> Option<(Key, Guard)> {
-    let selected = runtime::selected_for(&target.owner, cx)?;
-    let state = target.viewer.read(cx).agent_tab(cx);
+fn key_of_state(
+    owner: &DocumentTab,
+    state: &crate::viewport::agent::AgentTab,
+    cx: &App,
+) -> Option<(Key, Guard)> {
+    let selected = runtime::selected_for(owner, cx)?;
     state.path.as_ref()?;
     // An input from an earlier frame must never go to a replacement document.
-    if state.instance != target.owner.document {
+    if state.instance != owner.document {
         return None;
     }
     let guard = Guard {
-        tab_id: target.owner.tab.clone(),
+        tab_id: owner.tab.clone(),
         instance: state.instance,
         revision: state.revision,
     };
     Some((
         Key {
             instance: selected,
-            owner: target.owner.clone(),
+            owner: owner.clone(),
         },
         guard,
     ))
+}
+
+pub(super) fn key_of(target: &Target, cx: &App) -> Option<(Key, Guard)> {
+    let state = target.viewer.read(cx).agent_tab(cx);
+    key_of_state(&target.owner, &state, cx)
 }
 
 pub(super) fn selected_instance(
@@ -320,11 +328,43 @@ pub fn mount(
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         return Some((guide::guide(window_id, theme, viewer, cx), px(WIDTH)));
     }
+    let (tab, viewer) = tab.zip(viewer)?;
+    let (owner, state) = {
+        let v = viewer.read(cx);
+        (DocumentTab::of(tab, v, cx), v.agent_tab(cx))
+    };
+    mount_with_state(owner, state, viewer, window, cx)
+}
+
+/// Mounts the assistant panel (or External MCP guide) from inside `Viewer::render`
+/// using the already-borrowed `&Viewer`, avoiding any re-entrant `viewer.read(cx)`.
+pub(crate) fn mount_for_viewer(
+    tab: String,
+    viewer_ref: &Viewer,
+    viewer: Entity<Viewer>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(AnyElement, gpui::Pixels)> {
+    let window_id = window.window_handle().window_id().as_u64();
+    if cx.global::<Assistant>().guides.contains(&window_id) {
+        let theme = Theme::new(cx.global::<Settings>().active.dark);
+        return Some((guide::guide(window_id, theme, Some(viewer), cx), px(WIDTH)));
+    }
+    let owner = DocumentTab::of(tab, viewer_ref, cx);
+    let state = viewer_ref.agent_tab(cx);
+    mount_with_state(owner, state, viewer, window, cx)
+}
+
+fn mount_with_state(
+    owner: DocumentTab,
+    state: crate::viewport::agent::AgentTab,
+    viewer: Entity<Viewer>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(AnyElement, gpui::Pixels)> {
     if !runtime::enabled(cx) {
         return None;
     }
-    let (tab, viewer) = tab.zip(viewer)?;
-    let owner = DocumentTab::of(tab, viewer.read(cx), cx);
     ensure(&owner, cx);
     let theme = Theme::new(cx.global::<Settings>().active.dark);
     let assistant = cx.global::<Assistant>();
@@ -337,9 +377,8 @@ pub fn mount(
         owner: owner.clone(),
         viewer,
     };
-    let state = target.viewer.read(cx).agent_tab(cx);
     let has_document = state.path.is_some();
-    let key = key_of(&target, cx);
+    let key = key_of_state(&owner, &state, cx);
     let assistant = cx.global::<Assistant>();
     let conversation = key
         .as_ref()
