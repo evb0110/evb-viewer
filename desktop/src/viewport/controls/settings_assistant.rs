@@ -2568,7 +2568,21 @@ pub(super) fn render_modal(
         strings.text("assistant.addProvider").to_owned(),
         submit.clone(),
     ))
-    .child(render_add_form(state, form, layout, cx));
+    .child(render_add_form(state, form, layout, cx))
+    .children(
+        state
+            .read(cx)
+            .error
+            .clone()
+            .filter(|_| form.attempted)
+            .map(|error| {
+                hint(error, layout)
+                    .debug_selector(|| "settings-add-error".into())
+                    .id("settings-add-error")
+                    .role(Role::Alert)
+                    .text_color(layout.theme.error)
+            }),
+    );
     let (focus, escape) = (modal.focus.clone(), close.clone());
     Some(
         field_keys(div(), submit, close)
@@ -3845,6 +3859,38 @@ mod tests {
             assert!(!has("Dialog", "Add provider", cx));
         }
         assert_eq!(rig.saved(), before);
+    }
+
+    #[gpui::test]
+    fn a_provider_that_was_not_added_keeps_its_form(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let before = rig.saved();
+        let state = rig.state(cx);
+        click("settings-providers-add", cx);
+        click("settings-add-display-name", cx);
+        cx.simulate_input("Work Account");
+        // The credential service of the tests refuses the secret arguments.
+        state.update(cx, |s, cx| {
+            s.toggle_new_secret_args(cx);
+            let form = s.add_form().unwrap();
+            let field = form.field(Setting::LaunchArgs).clone();
+            field.update(cx, |f, cx| f.sync_text("--synthetic", false, None, cx));
+        });
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert_eq!(rig.saved(), before);
+        assert!(has("Dialog", "Add provider", cx));
+        assert!(cx.debug_bounds("settings-add-error").is_some());
+        // Without the secret the same form is saved.
+        state.update(cx, |s, cx| s.toggle_new_secret_args(cx));
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert!(!has("Dialog", "Add provider", cx));
+        assert_eq!(
+            rig.record("codex_work_account")["displayName"],
+            "Work Account"
+        );
     }
 
     #[gpui::test]

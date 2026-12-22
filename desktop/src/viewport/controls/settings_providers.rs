@@ -1034,6 +1034,7 @@ impl AssistantSettingsState {
     }
 
     pub(super) fn submit_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
         let Some(form) = self.add_form() else {
             return;
         };
@@ -1058,9 +1059,9 @@ impl AssistantSettingsState {
                 setting.write(&mut instance, text);
             }
         }
-        self.close_modal(window, cx);
         let result = runtime::add_instance(instance, values, cx);
         if self.saved(result, cx) {
+            self.close_modal(window, cx);
             self.select(id, window, cx);
         }
     }
