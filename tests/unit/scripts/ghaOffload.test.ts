@@ -734,6 +734,12 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
             .map((step) => step.with?.name);
         expect(uploadedNames).toContain('evb-viewer-next-x86_64-pc-windows-msvc');
 
+        const offloadTestRun = offloadDoc.jobs.desktop_build.steps.find((step) => step.run?.includes('cargo test'))?.run ?? '';
+        const buildExamplesIdx = offloadTestRun.indexOf('cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples');
+        const cargoTestIdx = offloadTestRun.indexOf('cargo test --locked --offline --target "$TARGET"');
+        expect(buildExamplesIdx).toBeGreaterThanOrEqual(0);
+        expect(cargoTestIdx).toBeGreaterThan(buildExamplesIdx);
+
         const macosRun = offloadDoc.jobs.macos_headless.steps.find((step) => step.run?.includes('macNightlySigningPolicy.test.ts'))?.run;
         expect(macosRun).toContain('--project unit-policy');
     });
