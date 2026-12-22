@@ -66,6 +66,27 @@ pub(super) fn classify_error_notice(notice: &Notice, rendered: &str) -> Option<E
     }
 }
 
+pub(super) fn retry_message(conversation: &Conversation, error_index: usize) -> Option<&str> {
+    let (error, earlier) = conversation.messages.split_last()?;
+    if conversation.busy() || error_index != earlier.len() || error.notice.is_none() {
+        return None;
+    }
+    let mut users = earlier
+        .iter()
+        .rev()
+        .filter(|message| message.role == Role::User);
+    let user = users.next()?;
+    if !user.images.is_empty()
+        || user.turn.is_some()
+            && users
+                .take_while(|message| message.turn == user.turn)
+                .any(|message| !message.images.is_empty())
+    {
+        return None;
+    }
+    Some(&user.text)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum FollowMode {
     #[default]
@@ -697,8 +718,9 @@ fn render_timeline_contents(
                             let key_owner = owner.clone();
                             let key_target = target.clone();
                             let warning_size = px(12.0);
-                            let show_action =
-                                action == ErrorAction::ChangeModel || target.is_some();
+                            let show_action = action == ErrorAction::ChangeModel
+                                || (target.is_some()
+                                    && retry_message(conversation, index).is_some());
                             content = content.child(
                                 div()
                                     .id(("assistant-error", index))
@@ -776,7 +798,7 @@ fn render_timeline_contents(
                                                                             act_target.as_ref()
                                                                         {
                                                                             composer::retry_last(
-                                                                                t, window, cx,
+                                                                                t, index, window, cx,
                                                                             );
                                                                         }
                                                                     }
@@ -807,7 +829,7 @@ fn render_timeline_contents(
                                                                                 key_target.as_ref()
                                                                             {
                                                                                 composer::retry_last(
-                                                                                    t, window, cx,
+                                                                                    t, index, window, cx,
                                                                                 );
                                                                             }
                                                                         }
@@ -1394,6 +1416,50 @@ mod tests {
         assistant.selected = Some("codex".into());
         assistant.chats = Some(chats);
         (key, dir)
+    }
+
+    #[gpui::test]
+    fn retry_is_available_only_for_the_latest_failed_question_without_images(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(None, false, Vec::new(), cx);
+            let owner = DocumentTab {
+                tab: "retry".into(),
+                document: Some(1),
+            };
+            let failure = || {
+                test_message(
+                    Role::Notice,
+                    "Timeout",
+                    Some(Notice::ProviderError("Timeout".into())),
+                )
+            };
+            let question = |text, turn| Message::for_test(Role::User, text, None, Some(turn));
+            let mut image_question = question("Describe this", 2);
+            image_question.images.push("figure.png".into());
+            let (key, _dir) = install_test_chat(
+                &owner,
+                vec![
+                    question("Old question", 1),
+                    failure(),
+                    image_question,
+                    failure(),
+                    question("Newest question", 3),
+                    failure(),
+                ],
+                Vec::new(),
+                cx,
+            );
+            let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+            let chat = chats.open_for_test(&key, Driver::Codex);
+            assert_eq!(retry_message(chat, 1), None);
+            assert_eq!(retry_message(chat, 5), Some("Newest question"));
+            chat.messages.truncate(4);
+            assert_eq!(retry_message(chat, 3), None);
+        });
     }
 
     #[gpui::test]
