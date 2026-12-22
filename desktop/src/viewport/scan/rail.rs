@@ -1,7 +1,7 @@
 //! Scan cleanup thumbnail rail: virtualization, filtering, badges, and page selection.
 
 use super::super::{Placed, Viewer, thumbnails};
-use super::{Act, EditScope, controls::short_mode_key};
+use super::{Act, EditScope, SettingsTab, controls::short_mode_key};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -12,16 +12,19 @@ use crate::{
     },
     shell::{settings::Settings, theme::Theme},
     tiles::{self, TileKey},
+    ui::{self, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString, canvas, div,
-    fill as fill_quad, point, prelude::*, px, rgb, size,
+    fill as fill_quad, font, point, prelude::*, px, rgb, rgba, size, svg,
 };
 use serde_json::json;
 use std::collections::BTreeSet;
 
-pub(super) const PAGE_LIST: f32 = 176.;
+pub(super) const PAGE_LIST_DEFAULT: f32 = 224.;
+pub(super) const PAGE_LIST_MIN: f32 = 128.;
+pub(super) const PAGE_LIST_MAX: f32 = 520.;
 pub(super) const NARROW_PAGE_LIST: f32 = 128.;
 /// Virtualized thumbnail rail geometry constants (PR-S14).
 pub(super) const SCAN_RAIL_MARGIN: f32 = 8.0;
@@ -533,6 +536,7 @@ impl Viewer {
             }
             if self.scan.selected.len() >= 2 {
                 self.scan.scope = EditScope::Selected;
+                self.scan.settings_tab = SettingsTab::Page;
             } else if self.scan.scope == EditScope::Selected {
                 self.scan.scope = EditScope::Page;
             }
@@ -546,6 +550,7 @@ impl Viewer {
             self.scan.anchor = Some(page);
             if self.scan.selected.len() >= 2 {
                 self.scan.scope = EditScope::Selected;
+                self.scan.settings_tab = SettingsTab::Page;
             } else if self.scan.scope == EditScope::Selected {
                 self.scan.scope = EditScope::Page;
             }
@@ -579,7 +584,16 @@ impl Viewer {
 
     pub(super) fn scan_page_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity();
-        let strings = cx.global::<Settings>().active.strings.clone();
+        let settings = &cx.global::<Settings>().active;
+        let strings = settings.strings.clone();
+        let scale = settings.scale();
+        let palette = if settings.dark {
+            tokens::DARK
+        } else {
+            tokens::LIGHT
+        };
+        let s = |v: f32| px(v * scale);
+
         let (records, options, acknowledged_sizes, detecting, running) = self
             .shared()
             .map(|shared| {
@@ -610,70 +624,31 @@ impl Viewer {
         let selected_count = self.scan.selected.len();
         let busy = running;
         let theme_copy = *theme;
+        let warning_color: gpui::Hsla = rgba(palette.warning).into();
 
-        let mut header = div()
+        let redetect_entity = entity.clone();
+        let redetect_btn = ui::IconButton::new(
+            "scan-pages-redetect",
+            "ph:arrows-clockwise",
+            SharedString::from(redetect_label),
+        )
+        .size(s(tokens::CONTROL_HEIGHT_XS))
+        .icon_size(s(tokens::ICON_SIZE_XS))
+        .disabled(!can_redetect)
+        .on_click(move |_, window, cx| {
+            redetect_entity.update(cx, |viewer, cx| {
+                viewer.scan_apply(Act::Detection, 0, window, cx);
+            });
+        });
+
+        let mut header_actions = div()
             .flex()
-            .flex_col()
-            .gap_1()
-            .px_2()
-            .py_1p5()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id("scan-pages-count")
-                            .role(Role::Status)
-                            .aria_label(SharedString::from(count_aria))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_xs()
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(strings.text("sidebar.pages").to_owned()),
-                            )
-                            .child(div().text_color(theme.muted).child(count_text)),
-                    )
-                    .child(
-                        div()
-                            .id("scan-pages-redetect")
-                            .role(Role::Button)
-                            .aria_label(SharedString::from(redetect_label))
-                            .px_1()
-                            .py_0p5()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(theme.border)
-                            .text_xs()
-                            .text_color(if can_redetect {
-                                theme.text
-                            } else {
-                                theme.muted.opacity(0.5)
-                            })
-                            .when(can_redetect, |el| {
-                                el.cursor_pointer()
-                                    .hover(move |s| s.bg(theme_copy.selected))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        |_: &MouseDownEvent, window, _| window.prevent_default(),
-                                    )
-                                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                        viewer.scan_apply(Act::Detection, 0, window, cx);
-                                    }))
-                            })
-                            .child("↻"),
-                    ),
-            );
-
+            .items_center()
+            .flex_none()
+            .gap(s(tokens::SPACE_3XS));
         if show_needs_review {
-            header = header.child(
+            let hover_bg = theme.hover;
+            header_actions = header_actions.child(
                 div()
                     .id("scan-needs-review-toggle")
                     .role(Role::Button)
@@ -683,25 +658,30 @@ impl Viewer {
                     } else {
                         accesskit::Toggled::False
                     })
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded_sm()
+                    .app_tooltip(needs_review_label.clone(), "")
+                    .flex()
+                    .items_center()
+                    .h(s(tokens::CONTROL_HEIGHT_XS))
+                    .px(s(tokens::SPACE_LG))
+                    .rounded(s(tokens::CONTROL_RADIUS))
                     .border_1()
                     .border_color(if filtered {
-                        theme.warning
+                        warning_color.opacity(0.40)
                     } else {
-                        theme.border
+                        gpui::transparent_black()
                     })
                     .bg(if filtered {
-                        theme.selected
+                        warning_color.opacity(0.14)
                     } else {
-                        theme.chrome
+                        gpui::transparent_black()
                     })
-                    .text_xs()
-                    .text_color(theme.warning)
+                    .text_size(s(tokens::TEXT_SIZE_KICKER))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(warning_color)
+                    .whitespace_nowrap()
                     .when(!busy, |el| {
                         el.cursor_pointer()
-                            .hover(move |s| s.bg(theme_copy.selected))
+                            .hover(move |st| st.bg(hover_bg))
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })
@@ -716,10 +696,57 @@ impl Viewer {
                                 cx.notify();
                             }))
                     })
-                    .when(busy, |el| el.opacity(0.45))
+                    .when(busy, |el| el.opacity(tokens::OPACITY_DISABLED))
                     .child(needs_review_label),
             );
         }
+        header_actions = header_actions.child(redetect_btn);
+
+        let mut header = div()
+            .flex()
+            .flex_col()
+            .gap(s(tokens::SPACE_SM))
+            .px(s(tokens::SPACE_6XL))
+            .py(s(tokens::SPACE_3XL))
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.chrome)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(s(tokens::SPACE_SM))
+                    .min_h(s(tokens::CONTROL_HEIGHT_XS))
+                    .child(
+                        div()
+                            .id("scan-pages-count")
+                            .role(Role::Status)
+                            .aria_label(SharedString::from(count_aria))
+                            .flex()
+                            .items_center()
+                            .min_w_0()
+                            .gap(s(tokens::SPACE_SM))
+                            .child(
+                                div()
+                                    .text_size(s(tokens::TEXT_SIZE_KICKER))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.strong)
+                                    .truncate()
+                                    .child(strings.text("sidebar.pages").to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font(font(tokens::FONT_MONO[0]))
+                                    .text_size(s(tokens::TEXT_SIZE_KICKER))
+                                    .text_color(theme.muted)
+                                    .whitespace_nowrap()
+                                    .child(count_text),
+                            ),
+                    )
+                    .child(header_actions),
+            );
 
         if selected_count >= 2 {
             let selected_label = strings.count("pageOps.pagesSelected", selected_count);
@@ -728,7 +755,8 @@ impl Viewer {
                     .id("scan-pages-selected")
                     .role(Role::Status)
                     .aria_label(SharedString::from(selected_label.clone()))
-                    .text_xs()
+                    .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.primary)
                     .child(selected_label),
             );
@@ -825,19 +853,21 @@ impl Viewer {
                 });
                 let at = item.bounds.origin - self.scan.rail.origin;
 
-                let mut markers = div().flex().items_center().gap_1();
+                let mut markers = div().flex().items_center().gap(s(tokens::SPACE_SM));
                 if customized {
+                    let custom_label = strings
+                        .text("scanCleanup.settings.scope.pageCustomized")
+                        .to_owned();
                     markers = markers.child(
                         div()
                             .id(("scan-page-customized", page as usize))
-                            .aria_label(SharedString::from(
-                                strings
-                                    .text("scanCleanup.settings.scope.pageCustomized")
-                                    .to_owned(),
-                            ))
-                            .text_xs()
-                            .text_color(theme.primary)
-                            .child("●"),
+                            .role(Role::Image)
+                            .aria_label(SharedString::from(custom_label.clone()))
+                            .app_tooltip(custom_label, "")
+                            .size(s(6.0))
+                            .rounded_full()
+                            .bg(theme.primary)
+                            .flex_none(),
                     );
                 }
                 match run_state {
@@ -847,9 +877,15 @@ impl Viewer {
                                 div()
                                     .id(("scan-page-active", page as usize))
                                     .aria_label(SharedString::from(active_label))
-                                    .text_xs()
-                                    .text_color(theme.primary)
-                                    .child("⟳"),
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        svg()
+                                            .path("ph:circle-notch")
+                                            .size(s(tokens::ICON_SIZE_XS))
+                                            .text_color(theme.primary)
+                                            .flex_none(),
+                                    ),
                             );
                         }
                     }
@@ -860,38 +896,100 @@ impl Viewer {
                                 .aria_label(SharedString::from(
                                     strings.text("scanCleanup.pages.processed").to_owned(),
                                 ))
-                                .text_xs()
-                                .text_color(theme.primary)
-                                .child("✓"),
+                                .flex()
+                                .items_center()
+                                .child(
+                                    svg()
+                                        .path("ph:check-circle")
+                                        .size(s(tokens::ICON_SIZE_XS))
+                                        .text_color(theme.success)
+                                        .flex_none(),
+                                ),
                         );
                     }
                     PageRunState::Idle => {
                         if let Some(attention) = attention_text.clone() {
+                            let inspect_entity = entity.clone();
                             markers = markers.child(
                                 div()
-                                    .id(("scan-page-attention", page as usize))
-                                    .role(Role::Button)
-                                    .aria_label(SharedString::from(attention))
-                                    .px_0p5()
-                                    .rounded_sm()
-                                    .text_xs()
-                                    .text_color(theme.warning)
-                                    .cursor_pointer()
+                                    .id(("scan-page-attention-wrap", page as usize))
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|_, _: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                        }),
+                                        |_: &MouseDownEvent, _, cx| cx.stop_propagation(),
                                     )
-                                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        viewer.scan_select_page(page, Modifiers::default(), cx);
-                                    }))
-                                    .child("⚠"),
+                                    .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+                                    .child(
+                                        ui::IconButton::new(
+                                            ("scan-page-attention", page as usize),
+                                            "ph:warning",
+                                            SharedString::from(attention),
+                                        )
+                                        .size(s(20.0))
+                                        .icon_size(s(tokens::ICON_SIZE_XS))
+                                        .icon_color(warning_color)
+                                        .disabled(busy)
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                inspect_entity.update(cx, |viewer, cx| {
+                                                    viewer.scan_select_page(
+                                                        page,
+                                                        Modifiers::default(),
+                                                        cx,
+                                                    );
+                                                    viewer.scan.settings_tab = SettingsTab::Page;
+                                                    cx.notify();
+                                                });
+                                            },
+                                        ),
+                                    ),
                             );
                         }
                     }
                 }
+
+                let exclude_entity = entity.clone();
+                let exclude_btn = div()
+                    .id(("scan-page-exclude-wrap", page as usize))
+                    .absolute()
+                    .top(px(4.0))
+                    .right(px(4.0))
+                    .rounded(s(tokens::CONTROL_RADIUS))
+                    .bg(theme.chrome.opacity(0.92))
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+                    .child(
+                        ui::IconButton::new(
+                            ("scan-page-exclude", page as usize),
+                            if own.excluded {
+                                "ph:eye-slash"
+                            } else {
+                                "ph:eye"
+                            },
+                            SharedString::from(exclude_label),
+                        )
+                        .role(Role::Switch)
+                        .pressed(!own.excluded)
+                        .size(s(24.0))
+                        .icon_size(s(tokens::ICON_SIZE_XS))
+                        .border_color(if own.excluded {
+                            warning_color.opacity(0.6)
+                        } else {
+                            theme.border
+                        })
+                        .icon_color(if own.excluded {
+                            warning_color
+                        } else {
+                            theme.muted
+                        })
+                        .disabled(busy)
+                        .on_click(move |_, _, cx| {
+                            exclude_entity.update(cx, |viewer, cx| {
+                                viewer.scan_toggle_excluded(page, cx);
+                            });
+                        }),
+                    );
 
                 div()
                     .id(("scan-page", page as usize))
@@ -920,52 +1018,7 @@ impl Viewer {
                             .w(item.bounds.size.width)
                             .h(item.bounds.size.height)
                             .when(own.excluded, |el| el.bg(theme.chrome.opacity(0.55)))
-                            .child(
-                                div()
-                                    .id(("scan-page-exclude", page as usize))
-                                    .role(Role::Switch)
-                                    .aria_label(SharedString::from(exclude_label))
-                                    .aria_toggled(if !own.excluded {
-                                        accesskit::Toggled::True
-                                    } else {
-                                        accesskit::Toggled::False
-                                    })
-                                    .absolute()
-                                    .top(px(4.0))
-                                    .right(px(4.0))
-                                    .px_1()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .border_1()
-                                    .border_color(if own.excluded {
-                                        theme.warning
-                                    } else {
-                                        theme.border
-                                    })
-                                    .bg(theme.chrome.opacity(0.92))
-                                    .text_xs()
-                                    .text_color(if own.excluded {
-                                        theme.warning
-                                    } else {
-                                        theme.text
-                                    })
-                                    .when(!busy, |el| {
-                                        el.cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|_, _: &MouseDownEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                }),
-                                            )
-                                            .on_click(cx.listener(
-                                                move |viewer, _: &ClickEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                    viewer.scan_toggle_excluded(page, cx);
-                                                },
-                                            ))
-                                    })
-                                    .child(if own.excluded { "✕" } else { "◉" }),
-                            )
+                            .child(exclude_btn)
                             .when(failed, |el| {
                                 el.child(
                                     div()
@@ -1019,7 +1072,8 @@ impl Viewer {
                                     .gap_1()
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .font(font(tokens::FONT_MONO[0]))
+                                            .text_size(s(tokens::TEXT_SIZE_KICKER))
                                             .text_color(if own.excluded {
                                                 theme.muted
                                             } else if is_leader {
@@ -1036,12 +1090,12 @@ impl Viewer {
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(s(tokens::TEXT_SIZE_CAPTION))
                                     .text_color(
                                         if own.excluded || run_state == PageRunState::Detecting {
                                             theme.muted
                                         } else if flagged {
-                                            theme.warning
+                                            warning_color
                                         } else {
                                             theme.muted
                                         },
@@ -1231,18 +1285,21 @@ impl Viewer {
 
         div()
             .id("scan-pages-rail")
+            .debug_selector(|| "scan-pages-rail".into())
             .flex()
             .flex_col()
             .flex_none()
             .w(px(if self.scan.narrow {
                 NARROW_PAGE_LIST
             } else {
-                PAGE_LIST
+                self.scan.page_list_width
             }))
             .h_full()
             .min_h_0()
-            .border_r_1()
-            .border_color(theme.border)
+            .bg(theme.chrome)
+            .when(self.scan.narrow, |el| {
+                el.border_r_1().border_color(theme.border)
+            })
             .child(header)
             .child(list)
             .into_any_element()

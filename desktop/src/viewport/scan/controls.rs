@@ -1,9 +1,10 @@
-//! Scan cleanup settings panel: Document and Page rows, actions, findings, and mixed-scope edits.
+//! Scan cleanup settings panel: Document and Page tabs, owned GPUI controls,
+//! findings cards, mixed-scope edits, and keyboard-navigable rows.
 
 use super::super::Viewer;
 use super::{
-    Act, EditScope, Row, Side, ZoneKind, ZoneToolMode,
-    overlays::{NUDGE, clamp_split_x, zone_layer_key},
+    Act, EditScope, Row, SettingsTab, Side, ZoneKind, ZoneToolMode,
+    overlays::{FIXED_ALIGNMENTS, NUDGE, clamp_split_x, zone_layer_key},
     preview::{PREVIEW_ZOOM_MAX, PREVIEW_ZOOM_MIN, PREVIEW_ZOOM_STEP},
     text,
 };
@@ -11,6 +12,7 @@ use crate::{
     ocr::session::fill,
     scan::{
         findings::{self, FindingAnswer},
+        job::{Layout, MatchedSizeEntry, PageRecord},
         settings::{
             AUTO_DEWARP_DEPTH_MAX, AUTO_DEWARP_DEPTH_MIN, Alignment, Binarization, CopyScope,
             Despeckle, Half, LayoutMode, MANUAL_SKEW_MAX_DEGREES, MANUAL_SKEW_MIN_DEGREES,
@@ -18,15 +20,27 @@ use crate::{
             PictureZoneLayer, ReadingOrder, Split, ZonePolygon,
         },
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        catalog::Strings,
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
+    ui::{
+        Badge, BadgeSize, BadgeTone, BadgeVariant, CaretSide, Disclosure, IconButton,
+        NumberCommitted, NumberDensity, NumberField, NumberFieldConfig, Popover, PopoverAlign,
+        PopoverSide, SegmentOption, SegmentedControl, Select, SelectChanged, SelectOption, Slider,
+        SliderChanged, SliderRange, SliderReleased, Switch, SwitchSize, number_field, popover,
+        select, slider, tokens,
+    },
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, MouseButton, MouseDownEvent, Role, SharedString, Window,
-    div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, FontWeight, Hsla, MouseButton, Role,
+    SharedString, Subscription, Window, div, font, prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
 use std::sync::Arc;
 
+#[allow(dead_code)]
 pub(super) const RAIL: f32 = 320.;
 pub(super) const NARROW_SETTINGS_HEIGHT: f32 = 192.;
 /// Manual deskew step size in degrees (`Act::PageSkew`, PR-S09).
@@ -34,9 +48,146 @@ pub(super) const SKEW_STEP_DEGREES: f64 = 0.5;
 /// Keyboard step for auto-dewarp depth (`Act::DewarpDepth`, PR-S09).
 pub(super) const DEWARP_DEPTH_STEP: f64 = 0.5;
 
+const DESPECKLE_ORDER: [Despeckle; 4] = [
+    Despeckle::Off,
+    Despeckle::Cautious,
+    Despeckle::Normal,
+    Despeckle::Aggressive,
+];
+
+const THICKNESS_RANGE: SliderRange = SliderRange {
+    min: -5.0,
+    max: 5.0,
+    step: 1.0,
+};
+
 /// Settings-panel-private GPUI control entities owned by `controls.rs`.
-#[derive(Default)]
-pub(super) struct ScanControlsUi {}
+pub(super) struct ScanControlsUi {
+    // Document controls
+    doc_output: Entity<Select<OutputMode>>,
+    doc_layout: Entity<Select<LayoutMode>>,
+    doc_binarization: Entity<Select<Binarization>>,
+    doc_despeckle: Entity<Select<Despeckle>>,
+    doc_margin_linked: Entity<NumberField>,
+    doc_margin_top: Entity<NumberField>,
+    doc_margin_bottom: Entity<NumberField>,
+    doc_margin_left: Entity<NumberField>,
+    doc_margin_right: Entity<NumberField>,
+    doc_dewarp_depth: Entity<NumberField>,
+    thickness_slider: Entity<Slider>,
+    thickness_subs: Vec<Subscription>,
+    synced_thickness: i8,
+    live_thickness: Option<i8>,
+    output_info_popover: Entity<Popover>,
+    doc_placement_popover: Entity<Popover>,
+    reset_doc_popover: Entity<Popover>,
+
+    // Page controls
+    page_layout: Entity<Select<PageLayout>>,
+    page_output: Entity<Select<Option<OutputMode>>>,
+    page_skew: Entity<NumberField>,
+    page_margin_linked: Entity<NumberField>,
+    page_margin_top: Entity<NumberField>,
+    page_margin_bottom: Entity<NumberField>,
+    page_margin_left: Entity<NumberField>,
+    page_margin_right: Entity<NumberField>,
+    page_placement_full_popover: Entity<Popover>,
+    page_placement_left_popover: Entity<Popover>,
+    page_placement_right_popover: Entity<Popover>,
+    apply_scope_popover: Entity<Popover>,
+
+    // Sync snapshots to avoid redundant edits or clobbering active typing
+    synced_language: usize,
+    synced_doc_output: OutputMode,
+    synced_doc_layout: LayoutMode,
+    synced_doc_binarization: Binarization,
+    synced_doc_despeckle: Despeckle,
+    synced_doc_margins: Margins,
+    synced_doc_dewarp_depth: Option<f64>,
+    synced_page_key: (u32, EditScope, Vec<u32>),
+    synced_page_layout: Option<PageLayout>,
+    synced_page_output: Option<Option<OutputMode>>,
+    synced_page_skew: Option<f64>,
+    synced_page_margin_linked: Option<f64>,
+    synced_page_margin_sides: [Option<f64>; 4],
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Cloned entity handles used while rendering `scan_rail` so `self` stays unborrowed.
+#[derive(Clone)]
+struct ControlsHandles {
+    doc_output: Entity<Select<OutputMode>>,
+    doc_layout: Entity<Select<LayoutMode>>,
+    doc_binarization: Entity<Select<Binarization>>,
+    doc_despeckle: Entity<Select<Despeckle>>,
+    doc_margin_linked: Entity<NumberField>,
+    doc_margin_top: Entity<NumberField>,
+    doc_margin_bottom: Entity<NumberField>,
+    doc_margin_left: Entity<NumberField>,
+    doc_margin_right: Entity<NumberField>,
+    doc_dewarp_depth: Entity<NumberField>,
+    thickness_slider: Entity<Slider>,
+    live_thickness: Option<i8>,
+    output_info_popover: Entity<Popover>,
+    doc_placement_popover: Entity<Popover>,
+    reset_doc_popover: Entity<Popover>,
+    page_layout: Entity<Select<PageLayout>>,
+    page_output: Entity<Select<Option<OutputMode>>>,
+    page_skew: Entity<NumberField>,
+    page_margin_linked: Entity<NumberField>,
+    page_margin_top: Entity<NumberField>,
+    page_margin_bottom: Entity<NumberField>,
+    page_margin_left: Entity<NumberField>,
+    page_margin_right: Entity<NumberField>,
+    page_placement_full_popover: Entity<Popover>,
+    page_placement_left_popover: Entity<Popover>,
+    page_placement_right_popover: Entity<Popover>,
+    apply_scope_popover: Entity<Popover>,
+}
+
+impl ScanControlsUi {
+    fn handles(&self) -> ControlsHandles {
+        ControlsHandles {
+            doc_output: self.doc_output.clone(),
+            doc_layout: self.doc_layout.clone(),
+            doc_binarization: self.doc_binarization.clone(),
+            doc_despeckle: self.doc_despeckle.clone(),
+            doc_margin_linked: self.doc_margin_linked.clone(),
+            doc_margin_top: self.doc_margin_top.clone(),
+            doc_margin_bottom: self.doc_margin_bottom.clone(),
+            doc_margin_left: self.doc_margin_left.clone(),
+            doc_margin_right: self.doc_margin_right.clone(),
+            doc_dewarp_depth: self.doc_dewarp_depth.clone(),
+            thickness_slider: self.thickness_slider.clone(),
+            live_thickness: self.live_thickness,
+            output_info_popover: self.output_info_popover.clone(),
+            doc_placement_popover: self.doc_placement_popover.clone(),
+            reset_doc_popover: self.reset_doc_popover.clone(),
+            page_layout: self.page_layout.clone(),
+            page_output: self.page_output.clone(),
+            page_skew: self.page_skew.clone(),
+            page_margin_linked: self.page_margin_linked.clone(),
+            page_margin_top: self.page_margin_top.clone(),
+            page_margin_bottom: self.page_margin_bottom.clone(),
+            page_margin_left: self.page_margin_left.clone(),
+            page_margin_right: self.page_margin_right.clone(),
+            page_placement_full_popover: self.page_placement_full_popover.clone(),
+            page_placement_left_popover: self.page_placement_left_popover.clone(),
+            page_placement_right_popover: self.page_placement_right_popover.clone(),
+            apply_scope_popover: self.apply_scope_popover.clone(),
+        }
+    }
+}
+
+impl ControlsHandles {
+    fn page_placement_popover(&self, half: Half) -> Entity<Popover> {
+        match half {
+            Half::Full => self.page_placement_full_popover.clone(),
+            Half::Left => self.page_placement_left_popover.clone(),
+            Half::Right => self.page_placement_right_popover.clone(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ScopeValue<T> {
@@ -87,6 +238,16 @@ pub(super) fn output_key(mode: OutputMode) -> &'static str {
     }
 }
 
+fn output_description_key(mode: OutputMode) -> &'static str {
+    match mode {
+        OutputMode::Auto => "scanCleanup.output.description.auto",
+        OutputMode::Bw => "scanCleanup.output.description.bw",
+        OutputMode::Mixed => "scanCleanup.output.description.mixed",
+        OutputMode::Grayscale => "scanCleanup.output.description.grayscale",
+        OutputMode::Color => "scanCleanup.output.description.color",
+    }
+}
+
 pub(super) fn short_mode_key(mode: OutputMode) -> &'static str {
     match mode {
         OutputMode::Auto => "scanCleanup.output.autoShort",
@@ -129,6 +290,21 @@ pub(super) fn alignment_key(alignment: Alignment) -> &'static str {
     }
 }
 
+fn alignment_icon(alignment: Alignment) -> &'static str {
+    match alignment {
+        Alignment::Ink => "ph:text-align-center",
+        Alignment::TopLeft => "ph:arrow-up-left",
+        Alignment::TopCenter => "ph:arrow-up",
+        Alignment::TopRight => "ph:arrow-up-right",
+        Alignment::CenterLeft => "ph:arrow-left",
+        Alignment::Center => "ph:dot-outline",
+        Alignment::CenterRight => "ph:arrow-right",
+        Alignment::BottomLeft => "ph:arrow-down-left",
+        Alignment::BottomCenter => "ph:arrow-down",
+        Alignment::BottomRight => "ph:arrow-down-right",
+    }
+}
+
 pub(super) fn despeckle_key(level: Despeckle) -> &'static str {
     match level {
         Despeckle::Off => "scanCleanup.advanced.despeckle.off",
@@ -165,6 +341,55 @@ pub(super) fn half_key(half: Half) -> &'static str {
     }
 }
 
+fn mode_reason_key(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "blank" => "scanCleanup.pages.diagnostics.modeReason.blank",
+        "color-chroma" => "scanCleanup.pages.diagnostics.modeReason.color-chroma",
+        "text-with-pictures" => "scanCleanup.pages.diagnostics.modeReason.text-with-pictures",
+        "continuous-tone" => "scanCleanup.pages.diagnostics.modeReason.continuous-tone",
+        "bimodal-text" => "scanCleanup.pages.diagnostics.modeReason.bimodal-text",
+        "uncertain-tonal" => "scanCleanup.pages.diagnostics.modeReason.uncertain-tonal",
+        _ => return None,
+    })
+}
+
+fn margins_uniform(m: Margins) -> Option<f64> {
+    if (m.top_mm - m.right_mm).abs() < 1e-6
+        && (m.top_mm - m.bottom_mm).abs() < 1e-6
+        && (m.top_mm - m.left_mm).abs() < 1e-6
+    {
+        Some(m.top_mm)
+    } else {
+        None
+    }
+}
+
+fn margin_side(m: Margins, side: Side) -> f64 {
+    match side {
+        Side::Top => m.top_mm,
+        Side::Bottom => m.bottom_mm,
+        Side::Left => m.left_mm,
+        Side::Right => m.right_mm,
+    }
+}
+
+fn set_margin_side(m: &mut Margins, side: Side, value: f64) {
+    match side {
+        Side::Top => m.top_mm = value,
+        Side::Bottom => m.bottom_mm = value,
+        Side::Left => m.left_mm = value,
+        Side::Right => m.right_mm = value,
+    }
+}
+
+fn format_thickness(thickness: i8) -> String {
+    if thickness > 0 {
+        format!("+{thickness}")
+    } else {
+        thickness.to_string()
+    }
+}
+
 /// The value after `current` in `all`, `delta` steps on, wrapping.
 pub(super) fn cycle<T: Copy + PartialEq>(all: &[T], current: T, delta: i32) -> T {
     let index = all.iter().position(|v| *v == current).unwrap_or(0) as i32;
@@ -172,7 +397,1240 @@ pub(super) fn cycle<T: Copy + PartialEq>(all: &[T], current: T, delta: i32) -> T
     all[(index + delta).rem_euclid(len) as usize]
 }
 
+fn doc_output_options(strings: &Strings) -> Vec<SelectOption<OutputMode>> {
+    OutputMode::ALL
+        .iter()
+        .copied()
+        .map(|mode| SelectOption::new(mode, strings.text(output_key(mode)).to_owned()))
+        .collect()
+}
+
+fn doc_layout_options(strings: &Strings) -> Vec<SelectOption<LayoutMode>> {
+    LayoutMode::ALL
+        .iter()
+        .copied()
+        .map(|mode| SelectOption::new(mode, strings.text(layout_key(mode)).to_owned()))
+        .collect()
+}
+
+fn doc_binarization_options(strings: &Strings) -> Vec<SelectOption<Binarization>> {
+    Binarization::ALL
+        .iter()
+        .copied()
+        .map(|method| SelectOption::new(method, strings.text(binarization_key(method)).to_owned()))
+        .collect()
+}
+
+fn doc_despeckle_options(strings: &Strings) -> Vec<SelectOption<Despeckle>> {
+    DESPECKLE_ORDER
+        .iter()
+        .copied()
+        .map(|level| SelectOption::new(level, strings.text(despeckle_key(level)).to_owned()))
+        .collect()
+}
+
+fn page_layout_options(strings: &Strings) -> Vec<SelectOption<PageLayout>> {
+    PageLayout::ALL
+        .iter()
+        .copied()
+        .map(|layout| SelectOption::new(layout, strings.text(page_layout_key(layout)).to_owned()))
+        .collect()
+}
+
+fn page_output_options(
+    doc_mode: OutputMode,
+    strings: &Strings,
+) -> Vec<SelectOption<Option<OutputMode>>> {
+    let follow_label = if doc_mode == OutputMode::Auto {
+        strings
+            .text("scanCleanup.pages.outputModeFollowDocument")
+            .to_owned()
+    } else {
+        fill(
+            strings.text("scanCleanup.pages.outputModeFollowDocumentWithMode"),
+            &[("mode", strings.text(short_mode_key(doc_mode)).to_owned())],
+        )
+    };
+    let mut items = vec![SelectOption::new(None, follow_label)];
+    for &mode in &OutputMode::ALL[1..] {
+        items.push(SelectOption::new(
+            Some(mode),
+            strings.text(output_key(mode)).to_owned(),
+        ));
+    }
+    items
+}
+
+fn margin_field_config() -> NumberFieldConfig {
+    NumberFieldConfig::range(0.0, MARGIN_MAX_MM, 1.0)
+        .precision(0)
+        .allow_empty(true)
+}
+
+fn dewarp_field_config() -> NumberFieldConfig {
+    NumberFieldConfig::range(
+        AUTO_DEWARP_DEPTH_MIN,
+        AUTO_DEWARP_DEPTH_MAX,
+        DEWARP_DEPTH_STEP,
+    )
+    .precision(1)
+    .allow_empty(true)
+}
+
+fn skew_field_config() -> NumberFieldConfig {
+    NumberFieldConfig::range(
+        MANUAL_SKEW_MIN_DEGREES,
+        MANUAL_SKEW_MAX_DEGREES,
+        SKEW_STEP_DEGREES,
+    )
+    .precision(1)
+    .allow_empty(true)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum AutoValueState {
+    Auto,
+    Mixed,
+    Manual(String),
+}
+
+type ClickCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type AlignmentCallback = Arc<dyn Fn(Alignment, &mut Window, &mut App)>;
+
+/// Renders Stable's `ScanCleanupSettingLabel`:
+/// `[label] [reserved 6px dot slot] [flex-1] [optional mixed] [reserved 20px reset IconButton slot]`
+/// so toggling an override dot or reset button never shifts layout.
+#[allow(clippy::too_many_arguments)]
+fn setting_label(
+    id_prefix: &'static str,
+    label: String,
+    as_heading: bool,
+    overridden: bool,
+    mixed: bool,
+    can_override: bool,
+    on_reset: Option<ClickCallback>,
+    strings: &Strings,
+    theme: &Theme,
+    scale: f32,
+) -> AnyElement {
+    let s = |v: f32| px(v * scale);
+    let mut left = div()
+        .flex()
+        .items_center()
+        .flex_1()
+        .min_w_0()
+        .gap(s(tokens::SPACE_SM))
+        .child(
+            div()
+                .min_w_0()
+                .whitespace_normal()
+                .text_size(s(if as_heading {
+                    tokens::TEXT_SIZE_BODY_SM
+                } else {
+                    tokens::TEXT_SIZE_SECONDARY
+                }))
+                .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                .font_weight(if as_heading {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if as_heading { theme.strong } else { theme.text })
+                .child(label),
+        );
+
+    if can_override {
+        left = left.child(
+            div()
+                .size(s(6.0))
+                .flex_none()
+                .rounded_full()
+                .when(overridden, |dot| dot.bg(theme.primary)),
+        );
+    }
+
+    let mut row = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .w_full()
+        .min_w_0()
+        .min_h(s(20.0))
+        .gap(s(tokens::SPACE_SM))
+        .child(left);
+
+    if mixed || can_override {
+        let mut right = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(s(tokens::SPACE_SM));
+        if mixed {
+            right = right.child(
+                div()
+                    .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.dimmed)
+                    .whitespace_nowrap()
+                    .child(strings.text("scanCleanup.settings.mixed").to_owned()),
+            );
+        }
+        if can_override {
+            if overridden && let Some(handler) = on_reset {
+                let reset_label = strings
+                    .text("scanCleanup.settings.resetToDocument")
+                    .to_owned();
+                right = right.child(
+                    IconButton::new(
+                        SharedString::from(format!("{id_prefix}-reset")),
+                        "ph:arrow-counter-clockwise",
+                        reset_label,
+                    )
+                    .size(s(20.0))
+                    .icon_size(s(12.0))
+                    .on_click(move |event, window, cx| handler(event, window, cx)),
+                );
+            } else {
+                right = right.child(div().size(s(20.0)).flex_none());
+            }
+        }
+        row = row.child(right);
+    }
+
+    row.into_any_element()
+}
+
+/// Renders Stable's `ScanCleanupAutoValueRow`: label, optional entry widget, and a fixed-height
+/// Automatic / Mixed / Manual pill with inline clear button so state changes never shift height.
+#[allow(clippy::too_many_arguments)]
+fn auto_value_row(
+    id_prefix: &'static str,
+    label: String,
+    state: AutoValueState,
+    entry: Option<AnyElement>,
+    on_reset: ClickCallback,
+    strings: &Strings,
+    theme: &Theme,
+    scale: f32,
+) -> AnyElement {
+    let s = |v: f32| px(v * scale);
+    let pill: AnyElement = match state {
+        AutoValueState::Auto => div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(s(tokens::SCAN_SETTINGS_AFFORDANCE_HEIGHT))
+            .text_size(s(tokens::TEXT_SIZE_CAPTION))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.dimmed)
+            .whitespace_nowrap()
+            .child(strings.text("scanCleanup.settings.automatic").to_owned())
+            .into_any_element(),
+        AutoValueState::Mixed => {
+            let mixed = strings
+                .text("scanCleanup.settings.mixed")
+                .trim_start_matches('—')
+                .trim()
+                .to_owned();
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(s(tokens::SCAN_SETTINGS_AFFORDANCE_HEIGHT))
+                .px(s(tokens::SPACE_3XL))
+                .rounded_full()
+                .bg(theme.elevated)
+                .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted)
+                .whitespace_nowrap()
+                .child(mixed)
+                .into_any_element()
+        }
+        AutoValueState::Manual(text_val) => {
+            let clear_label = strings
+                .text("scanCleanup.settings.returnToAutomatic")
+                .to_owned();
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(s(tokens::SCAN_SETTINGS_AFFORDANCE_HEIGHT))
+                .pl(s(tokens::SPACE_3XL))
+                .pr(s(tokens::SPACE_SM))
+                .gap(s(tokens::SPACE_XS))
+                .rounded_full()
+                .bg(theme.accent_soft)
+                .text_color(theme.primary)
+                .child(
+                    div()
+                        .font(font(tokens::FONT_MONO[0]))
+                        .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_nowrap()
+                        .child(text_val),
+                )
+                .child(
+                    IconButton::new(
+                        SharedString::from(format!("{id_prefix}-clear")),
+                        "ph:x",
+                        clear_label,
+                    )
+                    .size(s(18.0))
+                    .icon_size(s(11.0))
+                    .icon_color(theme.primary)
+                    .on_click(move |event, window, cx| on_reset(event, window, cx)),
+                )
+                .into_any_element()
+        }
+    };
+
+    if let Some(entry_el) = entry {
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(s(tokens::SPACE_MD))
+            .child(
+                div()
+                    .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                    .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .w_full()
+                    .min_w_0()
+                    .gap(s(tokens::SPACE_3XL))
+                    .child(div().flex_1().min_w(s(112.0)).child(entry_el))
+                    .child(pill),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .min_w_0()
+            .min_h(s(tokens::SCAN_SETTINGS_AFFORDANCE_HEIGHT))
+            .gap(s(tokens::SPACE_SM))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                    .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child(label),
+            )
+            .child(pill)
+            .into_any_element()
+    }
+}
+
+/// Renders a placement trigger button + 3×3 anchor grid + `Ink` button inside a `ui::Popover`.
+#[allow(clippy::too_many_arguments)]
+fn placement_picker(
+    pop: &Entity<Popover>,
+    id_prefix: &'static str,
+    label: String,
+    selected: Option<Alignment>,
+    mixed: bool,
+    disabled: bool,
+    on_choose: AlignmentCallback,
+    strings: &Strings,
+    theme: &Theme,
+    dark: bool,
+    scale: f32,
+    cx: &App,
+) -> AnyElement {
+    let s = |v: f32| px(v * scale);
+    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let primary_fg: Hsla = rgba(palette.primary_fg).into();
+    let hover_bg = theme.elevated;
+    let is_open = pop.read(cx).is_open();
+
+    let trigger_text = if mixed {
+        strings.text("scanCleanup.settings.mixed").to_owned()
+    } else if let Some(alignment) = selected {
+        strings.text(alignment_key(alignment)).to_owned()
+    } else {
+        strings
+            .text("scanCleanup.pages.outputModeFollowDocument")
+            .to_owned()
+    };
+
+    let pop_toggle = pop.clone();
+    let trigger = div()
+        .id(SharedString::from(format!("{id_prefix}-trigger")))
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!("{label}: {trigger_text}")))
+        .aria_expanded(is_open)
+        .flex()
+        .items_center()
+        .w_full()
+        .h(s(tokens::CONTROL_HEIGHT_SM))
+        .px(s(tokens::SPACE_6XL))
+        .gap(s(tokens::SPACE_3XL))
+        .rounded(s(tokens::CONTROL_RADIUS))
+        .bg(theme.chrome)
+        .border_1()
+        .border_color(if is_open {
+            theme.primary
+        } else {
+            theme.strong_border
+        })
+        .when(disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
+        .when(!disabled, |el| {
+            el.keyboard_control(*theme)
+                .cursor_pointer()
+                .hover(move |st| st.bg(hover_bg))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, window, cx| {
+                    pop_toggle.update(cx, |p, cx| p.toggle(window, cx));
+                })
+        })
+        .when_some(selected, |el, alignment| {
+            el.child(
+                svg()
+                    .path(alignment_icon(alignment))
+                    .size(s(tokens::CONTROL_ICON_SM))
+                    .flex_none()
+                    .text_color(theme.dimmed),
+            )
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                .text_color(if mixed { theme.dimmed } else { theme.strong })
+                .child(trigger_text),
+        )
+        .child(
+            svg()
+                .path("ph:caret-down")
+                .size(s(tokens::CONTROL_ICON_SM))
+                .flex_none()
+                .text_color(theme.dimmed),
+        );
+
+    let ink_selected = !mixed && selected == Some(Alignment::Ink);
+    let pop_ink = pop.clone();
+    let choose_ink = on_choose.clone();
+    let ink_btn = div()
+        .id(SharedString::from(format!("{id_prefix}-ink")))
+        .role(Role::RadioButton)
+        .aria_label(SharedString::from(
+            strings.text(alignment_key(Alignment::Ink)).to_owned(),
+        ))
+        .aria_selected(ink_selected)
+        .flex()
+        .items_center()
+        .w_full()
+        .h(s(tokens::CONTROL_HEIGHT_SM))
+        .px(s(tokens::SPACE_3XL))
+        .gap(s(tokens::SPACE_3XL))
+        .rounded(s(tokens::CONTROL_RADIUS))
+        .border_1()
+        .border_color(if ink_selected {
+            theme.primary
+        } else {
+            gpui::transparent_black()
+        })
+        .bg(if ink_selected {
+            theme.accent_soft
+        } else {
+            gpui::transparent_black()
+        })
+        .text_color(if ink_selected {
+            theme.primary
+        } else {
+            theme.text
+        })
+        .keyboard_control(*theme)
+        .cursor_pointer()
+        .hover(move |st| st.bg(hover_bg))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(move |_, window, cx| {
+            choose_ink(Alignment::Ink, window, cx);
+            pop_ink.update(cx, |p, cx| p.close(true, window, cx));
+        })
+        .child(
+            svg()
+                .path(alignment_icon(Alignment::Ink))
+                .size(s(tokens::CONTROL_ICON_SM))
+                .flex_none(),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                .font_weight(if ink_selected {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .child(strings.text(alignment_key(Alignment::Ink)).to_owned()),
+        )
+        .when(ink_selected, |el| {
+            el.child(
+                svg()
+                    .path("ph:check")
+                    .size(s(tokens::ICON_SIZE_XS))
+                    .flex_none()
+                    .text_color(theme.primary),
+            )
+        });
+
+    let mut grid = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(s(tokens::SPACE_SM))
+        .p(s(tokens::SPACE_3XL))
+        .rounded(s(tokens::RADIUS_MD))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.elevated);
+
+    for row_idx in 0..3 {
+        let mut row_el = div().flex().items_center().gap(s(tokens::SPACE_SM));
+        for col_idx in 0..3 {
+            let alignment = FIXED_ALIGNMENTS[row_idx * 3 + col_idx];
+            let is_selected = !mixed && selected == Some(alignment);
+            let pop_cell = pop.clone();
+            let choose_cell = on_choose.clone();
+            let cell_label = strings.text(alignment_key(alignment)).to_owned();
+            let mut btn = IconButton::new(
+                SharedString::from(format!("{id_prefix}-anchor-{row_idx}-{col_idx}")),
+                alignment_icon(alignment),
+                cell_label,
+            )
+            .role(Role::RadioButton)
+            .size(s(32.0))
+            .icon_size(s(tokens::CONTROL_ICON_SM))
+            .selected(is_selected)
+            .on_click(move |_, window, cx| {
+                choose_cell(alignment, window, cx);
+                pop_cell.update(cx, |p, cx| p.close(true, window, cx));
+            });
+            if is_selected {
+                btn = btn
+                    .bg(theme.primary)
+                    .icon_color(primary_fg)
+                    .hover_bg(theme.primary)
+                    .hover_fg(primary_fg);
+            }
+            row_el = row_el.child(btn);
+        }
+        grid = grid.child(row_el);
+    }
+
+    let caption = selected
+        .filter(|&a| !mixed && a != Alignment::Ink)
+        .map(|a| strings.text(alignment_key(a)).to_owned())
+        .unwrap_or_else(|| {
+            strings
+                .text("scanCleanup.settings.contentPlacementFixedHint")
+                .to_owned()
+        });
+
+    let content = div()
+        .flex()
+        .flex_col()
+        .w(s(196.0))
+        .p(s(tokens::SPACE_6XL))
+        .gap(s(tokens::SPACE_3XL))
+        .child(ink_btn)
+        .child(grid)
+        .child(
+            div()
+                .w_full()
+                .text_center()
+                .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                .text_color(theme.muted)
+                .child(caption),
+        );
+
+    popover(
+        pop,
+        SharedString::from(format!("{id_prefix}-popover")),
+        label,
+        trigger,
+        content,
+        cx,
+    )
+    .side(PopoverSide::Bottom)
+    .align(PopoverAlign::End)
+    .disabled(disabled)
+    .into_any_element()
+}
+
+/// Renders a standard secondary/outline or soft/ghost full-width panel action button.
+#[allow(clippy::too_many_arguments)]
+fn panel_action_button(
+    id: impl Into<ElementId>,
+    debug_id: Option<&'static str>,
+    label: String,
+    leading_icon: Option<&'static str>,
+    trailing_icon: Option<&'static str>,
+    bg: Hsla,
+    hover_bg: Hsla,
+    fg: Hsla,
+    border: Hsla,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    theme: &Theme,
+    scale: f32,
+) -> AnyElement {
+    let s = |v: f32| px(v * scale);
+    let mut el = div()
+        .id(id)
+        .when_some(debug_id, |d, selector| {
+            d.debug_selector(move || selector.to_owned())
+        })
+        .role(Role::Button)
+        .aria_label(SharedString::from(label.clone()))
+        .flex()
+        .items_center()
+        .justify_center()
+        .w_full()
+        .min_h(s(tokens::CONTROL_HEIGHT_SM))
+        .px(s(tokens::SPACE_6XL))
+        .py(s(tokens::SPACE_SM))
+        .gap(s(tokens::SPACE_SM))
+        .rounded(s(tokens::CONTROL_RADIUS))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_color(fg)
+        .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+        .font_weight(FontWeight::MEDIUM)
+        .when(disabled, |d| {
+            d.opacity(tokens::OPACITY_DISABLED)
+                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+        })
+        .when(!disabled, |d| {
+            d.keyboard_control(*theme)
+                .cursor_pointer()
+                .hover(move |st| st.bg(hover_bg))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(on_click)
+        });
+
+    if let Some(icon) = leading_icon {
+        el = el.child(
+            svg()
+                .path(icon)
+                .size(s(tokens::ICON_SIZE_XS))
+                .flex_none()
+                .text_color(fg),
+        );
+    }
+    el = el.child(
+        div()
+            .min_w_0()
+            .whitespace_normal()
+            .text_center()
+            .child(label),
+    );
+    if let Some(icon) = trailing_icon {
+        el = el.child(
+            svg()
+                .path(icon)
+                .size(s(tokens::ICON_SIZE_XS))
+                .flex_none()
+                .text_color(fg),
+        );
+    }
+    el.into_any_element()
+}
+
+fn format_content_boxes_summary(record: &PageRecord, strings: &Strings) -> String {
+    let mut parts = Vec::new();
+    for half in [Half::Full, Half::Left, Half::Right] {
+        if let Some(rect) = record.content.get(half) {
+            parts.push(format!(
+                "{}: {:.0}%×{:.0}%",
+                strings.text(half_key(half)),
+                rect.width_normalized * 100.0,
+                rect.height_normalized * 100.0,
+            ));
+        }
+    }
+    if parts.is_empty() {
+        strings
+            .text("scanCleanup.pages.diagnostics.unavailable")
+            .to_owned()
+    } else {
+        parts.join(" · ")
+    }
+}
+
 impl Viewer {
+    fn subscribe_thickness_slider(
+        slider_entity: &Entity<Slider>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let on_change = cx.subscribe(
+            slider_entity,
+            |viewer, _, SliderChanged(val): &SliderChanged, cx| {
+                let next = val.round().clamp(-5.0, 5.0) as i8;
+                if let Some(ui) = viewer.scan.controls_ui.as_mut()
+                    && ui.live_thickness != Some(next)
+                {
+                    ui.live_thickness = Some(next);
+                    cx.notify();
+                }
+            },
+        );
+        let on_release = cx.subscribe(
+            slider_entity,
+            |viewer, _, SliderReleased(val): &SliderReleased, cx| {
+                let next = val.round().clamp(-5.0, 5.0) as i8;
+                if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                    ui.live_thickness = None;
+                    ui.synced_thickness = next;
+                }
+                if viewer.scan_options(cx).thickness != next {
+                    viewer.scan_edit(|o| o.thickness = next, cx);
+                } else {
+                    cx.notify();
+                }
+            },
+        );
+        vec![on_change, on_release]
+    }
+
+    fn ensure_scan_controls_ui(&mut self, cx: &mut Context<Self>) -> ControlsHandles {
+        let options = self.scan_options(cx);
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let lang = strings.language;
+        let selected_pages = self.scan_selected_pages();
+        let scope_overrides = self.scan_scope_overrides(&options);
+        let page_key = (self.scan.page, self.scan.scope, selected_pages);
+
+        let page_layout_val = match resolve_mixed(scope_overrides.iter().map(|p| p.layout_override))
+        {
+            ScopeValue::Uniform(v) => Some(v),
+            ScopeValue::Mixed | ScopeValue::Empty => None,
+        };
+        let page_output_val =
+            match resolve_mixed(scope_overrides.iter().map(|p| p.output_mode_override)) {
+                ScopeValue::Uniform(v) => Some(v),
+                ScopeValue::Mixed | ScopeValue::Empty => None,
+            };
+        let page_skew_val =
+            match resolve_mixed(scope_overrides.iter().map(|p| p.manual_skew_degrees)) {
+                ScopeValue::Uniform(v) => v,
+                ScopeValue::Mixed | ScopeValue::Empty => None,
+            };
+        let page_margin_linked_val = match resolve_mixed(
+            scope_overrides
+                .iter()
+                .map(|p| margins_uniform(p.margins_mm.unwrap_or(options.margins_mm))),
+        ) {
+            ScopeValue::Uniform(v) => v,
+            ScopeValue::Mixed | ScopeValue::Empty => None,
+        };
+        let page_margin_side_vals =
+            [Side::Top, Side::Bottom, Side::Left, Side::Right].map(|side| {
+                match resolve_mixed(
+                    scope_overrides
+                        .iter()
+                        .map(|p| margin_side(p.margins_mm.unwrap_or(options.margins_mm), side)),
+                ) {
+                    ScopeValue::Uniform(v) => Some(v),
+                    ScopeValue::Mixed | ScopeValue::Empty => None,
+                }
+            });
+
+        if self.scan.controls_ui.is_none() {
+            let doc_output =
+                Select::new(doc_output_options(&strings), Some(options.output_mode), cx);
+            let doc_layout =
+                Select::new(doc_layout_options(&strings), Some(options.layout_mode), cx);
+            let doc_binarization = Select::new(
+                doc_binarization_options(&strings),
+                Some(options.binarization),
+                cx,
+            );
+            let doc_despeckle = Select::new(
+                doc_despeckle_options(&strings),
+                Some(options.despeckle_level),
+                cx,
+            );
+
+            let m_cfg = margin_field_config();
+            let doc_margin_linked = NumberField::new(
+                m_cfg,
+                margins_uniform(options.margins_mm),
+                strings.text("scanCleanup.margins.all"),
+                cx,
+            );
+            let doc_margin_top = NumberField::new(
+                m_cfg,
+                Some(options.margins_mm.top_mm),
+                strings.text(Side::Top.margin_key()),
+                cx,
+            );
+            let doc_margin_bottom = NumberField::new(
+                m_cfg,
+                Some(options.margins_mm.bottom_mm),
+                strings.text(Side::Bottom.margin_key()),
+                cx,
+            );
+            let doc_margin_left = NumberField::new(
+                m_cfg,
+                Some(options.margins_mm.left_mm),
+                strings.text(Side::Left.margin_key()),
+                cx,
+            );
+            let doc_margin_right = NumberField::new(
+                m_cfg,
+                Some(options.margins_mm.right_mm),
+                strings.text(Side::Right.margin_key()),
+                cx,
+            );
+            let doc_dewarp_depth = NumberField::new(
+                dewarp_field_config(),
+                options.auto_dewarp_depth,
+                strings.text("scanCleanup.advanced.autoDewarpDepth"),
+                cx,
+            );
+            let thickness_slider = Slider::new(THICKNESS_RANGE, f32::from(options.thickness), cx);
+            let thickness_subs = Self::subscribe_thickness_slider(&thickness_slider, cx);
+
+            let output_info_popover = Popover::new(cx);
+            let doc_placement_popover = Popover::new(cx);
+            let reset_doc_popover = Popover::new(cx);
+
+            let page_layout = Select::new(page_layout_options(&strings), page_layout_val, cx);
+            let page_output = Select::new(
+                page_output_options(options.output_mode, &strings),
+                page_output_val,
+                cx,
+            );
+            let page_skew = NumberField::new(
+                skew_field_config(),
+                page_skew_val,
+                strings.text("scanCleanup.settings.manualSkew"),
+                cx,
+            );
+            let page_margin_linked = NumberField::new(
+                m_cfg,
+                page_margin_linked_val,
+                strings.text("scanCleanup.margins.all"),
+                cx,
+            );
+            let page_margin_top = NumberField::new(
+                m_cfg,
+                page_margin_side_vals[0],
+                strings.text(Side::Top.margin_key()),
+                cx,
+            );
+            let page_margin_bottom = NumberField::new(
+                m_cfg,
+                page_margin_side_vals[1],
+                strings.text(Side::Bottom.margin_key()),
+                cx,
+            );
+            let page_margin_left = NumberField::new(
+                m_cfg,
+                page_margin_side_vals[2],
+                strings.text(Side::Left.margin_key()),
+                cx,
+            );
+            let page_margin_right = NumberField::new(
+                m_cfg,
+                page_margin_side_vals[3],
+                strings.text(Side::Right.margin_key()),
+                cx,
+            );
+            let page_placement_full_popover = Popover::new(cx);
+            let page_placement_left_popover = Popover::new(cx);
+            let page_placement_right_popover = Popover::new(cx);
+            let apply_scope_popover = Popover::new(cx);
+
+            let mut subs = Vec::new();
+            subs.push(cx.subscribe(
+                &doc_output,
+                |viewer, _, SelectChanged(mode): &SelectChanged<OutputMode>, cx| {
+                    let mode = *mode;
+                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                        ui.synced_doc_output = mode;
+                    }
+                    if viewer.scan_options(cx).output_mode != mode {
+                        viewer.scan_edit(|o| o.output_mode = mode, cx);
+                    }
+                },
+            ));
+            subs.push(cx.subscribe(
+                &doc_layout,
+                |viewer, _, SelectChanged(mode): &SelectChanged<LayoutMode>, cx| {
+                    let mode = *mode;
+                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                        ui.synced_doc_layout = mode;
+                    }
+                    if viewer.scan_options(cx).layout_mode != mode {
+                        viewer.scan_edit(|o| o.layout_mode = mode, cx);
+                    }
+                },
+            ));
+            subs.push(cx.subscribe(
+                &doc_binarization,
+                |viewer, _, SelectChanged(method): &SelectChanged<Binarization>, cx| {
+                    let method = *method;
+                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                        ui.synced_doc_binarization = method;
+                    }
+                    if viewer.scan_options(cx).binarization != method {
+                        viewer.scan_edit(|o| o.binarization = method, cx);
+                    }
+                },
+            ));
+            subs.push(cx.subscribe(
+                &doc_despeckle,
+                |viewer, _, SelectChanged(level): &SelectChanged<Despeckle>, cx| {
+                    let level = *level;
+                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                        ui.synced_doc_despeckle = level;
+                    }
+                    if viewer.scan_options(cx).despeckle_level != level {
+                        viewer.scan_edit(|o| o.despeckle_level = level, cx);
+                    }
+                },
+            ));
+            subs.push(cx.subscribe(
+                &doc_margin_linked,
+                |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
+                    let Some(mm) = *val else {
+                        return;
+                    };
+                    let next = Margins::all(mm).clamped();
+                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                        ui.synced_doc_margins = next;
+                    }
+                    if viewer.scan_options(cx).margins_mm != next {
+                        viewer.scan_edit(|o| o.margins_mm = next, cx);
+                    }
+                },
+            ));
+            for (field, side) in [
+                (&doc_margin_top, Side::Top),
+                (&doc_margin_bottom, Side::Bottom),
+                (&doc_margin_left, Side::Left),
+                (&doc_margin_right, Side::Right),
+            ] {
+                subs.push(cx.subscribe(
+                    field,
+                    move |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
+                        let Some(mm) = *val else {
+                            return;
+                        };
+                        let mut next = viewer.scan_options(cx).margins_mm;
+                        set_margin_side(&mut next, side, mm);
+                        let next = next.clamped();
+                        if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                            ui.synced_doc_margins = next;
+                        }
+                        if viewer.scan_options(cx).margins_mm != next {
+                            viewer.scan_edit(|o| o.margins_mm = next, cx);
+                        }
+                    },
+                ));
+            }
+            subs.push(cx.subscribe(
+                &doc_dewarp_depth,
+                |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
+                    let next = val.map(|v| {
+                        round_tenth(v.clamp(AUTO_DEWARP_DEPTH_MIN, AUTO_DEWARP_DEPTH_MAX))
+                    });
+                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                        ui.synced_doc_dewarp_depth = next;
+                    }
+                    if viewer.scan_options(cx).auto_dewarp_depth != next {
+                        viewer.scan_edit(|o| o.auto_dewarp_depth = next, cx);
+                    }
+                },
+            ));
+
+            subs.push(cx.subscribe(
+                &page_layout,
+                |viewer, _, SelectChanged(layout): &SelectChanged<PageLayout>, cx| {
+                    let layout = *layout;
+                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                        ui.synced_page_layout = Some(layout);
+                    }
+                    viewer.scan_edit_scope(|p| p.layout_override = layout, cx);
+                },
+            ));
+            subs.push(cx.subscribe(
+                &page_output,
+                |viewer, _, SelectChanged(mode): &SelectChanged<Option<OutputMode>>, cx| {
+                    let mode = *mode;
+                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                        ui.synced_page_output = Some(mode);
+                    }
+                    viewer.scan_edit_scope(|p| p.output_mode_override = mode, cx);
+                },
+            ));
+            subs.push(cx.subscribe(
+                &page_skew,
+                |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
+                    let next = val.map(|v| {
+                        round_tenth(v.clamp(MANUAL_SKEW_MIN_DEGREES, MANUAL_SKEW_MAX_DEGREES))
+                    });
+                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                        ui.synced_page_skew = next;
+                    }
+                    viewer.scan_edit_scope(|p| p.manual_skew_degrees = next, cx);
+                },
+            ));
+            subs.push(cx.subscribe(
+                &page_margin_linked,
+                |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
+                    let Some(mm) = *val else {
+                        return;
+                    };
+                    let next = Margins::all(mm).clamped();
+                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                        ui.synced_page_margin_linked = Some(next.top_mm);
+                        ui.synced_page_margin_sides = [Some(next.top_mm); 4];
+                    }
+                    viewer.scan_edit_scope(|p| p.margins_mm = Some(next), cx);
+                },
+            ));
+            for (idx, (field, side)) in [
+                (&page_margin_top, Side::Top),
+                (&page_margin_bottom, Side::Bottom),
+                (&page_margin_left, Side::Left),
+                (&page_margin_right, Side::Right),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                subs.push(cx.subscribe(
+                    field,
+                    move |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
+                        let Some(mm) = *val else {
+                            return;
+                        };
+                        let clamped = mm.clamp(0.0, MARGIN_MAX_MM);
+                        if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                            ui.synced_page_margin_sides[idx] = Some(clamped);
+                        }
+                        let doc_margins = viewer.scan_options(cx).margins_mm;
+                        viewer.scan_edit_scope(
+                            |p| {
+                                let mut m = p.margins_mm.unwrap_or(doc_margins);
+                                set_margin_side(&mut m, side, clamped);
+                                p.margins_mm = Some(m.clamped());
+                            },
+                            cx,
+                        );
+                    },
+                ));
+            }
+
+            let ui = ScanControlsUi {
+                doc_output,
+                doc_layout,
+                doc_binarization,
+                doc_despeckle,
+                doc_margin_linked,
+                doc_margin_top,
+                doc_margin_bottom,
+                doc_margin_left,
+                doc_margin_right,
+                doc_dewarp_depth,
+                thickness_slider,
+                thickness_subs,
+                synced_thickness: options.thickness,
+                live_thickness: None,
+                output_info_popover,
+                doc_placement_popover,
+                reset_doc_popover,
+                page_layout,
+                page_output,
+                page_skew,
+                page_margin_linked,
+                page_margin_top,
+                page_margin_bottom,
+                page_margin_left,
+                page_margin_right,
+                page_placement_full_popover,
+                page_placement_left_popover,
+                page_placement_right_popover,
+                apply_scope_popover,
+                synced_language: lang,
+                synced_doc_output: options.output_mode,
+                synced_doc_layout: options.layout_mode,
+                synced_doc_binarization: options.binarization,
+                synced_doc_despeckle: options.despeckle_level,
+                synced_doc_margins: options.margins_mm,
+                synced_doc_dewarp_depth: options.auto_dewarp_depth,
+                synced_page_key: page_key,
+                synced_page_layout: page_layout_val,
+                synced_page_output: page_output_val,
+                synced_page_skew: page_skew_val,
+                synced_page_margin_linked: page_margin_linked_val,
+                synced_page_margin_sides: page_margin_side_vals,
+                _subscriptions: subs,
+            };
+            let handles = ui.handles();
+            self.scan.controls_ui = Some(ui);
+            return handles;
+        }
+
+        // Sync existing entities from external changes (undo/redo/reset/page/locale switches).
+        let needs_slider_rebuild = self
+            .scan
+            .controls_ui
+            .as_ref()
+            .is_some_and(|ui| ui.synced_thickness != options.thickness);
+        if needs_slider_rebuild {
+            let new_slider = Slider::new(THICKNESS_RANGE, f32::from(options.thickness), cx);
+            let new_subs = Self::subscribe_thickness_slider(&new_slider, cx);
+            if let Some(ui) = self.scan.controls_ui.as_mut() {
+                ui.thickness_slider = new_slider;
+                ui.thickness_subs = new_subs;
+                ui.synced_thickness = options.thickness;
+                ui.live_thickness = None;
+            }
+        }
+
+        let Some(ui) = self.scan.controls_ui.as_mut() else {
+            unreachable!("controls_ui initialized above");
+        };
+
+        let lang_changed = ui.synced_language != lang;
+        let doc_output_changed = ui.synced_doc_output != options.output_mode;
+        if lang_changed {
+            ui.synced_language = lang;
+            let next_doc_output = doc_output_options(&strings);
+            let next_doc_layout = doc_layout_options(&strings);
+            let next_bin = doc_binarization_options(&strings);
+            let next_despeckle = doc_despeckle_options(&strings);
+            let next_page_layout = page_layout_options(&strings);
+            ui.doc_output
+                .update(cx, |s, cx| s.set_options(next_doc_output, cx));
+            ui.doc_layout
+                .update(cx, |s, cx| s.set_options(next_doc_layout, cx));
+            ui.doc_binarization
+                .update(cx, |s, cx| s.set_options(next_bin, cx));
+            ui.doc_despeckle
+                .update(cx, |s, cx| s.set_options(next_despeckle, cx));
+            ui.page_layout
+                .update(cx, |s, cx| s.set_options(next_page_layout, cx));
+            // Reformat decimal separators for the newly active locale.
+            let dewarp_val = options.auto_dewarp_depth;
+            ui.doc_dewarp_depth
+                .update(cx, |f, cx| f.set_value(dewarp_val, None, cx));
+            ui.page_skew
+                .update(cx, |f, cx| f.set_value(page_skew_val, None, cx));
+        }
+        if lang_changed || doc_output_changed {
+            let next_page_output = page_output_options(options.output_mode, &strings);
+            ui.page_output
+                .update(cx, |s, cx| s.set_options(next_page_output, cx));
+        }
+
+        if doc_output_changed {
+            ui.synced_doc_output = options.output_mode;
+            ui.doc_output
+                .update(cx, |s, cx| s.set_selected(Some(options.output_mode), cx));
+        }
+        if ui.synced_doc_layout != options.layout_mode {
+            ui.synced_doc_layout = options.layout_mode;
+            ui.doc_layout
+                .update(cx, |s, cx| s.set_selected(Some(options.layout_mode), cx));
+        }
+        if ui.synced_doc_binarization != options.binarization {
+            ui.synced_doc_binarization = options.binarization;
+            ui.doc_binarization
+                .update(cx, |s, cx| s.set_selected(Some(options.binarization), cx));
+        }
+        if ui.synced_doc_despeckle != options.despeckle_level {
+            ui.synced_doc_despeckle = options.despeckle_level;
+            ui.doc_despeckle.update(cx, |s, cx| {
+                s.set_selected(Some(options.despeckle_level), cx)
+            });
+        }
+        if ui.synced_doc_margins != options.margins_mm {
+            ui.synced_doc_margins = options.margins_mm;
+            let uniform = margins_uniform(options.margins_mm);
+            ui.doc_margin_linked
+                .update(cx, |f, cx| f.set_value(uniform, None, cx));
+            ui.doc_margin_top.update(cx, |f, cx| {
+                f.set_value(Some(options.margins_mm.top_mm), None, cx)
+            });
+            ui.doc_margin_bottom.update(cx, |f, cx| {
+                f.set_value(Some(options.margins_mm.bottom_mm), None, cx)
+            });
+            ui.doc_margin_left.update(cx, |f, cx| {
+                f.set_value(Some(options.margins_mm.left_mm), None, cx)
+            });
+            ui.doc_margin_right.update(cx, |f, cx| {
+                f.set_value(Some(options.margins_mm.right_mm), None, cx)
+            });
+        }
+        if ui.synced_doc_dewarp_depth != options.auto_dewarp_depth {
+            ui.synced_doc_dewarp_depth = options.auto_dewarp_depth;
+            ui.doc_dewarp_depth
+                .update(cx, |f, cx| f.set_value(options.auto_dewarp_depth, None, cx));
+        }
+
+        let page_changed = ui.synced_page_key != page_key;
+        if page_changed {
+            ui.synced_page_key = page_key;
+        }
+        if page_changed || ui.synced_page_layout != page_layout_val {
+            ui.synced_page_layout = page_layout_val;
+            ui.page_layout
+                .update(cx, |s, cx| s.set_selected(page_layout_val, cx));
+        }
+        if page_changed || ui.synced_page_output != page_output_val {
+            ui.synced_page_output = page_output_val;
+            ui.page_output
+                .update(cx, |s, cx| s.set_selected(page_output_val, cx));
+        }
+        if page_changed || ui.synced_page_skew != page_skew_val {
+            ui.synced_page_skew = page_skew_val;
+            ui.page_skew
+                .update(cx, |f, cx| f.set_value(page_skew_val, None, cx));
+        }
+        if page_changed || ui.synced_page_margin_linked != page_margin_linked_val {
+            ui.synced_page_margin_linked = page_margin_linked_val;
+            ui.page_margin_linked
+                .update(cx, |f, cx| f.set_value(page_margin_linked_val, None, cx));
+        }
+        if page_changed || ui.synced_page_margin_sides != page_margin_side_vals {
+            ui.synced_page_margin_sides = page_margin_side_vals;
+            ui.page_margin_top
+                .update(cx, |f, cx| f.set_value(page_margin_side_vals[0], None, cx));
+            ui.page_margin_bottom
+                .update(cx, |f, cx| f.set_value(page_margin_side_vals[1], None, cx));
+            ui.page_margin_left
+                .update(cx, |f, cx| f.set_value(page_margin_side_vals[2], None, cx));
+            ui.page_margin_right
+                .update(cx, |f, cx| f.set_value(page_margin_side_vals[3], None, cx));
+        }
+
+        ui.handles()
+    }
+
     /// The control rows, in keyboard order.
     pub(super) fn scan_rows(&self, cx: &App) -> Vec<Row> {
         let Some(shared) = self.shared() else {
@@ -199,20 +1657,9 @@ impl Viewer {
             act,
             label,
             value,
-            toggled: None,
             enabled: true,
-            section: None,
-            notice: None,
         };
-        let toggle = |act, label: String, on: bool| Row {
-            toggled: Some(if on {
-                accesskit::Toggled::True
-            } else {
-                accesskit::Toggled::False
-            }),
-            value: on_off(on),
-            ..row(act, label, String::new())
-        };
+        let toggle = |act, label: String, on: bool| row(act, label, on_off(on));
         let mut rows = vec![
             row(Act::Back, t("common.back"), String::new()),
             Row {
@@ -280,14 +1727,11 @@ impl Viewer {
             ));
         }
         rows.extend([
-            Row {
-                section: Some(t("scanCleanup.settings.tabs.document")),
-                ..row(
-                    Act::Output,
-                    t("scanCleanup.output.label"),
-                    t(output_key(options.output_mode)),
-                )
-            },
+            row(
+                Act::Output,
+                t("scanCleanup.output.label"),
+                t(output_key(options.output_mode)),
+            ),
             row(
                 Act::Binarization,
                 t("scanCleanup.advanced.binarization.label"),
@@ -365,15 +1809,11 @@ impl Viewer {
                 || t("scanCleanup.advanced.autoDewarpDepthAutomatic"),
                 |depth| format!("{depth:.1}"),
             );
-            rows.push(Row {
-                notice: (options.page_alignment == Alignment::Ink)
-                    .then(|| t("scanCleanup.settings.inkNeedsContentBoxes")),
-                ..row(
-                    Act::DewarpDepth,
-                    t("scanCleanup.advanced.autoDewarpDepth"),
-                    depth_val,
-                )
-            });
+            rows.push(row(
+                Act::DewarpDepth,
+                t("scanCleanup.advanced.autoDewarpDepth"),
+                depth_val,
+            ));
         }
         rows.extend([
             row(
@@ -396,35 +1836,17 @@ impl Viewer {
             },
         ]);
 
-        let page_section_heading = match self.scan.scope {
-            EditScope::All => t("scanCleanup.settings.applyScopes.allPages"),
-            EditScope::Selected => fill(
-                strings.text("scanCleanup.settings.tabs.pages"),
-                &[("count", selected_pages.len().to_string())],
+        rows.push(row(
+            Act::Page,
+            t("scanCleanup.pages.title"),
+            fill(
+                strings.text("scanCleanup.preview.page"),
+                &[
+                    ("page", page.to_string()),
+                    ("total", self.scan_page_count().to_string()),
+                ],
             ),
-            EditScope::Page if selected_pages.len() >= 2 => fill(
-                strings.text("scanCleanup.settings.tabs.pages"),
-                &[("count", selected_pages.len().to_string())],
-            ),
-            EditScope::Page => fill(
-                strings.text("scanCleanup.settings.tabs.page"),
-                &[("page", page.to_string())],
-            ),
-        };
-        rows.push(Row {
-            section: Some(page_section_heading),
-            ..row(
-                Act::Page,
-                t("scanCleanup.pages.title"),
-                fill(
-                    strings.text("scanCleanup.preview.page"),
-                    &[
-                        ("page", page.to_string()),
-                        ("total", self.scan_page_count().to_string()),
-                    ],
-                ),
-            )
-        });
+        ));
 
         let records = review.current(generation);
         let flagged = findings::flagged_pages(
@@ -462,24 +1884,16 @@ impl Viewer {
             review.acknowledged_size_pages.contains(&page),
         );
         for finding in current_findings {
-            let hint = findings::hint_text(finding, current_record, current_size, strings);
-            let mut notice = Some(format!(
-                "{} — {hint}",
-                t(findings::summary_key(finding, current_size))
-            ));
             for answer in findings::answers(finding, current_record, current_size) {
-                rows.push(Row {
-                    notice: notice.take(),
-                    ..row(
-                        Act::FindingAction(answer),
-                        t(findings::answer_label_key(
-                            answer,
-                            current_record,
-                            current_size,
-                        )),
-                        String::new(),
-                    )
-                });
+                rows.push(row(
+                    Act::FindingAction(answer),
+                    t(findings::answer_label_key(
+                        answer,
+                        current_record,
+                        current_size,
+                    )),
+                    String::new(),
+                ));
             }
         }
 
@@ -522,20 +1936,10 @@ impl Viewer {
             ScopeValue::Uniform(Some(mode)) => t(output_key(mode)),
             ScopeValue::Mixed | ScopeValue::Empty => mixed_label.clone(),
         };
-        let (include_toggled, include_val) =
-            match resolve_mixed(scope_overrides.iter().map(|p| !p.excluded)) {
-                ScopeValue::Uniform(included) => (
-                    if included {
-                        accesskit::Toggled::True
-                    } else {
-                        accesskit::Toggled::False
-                    },
-                    on_off(included),
-                ),
-                ScopeValue::Mixed | ScopeValue::Empty => {
-                    (accesskit::Toggled::Mixed, mixed_label.clone())
-                }
-            };
+        let include_val = match resolve_mixed(scope_overrides.iter().map(|p| !p.excluded)) {
+            ScopeValue::Uniform(included) => on_off(included),
+            ScopeValue::Mixed | ScopeValue::Empty => mixed_label.clone(),
+        };
 
         let skew_val = match resolve_mixed(scope_overrides.iter().map(|p| p.manual_skew_degrees)) {
             ScopeValue::Uniform(None) => t("scanCleanup.settings.automatic"),
@@ -579,14 +1983,11 @@ impl Viewer {
                 t("scanCleanup.output.pageLabel"),
                 output_val,
             ),
-            Row {
-                toggled: Some(include_toggled),
-                ..row(
-                    Act::Include,
-                    t("scanCleanup.pages.includeInOutput"),
-                    include_val,
-                )
-            },
+            row(
+                Act::Include,
+                t("scanCleanup.pages.includeInOutput"),
+                include_val,
+            ),
         ]);
         for side in Side::ALL {
             let side_val = match resolve_mixed(scope_overrides.iter().map(|p| {
@@ -636,27 +2037,13 @@ impl Viewer {
                 placement_val,
             ));
         }
-        let effective_output = page_override
-            .output_mode_override
-            .unwrap_or(options.output_mode);
         let zone_mode_val = match self.scan.zone_mode {
             ZoneToolMode::Off => t("scanCleanup.settingsBadges.values.disabled"),
             ZoneToolMode::Picture => t("scanCleanup.zones.picture"),
             ZoneToolMode::Fill => t("scanCleanup.zones.fill"),
         };
-        let zone_notice = if !page_override.manual_zones.picture.is_empty()
-            && !matches!(effective_output, OutputMode::Mixed | OutputMode::Auto)
-        {
-            Some(t("scanCleanup.zones.mixedNote"))
-        } else if self.scan.zone_mode != ZoneToolMode::Off && page_override.manual_zones.is_empty()
-        {
-            Some(t("scanCleanup.zones.emptyHint"))
-        } else {
-            None
-        };
         rows.push(Row {
             enabled: !options.preserve_original_quality,
-            notice: zone_notice,
             ..row(Act::ZoneMode, t("scanCleanup.zones.toggle"), zone_mode_val)
         });
         if !options.preserve_original_quality
@@ -1283,220 +2670,2134 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Renders the Scan Cleanup Settings Panel (`ScanCleanupSettingsPanel.vue` parity) with
+    /// Document and Page tabs backed by persistent GPUI controls from `crate::ui`.
     pub(super) fn scan_rail(
-        &self,
-        rows: Vec<Row>,
-        focused: bool,
+        &mut self,
+        _rows: Vec<Row>,
+        _focused: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = self.scan.row.min(rows.len().saturating_sub(1));
-        let mut rail = div()
+        let handles = self.ensure_scan_controls_ui(cx);
+        let active = &cx.global::<Settings>().active;
+        let dark = active.dark;
+        let scale = active.scale();
+        let strings = active.strings.clone();
+        let s = |v: f32| px(v * scale);
+
+        let options = self.scan_options(cx);
+        let page = self.scan.page;
+        let selected_pages = self.scan_selected_pages();
+        let is_multi = selected_pages.len() >= 2;
+        let has_page_overrides = match self.scan_scope_pages() {
+            None => {
+                !options.page_override_defaults.is_default() || !options.page_overrides.is_empty()
+            }
+            Some(pages) => pages.iter().any(|p| options.page_overrides.contains_key(p)),
+        };
+
+        let page_tab_label = if is_multi {
+            fill(
+                strings.text("scanCleanup.settings.tabs.pages"),
+                &[("count", selected_pages.len().to_string())],
+            )
+        } else {
+            fill(
+                strings.text("scanCleanup.settings.tabs.page"),
+                &[("page", page.to_string())],
+            )
+        };
+
+        let viewer_tab = cx.entity();
+        let tab_bar = div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_stretch()
+            .w_full()
+            .min_h(s(tokens::SCAN_HEADER_HEIGHT))
+            .px(s(tokens::SPACE_12XL))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                SegmentedControl::new(
+                    "scan-settings-tabs",
+                    strings.text("scanCleanup.settings.title").to_owned(),
+                    vec![
+                        SegmentOption::new(
+                            SettingsTab::Document,
+                            strings
+                                .text("scanCleanup.settings.tabs.document")
+                                .to_owned(),
+                        ),
+                        SegmentOption::new(SettingsTab::Page, page_tab_label),
+                    ],
+                    self.scan.settings_tab,
+                )
+                .tabs()
+                .on_change(move |next, _, cx| {
+                    viewer_tab.update(cx, |viewer, cx| {
+                        if viewer.scan.settings_tab != next {
+                            viewer.scan.settings_tab = next;
+                            cx.notify();
+                        }
+                    });
+                }),
+            )
+            // Fixed-position override indicator on the Page tab so toggling overrides never shifts tab widths.
+            .when(has_page_overrides, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(s(14.0))
+                        .right(s(tokens::SPACE_12XL + 4.0))
+                        .size(s(6.0))
+                        .rounded_full()
+                        .bg(theme.primary),
+                )
+            });
+
+        let body_content = match self.scan.settings_tab {
+            SettingsTab::Document => {
+                self.scan_document_tab(&options, &handles, &strings, theme, dark, scale, cx)
+            }
+            SettingsTab::Page => {
+                self.scan_page_tab(&options, &handles, &strings, theme, dark, scale, cx)
+            }
+        };
+
+        let scroll_body = div()
+            .id("scan-settings-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(s(tokens::SPACE_10XL))
+            .gap(s(tokens::SPACE_10XL))
+            .child(body_content);
+
+        div()
             .id("scan-settings")
-            .role(Role::List)
+            .debug_selector(|| "scan-settings".into())
+            .role(Role::Region)
             .aria_label(SharedString::from(text(cx, "scanCleanup.settings.title")))
             .flex()
             .flex_col()
-            .map(|s| {
+            .bg(theme.chrome)
+            .border_color(theme.border)
+            .map(|el| {
                 if self.scan.narrow {
-                    s.flex_1().min_h(px(NARROW_SETTINGS_HEIGHT)).border_t_1()
+                    el.flex_1()
+                        .w_full()
+                        .min_h(px(NARROW_SETTINGS_HEIGHT))
+                        .border_t_1()
                 } else {
-                    s.flex_none().w(px(RAIL)).h_full().min_h_0().border_r_1()
+                    el.flex_none()
+                        .w(px(self.scan.settings_width))
+                        .h_full()
+                        .min_h_0()
+                        .border_l_1()
                 }
             })
-            .gap_1()
-            .p_2()
-            .border_color(theme.border)
-            .overflow_y_scroll();
-        for (index, row) in rows.into_iter().enumerate() {
-            if matches!(
-                row.act,
-                Act::Back
-                    | Act::Undo
-                    | Act::Redo
-                    | Act::ZoomOut
-                    | Act::ZoomReset
-                    | Act::ZoomIn
-                    | Act::Detection
-                    | Act::CleanUp
-                    | Act::CleanUpPage
-                    | Act::StopRun
-            ) {
-                continue;
-            }
-            if let Some(section) = row.section.clone() {
-                rail = rail.child(
-                    div()
-                        .id(("scan-section", index))
-                        .role(Role::Heading)
-                        .pt_2()
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .child(section),
-                );
-            }
-            if let Some(notice) = row.notice.clone() {
-                rail = rail.child(
-                    div()
-                        .id(("scan-finding-notice", index))
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(notice.clone()))
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.warning)
-                        .text_xs()
-                        .text_color(theme.warning)
-                        .whitespace_normal()
-                        .child(notice),
-                );
-            }
-            rail = rail.child(self.scan_row(index, row, focused && index == selected, theme, cx));
-        }
-        rail.into_any_element()
+            .child(tab_bar)
+            .child(scroll_body)
+            .into_any_element()
     }
 
-    pub(super) fn scan_row(
+    #[allow(clippy::too_many_arguments)]
+    fn scan_document_tab(
         &self,
-        index: usize,
-        row: Row,
-        current: bool,
+        options: &Options,
+        handles: &ControlsHandles,
+        strings: &Strings,
         theme: &Theme,
+        dark: bool,
+        scale: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let act = row.act;
-        let steps = !matches!(
-            act,
-            Act::Back
-                | Act::Undo
-                | Act::Redo
-                | Act::ZoomOut
-                | Act::ZoomReset
-                | Act::ZoomIn
-                | Act::Detection
-                | Act::CleanUp
-                | Act::CleanUpPage
-                | Act::StopRun
-                | Act::ResetDocument
-                | Act::ResetPage
-                | Act::ResetPageMargins
-                | Act::PrevFlagged
-                | Act::NextFlagged
-                | Act::FindingAction(_)
-                | Act::AddZone
-                | Act::ZoneItem(_, _)
-                | Act::DeleteZone
-                | Act::ContentBox(_)
-        ) && row.toggled.is_none();
-        let aria = if row.value.is_empty() {
-            row.label.clone()
+        let s = |v: f32| px(v * scale);
+        let t = |key: &'static str| strings.text(key).to_owned();
+        let dec_label = t("common.decrement");
+        let inc_label = t("common.increment");
+        let unit_mm = t("scanCleanup.margins.unit");
+        let lossless = options.preserve_original_quality;
+        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let primary_fg: Hsla = rgba(palette.primary_fg).into();
+
+        let blank_page_count = self
+            .shared()
+            .and_then(|shared| {
+                let doc = shared.read(cx);
+                doc.scan
+                    .current(doc.generation)
+                    .map(|r| r.pages.iter().filter(|p| p.blank()).count())
+            })
+            .unwrap_or(0);
+
+        let preview_output_mode = self
+            .scan_current_preview()
+            .and_then(|shown| shown.outputs.first().map(|o| o.mode));
+
+        // --- 1. Output group ---
+        let mut output_info_body = div()
+            .flex()
+            .flex_col()
+            .w(s(tokens::SCAN_DETAILS_WIDTH.min(312.0)))
+            .p(s(tokens::SPACE_9XL))
+            .gap(s(tokens::SPACE_3XL));
+        for &mode in OutputMode::ALL {
+            output_info_body = output_info_body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(tokens::SPACE_3XS))
+                    .child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.strong)
+                            .child(t(output_key(mode))),
+                    )
+                    .child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_KICKER))
+                            .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                            .text_color(theme.muted)
+                            .whitespace_normal()
+                            .child(t(output_description_key(mode))),
+                    ),
+            );
+        }
+        output_info_body = output_info_body
+            .child(div().w_full().h(px(1.0)).bg(theme.border))
+            .child(
+                div()
+                    .text_size(s(tokens::TEXT_SIZE_KICKER))
+                    .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                    .text_color(theme.muted)
+                    .whitespace_normal()
+                    .child(t("scanCleanup.rasterNotice")),
+            )
+            .child(
+                div()
+                    .text_size(s(tokens::TEXT_SIZE_KICKER))
+                    .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                    .text_color(theme.muted)
+                    .whitespace_normal()
+                    .child(t("scanCleanup.lossNotice")),
+            );
+
+        let info_pop = handles.output_info_popover.clone();
+        let output_info_trigger =
+            IconButton::new("scan-output-info-btn", "ph:info", t("scanCleanup.details"))
+                .size(s(tokens::CONTROL_HEIGHT_XS))
+                .icon_size(s(tokens::ICON_SIZE_XS))
+                .on_click(move |_, window, cx| {
+                    info_pop.update(cx, |p, cx| p.toggle(window, cx));
+                });
+
+        let output_note = if lossless {
+            t("scanCleanup.output.losslessDisabledOptions")
         } else {
-            format!("{} {}", row.label, row.value)
+            t(output_description_key(options.output_mode))
         };
-        let role = if row.toggled.is_some() {
-            Role::CheckBox
-        } else if steps {
-            Role::SpinButton
-        } else {
-            Role::Button
-        };
-        let arrow = |id: &'static str, glyph: &'static str, delta: i32| {
-            div()
-                .id(SharedString::from(format!("{}-{id}", act.id())))
-                .role(Role::Button)
-                .aria_label(SharedString::from(text(
+
+        let viewer_lossless = cx.entity();
+        let output_section = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(s(tokens::SPACE_MD))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .gap(s(tokens::SPACE_SM))
+                    .child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.strong)
+                            .child(t("scanCleanup.output.label")),
+                    )
+                    .child(
+                        popover(
+                            &handles.output_info_popover,
+                            "scan-output-info-popover",
+                            t("scanCleanup.details"),
+                            output_info_trigger,
+                            output_info_body,
+                            cx,
+                        )
+                        .side(PopoverSide::Bottom)
+                        .align(PopoverAlign::End),
+                    ),
+            )
+            .child(
+                select(
+                    &handles.doc_output,
+                    "scan-doc-output",
+                    t("scanCleanup.output.label"),
                     cx,
-                    if delta < 0 {
-                        "common.decrement"
-                    } else {
-                        "common.increment"
-                    },
-                )))
-                .px_1()
-                .rounded_sm()
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.selected))
-                .child(glyph)
-                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                    window.prevent_default()
-                })
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.scan.row = index;
-                    viewer.scan_apply(act, delta, window, cx);
-                    cx.stop_propagation();
-                }))
-        };
-        let mut value = div()
+                )
+                .disabled(lossless),
+            )
+            .child(
+                div()
+                    .text_size(s(tokens::TEXT_SIZE_KICKER))
+                    .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                    .text_color(theme.muted)
+                    .whitespace_normal()
+                    .child(output_note),
+            )
+            .child(
+                Switch::new("scan-doc-lossless", lossless)
+                    .size(SwitchSize::Sm)
+                    .label(t("scanCleanup.output.preserveOriginalQuality"))
+                    .on_change(move |checked, _, cx| {
+                        viewer_lossless.update(cx, |viewer, cx| {
+                            viewer.scan_edit(|o| o.preserve_original_quality = checked, cx);
+                        });
+                    }),
+            )
+            .when(!lossless, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(tokens::SPACE_SM))
+                        .text_size(s(tokens::TEXT_SIZE_KICKER))
+                        .text_color(theme.muted)
+                        .child(
+                            svg()
+                                .path("ph:info")
+                                .size(s(tokens::ICON_SIZE_XS))
+                                .flex_none()
+                                .text_color(theme.dimmed),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(t("scanCleanup.imageOnly")),
+                        ),
+                )
+            });
+
+        // --- 2. Layout group ---
+        let show_reading_order = options.layout_mode != LayoutMode::ForceSingle;
+        let viewer_ro = cx.entity();
+        let layout_section = div()
             .flex()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .ml_auto()
-            .max_w_full()
-            .text_color(theme.primary);
-        if steps && row.enabled {
-            value = value.child(arrow("less", "‹", -1));
-        }
-        value = value.child(div().min_w_0().whitespace_normal().child(row.value));
-        if steps && row.enabled {
-            value = value.child(arrow("more", "›", 1));
-        }
-        div()
-            .id(act.id())
-            .role(role)
-            .aria_label(SharedString::from(aria))
-            .aria_selected(current)
-            .when_some(row.toggled, |s, toggled| s.aria_toggled(toggled))
-            .when(current, |s| s.bg(theme.selected).aria_active_descendant())
-            .flex()
-            .flex_wrap()
-            .justify_between()
-            .items_center()
-            .gap_x_2()
-            .gap_y_0p5()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .text_sm()
-            .when(!row.enabled, |s| s.opacity(0.45))
-            .child(div().max_w_full().whitespace_normal().child(row.label))
-            .child(value)
-            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                window.prevent_default()
-            })
-            .when(row.enabled, |s| {
-                s.cursor_pointer()
-                    .hover(move |s| s.bg(theme.selected))
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        viewer.scan.active_placement = None;
-                        viewer.scan.row = index;
-                        if !steps
-                            || matches!(
-                                act,
-                                Act::Output
-                                    | Act::Binarization
-                                    | Act::Layout
-                                    | Act::ReadingOrder
-                                    | Act::Alignment
-                                    | Act::Despeckle
-                                    | Act::DewarpDepth
-                                    | Act::PageScope
-                                    | Act::CopyToScope
-                                    | Act::Rotation
-                                    | Act::PageSkew
-                                    | Act::PageLayout
-                                    | Act::ManualSplit
-                                    | Act::PageOutput
-                                    | Act::PagePlacement(_)
-                                    | Act::ZoneMode
-                                    | Act::ZoneLayer
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .pt(s(tokens::SPACE_10XL))
+            .border_t_1()
+            .border_color(theme.border)
+            .gap(s(tokens::SPACE_3XL))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(tokens::SPACE_MD))
+                    .child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.strong)
+                            .child(t("scanCleanup.groups.layout")),
+                    )
+                    .child(select(
+                        &handles.doc_layout,
+                        "scan-doc-layout",
+                        t("scanCleanup.layout.label"),
+                        cx,
+                    )),
+            )
+            .when(show_reading_order, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(s(tokens::SPACE_MD))
+                        .child(
+                            div()
+                                .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .child(t("scanCleanup.layout.readingOrder")),
+                        )
+                        .child(
+                            SegmentedControl::new(
+                                "scan-doc-reading-order",
+                                t("scanCleanup.layout.readingOrder"),
+                                vec![
+                                    SegmentOption::new(
+                                        ReadingOrder::Ltr,
+                                        t("scanCleanup.layout.leftToRight"),
+                                    ),
+                                    SegmentOption::new(
+                                        ReadingOrder::Rtl,
+                                        t("scanCleanup.layout.rightToLeft"),
+                                    ),
+                                ],
+                                options.reading_order,
                             )
-                        {
-                            viewer.scan_apply(act, 0, window, cx);
-                        }
-                    }))
-            })
+                            .on_change(move |order, _, cx| {
+                                viewer_ro.update(cx, |viewer, cx| {
+                                    viewer.scan_edit(|o| o.reading_order = order, cx);
+                                });
+                            }),
+                        ),
+                )
+            });
+
+        // --- 3. Crop & Cleanup + Page size & Margins group ---
+        let viewer_crop = cx.entity();
+        let viewer_blank = cx.entity();
+        let viewer_match = cx.entity();
+        let viewer_link = cx.entity();
+        let viewer_place = cx.entity();
+        let margins_linked = self.scan.margins_linked;
+
+        let mut crop_size_section = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .pt(s(tokens::SPACE_10XL))
+            .border_t_1()
+            .border_color(theme.border)
+            .gap(s(tokens::SPACE_3XL))
+            .child(
+                div()
+                    .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.strong)
+                    .child(t("scanCleanup.groups.cropAndSize")),
+            )
+            .child(
+                Switch::new("scan-doc-crop", options.crop)
+                    .size(SwitchSize::Sm)
+                    .label(t("scanCleanup.crop.label"))
+                    .on_change(move |checked, _, cx| {
+                        viewer_crop.update(cx, |viewer, cx| {
+                            viewer.scan_edit(|o| o.crop = checked, cx);
+                        });
+                    }),
+            );
+
+        if !lossless {
+            crop_size_section = crop_size_section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(tokens::SPACE_SM))
+                    .child(
+                        Switch::new("scan-doc-skip-blank", options.skip_blank_pages)
+                            .size(SwitchSize::Sm)
+                            .label(t("scanCleanup.crop.skipBlank"))
+                            .on_change(move |checked, _, cx| {
+                                viewer_blank.update(cx, |viewer, cx| {
+                                    viewer.scan_edit(|o| o.skip_blank_pages = checked, cx);
+                                });
+                            }),
+                    )
+                    .when(blank_page_count > 0, |el| {
+                        el.child(
+                            div().pl(s(40.0)).child(
+                                Badge::new(
+                                    strings
+                                        .count("scanCleanup.crop.blankDetected", blank_page_count),
+                                )
+                                .tone(BadgeTone::Neutral)
+                                .variant(BadgeVariant::Soft)
+                                .size(BadgeSize::Sm),
+                            ),
+                        )
+                    }),
+            );
+        }
+
+        crop_size_section = crop_size_section.child(
+            Switch::new("scan-doc-match-size", options.match_page_size)
+                .size(SwitchSize::Sm)
+                .label(t("scanCleanup.pageSize.match"))
+                .on_change(move |checked, _, cx| {
+                    viewer_match.update(cx, |viewer, cx| {
+                        viewer.scan_edit(|o| o.match_page_size = checked, cx);
+                    });
+                }),
+        );
+
+        if options.match_page_size {
+            let choose_doc_placement: AlignmentCallback = Arc::new(move |alignment, _, cx| {
+                viewer_place.update(cx, |viewer, cx| {
+                    viewer.scan_edit(|o| o.page_alignment = alignment, cx);
+                });
+            });
+            let ink_dewarp_hint =
+                options.page_alignment == Alignment::Ink && options.auto_dewarp && !lossless;
+            crop_size_section = crop_size_section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(tokens::SPACE_MD))
+                    .child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(t("scanCleanup.settings.contentPlacement")),
+                    )
+                    .child(placement_picker(
+                        &handles.doc_placement_popover,
+                        "scan-doc-placement",
+                        t("scanCleanup.settings.contentPlacement"),
+                        Some(options.page_alignment),
+                        false,
+                        false,
+                        choose_doc_placement,
+                        strings,
+                        theme,
+                        dark,
+                        scale,
+                        cx,
+                    ))
+                    .when(ink_dewarp_hint, |el| {
+                        el.child(
+                            div()
+                                .text_size(s(tokens::TEXT_SIZE_KICKER))
+                                .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                                .text_color(theme.muted)
+                                .whitespace_normal()
+                                .child(t("scanCleanup.settings.inkNeedsContentBoxes")),
+                        )
+                    }),
+            );
+        }
+
+        // Document Margins block with hover guide trigger
+        let doc_margins_header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .gap(s(tokens::SPACE_SM))
+            .child(
+                div()
+                    .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child(t("scanCleanup.margins.title")),
+            )
+            .child(
+                IconButton::new(
+                    "scan-doc-margins-link",
+                    if margins_linked {
+                        "ph:link-simple"
+                    } else {
+                        "ph:link-simple-break"
+                    },
+                    t("scanCleanup.margins.link"),
+                )
+                .tooltip_text(t("scanCleanup.margins.linkTooltip"))
+                .pressed(margins_linked)
+                .size(s(tokens::CONTROL_HEIGHT_XS))
+                .icon_size(s(tokens::ICON_SIZE_XS))
+                .on_click(move |_, _, cx| {
+                    viewer_link.update(cx, |viewer, cx| {
+                        viewer.scan.margins_linked = !viewer.scan.margins_linked;
+                        cx.notify();
+                    });
+                }),
+            );
+
+        let doc_margins_inputs: AnyElement = if margins_linked {
+            number_field(
+                &handles.doc_margin_linked,
+                "scan-doc-margin-all",
+                t("scanCleanup.margins.all"),
+                dec_label.clone(),
+                inc_label.clone(),
+                cx,
+            )
+            .unit_suffix(unit_mm.clone())
+            .density(NumberDensity::Compact)
             .into_any_element()
+        } else {
+            let make_side_cell = |entity: &Entity<NumberField>, id: &'static str, side: Side| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(s(tokens::SPACE_3XS))
+                    .child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                            .text_color(theme.muted)
+                            .child(t(side.margin_key())),
+                    )
+                    .child(
+                        number_field(
+                            entity,
+                            id,
+                            t(side.margin_key()),
+                            dec_label.clone(),
+                            inc_label.clone(),
+                            cx,
+                        )
+                        .unit_suffix(unit_mm.clone())
+                        .density(NumberDensity::Compact),
+                    )
+            };
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .gap(s(tokens::SPACE_SM))
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .gap(s(tokens::SPACE_SM))
+                        .child(make_side_cell(
+                            &handles.doc_margin_top,
+                            "scan-doc-margin-top",
+                            Side::Top,
+                        ))
+                        .child(make_side_cell(
+                            &handles.doc_margin_bottom,
+                            "scan-doc-margin-bottom",
+                            Side::Bottom,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .gap(s(tokens::SPACE_SM))
+                        .child(make_side_cell(
+                            &handles.doc_margin_left,
+                            "scan-doc-margin-left",
+                            Side::Left,
+                        ))
+                        .child(make_side_cell(
+                            &handles.doc_margin_right,
+                            "scan-doc-margin-right",
+                            Side::Right,
+                        )),
+                )
+                .into_any_element()
+        };
+
+        crop_size_section = crop_size_section.child(
+            div()
+                .id("scan-doc-margins-group")
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .gap(s(tokens::SPACE_MD))
+                .on_hover(cx.listener(|viewer, entered: &bool, _, cx| {
+                    if viewer.scan.margin_boundary_visible != *entered {
+                        viewer.scan.margin_boundary_visible = *entered;
+                        cx.notify();
+                    }
+                }))
+                .child(doc_margins_header)
+                .child(doc_margins_inputs),
+        );
+
+        // --- 4. Advanced disclosure ---
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(s(tokens::SPACE_10XL))
+            .child(output_section)
+            .child(layout_section)
+            .child(crop_size_section);
+
+        if !lossless {
+            let shown_thickness = handles.live_thickness.unwrap_or(options.thickness);
+            let non_default_count = usize::from(options.binarization != Binarization::Auto)
+                + usize::from(!options.normalize_illumination)
+                + usize::from(options.auto_dewarp)
+                + usize::from(options.despeckle_level != Despeckle::Normal)
+                + usize::from(options.thickness != 0);
+
+            let viewer_adv = cx.entity();
+            let viewer_illum = cx.entity();
+            let viewer_dewarp = cx.entity();
+            let viewer_dewarp_reset = cx.entity();
+
+            let mut disclosure = Disclosure::new(
+                "scan-doc-advanced",
+                t("scanCleanup.advanced.title"),
+                self.scan.advanced_open,
+                move |open, _, cx| {
+                    viewer_adv.update(cx, |viewer, cx| {
+                        viewer.scan.advanced_open = open;
+                        cx.notify();
+                    });
+                },
+            )
+            .caret_side(CaretSide::Trailing);
+
+            if !self.scan.advanced_open && non_default_count > 0 {
+                let badge_label = if options.thickness != 0 {
+                    format_thickness(options.thickness)
+                } else {
+                    non_default_count.to_string()
+                };
+                disclosure = disclosure.badge(
+                    Badge::new(badge_label)
+                        .tone(BadgeTone::Primary)
+                        .variant(BadgeVariant::Subtle),
+                );
+            }
+
+            // Binarization
+            disclosure = disclosure.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(tokens::SPACE_MD))
+                    .child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(t("scanCleanup.advanced.binarization.label")),
+                    )
+                    .child(select(
+                        &handles.doc_binarization,
+                        "scan-doc-binarization",
+                        t("scanCleanup.advanced.binarization.label"),
+                        cx,
+                    )),
+            );
+
+            // Normalize illumination
+            disclosure = disclosure.child(
+                Switch::new("scan-doc-illumination", options.normalize_illumination)
+                    .size(SwitchSize::Sm)
+                    .label(t("scanCleanup.advanced.normalizeIllumination"))
+                    .on_change(move |checked, _, cx| {
+                        viewer_illum.update(cx, |viewer, cx| {
+                            viewer.scan_edit(|o| o.normalize_illumination = checked, cx);
+                        });
+                    }),
+            );
+
+            // Auto dewarp + optional dewarp depth
+            disclosure = disclosure.child(
+                Switch::new("scan-doc-dewarp", options.auto_dewarp)
+                    .size(SwitchSize::Sm)
+                    .label(t("scanCleanup.advanced.autoDewarp"))
+                    .on_change(move |checked, _, cx| {
+                        viewer_dewarp.update(cx, |viewer, cx| {
+                            viewer.scan_edit(|o| o.auto_dewarp = checked, cx);
+                        });
+                    }),
+            );
+
+            if options.auto_dewarp {
+                let depth_state = match options.auto_dewarp_depth {
+                    None => AutoValueState::Auto,
+                    Some(depth) => AutoValueState::Manual(format!("{depth:.1}")),
+                };
+                let depth_entry = number_field(
+                    &handles.doc_dewarp_depth,
+                    "scan-doc-dewarp-depth",
+                    t("scanCleanup.advanced.autoDewarpDepth"),
+                    dec_label.clone(),
+                    inc_label.clone(),
+                    cx,
+                )
+                .placeholder(t("scanCleanup.advanced.autoDewarpDepthAutomatic"))
+                .density(NumberDensity::Compact)
+                .into_any_element();
+                disclosure = disclosure.child(auto_value_row(
+                    "scan-doc-dewarp-depth",
+                    t("scanCleanup.advanced.autoDewarpDepth"),
+                    depth_state,
+                    Some(depth_entry),
+                    Box::new(move |_, _, cx| {
+                        viewer_dewarp_reset.update(cx, |viewer, cx| {
+                            viewer.scan_edit(|o| o.auto_dewarp_depth = None, cx);
+                        });
+                    }),
+                    strings,
+                    theme,
+                    scale,
+                ));
+            }
+
+            // Despeckle
+            disclosure = disclosure.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(tokens::SPACE_MD))
+                    .child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(t("scanCleanup.advanced.despeckle.label")),
+                    )
+                    .child(select(
+                        &handles.doc_despeckle,
+                        "scan-doc-despeckle",
+                        t("scanCleanup.advanced.despeckle.label"),
+                        cx,
+                    )),
+            );
+
+            // Stroke thickness / B&W threshold slider
+            let bw_note = match preview_output_mode {
+                Some(OutputMode::Grayscale) => Some(fill(
+                    strings.text("scanCleanup.advanced.bwThreshold.previewUnaffected"),
+                    &[("mode", t("scanCleanup.output.grayscale"))],
+                )),
+                Some(OutputMode::Color) => Some(fill(
+                    strings.text("scanCleanup.advanced.bwThreshold.previewUnaffected"),
+                    &[("mode", t("scanCleanup.output.color"))],
+                )),
+                _ => None,
+            };
+            disclosure = disclosure.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(tokens::SPACE_MD))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .w_full()
+                            .child(
+                                div()
+                                    .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(t("scanCleanup.advanced.bwThreshold.label")),
+                            )
+                            .child(
+                                div()
+                                    .font(font(tokens::FONT_MONO[0]))
+                                    .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if shown_thickness != 0 {
+                                        theme.primary
+                                    } else {
+                                        theme.muted
+                                    })
+                                    .child(format_thickness(shown_thickness)),
+                            ),
+                    )
+                    .child(slider(
+                        &handles.thickness_slider,
+                        t("scanCleanup.advanced.bwThreshold.label"),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .w_full()
+                            .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                            .text_color(theme.dimmed)
+                            .child(t("scanCleanup.advanced.bwThreshold.lessInk"))
+                            .child(div().font(font(tokens::FONT_MONO[0])).child("0"))
+                            .child(t("scanCleanup.advanced.bwThreshold.moreInk")),
+                    )
+                    .when_some(bw_note, |el, note| {
+                        el.child(
+                            div()
+                                .text_size(s(tokens::TEXT_SIZE_KICKER))
+                                .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                                .text_color(theme.muted)
+                                .whitespace_normal()
+                                .child(note),
+                        )
+                    }),
+            );
+
+            root = root.child(
+                div()
+                    .w_full()
+                    .pt(s(tokens::SPACE_10XL))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(disclosure),
+            );
+        }
+
+        // --- 5. Reset Document footer with confirmation popover ---
+        let resettable = *options != Options::default();
+        let pop_reset = handles.reset_doc_popover.clone();
+        let pop_cancel = handles.reset_doc_popover.clone();
+        let pop_confirm = handles.reset_doc_popover.clone();
+        let viewer_reset = cx.entity();
+
+        let reset_trigger = panel_action_button(
+            "scan-doc-reset-btn",
+            None,
+            t("scanCleanup.settingsBadges.reset"),
+            Some("ph:arrow-u-up-left"),
+            None,
+            theme.chrome,
+            theme.hover,
+            theme.text,
+            theme.strong_border,
+            !resettable,
+            move |_, window, cx| {
+                pop_reset.update(cx, |p, cx| p.toggle(window, cx));
+            },
+            theme,
+            scale,
+        );
+
+        let reset_confirm_body = div()
+            .flex()
+            .flex_col()
+            .w(s(tokens::SCAN_RESET_CONFIRMATION_WIDTH))
+            .p(s(tokens::SPACE_9XL))
+            .gap(s(tokens::SPACE_3XL))
+            .child(
+                div()
+                    .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.strong)
+                    .whitespace_normal()
+                    .child(t("scanCleanup.settings.resetDocument.confirm")),
+            )
+            .child(
+                div()
+                    .text_size(s(tokens::TEXT_SIZE_KICKER))
+                    .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                    .text_color(theme.muted)
+                    .whitespace_normal()
+                    .child(t("scanCleanup.settings.resetDocument.body")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(s(tokens::SPACE_SM))
+                    .child(
+                        div()
+                            .id("scan-doc-reset-cancel")
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(t("common.cancel")))
+                            .px(s(tokens::SPACE_6XL))
+                            .py(s(tokens::SPACE_SM))
+                            .rounded(s(tokens::CONTROL_RADIUS))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .keyboard_control(*theme)
+                            .cursor_pointer()
+                            .hover({
+                                let hover = theme.hover;
+                                move |st| st.bg(hover)
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(move |_, window, cx| {
+                                pop_cancel.update(cx, |p, cx| p.close(true, window, cx));
+                            })
+                            .child(t("common.cancel")),
+                    )
+                    .child(
+                        div()
+                            .id("scan-doc-reset-confirm")
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(t("scanCleanup.pages.resetAction")))
+                            .px(s(tokens::SPACE_6XL))
+                            .py(s(tokens::SPACE_SM))
+                            .rounded(s(tokens::CONTROL_RADIUS))
+                            .border_1()
+                            .border_color(theme.error)
+                            .bg(theme.error)
+                            .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(primary_fg)
+                            .keyboard_control(*theme)
+                            .cursor_pointer()
+                            .hover({
+                                let err_hover = theme.error.opacity(0.88);
+                                move |st| st.bg(err_hover)
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(move |_, window, cx| {
+                                viewer_reset.update(cx, |viewer, cx| {
+                                    viewer.scan_edit(|o| *o = Options::default(), cx);
+                                });
+                                pop_confirm.update(cx, |p, cx| p.close(true, window, cx));
+                            })
+                            .child(t("scanCleanup.pages.resetAction")),
+                    ),
+            );
+
+        root = root.child(
+            div()
+                .w_full()
+                .pt(s(tokens::SPACE_10XL))
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    popover(
+                        &handles.reset_doc_popover,
+                        "scan-doc-reset-popover",
+                        t("scanCleanup.settings.resetDocument.confirm"),
+                        reset_trigger,
+                        reset_confirm_body,
+                        cx,
+                    )
+                    .side(PopoverSide::Top)
+                    .align(PopoverAlign::Center)
+                    .disabled(!resettable),
+                ),
+        );
+
+        root.into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_page_tab(
+        &self,
+        options: &Options,
+        handles: &ControlsHandles,
+        strings: &Strings,
+        theme: &Theme,
+        dark: bool,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = |v: f32| px(v * scale);
+        let t = |key: &'static str| strings.text(key).to_owned();
+        let dec_label = t("common.decrement");
+        let inc_label = t("common.increment");
+        let unit_mm = t("scanCleanup.margins.unit");
+        let mixed_label = t("scanCleanup.settings.mixed");
+        let lossless = options.preserve_original_quality;
+
+        let page = self.scan.page;
+        let page_override = options.page(page);
+        let selected_pages = self.scan_selected_pages();
+        let is_multi = selected_pages.len() >= 2;
+        let scope_overrides = self.scan_scope_overrides(options);
+        let defaults = &options.page_override_defaults;
+
+        let (current_record, current_size, size_acked, run_active) =
+            if let Some(shared) = self.shared() {
+                let doc = shared.read(cx);
+                let review = &doc.scan;
+                let records = review.current(doc.generation);
+                let record = records.and_then(|r| r.page(page)).cloned();
+                let size = options
+                    .match_page_size
+                    .then(|| records.and_then(|r| r.size_review(page)).cloned())
+                    .flatten();
+                let acked = review.acknowledged_size_pages.contains(&page);
+                let running = review.run.is_some() || review.has_queued_run();
+                (record, size, acked, running)
+            } else {
+                (None, None, false, false)
+            };
+
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(s(tokens::SPACE_10XL));
+
+        // --- 1. Multi-page banner ---
+        if is_multi {
+            let banner_text = fill(
+                strings.text("scanCleanup.settings.tabs.pages"),
+                &[("count", selected_pages.len().to_string())],
+            );
+            root = root.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .px(s(tokens::SPACE_6XL))
+                    .py(s(tokens::SPACE_SM))
+                    .rounded(s(tokens::RADIUS_MD))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.accent_soft)
+                    .child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.strong)
+                            .child(banner_text),
+                    )
+                    .child(
+                        Badge::new(t("scanCleanup.settings.override"))
+                            .tone(BadgeTone::Primary)
+                            .variant(BadgeVariant::Subtle),
+                    ),
+            );
+        }
+
+        // --- 2. Page Findings (ScanCleanupPageFindings) ---
+        if !is_multi {
+            let current_findings = findings::page_findings(
+                current_record.as_ref(),
+                &page_override,
+                current_size.as_ref(),
+                size_acked,
+            );
+            if !current_findings.is_empty() {
+                root = root.child(self.scan_findings_card(
+                    &current_findings,
+                    current_record.as_ref(),
+                    current_size.as_ref(),
+                    strings,
+                    theme,
+                    dark,
+                    scale,
+                    cx,
+                ));
+            }
+        }
+
+        // --- 3. Include in output ---
+        let include_scope = resolve_mixed(scope_overrides.iter().map(|p| !p.excluded));
+        let include_mixed = matches!(include_scope, ScopeValue::Mixed);
+        let include_checked = matches!(include_scope, ScopeValue::Uniform(true));
+        let include_overridden = scope_overrides
+            .iter()
+            .any(|p| p.excluded != defaults.excluded);
+        let default_excluded = defaults.excluded;
+        let viewer_inc = cx.entity();
+        let viewer_inc_reset = cx.entity();
+
+        root = root.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(s(tokens::SPACE_MD))
+                .child(setting_label(
+                    "scan-page-include",
+                    t("scanCleanup.pages.includeInOutput"),
+                    false,
+                    include_overridden,
+                    include_mixed,
+                    true,
+                    Some(Box::new(move |_, _, cx| {
+                        viewer_inc_reset.update(cx, |viewer, cx| {
+                            viewer.scan_edit_scope(|p| p.excluded = default_excluded, cx);
+                        });
+                    })),
+                    strings,
+                    theme,
+                    scale,
+                ))
+                .child(
+                    Switch::new("scan-page-include-switch", include_checked)
+                        .size(SwitchSize::Sm)
+                        .label(t(if include_checked || include_mixed {
+                            "scanCleanup.pages.includeInOutput"
+                        } else {
+                            "scanCleanup.pages.excludedFromOutput"
+                        }))
+                        .on_change(move |checked, _, cx| {
+                            viewer_inc.update(cx, |viewer, cx| {
+                                viewer.scan_edit_scope(|p| p.excluded = !checked, cx);
+                            });
+                        }),
+                ),
+        );
+
+        // --- 4. Rotation ---
+        let rotation_scope = resolve_mixed(scope_overrides.iter().map(|p| p.rotation_degrees));
+        let rotation_mixed = matches!(rotation_scope, ScopeValue::Mixed);
+        let rotation_selected = match rotation_scope {
+            ScopeValue::Uniform(deg) => Some(deg),
+            ScopeValue::Mixed | ScopeValue::Empty => None,
+        };
+        let rotation_overridden = scope_overrides
+            .iter()
+            .any(|p| p.rotation_degrees != defaults.rotation_degrees);
+        let default_rotation = defaults.rotation_degrees;
+        let viewer_rot = cx.entity();
+        let viewer_rot_reset = cx.entity();
+
+        let rotation_options = [0u16, 90, 180, 270]
+            .into_iter()
+            .map(|deg| {
+                SegmentOption::new(
+                    Some(deg),
+                    fill(
+                        strings.text("scanCleanup.settings.rotationDegrees"),
+                        &[("value", deg.to_string())],
+                    ),
+                )
+            })
+            .collect();
+
+        root = root.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(s(tokens::SPACE_MD))
+                .child(setting_label(
+                    "scan-page-rotation",
+                    t("scanCleanup.settings.rotation"),
+                    false,
+                    rotation_overridden,
+                    rotation_mixed,
+                    true,
+                    Some(Box::new(move |_, _, cx| {
+                        viewer_rot_reset.update(cx, |viewer, cx| {
+                            viewer.scan_edit_scope(|p| p.rotate_to(default_rotation), cx);
+                        });
+                    })),
+                    strings,
+                    theme,
+                    scale,
+                ))
+                .child(
+                    SegmentedControl::new(
+                        "scan-page-rotation-seg",
+                        t("scanCleanup.settings.rotation"),
+                        rotation_options,
+                        rotation_selected,
+                    )
+                    .equal_widths(true)
+                    .on_change(move |next, _, cx| {
+                        if let Some(deg) = next {
+                            viewer_rot.update(cx, |viewer, cx| {
+                                viewer.scan_edit_scope(|p| p.rotate_to(deg), cx);
+                            });
+                        }
+                    }),
+                ),
+        );
+
+        // --- 5. Deskew ---
+        if !lossless {
+            let skew_scope = resolve_mixed(scope_overrides.iter().map(|p| p.manual_skew_degrees));
+            let skew_mixed = matches!(skew_scope, ScopeValue::Mixed);
+            let skew_state = match skew_scope {
+                ScopeValue::Uniform(None) => AutoValueState::Auto,
+                ScopeValue::Uniform(Some(deg)) => AutoValueState::Manual(format!("{deg:+.1}°")),
+                ScopeValue::Mixed | ScopeValue::Empty => AutoValueState::Mixed,
+            };
+            let viewer_skew_reset = cx.entity();
+            let skew_entry = number_field(
+                &handles.page_skew,
+                "scan-page-skew",
+                t("scanCleanup.settings.manualSkew"),
+                dec_label.clone(),
+                inc_label.clone(),
+                cx,
+            )
+            .unit_suffix("°")
+            .placeholder(if skew_mixed {
+                mixed_label.clone()
+            } else {
+                t("scanCleanup.settings.automatic")
+            })
+            .density(NumberDensity::Compact)
+            .decrement_disabled(skew_mixed)
+            .increment_disabled(skew_mixed)
+            .into_any_element();
+
+            root = root.child(auto_value_row(
+                "scan-page-skew",
+                t("scanCleanup.settings.manualSkew"),
+                skew_state,
+                Some(skew_entry),
+                Box::new(move |_, _, cx| {
+                    viewer_skew_reset.update(cx, |viewer, cx| {
+                        viewer.scan_edit_scope(|p| p.manual_skew_degrees = None, cx);
+                    });
+                }),
+                strings,
+                theme,
+                scale,
+            ));
+        }
+
+        // --- 6. Layout override + detected layout auto hint + manual split pill ---
+        let layout_scope = resolve_mixed(scope_overrides.iter().map(|p| p.layout_override));
+        let layout_mixed = matches!(layout_scope, ScopeValue::Mixed);
+        let layout_overridden = scope_overrides
+            .iter()
+            .any(|p| p.layout_override != defaults.layout_override);
+        let default_layout = defaults.layout_override;
+        let viewer_layout_reset = cx.entity();
+
+        let detected_layout_hint = (!is_multi && page_override.layout_override == PageLayout::Auto)
+            .then(|| {
+                current_record.as_ref().map(|rec| {
+                    let sentence = t(match rec.layout {
+                        Layout::Spread => "scanCleanup.pages.detectedSpread",
+                        Layout::Offcut => "scanCleanup.pages.detectedOffcut",
+                        Layout::Single => "scanCleanup.pages.detectedSingle",
+                    });
+                    let conf = (rec.confidence * 100.0).round() as i64;
+                    format!("{sentence} ({conf}%)")
+                })
+            })
+            .flatten();
+
+        let split_scope = resolve_mixed(scope_overrides.iter().map(|p| p.manual_split));
+        let split_state = match split_scope {
+            ScopeValue::Uniform(None) => None,
+            ScopeValue::Uniform(Some(split)) => Some(AutoValueState::Manual(format!(
+                "{:.1}%",
+                split.x_normalized * 100.0
+            ))),
+            ScopeValue::Mixed => Some(AutoValueState::Mixed),
+            ScopeValue::Empty => None,
+        };
+        let viewer_split_reset = cx.entity();
+
+        root = root.child(
+            div()
+                .flex()
+                .flex_col()
+                .pt(s(tokens::SPACE_10XL))
+                .border_t_1()
+                .border_color(theme.border)
+                .gap(s(tokens::SPACE_MD))
+                .child(setting_label(
+                    "scan-page-layout",
+                    t("scanCleanup.groups.layout"),
+                    true,
+                    layout_overridden,
+                    layout_mixed,
+                    true,
+                    Some(Box::new(move |_, _, cx| {
+                        viewer_layout_reset.update(cx, |viewer, cx| {
+                            viewer.scan_edit_scope(|p| p.layout_override = default_layout, cx);
+                        });
+                    })),
+                    strings,
+                    theme,
+                    scale,
+                ))
+                .child(
+                    select(
+                        &handles.page_layout,
+                        "scan-page-layout-select",
+                        t("scanCleanup.layout.label"),
+                        cx,
+                    )
+                    .placeholder(mixed_label.clone()),
+                )
+                .when_some(detected_layout_hint, |el, hint| {
+                    el.child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_KICKER))
+                            .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                            .text_color(theme.muted)
+                            .whitespace_normal()
+                            .child(hint),
+                    )
+                })
+                .when_some(split_state, |el, state| {
+                    el.child(auto_value_row(
+                        "scan-page-split",
+                        t("scanCleanup.settings.manualSplit"),
+                        state,
+                        None,
+                        Box::new(move |_, _, cx| {
+                            viewer_split_reset.update(cx, |viewer, cx| {
+                                viewer.scan_edit_scope(|p| p.manual_split = None, cx);
+                            });
+                        }),
+                        strings,
+                        theme,
+                        scale,
+                    ))
+                }),
+        );
+
+        // --- 7. Output override ---
+        if !lossless {
+            let output_scope =
+                resolve_mixed(scope_overrides.iter().map(|p| p.output_mode_override));
+            let output_mixed = matches!(output_scope, ScopeValue::Mixed);
+            let output_overridden = scope_overrides
+                .iter()
+                .any(|p| p.output_mode_override != defaults.output_mode_override);
+            let default_output = defaults.output_mode_override;
+            let viewer_out_reset = cx.entity();
+
+            let page_auto_output_note = (!is_multi
+                && !output_mixed
+                && page_override.output_mode_override.is_none()
+                && options.output_mode == OutputMode::Auto)
+                .then(|| {
+                    current_record.as_ref().and_then(|rec| {
+                        let rec_mode = rec.recommended?;
+                        let mode_label = t(short_mode_key(rec_mode));
+                        match rec.reason.as_deref().and_then(mode_reason_key) {
+                            Some(reason_key) => Some(format!("{mode_label} · {}", t(reason_key))),
+                            None => Some(mode_label),
+                        }
+                    })
+                })
+                .flatten();
+
+            root = root.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(tokens::SPACE_MD))
+                    .child(setting_label(
+                        "scan-page-output",
+                        t("scanCleanup.output.label"),
+                        true,
+                        output_overridden,
+                        output_mixed,
+                        true,
+                        Some(Box::new(move |_, _, cx| {
+                            viewer_out_reset.update(cx, |viewer, cx| {
+                                viewer.scan_edit_scope(
+                                    |p| p.output_mode_override = default_output,
+                                    cx,
+                                );
+                            });
+                        })),
+                        strings,
+                        theme,
+                        scale,
+                    ))
+                    .child(
+                        select(
+                            &handles.page_output,
+                            "scan-page-output-select",
+                            t("scanCleanup.output.pageLabel"),
+                            cx,
+                        )
+                        .placeholder(mixed_label.clone()),
+                    )
+                    .when_some(page_auto_output_note, |el, note| {
+                        el.child(
+                            div()
+                                .text_size(s(tokens::TEXT_SIZE_KICKER))
+                                .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                                .text_color(theme.muted)
+                                .whitespace_normal()
+                                .child(note),
+                        )
+                    }),
+            );
+        }
+
+        // --- 8. Page margins ---
+        let margins_scope = resolve_mixed(
+            scope_overrides
+                .iter()
+                .map(|p| p.margins_mm.unwrap_or(options.margins_mm)),
+        );
+        let margins_mixed = matches!(margins_scope, ScopeValue::Mixed);
+        let margins_overridden = scope_overrides.iter().any(|p| p.margins_mm.is_some());
+        let viewer_m_reset = cx.entity();
+        let viewer_m_link = cx.entity();
+        let margins_linked = self.scan.margins_linked;
+
+        let page_margins_inputs: AnyElement = if margins_linked {
+            number_field(
+                &handles.page_margin_linked,
+                "scan-page-margin-all",
+                t("scanCleanup.margins.all"),
+                dec_label.clone(),
+                inc_label.clone(),
+                cx,
+            )
+            .unit_suffix(unit_mm.clone())
+            .density(NumberDensity::Compact)
+            .into_any_element()
+        } else {
+            let make_side_cell = |entity: &Entity<NumberField>, id: &'static str, side: Side| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(s(tokens::SPACE_3XS))
+                    .child(
+                        div()
+                            .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                            .text_color(theme.muted)
+                            .child(t(side.margin_key())),
+                    )
+                    .child(
+                        number_field(
+                            entity,
+                            id,
+                            t(side.margin_key()),
+                            dec_label.clone(),
+                            inc_label.clone(),
+                            cx,
+                        )
+                        .unit_suffix(unit_mm.clone())
+                        .density(NumberDensity::Compact),
+                    )
+            };
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .gap(s(tokens::SPACE_SM))
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .gap(s(tokens::SPACE_SM))
+                        .child(make_side_cell(
+                            &handles.page_margin_top,
+                            "scan-page-margin-top",
+                            Side::Top,
+                        ))
+                        .child(make_side_cell(
+                            &handles.page_margin_bottom,
+                            "scan-page-margin-bottom",
+                            Side::Bottom,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .gap(s(tokens::SPACE_SM))
+                        .child(make_side_cell(
+                            &handles.page_margin_left,
+                            "scan-page-margin-left",
+                            Side::Left,
+                        ))
+                        .child(make_side_cell(
+                            &handles.page_margin_right,
+                            "scan-page-margin-right",
+                            Side::Right,
+                        )),
+                )
+                .into_any_element()
+        };
+
+        root = root.child(
+            div()
+                .id("scan-page-margins-group")
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .pt(s(tokens::SPACE_10XL))
+                .border_t_1()
+                .border_color(theme.border)
+                .gap(s(tokens::SPACE_MD))
+                .on_hover(cx.listener(|viewer, entered: &bool, _, cx| {
+                    if viewer.scan.margin_boundary_visible != *entered {
+                        viewer.scan.margin_boundary_visible = *entered;
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(tokens::SPACE_SM))
+                        .child(div().flex_1().min_w_0().child(setting_label(
+                            "scan-page-margins",
+                            t("scanCleanup.margins.title"),
+                            false,
+                            margins_overridden,
+                            margins_mixed,
+                            true,
+                            Some(Box::new(move |_, _, cx| {
+                                viewer_m_reset.update(cx, |viewer, cx| {
+                                    viewer.scan_edit_scope(|p| p.margins_mm = None, cx);
+                                });
+                            })),
+                            strings,
+                            theme,
+                            scale,
+                        )))
+                        .child(
+                            IconButton::new(
+                                "scan-page-margins-link",
+                                if margins_linked {
+                                    "ph:link-simple"
+                                } else {
+                                    "ph:link-simple-break"
+                                },
+                                t("scanCleanup.margins.link"),
+                            )
+                            .tooltip_text(t("scanCleanup.margins.linkTooltip"))
+                            .pressed(margins_linked)
+                            .size(s(tokens::CONTROL_HEIGHT_XS))
+                            .icon_size(s(tokens::ICON_SIZE_XS))
+                            .on_click(move |_, _, cx| {
+                                viewer_m_link.update(cx, |viewer, cx| {
+                                    viewer.scan.margins_linked = !viewer.scan.margins_linked;
+                                    cx.notify();
+                                });
+                            }),
+                        ),
+                )
+                .child(page_margins_inputs),
+        );
+
+        // --- 9. Page placement (per output half) ---
+        if options.match_page_size {
+            let placement_halves: Vec<Half> = self
+                .scan_current_preview()
+                .filter(|shown| !shown.outputs.is_empty())
+                .map(|shown| shown.outputs.iter().map(|o| o.half).collect())
+                .unwrap_or_else(|| vec![Half::Full]);
+            let show_half_suffix = placement_halves.len() > 1;
+            let mut placement_block = div().flex().flex_col().gap(s(tokens::SPACE_3XL));
+            for half in placement_halves {
+                let effective_scope = resolve_mixed(scope_overrides.iter().map(|p| {
+                    p.placement_overrides
+                        .get(half)
+                        .copied()
+                        .unwrap_or(options.page_alignment)
+                }));
+                let p_mixed = matches!(effective_scope, ScopeValue::Mixed);
+                let p_selected = match effective_scope {
+                    ScopeValue::Uniform(a) => Some(a),
+                    ScopeValue::Mixed | ScopeValue::Empty => None,
+                };
+                let p_overridden = scope_overrides
+                    .iter()
+                    .any(|p| p.placement_overrides.get(half).is_some());
+                let label = if show_half_suffix {
+                    format!(
+                        "{} · {}",
+                        t("scanCleanup.settings.contentPlacement"),
+                        t(half_key(half))
+                    )
+                } else {
+                    t("scanCleanup.settings.contentPlacement")
+                };
+                let id_prefix = match half {
+                    Half::Full => "scan-page-place-full",
+                    Half::Left => "scan-page-place-left",
+                    Half::Right => "scan-page-place-right",
+                };
+                let viewer_p_reset = cx.entity();
+                let viewer_p_choose = cx.entity();
+                let choose_cb: AlignmentCallback = Arc::new(move |alignment, _, cx| {
+                    viewer_p_choose.update(cx, |viewer, cx| {
+                        viewer.scan_edit_scope(
+                            |p| p.placement_overrides.set(half, Some(alignment)),
+                            cx,
+                        );
+                    });
+                });
+                let pop = handles.page_placement_popover(half);
+
+                placement_block = placement_block.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(s(tokens::SPACE_MD))
+                        .child(setting_label(
+                            id_prefix,
+                            label.clone(),
+                            false,
+                            p_overridden,
+                            p_mixed,
+                            true,
+                            Some(Box::new(move |_, _, cx| {
+                                viewer_p_reset.update(cx, |viewer, cx| {
+                                    viewer.scan_edit_scope(
+                                        |p| p.placement_overrides.set(half, None),
+                                        cx,
+                                    );
+                                });
+                            })),
+                            strings,
+                            theme,
+                            scale,
+                        ))
+                        .child(placement_picker(
+                            &pop, id_prefix, label, p_selected, p_mixed, false, choose_cb, strings,
+                            theme, dark, scale, cx,
+                        )),
+                );
+            }
+            root = root.child(placement_block);
+        }
+
+        // --- 10. Manual crop row ---
+        let any_manual_crop = scope_overrides
+            .iter()
+            .any(|p| !p.manual_content_boxes.is_empty());
+        if any_manual_crop {
+            let all_manual = scope_overrides
+                .iter()
+                .all(|p| !p.manual_content_boxes.is_empty());
+            let crop_state = if all_manual {
+                AutoValueState::Manual(t("scanCleanup.settings.manual"))
+            } else {
+                AutoValueState::Mixed
+            };
+            let viewer_crop_reset = cx.entity();
+            root = root.child(auto_value_row(
+                "scan-page-manual-crop",
+                t("scanCleanup.settings.contentBox"),
+                crop_state,
+                None,
+                Box::new(move |_, _, cx| {
+                    viewer_crop_reset.update(cx, |viewer, cx| {
+                        viewer.scan_edit_scope(|p| p.manual_content_boxes = Default::default(), cx);
+                    });
+                }),
+                strings,
+                theme,
+                scale,
+            ));
+        }
+
+        // --- 11. Page footer actions ---
+        let pop_apply = handles.apply_scope_popover.clone();
+        let apply_trigger = panel_action_button(
+            "scan-page-apply-scope-btn",
+            None,
+            t("scanCleanup.settings.applyThisPageTo"),
+            None,
+            Some("ph:caret-down"),
+            theme.chrome,
+            theme.hover,
+            theme.text,
+            theme.strong_border,
+            false,
+            move |_, window, cx| {
+                pop_apply.update(cx, |p, cx| p.toggle(window, cx));
+            },
+            theme,
+            scale,
+        );
+
+        let mut apply_menu = div()
+            .flex()
+            .flex_col()
+            .min_w(s(200.0))
+            .p(s(tokens::SPACE_SM))
+            .gap(s(tokens::SPACE_3XS))
+            .child(
+                div()
+                    .px(s(tokens::SPACE_3XL))
+                    .py(s(tokens::SPACE_XS))
+                    .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.dimmed)
+                    .child(t("scanCleanup.settings.applyScopes.menuLabel")),
+            );
+
+        for (scope_idx, &scope) in CopyScope::ALL.iter().enumerate() {
+            let item_disabled = scope == CopyScope::Selected && !is_multi;
+            let viewer_copy = cx.entity();
+            let pop_item = handles.apply_scope_popover.clone();
+            let hover_bg = theme.accent_soft;
+            apply_menu = apply_menu.child(
+                div()
+                    .id(("scan-apply-scope-item", scope_idx))
+                    .role(Role::MenuItem)
+                    .aria_label(SharedString::from(t(copy_scope_key(scope))))
+                    .flex()
+                    .items_center()
+                    .w_full()
+                    .min_h(s(tokens::CONTROL_HEIGHT_SM))
+                    .px(s(tokens::SPACE_3XL))
+                    .py(s(tokens::SPACE_SM))
+                    .rounded(s(tokens::RADIUS_XS))
+                    .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                    .text_color(if item_disabled {
+                        theme.muted
+                    } else {
+                        theme.text
+                    })
+                    .when(item_disabled, |el| {
+                        el.opacity(tokens::OPACITY_DISABLED)
+                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                    })
+                    .when(!item_disabled, |el| {
+                        el.keyboard_control(*theme)
+                            .cursor_pointer()
+                            .hover(move |st| st.bg(hover_bg))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(move |_, window, cx| {
+                                viewer_copy.update(cx, |viewer, cx| {
+                                    let total = viewer.scan_page_count();
+                                    let selected = viewer.scan_selected_pages();
+                                    let leader = viewer.scan.page;
+                                    viewer.scan_edit(
+                                        |o| o.copy_page_to_scope(leader, total, &selected, scope),
+                                        cx,
+                                    );
+                                    viewer.record(json!({
+                                        "event": "scan-copy-scope",
+                                        "page": leader,
+                                        "scope": format!("{scope:?}"),
+                                    }));
+                                });
+                                pop_item.update(cx, |p, cx| p.close(true, window, cx));
+                            })
+                    })
+                    .child(t(copy_scope_key(scope))),
+            );
+        }
+
+        let clean_pages_label = if is_multi {
+            fill(
+                strings.text("scanCleanup.cleanUpPages"),
+                &[("count", selected_pages.len().to_string())],
+            )
+        } else {
+            let target_page = selected_pages.first().copied().unwrap_or(page);
+            fill(
+                strings.text("scanCleanup.cleanUpPage"),
+                &[("page", target_page.to_string())],
+            )
+        };
+        let all_selected_excluded = selected_pages.iter().all(|&p| options.page(p).excluded);
+        let can_clean_selection = !run_active && !all_selected_excluded;
+        let viewer_clean = cx.entity();
+
+        let (reset_page_label, reset_page_enabled) = match self.scan_scope_pages() {
+            None => (
+                t("scanCleanup.settings.resetPage"),
+                !options.page_override_defaults.is_default() || !options.page_overrides.is_empty(),
+            ),
+            Some(pages) if pages.len() >= 2 => (
+                fill(
+                    strings.text("scanCleanup.settings.resetPages"),
+                    &[("count", pages.len().to_string())],
+                ),
+                pages.iter().any(|p| options.page_overrides.contains_key(p)),
+            ),
+            Some(_) => (
+                t("scanCleanup.settings.resetPage"),
+                options.page_overrides.contains_key(&page),
+            ),
+        };
+        let viewer_reset_page = cx.entity();
+
+        let mut footer = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .pt(s(tokens::SPACE_10XL))
+            .border_t_1()
+            .border_color(theme.border)
+            .gap(s(tokens::SPACE_3XL))
+            .child(
+                popover(
+                    &handles.apply_scope_popover,
+                    "scan-page-apply-scope-popover",
+                    t("scanCleanup.settings.applyThisPageTo"),
+                    apply_trigger,
+                    apply_menu,
+                    cx,
+                )
+                .side(PopoverSide::Bottom)
+                .align(PopoverAlign::End),
+            )
+            .child(panel_action_button(
+                "scan-page-cleanup",
+                Some("scan-cleanuppage"),
+                clean_pages_label,
+                Some("ph:play"),
+                None,
+                theme.accent_soft,
+                theme.selected,
+                theme.primary,
+                theme.primary.opacity(0.35),
+                !can_clean_selection,
+                move |_, window, cx| {
+                    viewer_clean.update(cx, |viewer, cx| {
+                        viewer.scan_apply(Act::CleanUpPage, 0, window, cx);
+                    });
+                },
+                theme,
+                scale,
+            ))
+            .child(panel_action_button(
+                "scan-page-reset-overrides",
+                None,
+                reset_page_label,
+                Some("ph:arrow-u-up-left"),
+                None,
+                gpui::transparent_black(),
+                theme.hover,
+                theme.text,
+                gpui::transparent_black(),
+                !reset_page_enabled,
+                move |_, window, cx| {
+                    viewer_reset_page.update(cx, |viewer, cx| {
+                        viewer.scan_apply(Act::ResetPage, 0, window, cx);
+                    });
+                },
+                theme,
+                scale,
+            ));
+
+        // --- 12. Technical details disclosure ---
+        if !is_multi && let Some(record) = current_record.as_ref() {
+            footer = footer.child(self.scan_technical_details(record, strings, theme, scale, cx));
+        }
+
+        root = root.child(footer);
+        root.into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_findings_card(
+        &self,
+        current_findings: &[findings::Finding],
+        record: Option<&PageRecord>,
+        size_review: Option<&MatchedSizeEntry>,
+        strings: &Strings,
+        theme: &Theme,
+        dark: bool,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = |v: f32| px(v * scale);
+        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let amber: Hsla = rgba(palette.warning).into();
+
+        let mut card = div()
+            .id("scan-page-findings-card")
+            .role(Role::Status)
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .p(s(tokens::SPACE_6XL))
+            .gap(s(tokens::SPACE_3XL))
+            .rounded(s(tokens::RADIUS_MD))
+            .border_1()
+            .border_color(amber.opacity(0.45))
+            .bg(amber.opacity(0.10));
+
+        for (idx, &finding) in current_findings.iter().enumerate() {
+            let title = strings
+                .text(findings::summary_key(finding, size_review))
+                .to_owned();
+            let body = findings::hint_text(finding, record, size_review, strings);
+            let answers = findings::answers(finding, record, size_review);
+
+            let mut actions_row = div().flex().flex_wrap().gap(s(tokens::SPACE_SM));
+            for (a_idx, answer) in answers.into_iter().enumerate() {
+                let label = strings
+                    .text(findings::answer_label_key(answer, record, size_review))
+                    .to_owned();
+                let viewer_ans = cx.entity();
+                let hover_bg = theme.hover;
+                actions_row = actions_row.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "scan-finding-answer-{idx}-{a_idx}"
+                        )))
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(label.clone()))
+                        .px(s(tokens::SPACE_3XL))
+                        .py(s(tokens::SPACE_XS))
+                        .rounded(s(tokens::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.strong_border)
+                        .bg(theme.chrome)
+                        .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .keyboard_control(*theme)
+                        .cursor_pointer()
+                        .hover(move |st| st.bg(hover_bg))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(move |_, window, cx| {
+                            viewer_ans.update(cx, |viewer, cx| {
+                                viewer.scan_apply(Act::FindingAction(answer), 0, window, cx);
+                            });
+                        })
+                        .child(label),
+                );
+            }
+
+            let entry = div()
+                .flex()
+                .flex_col()
+                .gap(s(tokens::SPACE_SM))
+                .when(idx > 0, |el| {
+                    el.pt(s(tokens::SPACE_3XL))
+                        .border_t_1()
+                        .border_color(amber.opacity(0.25))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(tokens::SPACE_SM))
+                        .child(
+                            svg()
+                                .path("ph:warning")
+                                .size(s(tokens::ICON_SIZE_XS))
+                                .flex_none()
+                                .text_color(amber),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.strong)
+                                .whitespace_normal()
+                                .child(title),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(s(tokens::TEXT_SIZE_KICKER))
+                        .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                        .text_color(theme.text)
+                        .whitespace_normal()
+                        .child(body),
+                )
+                .child(actions_row);
+
+            card = card.child(entry);
+        }
+
+        card.into_any_element()
+    }
+
+    fn scan_technical_details(
+        &self,
+        record: &PageRecord,
+        strings: &Strings,
+        theme: &Theme,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = |v: f32| px(v * scale);
+        let t = |key: &'static str| strings.text(key).to_owned();
+
+        let layout_label = t(match record.layout {
+            Layout::Single => "scanCleanup.pages.classification.single",
+            Layout::Spread => "scanCleanup.pages.classification.spread",
+            Layout::Offcut => "scanCleanup.pages.classification.offcut",
+        });
+        let confidence_val = format!("{}%", (record.confidence * 100.0).round() as i64);
+        let rec_mode_val = match record.recommended {
+            Some(mode) => {
+                let base = t(short_mode_key(mode));
+                match record.reason.as_deref().and_then(mode_reason_key) {
+                    Some(reason_key) => format!("{base} · {}", t(reason_key)),
+                    None => base,
+                }
+            }
+            None => t("scanCleanup.pages.diagnostics.unavailable"),
+        };
+        let rotation_val = fill(
+            strings.text("scanCleanup.settings.rotationDegrees"),
+            &[("value", record.rotation.to_string())],
+        );
+
+        let mut kv_rows: Vec<(String, String)> = vec![
+            (
+                t("scanCleanup.pages.diagnostics.layout"),
+                format!("{layout_label} · {confidence_val}"),
+            ),
+            (
+                t("scanCleanup.pages.diagnostics.recommendedMode"),
+                rec_mode_val,
+            ),
+            (t("scanCleanup.settings.rotation"), rotation_val),
+        ];
+        if let Some(cut) = record.cut {
+            kv_rows.push((
+                t("scanCleanup.settings.manualSplit"),
+                format!("{:.1}%", cut * 100.0),
+            ));
+        }
+        kv_rows.push((
+            t("scanCleanup.settings.contentBox"),
+            format_content_boxes_summary(record, strings),
+        ));
+
+        let viewer_tech = cx.entity();
+        let mut disclosure = Disclosure::new(
+            "scan-page-technical-details",
+            t("scanCleanup.pages.technicalDetails"),
+            self.scan.technical_details_open,
+            move |open, _, cx| {
+                viewer_tech.update(cx, |viewer, cx| {
+                    viewer.scan.technical_details_open = open;
+                    cx.notify();
+                });
+            },
+        )
+        .caret_side(CaretSide::Trailing);
+
+        for (k, v) in kv_rows {
+            disclosure = disclosure.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .w_full()
+                    .min_w_0()
+                    .gap(s(tokens::SPACE_3XL))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(s(tokens::TEXT_SIZE_KICKER))
+                            .text_color(theme.muted)
+                            .child(k),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font(font(tokens::FONT_MONO[0]))
+                            .text_size(s(tokens::TEXT_SIZE_KICKER))
+                            .line_height(relative(tokens::LINE_HEIGHT_SNUG))
+                            .text_color(theme.text)
+                            .text_right()
+                            .whitespace_normal()
+                            .child(v),
+                    ),
+            );
+        }
+
+        disclosure.into_any_element()
     }
 }

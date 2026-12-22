@@ -14,8 +14,8 @@ use crate::scan::{
     },
 };
 use gpui::{
-    Bounds, Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, point,
-    px, size,
+    Bounds, Context, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
+    fill as fill_quad, point, px, rgb, rgba, size,
 };
 use serde_json::{Value, json};
 
@@ -39,6 +39,35 @@ pub(super) const FIXED_ALIGNMENTS: [Alignment; 9] = [
     Alignment::BottomCenter,
     Alignment::BottomRight,
 ];
+
+/// Styled content box overlay passed from `preview.rs` to `paint_original_overlays`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BoxOverlay {
+    pub(super) region: Area,
+    pub(super) area: Area,
+    pub(super) manual: bool,
+    pub(super) dragging: bool,
+}
+
+/// Styled manual zone overlay passed from `preview.rs` to `paint_original_overlays`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ZoneOverlay {
+    pub(super) area: Area,
+    pub(super) kind: ZoneKind,
+    pub(super) is_eraser: bool,
+    pub(super) selected: bool,
+    pub(super) draft: bool,
+}
+
+/// Resolved theme colors for painting preview paper frames and overlays.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct OverlayColors {
+    pub(super) primary: Hsla,
+    pub(super) info: Hsla,
+    pub(super) warning: Hsla,
+    pub(super) chrome: Hsla,
+    pub(super) page: Hsla,
+}
 
 pub(super) fn alignment_grid_pos(alignment: Alignment) -> (i32, i32) {
     match alignment {
@@ -113,6 +142,417 @@ pub(super) fn zone_bounds_from_drag(start: (f64, f64), now: (f64, f64)) -> Area 
         y: y0,
         w: x1 - x0,
         h: y1 - y0,
+    }
+}
+
+fn paint_rect_outline(window: &mut Window, bounds: Bounds<Pixels>, thickness: f32, color: Hsla) {
+    let t = px(thickness);
+    if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
+        return;
+    }
+    for edge in [
+        Bounds::new(bounds.origin, size(bounds.size.width, t)),
+        Bounds::new(
+            point(bounds.origin.x, bounds.origin.y + bounds.size.height - t),
+            size(bounds.size.width, t),
+        ),
+        Bounds::new(bounds.origin, size(t, bounds.size.height)),
+        Bounds::new(
+            point(bounds.origin.x + bounds.size.width - t, bounds.origin.y),
+            size(t, bounds.size.height),
+        ),
+    ] {
+        window.paint_quad(fill_quad(edge, color));
+    }
+}
+
+fn paint_dashed_rect_outline(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    thickness: f32,
+    dash: f32,
+    gap: f32,
+    color: Hsla,
+) {
+    let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let step = (dash + gap).max(1.0);
+    let mut dx = 0.0_f32;
+    while dx < w {
+        let seg = dash.min(w - dx);
+        window.paint_quad(fill_quad(
+            Bounds::new(point(px(ox + dx), px(oy)), size(px(seg), px(thickness))),
+            color,
+        ));
+        window.paint_quad(fill_quad(
+            Bounds::new(
+                point(px(ox + dx), px(oy + h - thickness)),
+                size(px(seg), px(thickness)),
+            ),
+            color,
+        ));
+        dx += step;
+    }
+    let mut dy = 0.0_f32;
+    while dy < h {
+        let seg = dash.min(h - dy);
+        window.paint_quad(fill_quad(
+            Bounds::new(point(px(ox), px(oy + dy)), size(px(thickness), px(seg))),
+            color,
+        ));
+        window.paint_quad(fill_quad(
+            Bounds::new(
+                point(px(ox + w - thickness), px(oy + dy)),
+                size(px(thickness), px(seg)),
+            ),
+            color,
+        ));
+        dy += step;
+    }
+}
+
+fn paint_dashed_vertical_line(
+    window: &mut Window,
+    x_center: f32,
+    y_top: f32,
+    height: f32,
+    thickness: f32,
+    pattern: (f32, f32),
+    color: Hsla,
+) {
+    let (dash, gap) = pattern;
+    let step = (dash + gap).max(1.0);
+    let mut dy = 0.0_f32;
+    while dy < height {
+        let seg = dash.min(height - dy);
+        window.paint_quad(fill_quad(
+            Bounds::new(
+                point(px(x_center - thickness * 0.5), px(y_top + dy)),
+                size(px(thickness), px(seg)),
+            ),
+            color,
+        ));
+        dy += step;
+    }
+}
+
+/// Paints a soft drop shadow and crisp white paper surface behind `fitted` (`uniform-canvas`).
+pub(super) fn paint_paper_backdrop(window: &mut Window, fitted: Bounds<Pixels>, dark: bool) {
+    let (ox, oy) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
+    let (w, h) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let outer_shadow = if dark {
+        rgba(0x00000044)
+    } else {
+        rgba(0x17181614)
+    };
+    let inner_shadow = if dark {
+        rgba(0x00000066)
+    } else {
+        rgba(0x17181622)
+    };
+    window.paint_quad(fill_quad(
+        Bounds::new(
+            point(px(ox - 2.0), px(oy + 1.0)),
+            size(px(w + 4.0), px(h + 4.0)),
+        ),
+        outer_shadow,
+    ));
+    window.paint_quad(fill_quad(
+        Bounds::new(
+            point(px(ox - 1.0), px(oy + 1.0)),
+            size(px(w + 2.0), px(h + 2.0)),
+        ),
+        inner_shadow,
+    ));
+    window.paint_quad(fill_quad(fitted, rgb(0xffffff)));
+}
+
+/// Paints a crisp 1px outer hairline border around the paper surface `fitted`.
+pub(super) fn paint_paper_border(window: &mut Window, fitted: Bounds<Pixels>, border_color: Hsla) {
+    paint_rect_outline(window, fitted, 1.0, border_color);
+}
+
+/// Paints Stable-styled overlays onto the Original preview canvas: dimmed scrim outside content
+/// boxes, 2px primary content box frames with 8 corner/edge handles (manual vs auto distinction),
+/// spread cutter line with centered grab pill, and manual picture/fill zone rectangles.
+pub(super) fn paint_original_overlays(
+    window: &mut Window,
+    fitted: Bounds<Pixels>,
+    boxes: &[BoxOverlay],
+    cutter: Option<(f64, bool)>,
+    zones: &[ZoneOverlay],
+    colors: OverlayColors,
+) {
+    let (x, y) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
+    let (w, h) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let to_bounds = |area: Area| {
+        Bounds::new(
+            point(px(x + area.x as f32 * w), px(y + area.y as f32 * h)),
+            size(px(area.w as f32 * w), px(area.h as f32 * h)),
+        )
+    };
+
+    // 1. Dimmed scrim outside each content box within its half region.
+    let scrim: Hsla = rgba(0x17181638).into();
+    for item in boxes {
+        let reg = item.region;
+        let bx = item.area;
+        let reg_r = reg.x + reg.w;
+        let reg_b = reg.y + reg.h;
+        let bx_r = (bx.x + bx.w).clamp(reg.x, reg_r);
+        let bx_b = (bx.y + bx.h).clamp(reg.y, reg_b);
+        let bx_l = bx.x.clamp(reg.x, reg_r);
+        let bx_t = bx.y.clamp(reg.y, reg_b);
+        let strips = [
+            // Top strip across full region width
+            Area {
+                x: reg.x,
+                y: reg.y,
+                w: reg.w,
+                h: (bx_t - reg.y).max(0.0),
+            },
+            // Bottom strip across full region width
+            Area {
+                x: reg.x,
+                y: bx_b,
+                w: reg.w,
+                h: (reg_b - bx_b).max(0.0),
+            },
+            // Left strip beside box
+            Area {
+                x: reg.x,
+                y: bx_t,
+                w: (bx_l - reg.x).max(0.0),
+                h: (bx_b - bx_t).max(0.0),
+            },
+            // Right strip beside box
+            Area {
+                x: bx_r,
+                y: bx_t,
+                w: (reg_r - bx_r).max(0.0),
+                h: (bx_b - bx_t).max(0.0),
+            },
+        ];
+        for strip in strips {
+            if strip.w > 1e-4 && strip.h > 1e-4 {
+                window.paint_quad(fill_quad(to_bounds(strip), scrim));
+            }
+        }
+    }
+
+    // 2. Content box border + 8 corner/edge handles (manual solid primary vs auto white-core).
+    for item in boxes {
+        let b = to_bounds(item.area);
+        let stroke = if item.manual || item.dragging {
+            colors.primary
+        } else {
+            colors.primary.opacity(0.72)
+        };
+        paint_rect_outline(window, b, 2.0, stroke);
+        let (bl, bt) = (f32::from(b.origin.x), f32::from(b.origin.y));
+        let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+        let handle_points = [
+            (bl, bt),
+            (bl + bw * 0.5, bt),
+            (bl + bw, bt),
+            (bl + bw, bt + bh * 0.5),
+            (bl + bw, bt + bh),
+            (bl + bw * 0.5, bt + bh),
+            (bl, bt + bh),
+            (bl, bt + bh * 0.5),
+        ];
+        for (hx, hy) in handle_points {
+            if item.manual || item.dragging {
+                // Solid 8px primary handle with crisp 1px paper contrast outline.
+                window.paint_quad(fill_quad(
+                    Bounds::new(point(px(hx - 5.0), px(hy - 5.0)), size(px(10.0), px(10.0))),
+                    colors.page,
+                ));
+                window.paint_quad(fill_quad(
+                    Bounds::new(point(px(hx - 4.0), px(hy - 4.0)), size(px(8.0), px(8.0))),
+                    colors.primary,
+                ));
+            } else {
+                // Auto box: crisp 8px white-filled handle with primary border.
+                window.paint_quad(fill_quad(
+                    Bounds::new(point(px(hx - 4.0), px(hy - 4.0)), size(px(8.0), px(8.0))),
+                    stroke,
+                ));
+                window.paint_quad(fill_quad(
+                    Bounds::new(point(px(hx - 2.5), px(hy - 2.5)), size(px(5.0), px(5.0))),
+                    colors.page,
+                ));
+            }
+        }
+    }
+
+    // 3. Vertical spread cutter line and centered grab pill (`CutterOverlay.vue`).
+    if let Some((cut_x, manual)) = cutter {
+        let cx_f = x + cut_x as f32 * w;
+        let line_color = colors.primary;
+        // Contrast halo behind the line (`box-shadow: 0 0 0 1px var(--app-bg)`).
+        window.paint_quad(fill_quad(
+            Bounds::new(point(px(cx_f - 2.5), px(y)), size(px(5.0), px(h))),
+            colors.chrome.opacity(0.85),
+        ));
+        if manual {
+            window.paint_quad(fill_quad(
+                Bounds::new(point(px(cx_f - 1.5), px(y)), size(px(3.0), px(h))),
+                line_color,
+            ));
+        } else {
+            paint_dashed_vertical_line(window, cx_f, y, h, 2.5, (8.0, 5.0), line_color);
+        }
+        // Centered grab pill (`16px x 28px`, 6-dot vertical grip).
+        let pill_w = 16.0_f32;
+        let pill_h = 28.0_f32;
+        let pill_x = cx_f - pill_w * 0.5;
+        let pill_y = y + h * 0.5 - pill_h * 0.5;
+        window.paint_quad(fill_quad(
+            Bounds::new(point(px(pill_x), px(pill_y)), size(px(pill_w), px(pill_h))),
+            line_color,
+        ));
+        window.paint_quad(fill_quad(
+            Bounds::new(
+                point(px(pill_x + 1.5), px(pill_y + 1.5)),
+                size(px(pill_w - 3.0), px(pill_h - 3.0)),
+            ),
+            colors.chrome,
+        ));
+        for row in 0..3 {
+            for col in 0..2 {
+                let dot_x = cx_f - 3.0 + col as f32 * 4.0;
+                let dot_y = pill_y + 8.0 + row as f32 * 5.0;
+                window.paint_quad(fill_quad(
+                    Bounds::new(point(px(dot_x), px(dot_y)), size(px(2.0), px(2.0))),
+                    line_color,
+                ));
+            }
+        }
+    }
+
+    // 4. Manual picture & fill zone rectangles (`ZoneEditorOverlay.vue`).
+    for zone in zones {
+        let b = to_bounds(zone.area);
+        let accent = if zone.kind == ZoneKind::Fill || zone.is_eraser {
+            colors.warning
+        } else {
+            colors.info
+        };
+        let fill_alpha = if zone.selected || zone.draft {
+            0.22
+        } else {
+            0.14
+        };
+        window.paint_quad(fill_quad(b, accent.opacity(fill_alpha)));
+        let stroke_w = if zone.selected || zone.draft {
+            2.5
+        } else {
+            2.0
+        };
+        if zone.draft {
+            paint_dashed_rect_outline(window, b, stroke_w, 6.0, 4.0, accent);
+        } else {
+            paint_rect_outline(window, b, stroke_w, accent);
+        }
+        if zone.selected && !zone.draft {
+            let (bl, bt) = (f32::from(b.origin.x), f32::from(b.origin.y));
+            let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+            for (hx, hy) in [(bl, bt), (bl + bw, bt), (bl + bw, bt + bh), (bl, bt + bh)] {
+                window.paint_quad(fill_quad(
+                    Bounds::new(point(px(hx - 4.0), px(hy - 4.0)), size(px(8.0), px(8.0))),
+                    accent,
+                ));
+                window.paint_quad(fill_quad(
+                    Bounds::new(point(px(hx - 2.5), px(hy - 2.5)), size(px(5.0), px(5.0))),
+                    colors.page,
+                ));
+            }
+        }
+    }
+}
+
+/// Paints Stable-styled overlays onto a Cleaned output canvas: optional amber margin boundary
+/// guide and 3x3 placement snap anchor dots (only when placement drag or focus is active).
+pub(super) fn paint_cleaned_overlays(
+    window: &mut Window,
+    fitted: Bounds<Pixels>,
+    canvas_content: Area,
+    margin_boundary_visible: bool,
+    show_placement_anchors: bool,
+    active_alignment: Alignment,
+    colors: OverlayColors,
+) {
+    let (ox, oy) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
+    let (fw, fh) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
+    if fw <= 0.0 || fh <= 0.0 {
+        return;
+    }
+
+    if margin_boundary_visible {
+        let left = (ox + canvas_content.x.clamp(0.0, 1.0) as f32 * fw).clamp(ox, ox + fw);
+        let top = (oy + canvas_content.y.clamp(0.0, 1.0) as f32 * fh).clamp(oy, oy + fh);
+        let right = (ox + (canvas_content.x + canvas_content.w).clamp(0.0, 1.0) as f32 * fw)
+            .clamp(left, ox + fw);
+        let bottom = (oy + (canvas_content.y + canvas_content.h).clamp(0.0, 1.0) as f32 * fh)
+            .clamp(top, oy + fh);
+        let guide = Bounds::new(
+            point(px(left), px(top)),
+            size(px(right - left), px(bottom - top)),
+        );
+        if f32::from(guide.size.width) >= 4.0 && f32::from(guide.size.height) >= 4.0 {
+            paint_dashed_rect_outline(window, guide, 1.0, 5.0, 3.0, colors.warning);
+        }
+    }
+
+    if show_placement_anchors {
+        for anchor in FIXED_ALIGNMENTS {
+            if let Some((ax, ay)) = alignment_anchor_point(anchor) {
+                let cx_f = ox + ax * fw;
+                let cy_f = oy + ay * fh;
+                let nearest = anchor == active_alignment;
+                if nearest {
+                    window.paint_quad(fill_quad(
+                        Bounds::new(
+                            point(px(cx_f - 5.5), px(cy_f - 5.5)),
+                            size(px(11.0), px(11.0)),
+                        ),
+                        colors.page,
+                    ));
+                    window.paint_quad(fill_quad(
+                        Bounds::new(
+                            point(px(cx_f - 4.0), px(cy_f - 4.0)),
+                            size(px(8.0), px(8.0)),
+                        ),
+                        colors.primary,
+                    ));
+                } else {
+                    window.paint_quad(fill_quad(
+                        Bounds::new(
+                            point(px(cx_f - 3.5), px(cy_f - 3.5)),
+                            size(px(7.0), px(7.0)),
+                        ),
+                        colors.primary.opacity(0.65),
+                    ));
+                    window.paint_quad(fill_quad(
+                        Bounds::new(
+                            point(px(cx_f - 2.0), px(cy_f - 2.0)),
+                            size(px(4.0), px(4.0)),
+                        ),
+                        colors.chrome,
+                    ));
+                }
+            }
+        }
     }
 }
 
@@ -341,7 +781,9 @@ impl Viewer {
         }
     }
 
-    pub(super) fn scan_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    /// Handles a left mouse press on the Original canvas. Returns `true` if the press engaged a
+    /// zone, spread cutter, or content box overlay (so zoomed panning does not fight it).
+    pub(super) fn scan_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
         let p = event.position;
@@ -355,27 +797,59 @@ impl Viewer {
                 && p.x <= image.origin.x + image.size.width
                 && p.y >= image.origin.y
                 && p.y <= image.origin.y + image.size.height;
-            // PR-S08: draw a new manual picture or fill zone when zone-edit mode is active.
-            if !options.preserve_original_quality
-                && self.scan.zone_mode != ZoneToolMode::Off
-                && inside_image
-            {
+            // PR-S08: select an existing manual zone or draw a new one when zone editing is active.
+            if !options.preserve_original_quality && inside_image {
                 let nx = f64::from(((f32::from(p.x) - ix) / iw).clamp(0.0, 1.0));
                 let ny = f64::from(((f32::from(p.y) - iy) / ih).clamp(0.0, 1.0));
-                let kind = match self.scan.zone_mode {
-                    ZoneToolMode::Picture => ZoneKind::Picture,
-                    ZoneToolMode::Fill => ZoneKind::Fill,
-                    ZoneToolMode::Off => unreachable!(),
-                };
-                self.scan.zone_drag = Some(ZoneDrag {
-                    kind,
-                    start: (nx, ny),
-                    now: (nx, ny),
-                    rotation: page.rotation_degrees,
-                });
-                self.record(json!({"event": "scan-zone-start", "kind": format!("{kind:?}")}));
-                cx.notify();
-                return;
+                if self.scan.zone_editing {
+                    let hit_zone = page
+                        .manual_zones
+                        .fill
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find_map(|(idx, poly)| {
+                            let (zx, zy, zw, zh) = poly.bounds()?;
+                            (nx >= zx && nx <= zx + zw && ny >= zy && ny <= zy + zh)
+                                .then_some((ZoneKind::Fill, idx))
+                        })
+                        .or_else(|| {
+                            page.manual_zones.picture.iter().enumerate().rev().find_map(
+                                |(idx, zone)| {
+                                    let (zx, zy, zw, zh) = zone.polygon.bounds()?;
+                                    (nx >= zx && nx <= zx + zw && ny >= zy && ny <= zy + zh)
+                                        .then_some((ZoneKind::Picture, idx))
+                                },
+                            )
+                        });
+                    if let Some(sel) = hit_zone {
+                        self.scan.selected_zone = Some(sel);
+                        if let (ZoneKind::Picture, idx) = sel
+                            && let Some(zone) = page.manual_zones.picture.get(idx)
+                        {
+                            self.scan.zone_layer = zone.layer;
+                        }
+                        cx.notify();
+                        return true;
+                    }
+                }
+                if self.scan.zone_mode != ZoneToolMode::Off {
+                    let kind = match self.scan.zone_mode {
+                        ZoneToolMode::Picture => ZoneKind::Picture,
+                        ZoneToolMode::Fill => ZoneKind::Fill,
+                        ZoneToolMode::Off => unreachable!(),
+                    };
+                    self.scan.selected_zone = None;
+                    self.scan.zone_drag = Some(ZoneDrag {
+                        kind,
+                        start: (nx, ny),
+                        now: (nx, ny),
+                        rotation: page.rotation_degrees,
+                    });
+                    self.record(json!({"event": "scan-zone-start", "kind": format!("{kind:?}")}));
+                    cx.notify();
+                    return true;
+                }
             }
             // PR-S07: grip the spread cutter line before content boxes.
             let record = self.shared().and_then(|shared| {
@@ -393,6 +867,15 @@ impl Viewer {
                     && p.y >= image.origin.y - px(GRIP)
                     && p.y <= image.origin.y + image.size.height + px(GRIP)
                 {
+                    if event.click_count == 2 {
+                        let current_page = self.scan.page;
+                        self.scan_edit(
+                            |o| o.edit_page(current_page, |pg| pg.manual_split = None),
+                            cx,
+                        );
+                        self.record(json!({"event": "scan-cutter-reset", "page": current_page}));
+                        return true;
+                    }
                     let rotation = self
                         .scan_current_preview()
                         .map_or(page.rotation_degrees, |sh| sh.rotation);
@@ -403,7 +886,7 @@ impl Viewer {
                     });
                     self.record(json!({"event": "scan-cutter-start", "x": cut_x}));
                     cx.notify();
-                    return;
+                    return true;
                 }
             }
         }
@@ -454,8 +937,19 @@ impl Viewer {
             break;
         }
         let Some((half, grip, area)) = hit else {
-            return;
+            return false;
         };
+        if event.click_count == 2 && page.manual_content_boxes.get(half).is_some() {
+            let current_page = self.scan.page;
+            self.scan_edit(
+                |o| o.edit_page(current_page, |pg| pg.manual_content_boxes.set(half, None)),
+                cx,
+            );
+            self.record(
+                json!({"event": "scan-crop-reset", "page": current_page, "half": half.id()}),
+            );
+            return true;
+        }
         self.scan.drag = Some(Drag {
             half,
             grip,
@@ -466,6 +960,7 @@ impl Viewer {
         self.record(json!({"event": "scan-crop-start", "half": half.id(),
             "grip": format!("{grip:?}")}));
         cx.notify();
+        true
     }
 
     pub(super) fn scan_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
