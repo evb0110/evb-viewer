@@ -213,6 +213,8 @@ impl Viewer {
                         if viewer.review.applying {
                             return;
                         }
+                        let active_changed = viewer.review.active != Some(index);
+                        viewer.review.active = Some(index);
                         let text = field.read(cx).text().to_owned();
                         if viewer
                             .review_draft(&page, cx)
@@ -220,9 +222,11 @@ impl Viewer {
                             .get(index)
                             .is_some_and(|paragraph| paragraph.text == text)
                         {
+                            if active_changed {
+                                cx.notify();
+                            }
                             return;
                         }
-                        viewer.review.active = Some(index);
                         viewer.review_edit(&page, cx, |draft| {
                             let direction = draft.paragraphs[index].direction;
                             draft.edit(index, text, direction);
@@ -942,7 +946,7 @@ mod tests {
     fn text_review_undo_then_caret_click_preserves_redo(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) =
             crate::viewport::tab::tests::editable_tab("review-undo-caret-redo", cx);
-        let page = sample_page(&["original text"]);
+        let page = sample_page(&["original text", "second paragraph"]);
 
         view.update(cx, |viewer, cx| {
             open_seeded_review(viewer, page.clone(), cx)
@@ -976,7 +980,7 @@ mod tests {
             assert_eq!(draft.redo.len(), 1);
         });
 
-        // 3. Move caret in the paragraph Field (simulating a click that notifies observers)
+        // 3. Move caret in paragraph 0 (simulating a click that notifies observers)
         //    and also exercise a no-op Draft::edit directly.
         let field_after_undo = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
         cx.update(|window, cx| {
@@ -1000,7 +1004,28 @@ mod tests {
             );
         });
 
-        // 4. Redo restores the edit.
+        // 4. Moving into paragraph 1 without editing text updates `active` while preserving redo.
+        let second_field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[1].clone());
+        cx.update(|window, cx| {
+            second_field.update(cx, |field, cx| {
+                field.set_selected_text_range(2..2, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert_eq!(
+                viewer.review.active,
+                Some(1),
+                "moving into another paragraph without editing must update active"
+            );
+            assert_eq!(
+                viewer.review_draft(&page, cx).redo.len(),
+                1,
+                "moving into another paragraph without editing must preserve redo"
+            );
+        });
+
+        // 5. Redo restores the edit on paragraph 0.
         view.update_in(cx, |viewer, window, cx| {
             viewer.review_activate(Tool::Redo, window, cx);
         });
@@ -1010,6 +1035,25 @@ mod tests {
             assert_eq!(draft.paragraphs[0].text, "updated text");
             assert!(draft.redo.is_empty());
             assert_eq!(paragraph_fields(viewer)[0].read(cx).text(), "updated text");
+        });
+
+        // 6. After moving into paragraph 1 without editing, Direction applies to paragraph 1.
+        let second_after_redo = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[1].clone());
+        cx.update(|window, cx| {
+            second_after_redo.update(cx, |field, cx| {
+                field.set_selected_text_range(1..1, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, window, cx| {
+            assert_eq!(viewer.review.active, Some(1));
+            viewer.review_activate(Tool::Direction, window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            let draft = viewer.review_draft(&page, cx);
+            assert_eq!(draft.paragraphs[0].direction, Choice::Auto);
+            assert_eq!(draft.paragraphs[1].direction, Choice::Ltr);
         });
 
         std::fs::remove_dir_all(dir).unwrap();
