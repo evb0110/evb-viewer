@@ -45,7 +45,7 @@ fn existing_text_selection_by_policy() {
             "foreign OCR without probe",
             None,
             json!({"hiddenText": true}),
-            [false, false, true],
+            [true, false, true],
         ),
         (
             "damaged EVB OCR without probe",

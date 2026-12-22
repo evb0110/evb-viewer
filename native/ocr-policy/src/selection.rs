@@ -213,7 +213,7 @@ pub fn select(mut input: SelectionInput) -> Selection {
             let can = match policy {
                 Policy::ReplaceAll => true,
                 Policy::ReplaceEvb => v.evb_ocr_layer,
-                Policy::MissingOnly => v.evb_ocr_layer && v.hidden_text,
+                Policy::MissingOnly => v.evb_ocr_layer && v.hidden_text || v.foreign(),
             };
             if let Some(reason) = v.unsupported.as_deref().filter(|_| can) {
                 unsupported(reason)
