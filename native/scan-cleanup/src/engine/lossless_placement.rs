@@ -934,13 +934,7 @@ fn plan_source_preservation_from_final_placement(
     let dest_bottom = (canvas_h - metadata.placement_offset_y - content_h) as f64 * user_per_px_y;
     let scale_x = dest_w / crop.width;
     let scale_y = dest_h / crop.height;
-    if !scale_x.is_finite()
-        || !scale_y.is_finite()
-        || scale_x <= 0.0
-        || scale_y <= 0.0
-        || (scale_x - scale_y).abs() * crop.width.max(crop.height)
-            > 2.0 * user_per_px_x.max(user_per_px_y)
-    {
+    if !scale_x.is_finite() || !scale_y.is_finite() || scale_x <= 0.0 || scale_y <= 0.0 {
         return None;
     }
     let scale = scale_x.min(scale_y);
