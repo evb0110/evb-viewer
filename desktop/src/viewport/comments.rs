@@ -747,11 +747,31 @@ impl Viewer {
                         .id("notes-empty")
                         .role(Role::Status)
                         .aria_label(strings.text(title).to_owned())
+                        .relative()
                         .flex()
                         .flex_col()
-                        .gap_1()
+                        .gap(px(tokens::SPACE_3XL * scale))
+                        .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
+                            + tokens::TOOLBAR_ICON_SIZE
+                            + tokens::SPACE_3XL)
+                            * scale))
+                        .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                        .pt(px(tokens::SPACE_12XL * scale))
                         .text_sm()
-                        .child(strings.text(title).to_owned())
+                        .child(
+                            gpui::svg()
+                                .path("ph:note")
+                                .absolute()
+                                .left(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                                .top(px(tokens::SPACE_12XL * scale))
+                                .size(px(tokens::TOOLBAR_ICON_SIZE * scale))
+                                .text_color(theme.primary),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(strings.text(title).to_owned()),
+                        )
                         .when(!filtered, |d| {
                             d.child(
                                 div().text_color(theme.muted).child(
