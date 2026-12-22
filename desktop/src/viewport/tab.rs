@@ -1312,10 +1312,7 @@ impl Viewer {
         let rerun = self
             .found()
             .filter(|found| {
-                !found.searching
-                    && !found.cancelled
-                    && found.error.is_none()
-                    && !found.query.text.is_empty()
+                !found.cancelled && found.error.is_none() && !found.query.text.is_empty()
             })
             .map(|found| found.rerun());
         let readers = cx.global::<session::Session>().readers.clone();
@@ -3995,7 +3992,7 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn reopening_unchanged_pages_restores_only_a_finished_search(cx: &mut TestAppContext) {
+    fn reopening_unchanged_pages_restores_running_and_finished_searches(cx: &mut TestAppContext) {
         let (linked, cx) = linked(cx, "save-with-search");
         let (view, dir) = cx.read(|cx| {
             let linked = linked.read(cx);
@@ -4026,7 +4023,7 @@ pub(super) mod tests {
             cx.read(|cx| {
                 let viewer = view.read(cx);
                 assert!(!viewer.reopening());
-                let expected = (!running && !cancelled && error.is_none()).then_some(&query);
+                let expected = (!cancelled && error.is_none()).then_some(&query);
                 assert_eq!(viewer.found().map(|found| &found.query), expected);
             });
         }
