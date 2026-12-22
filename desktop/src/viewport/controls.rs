@@ -492,6 +492,7 @@ impl Viewer {
 
     pub(crate) fn vacant(&self) -> bool {
         self.document.is_none()
+            && !self.is_cold()
             && self.shared().is_none()
             && !self.controls.picker
             && self.controls.dialog.is_none()
