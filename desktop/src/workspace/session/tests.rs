@@ -4161,6 +4161,73 @@ fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::Te
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The close button puts an idle dialog away, then closes or asks as it would without it.
+#[gpui::test]
+fn closing_a_window_puts_its_idle_dialog_away_and_still_asks(cx: &mut gpui::TestAppContext) {
+    use crate::shell::commands::{Action, Origin};
+    let root = crate::store::testing::scratch("close-with-dialog");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let clean = |name: &str, cx: &App| {
+            let path = root.join(name);
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+        };
+        let (shared, edited) = seed_dirty_for_restart(&root, "edited.pdf", false, cx);
+        let (alone, beside) = (clean("alone.pdf", cx), clean("beside.pdf", cx));
+        window::open(options.clone(), vec![alone], None, cx);
+        window::open(options, vec![edited, beside], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handles = cx.read(workspaces);
+    let open = |window: usize, tab: usize, cx: &mut gpui::TestAppContext| {
+        let viewer = handles[window]
+            .update(cx, |w, window, cx| {
+                let viewer = w.agent_tabs().1[tab].3.clone();
+                viewer.update(cx, |viewer, cx| {
+                    viewer.run_action(Action::Menu, Origin::Toolbar, window, cx)
+                });
+                viewer
+            })
+            .unwrap();
+        cx.run_until_parked();
+        viewer
+    };
+    let kind = |viewer: &gpui::Entity<crate::viewport::Viewer>, cx: &gpui::TestAppContext| {
+        cx.read(|cx| viewer.read(cx).dialog_kind())
+    };
+
+    let alone = open(0, 0, cx);
+    assert_eq!(kind(&alone, cx), Some("more-tools"));
+    let mut window = gpui::VisualTestContext::from_window(handles[0].window(), cx);
+    assert!(window.simulate_close(), "a clean window closes");
+    assert_eq!(kind(&alone, cx), None);
+
+    let beside = open(1, 1, cx);
+    let edited = open(1, 0, cx);
+    assert_eq!(kind(&edited, cx), Some("more-tools"));
+    let mut window = gpui::VisualTestContext::from_window(handles[1].window(), cx);
+    assert!(!window.simulate_close(), "unsaved work asks first");
+    assert_eq!(kind(&edited, cx), Some("confirm-close"));
+    assert_eq!(kind(&beside, cx), Some("more-tools"), "not reached yet");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handles[1].window(), "escape");
+    cx.run_until_parked();
+    assert_eq!(kind(&edited, cx), None);
+    assert!(
+        cx.read(|cx| shared.read(cx).dirty()),
+        "Cancel keeps the edits"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// An empty untouched note popup on a clean document is no change to save, so
 /// the tab closes without a question.
 #[gpui::test]

@@ -37,7 +37,7 @@ pub(in crate::viewport) struct PasswordDialog {
     /// The engine is trying the password: the field and Open take no input meanwhile,
     /// while Cancel and Escape remain active to abort the attempt (deliberate improvement
     /// over Stable).
-    checking: bool,
+    pub(super) checking: bool,
     _observe: Subscription,
     _on_focus: Subscription,
 }
