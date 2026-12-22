@@ -32,8 +32,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight, Hsla, KeyDownEvent,
-    MouseButton, MouseDownEvent, RenderImage, Role, SharedString, Subscription, Window, div, font,
-    img, prelude::*, px, relative, rgba, svg,
+    MouseButton, MouseDownEvent, RenderImage, Role, SharedString, Subscription, Toggled, Window,
+    div, font, img, prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
@@ -2498,7 +2498,11 @@ impl Viewer {
                 .debug_selector(|| format!("optimize-compare-{index}"))
                 .role(Role::Button)
                 .aria_label(aria_label)
-                .aria_selected(is_current)
+                .aria_toggled(if is_current {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
                 .flex()
                 .flex_grow(1.0)
                 .flex_shrink_0()
