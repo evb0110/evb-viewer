@@ -255,7 +255,7 @@ fn drafts_belong_to_their_revision() {
         DraftResult::Stale { .. }
     ));
     drop(doc);
-    assert_eq!(fixture.reopen().state().drafts, Some(drafts));
+    assert_eq!(fixture.reopen().drafts().unwrap(), Some(drafts));
 }
 
 /// A20: a dirty edit, then another program changes the file. Save refuses, the file keeps the other
@@ -1068,7 +1068,7 @@ fn expectation(case: &str, fixture: &Fixture, doc: &DocumentDirectory) -> Value 
         "currentSha256": state.current.as_ref().map(|_| sha256(&current_bytes(doc))),
         "destination": state.destination,
         "dirty": state.dirty,
-        "drafts": state.drafts,
+        "drafts": doc.drafts().unwrap(),
         "historyIds": state.history.iter().map(|revision| revision.id()).collect::<Vec<_>>(),
         "pendingPublish": doc.snapshot().pending_publish.is_some(),
         "protectedOriginal": state.protected_original.as_ref().map(|protected| &protected.raw_path),

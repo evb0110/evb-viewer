@@ -513,7 +513,7 @@ fn a_cancelled_draft_worker_does_not_reopen_a_retired_document() {
         "tab".to_owned(),
         NoteDraft::new(0, page(), [30., 90., 110., 100.], 14.).unwrap(),
     )]);
-    edits.store_drafts("", &notes, &pending).unwrap();
+    edits.clone().store_drafts("", &notes, &pending).unwrap();
     assert!(edits.directory_id().is_none());
 }
 
@@ -548,6 +548,7 @@ fn fresh_markup_keeps_the_same_checkpoint_across_the_first_read() {
     let permit = Arc::new(());
     let notes = NoteDrafts::new();
     edits
+        .clone()
         .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
         .unwrap();
     let directory = edits
@@ -555,6 +556,7 @@ fn fresh_markup_keeps_the_same_checkpoint_across_the_first_read() {
         .expect("a new edit is recoverable immediately");
     edits.import(Vec::new(), "1").unwrap();
     edits
+        .clone()
         .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
         .unwrap();
     assert_eq!(edits.directory_id(), Some(directory));
@@ -1100,6 +1102,7 @@ fn with_stored_note(root: &Path, copy: Copy) -> (PathBuf, Store, PilotEdit) {
     edits.accept_sticky(note).unwrap();
     let permit = Arc::new(());
     edits
+        .clone()
         .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
         .unwrap();
     if copy != Copy::Cloned {
@@ -1296,6 +1299,77 @@ fn a_crash_recovers_the_edits_with_their_own_pages() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Without a private copy a crash leaves the opened file's content and pages described. A touched file is
+/// still the opened one; on other bytes the edits show only while the pages are the same, and are kept
+/// otherwise until the opened version is back.
+#[test]
+fn a_start_without_a_copy_judges_the_file_by_its_content_and_pages() {
+    let root = crate::store::testing::scratch("no-copy");
+    let page = |height: f64, count: u32| {
+        move |index: u32| {
+            (index < count).then_some(PageBox {
+                view_box: [0., 0., 612., height],
+                rotation: 0,
+                user_unit: 1.,
+            })
+        }
+    };
+    for (index, (touched, height, count, shown)) in [
+        (true, 792., 3, true),
+        (false, 792., 3, true),
+        (false, 842., 3, false),
+        (false, 792., 4, false),
+        (false, 792., 2, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = format!("touched {touched}, {count} pages of {height}");
+        let dir = root.join(index.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let (source, store, edits) = with_stored_note(&dir, Copy::Absent);
+        crate::store::fsio::NO_CLONE.set(true);
+        edits
+            .document
+            .copied
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        edits.keep_copy_with(|_, _| false, page(792., 3));
+        crate::store::fsio::NO_CLONE.set(false);
+        assert!(!copied(&edits), "{case}");
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let opened = std::fs::read(&source).unwrap();
+        if !touched {
+            std::fs::write(&source, b"%PDF-1.7\nother pages\n").unwrap();
+        }
+        touch(&source);
+        let recover = |height, count| {
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            PilotEdit::recover(
+                source.clone(),
+                &store,
+                directory,
+                "tab",
+                page(height, count),
+            )
+            .map(|(edits, _)| edits)
+        };
+        match recover(height, count) {
+            Ok(edits) => {
+                assert!(shown && edits.dirty(), "{case}");
+                assert_eq!(edits.changed_since_crash(), !touched, "{case}");
+            }
+            Err(error) => {
+                assert_eq!((error, shown), (Unrecovered::OtherPages, false), "{case}");
+                std::fs::write(&source, &opened).unwrap();
+                let edits = recover(792., 3).unwrap();
+                assert!(edits.dirty() && !edits.changed_since_crash(), "{case}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Another program replaces, rewrites or only touches the open PDF. Save never overwrites other bytes.
 /// Save As, Save, a page command and OCR apply to the pages that were opened, or say why they cannot. For
 /// a file with the same bytes nothing has changed.
@@ -1357,6 +1431,7 @@ fn edits_never_join_the_pages_of_a_file_another_program_put_there() {
         if checkpointed {
             let permit = Arc::new(());
             edits
+                .clone()
                 .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
                 .unwrap();
         }
@@ -1478,6 +1553,7 @@ fn a_save_after_recovery_keeps_a_file_replaced_meanwhile() {
     edits.accept_sticky(note).unwrap();
     let permit = Arc::new(());
     edits
+        .clone()
         .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
         .unwrap();
     let id = edits.directory_id().unwrap();

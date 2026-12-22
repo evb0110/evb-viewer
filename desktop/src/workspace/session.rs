@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     engine::Error,
-    pilot_edit::{PilotEdit, recovery},
+    pilot_edit::{PilotEdit, Unrecovered, recovery},
     store::{Store, directory::DocumentDirectory},
     viewport::{Opened, Options},
 };
@@ -1172,7 +1172,7 @@ struct Recovered {
 
 struct Restore {
     claim: Claim,
-    recovered: BTreeMap<String, Result<Recovered, String>>,
+    recovered: BTreeMap<String, Result<Recovered, Unrecovered>>,
     /// Kept-original copies produced while settling interrupted publishes at startup (ED-24).
     kept_originals: Vec<(PathBuf, PathBuf)>,
 }
@@ -1194,7 +1194,7 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                 continue;
             }
             let reopened = DocumentDirectory::open(store, directory)
-                .map_err(|error| error.to_string())
+                .map_err(|error| Unrecovered::from(error.to_string()))
                 .and_then(|mut document| {
                     kept_originals.extend(document.take_kept_originals());
                     let state = document.state();
@@ -1448,26 +1448,41 @@ fn restore_windows(
         kept_originals: _,
     } = restore;
     let mut shared: BTreeMap<String, Entity<SharedDocument>> = BTreeMap::new();
-    let mut lost = BTreeSet::new();
+    let mut lost = false;
+    let mut notices = BTreeMap::new();
     for (directory, result) in recovered {
         match result {
             Ok(recovered) => {
+                if recovered.edits.changed_since_crash() {
+                    notices.insert(
+                        directory.clone(),
+                        "errors.workspace.changedWhileClosedDescription",
+                    );
+                }
                 let document =
                     document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
                 shared.insert(directory, document);
             }
             Err(error) => {
                 log(
-                    json!({"event": "working-copy-lost", "directory": directory, "error": error}),
+                    json!({"event": "working-copy-lost", "directory": directory,
+                    "error": format!("{error:?}")}),
                     cx,
                 );
-                lost.insert(directory);
+                lost = true;
+                notices.insert(
+                    directory,
+                    match error {
+                        Unrecovered::OtherPages => "errors.workspace.changesDoNotFitDescription",
+                        Unrecovered::Failed(_) => "errors.workspace.workingCopyLostDescription",
+                    },
+                );
             }
         }
     }
     let mut windows = Vec::with_capacity(claim.windows.len());
     let mut durable = true;
-    if lost.is_empty() && claim.unreadable.is_empty() {
+    if !lost && claim.unreadable.is_empty() {
         cx.global_mut::<Session>().inspection = Some(Inspection {
             documents: claim.documents(),
             pending: claim
@@ -1481,7 +1496,7 @@ fn restore_windows(
         });
     }
     for stored in claim.windows {
-        let seeds = window::seeds(&stored, &shared, &lost, cx);
+        let seeds = window::seeds(&stored, &shared, &notices, cx);
         log(
             json!({"event": "restore-window", "tabs": seeds.len(),
             "notReopened": stored.workspace.not_reopened.as_ref().map_or(0, Vec::len)}),

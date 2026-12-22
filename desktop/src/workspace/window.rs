@@ -72,8 +72,8 @@ const CHECKPOINT_DELAY: Duration = Duration::from_millis(400);
 pub struct Seed {
     pub tab: TabSeed,
     pub pane: Option<String>,
-    /// Restored with a note that it could not reopen the unsaved changes.
-    lost: Option<String>,
+    /// Restored with this message about the unsaved changes of the named file.
+    notice: Option<(&'static str, String)>,
     from: Option<String>,
 }
 
@@ -93,7 +93,7 @@ impl Seed {
         Self {
             tab,
             pane: None,
-            lost: None,
+            notice: None,
             from: None,
         }
     }
@@ -103,7 +103,7 @@ impl Seed {
 pub fn seeds(
     stored: &Stored,
     shared: &BTreeMap<String, Entity<SharedDocument>>,
-    lost: &BTreeSet<String>,
+    notices: &BTreeMap<String, &'static str>,
     cx: &App,
 ) -> Vec<Seed> {
     stored
@@ -130,9 +130,9 @@ pub fn seeds(
                     ..TabSeed::default()
                 },
                 pane: tab.pane_id.clone(),
-                lost: directory
-                    .filter(|d| lost.contains(*d))
-                    .map(|_| tab.file_name.clone().unwrap_or_default()),
+                notice: directory
+                    .and_then(|d| notices.get(d))
+                    .map(|key| (*key, tab.file_name.clone().unwrap_or_default())),
                 from: None,
             }
         })
@@ -655,12 +655,8 @@ impl WorkspaceWindow {
         };
         for seed in seeds {
             let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
-            if let Some(name) = &seed.lost {
-                workspace.persistent_notice(
-                    "errors.workspace.workingCopyLostDescription",
-                    name,
-                    cx,
-                );
+            if let Some((key, name)) = &seed.notice {
+                workspace.persistent_notice(key, name, cx);
                 // Lost work with no file to show as last saved (#1609): only the notice comes back.
                 if !has_document {
                     continue;
@@ -2860,7 +2856,7 @@ impl WorkspaceWindow {
         let seed = Seed {
             tab: snapshot,
             pane: None,
-            lost: None,
+            notice: None,
             from: Some(self.id.clone()),
         };
         let tab = tab.to_owned();
