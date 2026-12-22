@@ -16,14 +16,16 @@ use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, BoxShadow, ClickEvent, Context,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, PathBuilder, Pixels, RenderOnce, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas, deferred, div,
-    point, prelude::FluentBuilder, px, rgb, rgba, size, svg,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, PathBuilder, Pixels, Point, RenderOnce,
+    Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas, deferred,
+    div, point, prelude::FluentBuilder, px, rgb, rgba, size, svg,
 };
 use std::{cell::Cell, rc::Rc};
 
 const POPOVER_PRIORITY: usize = 100;
 const POPOVER_MARGIN: f32 = 8.;
+/// How far the pointer may slip in the click that opens the list.
+const OPENING_CLICK_SLOP: f32 = 10.;
 
 /// Leading icon shown inside a [`Select`] trigger and its dropdown rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +88,8 @@ pub struct Select<T: Clone + PartialEq + 'static> {
     list_focus: FocusHandle,
     scroll: ScrollHandle,
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the press that opened the list went down, until its release.
+    pressed_at: Option<Point<Pixels>>,
 }
 
 impl<T: Clone + PartialEq + 'static> EventEmitter<SelectChanged<T>> for Select<T> {}
@@ -107,6 +111,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             list_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             trigger_bounds: Rc::new(Cell::new(Bounds::default())),
+            pressed_at: None,
         })
     }
 
@@ -168,6 +173,14 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         } else {
             self.open(window, cx);
         }
+    }
+
+    /// Whether a release at `at` only ends the click that opened the list.
+    fn ends_opening_click(&self, at: Point<Pixels>) -> bool {
+        self.pressed_at.is_some_and(|from| {
+            (at.x - from.x).abs() <= px(OPENING_CLICK_SLOP)
+                && (at.y - from.y).abs() <= px(OPENING_CLICK_SLOP)
+        })
     }
 
     fn selected_index(&self) -> Option<usize> {
@@ -419,12 +432,15 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             )
             .when(disabled, |el| el.opacity(OPACITY_DISABLED))
             // Stable's select opens on the press, before the release.
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 if disabled {
                     return;
                 }
                 window.prevent_default();
-                press_entity.update(cx, |this, cx| this.toggle(window, cx));
+                press_entity.update(cx, |this, cx| {
+                    this.toggle(window, cx);
+                    this.pressed_at = this.open.then_some(event.position);
+                });
             })
             .on_click(move |event, window, cx| {
                 if disabled || !matches!(event, ClickEvent::Keyboard(_)) {
@@ -533,6 +549,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             let dismiss_entity = self.entity.clone();
             let dismiss_trigger_bounds = trigger_bounds_cell.clone();
             let list_key_entity = self.entity.clone();
+            let release_entity = self.entity.clone();
+            let release_out_entity = self.entity.clone();
 
             let mut list = div()
                 .id((self.id.clone(), "listbox"))
@@ -560,6 +578,18 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                         return;
                     }
                     dismiss_entity.update(cx, |this, cx| this.close(false, window, cx));
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    release_entity.update(cx, |this, _| this.pressed_at = None);
+                })
+                // The opening press dragged off and let go elsewhere picks nothing.
+                .on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
+                    release_out_entity.update(cx, |this, cx| {
+                        let click = this.ends_opening_click(event.position);
+                        if this.pressed_at.take().is_some() && !click {
+                            this.close(true, window, cx);
+                        }
+                    });
                 })
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
                     match event.keystroke.key.as_str() {
@@ -612,6 +642,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 let is_highlighted = highlighted == Some(ix);
                 let opt_disabled = opt.disabled;
                 let choose_entity = self.entity.clone();
+                let release_entity = self.entity.clone();
                 let hover_entity = self.entity.clone();
 
                 let mut row = div()
@@ -647,8 +678,16 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                             });
                         }
                     })
-                    .on_click(move |_, window, cx| {
-                        if opt_disabled {
+                    // Like Stable, the release picks, so one press can open, drag and choose.
+                    .on_mouse_up(MouseButton::Left, move |event, window, cx| {
+                        release_entity.update(cx, |this, cx| {
+                            if !opt_disabled && !this.ends_opening_click(event.position) {
+                                this.choose_index(ix, window, cx);
+                            }
+                        });
+                    })
+                    .on_click(move |event, window, cx| {
+                        if opt_disabled || !matches!(event, ClickEvent::Keyboard(_)) {
                             return;
                         }
                         choose_entity.update(cx, |this, cx| this.choose_index(ix, window, cx));
@@ -1123,6 +1162,50 @@ mod tests {
             !select_entity.read_with(&cx, |s, _| s.is_open()),
             "clicking the trigger while open must close without reopening"
         );
+
+        // One press opens, drags to an option and picks it on the release.
+        let press = |cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(trigger_center, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        press(&mut cx);
+        let list = cx.debug_bounds("select-listbox").unwrap();
+        let first = point(list.center().x, list.top() + px(20.));
+        cx.simulate_mouse_move(first, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(first, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(!select_entity.read_with(&cx, |s, _| s.is_open()));
+        assert_eq!(
+            select_entity.read_with(&cx, |s, _| *s.selected().unwrap()),
+            "en"
+        );
+        let picks = |cx: &VisualTestContext| {
+            handle
+                .entity(cx)
+                .unwrap()
+                .read_with(cx, |h, _| h.picked.borrow().clone())
+        };
+        assert_eq!(picks(&cx), vec!["de", "en"], "picked once");
+
+        // Let go outside the list, the same press picks nothing and closes it.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        press(&mut cx);
+        let outside = point(list.center().x, list.bottom() + px(30.));
+        cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(!select_entity.read_with(&cx, |s, _| s.is_open()));
+        assert_eq!(picks(&cx).len(), 2);
+
+        // A plain click on an option still picks it once.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(trigger_center, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(first, Modifiers::default());
+        cx.run_until_parked();
+        assert!(!select_entity.read_with(&cx, |s, _| s.is_open()));
+        assert_eq!(picks(&cx).len(), 3);
     }
 
     #[gpui::test]
