@@ -8,7 +8,8 @@
 //! page labels (SB-T9, SB-T10), and external file drop insertion at the target
 //! slot (ED-31).
 use super::{
-    Placed, SHARPEN_FADE, Source, StretchedImages, Viewer, controls::Choice, pages::Selection,
+    Placed, Source, StretchedImages, Viewer, controls::Choice, pages::Selection,
+    stretched::StretchedPictures,
 };
 use crate::{
     application::update,
@@ -18,9 +19,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, Bounds, BoxShadow, ClickEvent, Context, Corners, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Role, ScrollEvent,
-    SharedString, Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, rgba, size,
-    svg,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString,
+    Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, rgba, size, svg,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -419,13 +419,6 @@ struct RailLayoutKey {
     preview_quarter_px: u32,
 }
 
-struct StretchedRow {
-    key: TileKey,
-    image: Arc<RenderImage>,
-    /// Set by the first frame with a sharp picture.
-    since: Option<Instant>,
-}
-
 #[derive(Default)]
 pub(super) struct Rail {
     /// Scroll offset of the rail, logical pixels.
@@ -479,7 +472,7 @@ pub(super) struct Rail {
     /// The raster width asked for now, for every row.
     raster_w: Option<u32>,
     /// Pictures shown larger than they were drawn, by page, until a sharp one has faded in.
-    stretched: HashMap<usize, StretchedRow>,
+    pub(super) stretched: StretchedPictures<TileKey>,
     /// Visible rows that painted without any thumbnail or stand-in bitmap on the last frame.
     blank_rows: usize,
     /// Calm reveal coordinator preventing piecemeal/random pop-in on sidebar open.
@@ -549,6 +542,7 @@ impl Rail {
         self.follow_settle_task = None;
         self.thumb_drag = None;
         self.reveal.reset();
+        self.stretched.clear();
     }
 
     fn finish_reorder(&mut self) -> Option<(usize, u32)> {
@@ -562,26 +556,12 @@ impl Rail {
 
     pub(super) fn clear(&mut self) {
         // The next painted frame releases these.
-        let stretched = std::mem::take(&mut self.stretched);
+        let mut stretched = std::mem::take(&mut self.stretched);
+        stretched.clear();
         *self = Self {
             stretched,
             ..Self::default()
         };
-    }
-
-    pub(super) fn holds_picture(&self, image: &Arc<RenderImage>) -> bool {
-        self.stretched
-            .values()
-            .any(|row| Arc::ptr_eq(&row.image, image))
-    }
-
-    /// The stretched pictures of rows that left the screen.
-    pub(super) fn take_left_pictures(&mut self) -> StretchedImages {
-        let items = &self.items;
-        self.stretched
-            .extract_if(|page, _| !items.iter().any(|item| item.visible && item.page == *page))
-            .map(|(_, row)| (Bounds::default(), row.image))
-            .collect()
     }
 
     fn note_manual_interaction(&mut self, now: Instant) {
@@ -1105,47 +1085,32 @@ impl Viewer {
         let Some(document) = &self.document else {
             return Vec::new();
         };
+        let rows = self.rail.items.iter().filter_map(|item| {
+            let key = item.key.as_ref().filter(|_| item.visible)?;
+            let (shown, image) = document.tiles.thumbnail_image(key)?;
+            let width = f32::from(item.bounds.size.width) * scale_factor;
+            let enlarged = shown.raster != key.raster && width > shown.raster.0 as f32;
+            let same = shown.same_picture(key) && !cx.reduce_motion();
+            same.then_some((item.page, (item.bounds, shown, image, enlarged)))
+        });
+        let rows: HashMap<_, _> = rows.collect();
         let now = cx.background_executor().now();
-        let [x1, y1, x2, y2] = tokens::EASE_OUT;
-        let ease = gpui_component::animation::cubic_bezier(x1, y1, x2, y2);
-        let mut fading = Vec::new();
-        let mut replaced = Vec::new();
-        for item in self.rail.items.iter().filter(|item| item.visible) {
-            let shown = item
-                .key
-                .as_ref()
-                .and_then(|key| Some((key, document.tiles.thumbnail_image(key)?)))
-                .filter(|(key, (shown, _))| shown.same_picture(key) && !cx.reduce_motion());
-            let held = self.rail.stretched.remove(&item.page);
-            let mut next = None;
-            if let Some((key, (shown, image))) = shown {
-                let width = f32::from(item.bounds.size.width) * scale_factor;
-                let stretched = shown.raster != key.raster && width > shown.raster.0 as f32;
-                if let Some(row) = held.as_ref().filter(|row| {
-                    row.key.same_picture(key)
-                        && !Arc::ptr_eq(&row.image, image)
-                        && (row.since.is_some() || !stretched)
-                }) {
-                    let since = row.since.unwrap_or(now);
-                    let elapsed = now.duration_since(since);
-                    if elapsed < SHARPEN_FADE {
-                        let opacity = 1.0 - ease(elapsed.div_duration_f32(SHARPEN_FADE));
-                        fading.push((opacity, vec![(item.bounds, Arc::clone(&row.image))]));
-                        next = Some((row.key.clone(), Arc::clone(&row.image), Some(since)));
-                    }
-                }
-                if next.is_none() && stretched {
-                    next = Some((shown.clone(), Arc::clone(image), None));
-                }
-            }
-            replaced.extend(held.map(|row| (item.bounds, row.image)));
-            if let Some((key, image, since)) = next {
-                self.rail
-                    .stretched
-                    .insert(item.page, StretchedRow { key, image, since });
+        let fading = self.rail.stretched.fade(now, |page, stretched| {
+            let Some((bounds, key, image, enlarged)) = rows.get(&page) else {
+                return false;
+            };
+            stretched.sharp |= !enlarged;
+            stretched.images[0].0 = *bounds;
+            stretched.sharp
+                && stretched.place.same_picture(key)
+                && !Arc::ptr_eq(&stretched.images[0].1, image)
+        });
+        for (page, (bounds, key, image, enlarged)) in rows {
+            if enlarged && self.rail.stretched.get_mut(page).is_none() {
+                let images = vec![(bounds, Arc::clone(image))];
+                self.rail.stretched.keep(page, key.clone(), images);
             }
         }
-        self.retire_unowned(replaced);
         fading
     }
 
@@ -2497,7 +2462,7 @@ mod tests {
             && let Some(key) = doc.tiles.next_rail_request(1, &viewer.ledger)
         {
             let _ = doc.tiles.delivered(1, true, &mut viewer.ledger);
-            let image = RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 4))]);
+            let image = gpui::RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 4))]);
             doc.tiles.uploaded(&key, Arc::new(image));
             sent.push(key);
         }
@@ -2630,6 +2595,7 @@ mod tests {
             let bounds_for = |w: f32| Bounds::new(point(px(0.), px(100.)), size(px(w), px(600.)));
             let fade = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
                 let fading = viewer.fade_rail(2.0, cx);
+                viewer.retire_stretched();
                 fading.iter().map(|(at, _)| *at).collect::<Vec<_>>()
             };
             let widen = |viewer: &mut Viewer, width: f32, cx: &mut Context<Viewer>| {
@@ -2646,11 +2612,12 @@ mod tests {
             widen(viewer, 400.0, cx);
             assert!(fade(viewer, cx).is_empty(), "nothing sharp to fade to yet");
             let rows = viewer.rail.items.iter().filter(|item| item.visible).count();
-            assert_eq!(viewer.rail.stretched.len(), rows);
-            let old = Arc::downgrade(&viewer.rail.stretched[&40].image);
+            let old = &viewer.rail.stretched.get_mut(40).unwrap().images[0].1;
+            let old = Arc::downgrade(old);
             deliver_rail(viewer, usize::MAX);
             assert_eq!(fade(viewer, cx), vec![1.0; rows]);
-            cx.background_executor().advance_clock(SHARPEN_FADE / 2);
+            cx.background_executor()
+                .advance_clock(super::super::SHARPEN_FADE / 2);
             let half = fade(viewer, cx);
             assert_eq!(half.len(), rows);
             assert!(half.iter().all(|at| *at > 0.0 && *at < 0.5), "{half:?}");
@@ -2658,7 +2625,7 @@ mod tests {
             // Memory runs out during the fade: only the fade still holds the old pictures.
             let doc = viewer.document.as_mut().unwrap();
             let mut evicted = doc.tiles.release_hidden(&mut viewer.ledger);
-            evicted.retain(|image| !viewer.rail.holds_picture(image));
+            evicted.retain(|image| !viewer.holds_picture(image));
             assert!(
                 evicted
                     .iter()
@@ -2666,7 +2633,8 @@ mod tests {
             );
             deliver_rail(viewer, usize::MAX);
             assert!(viewer.retired_stand_ins.is_empty());
-            cx.background_executor().advance_clock(SHARPEN_FADE / 2);
+            cx.background_executor()
+                .advance_clock(super::super::SHARPEN_FADE / 2);
             assert!(fade(viewer, cx).is_empty());
             let released = |viewer: &Viewer| {
                 let images = viewer.retired_stand_ins.iter();
@@ -2681,10 +2649,9 @@ mod tests {
             // A hidden list gives back what it still holds.
             widen(viewer, 552.0, cx);
             fade(viewer, cx);
-            let held = viewer.rail.stretched.len();
-            assert!(held > 0);
+            assert!(!viewer.rail.stretched.is_empty());
             viewer.rail.hide();
-            assert_eq!(viewer.rail.take_left_pictures().len(), held);
+            assert!(!viewer.rail.stretched.left.is_empty());
             assert!(viewer.rail.stretched.is_empty());
 
             // Reduced motion swaps at once and holds nothing.
