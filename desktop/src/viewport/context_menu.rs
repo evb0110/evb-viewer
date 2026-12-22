@@ -485,7 +485,7 @@ impl Viewer {
             strings.text("contextMenu.annotationMenu").to_owned(),
             entries,
             ui::MenuAnchor::Point(position),
-            ui::tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+            ui::menu::MenuLayout::PdfContext,
             window,
             cx,
         );
@@ -713,25 +713,21 @@ impl Viewer {
                 item_choice(BookmarkChoice::Edit),
                 strings.text("bookmarks.editBookmark"),
             )
-            .icon("ph:pencil-simple")
             .into(),
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::AddSiblingAbove),
                 strings.text("bookmarks.addSiblingAbove"),
             )
-            .icon("ph:plus")
             .into(),
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::AddSiblingBelow),
                 strings.text("bookmarks.addSiblingBelow"),
             )
-            .icon("ph:plus")
             .into(),
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::AddChild),
                 strings.text("bookmarks.addChild"),
             )
-            .icon("ph:plus")
             .into(),
             ui::MenuEntry::Separator,
             ui::MenuEntry::BookmarkStyle {
@@ -748,7 +744,6 @@ impl Viewer {
                     strings.text("bookmarks.removeBookmark").to_owned()
                 },
             )
-            .icon("ph:trash")
             .danger()
             .into(),
         ];

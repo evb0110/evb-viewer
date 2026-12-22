@@ -939,13 +939,9 @@ impl Viewer {
                 .h(px(chip_h))
                 .rounded(px(tokens::RADIUS_MD))
                 .border_1()
-                .border_color(if is_active {
-                    theme.border
-                } else {
-                    gpui::transparent_black()
-                })
+                .border_color(gpui::transparent_black())
                 .bg(if is_active {
-                    theme.hover
+                    theme.selected
                 } else {
                     gpui::transparent_black()
                 })
@@ -953,9 +949,12 @@ impl Viewer {
                 .text_color(if is_active { theme.text } else { theme.muted })
                 .cursor_pointer()
                 .hover(move |s| {
-                    s.bg(theme.hover)
-                        .border_color(theme.border)
-                        .text_color(theme.text)
+                    if is_active {
+                        s.bg(theme.selected)
+                    } else {
+                        s.bg(theme.hover).border_color(theme.border)
+                    }
+                    .text_color(theme.text)
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -1061,13 +1060,9 @@ impl Viewer {
                 .px(px(8.0 * scale))
                 .rounded(px(tokens::RADIUS_MD))
                 .border_1()
-                .border_color(if is_active {
-                    theme.border
-                } else {
-                    gpui::transparent_black()
-                })
+                .border_color(gpui::transparent_black())
                 .bg(if is_active {
-                    theme.hover
+                    theme.selected
                 } else {
                     gpui::transparent_black()
                 })
@@ -1075,9 +1070,12 @@ impl Viewer {
                 .text_color(if is_active { theme.text } else { theme.muted })
                 .cursor_pointer()
                 .hover(move |s| {
-                    s.bg(theme.hover)
-                        .border_color(theme.border)
-                        .text_color(theme.text)
+                    if is_active {
+                        s.bg(theme.selected)
+                    } else {
+                        s.bg(theme.hover).border_color(theme.border)
+                    }
+                    .text_color(theme.text)
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {

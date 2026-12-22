@@ -2413,14 +2413,9 @@ impl WorkspaceWindow {
                 .into(),
             );
         }
-        let bounds = self
-            .pane_split_bounds
-            .get(pane_id)
-            .copied()
-            .unwrap_or(Bounds {
-                origin: gpui::point(px(0.), px(0.)),
-                size: size(px(0.), px(chrome::ROW)),
-            });
+        let Some(&bounds) = self.pane_split_bounds.get(pane_id) else {
+            return;
+        };
         let label = strings.text("tabs.splitView").to_owned();
         self.split_menu_pane = Some(pane_id.to_owned());
         self.split_menu.update(cx, |menu, cx| {
@@ -2428,7 +2423,7 @@ impl WorkspaceWindow {
                 label,
                 entries,
                 ui::MenuAnchor::BelowEnd(bounds),
-                tokens::MENU_MIN_WIDTH,
+                tokens::CONTENT_WIDTH_XS,
                 window,
                 cx,
             );
@@ -4016,21 +4011,16 @@ impl WorkspaceWindow {
             .flex_none()
             .self_center()
             .mr(px(tokens::SPACE_SM * scale))
-            .child(split_btn)
-            .child(
-                canvas(
-                    move |bounds, _, cx| {
-                        split_workspace.update(cx, |workspace, _| {
-                            workspace
-                                .pane_split_bounds
-                                .insert(split_bounds_pane.clone(), bounds);
-                        });
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            );
+            .on_children_prepainted(move |bounds, _, cx| {
+                if let Some(&bounds) = bounds.first() {
+                    split_workspace.update(cx, |workspace, _| {
+                        workspace
+                            .pane_split_bounds
+                            .insert(split_bounds_pane.clone(), bounds);
+                    });
+                }
+            })
+            .child(split_btn);
 
         let mut strip = div()
             .id(gpui::SharedString::from(format!("tabs-{}", pane.id)))

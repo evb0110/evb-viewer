@@ -1267,6 +1267,7 @@ fn install_key_bindings(cx: &mut App) {
         load_binding(secondary!("shift-v"), PasteImage, context, cx),
         load_binding(secondary!("f"), Find, context, cx),
         load_binding(secondary!("w"), Close, context, cx),
+        load_binding(secondary!("m"), Minimize, context, cx),
         // Text-aware Edit shortcuts: bound here for document/viewer dispatch
         // when no `TextField` is focused; `field::install` binds them in
         // `TextField` and handles them first when a field has focus.
@@ -1298,7 +1299,6 @@ fn install_key_bindings(cx: &mut App) {
         load_binding("cmd-shift-z", field::Redo, context, cx),
         load_binding("cmd-h", Hide, context, cx),
         load_binding("cmd-alt-h", HideOthers, context, cx),
-        load_binding("cmd-m", Minimize, context, cx),
     ]);
 
     #[cfg(not(target_os = "macos"))]
@@ -1681,6 +1681,7 @@ mod tests {
             for (keys, expected) in [
                 ("f3", &field::NextMatch as &dyn gpui::Action),
                 ("shift-f3", &field::PreviousMatch),
+                (secondary!("m"), &Minimize),
             ] {
                 let stroke = Keystroke::parse(keys).unwrap();
                 let (bindings, _) = cx
