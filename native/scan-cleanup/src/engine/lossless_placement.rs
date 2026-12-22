@@ -876,9 +876,93 @@ pub(crate) fn record_source_preservation_json(
             .unwrap_or(metadata.canvas_height as f64 / metadata.render_dpi * 72.0),
     )
     .to_user(unit);
-    metadata.source_pdf_placement =
-        plan_source_preservation(crop, target_width.get(), target_height.get(), options);
+    metadata.source_pdf_placement = if metadata.uniform_canvas {
+        plan_source_preservation_from_final_placement(
+            crop,
+            target_width.get(),
+            target_height.get(),
+            &metadata,
+            page,
+        )
+    } else {
+        plan_source_preservation(crop, target_width.get(), target_height.get(), options)
+    };
     Ok(Some(serde_json::to_vec(&metadata)?))
+}
+
+fn plan_source_preservation_from_final_placement(
+    crop: PdfRect,
+    target_width: f64,
+    target_height: f64,
+    metadata: &CleanupMetadata,
+    page: &PdfPageGeometry,
+) -> Option<LosslessPlacement> {
+    if metadata.rotation != OrthogonalRotation::None
+        || quarter_turns(page.rotation as f64) != 0
+        || metadata.matched_canvas_intrinsic_overflow_left != 0
+        || metadata.matched_canvas_intrinsic_overflow_right != 0
+        || metadata.matched_canvas_intrinsic_overflow_top != 0
+        || metadata.fold_clip_left != 0
+        || metadata.fold_clip_right != 0
+    {
+        return None;
+    }
+    let canvas_w = metadata.canvas_width;
+    let canvas_h = metadata.canvas_height;
+    let content_w = metadata
+        .matched_canvas_content_width
+        .unwrap_or(metadata.output_width);
+    let content_h = metadata
+        .matched_canvas_content_height
+        .unwrap_or(metadata.output_height);
+    if canvas_w == 0
+        || canvas_h == 0
+        || content_w == 0
+        || content_h == 0
+        || crop.width <= 0.0
+        || crop.height <= 0.0
+        || metadata.placement_offset_x + content_w > canvas_w
+        || metadata.placement_offset_y + content_h > canvas_h
+    {
+        return None;
+    }
+    let user_per_px_x = target_width / canvas_w as f64;
+    let user_per_px_y = target_height / canvas_h as f64;
+    let dest_w = content_w as f64 * user_per_px_x;
+    let dest_h = content_h as f64 * user_per_px_y;
+    let dest_left = metadata.placement_offset_x as f64 * user_per_px_x;
+    let dest_bottom = (canvas_h - metadata.placement_offset_y - content_h) as f64 * user_per_px_y;
+    let scale_x = dest_w / crop.width;
+    let scale_y = dest_h / crop.height;
+    if !scale_x.is_finite()
+        || !scale_y.is_finite()
+        || scale_x <= 0.0
+        || scale_y <= 0.0
+        || (scale_x - scale_y).abs() * crop.width.max(crop.height)
+            > 2.0 * user_per_px_x.max(user_per_px_y)
+    {
+        return None;
+    }
+    let scale = scale_x.min(scale_y);
+    let slack_x = (dest_w - crop.width * scale).max(0.0);
+    let slack_y = (dest_h - crop.height * scale).max(0.0);
+    Some(LosslessPlacement {
+        crop_rect: PdfRect {
+            x: 0.0,
+            y: 0.0,
+            width: target_width,
+            height: target_height,
+        },
+        content_transform: Some(ContentTransform {
+            scale,
+            translate_x: dest_left + slack_x * 0.5 - crop.x * scale,
+            translate_y: dest_bottom + slack_y * 0.5 - crop.y * scale,
+        }),
+        source_clip_rect: Some(crop),
+        content_scaled: true,
+        warning_events: Vec::new(),
+        preview: None,
+    })
 }
 
 fn plan_source_preservation(
@@ -1701,5 +1785,99 @@ mod tests {
         for offset in landmark_offsets(geometry) {
             assert_eq!(offset + 50, 150);
         }
+    }
+
+    #[test]
+    fn source_preservation_places_explicit_left_margin_on_the_left_and_falls_back_on_overflow() {
+        use crate::engine::output_geometry::{
+            apply_canvas_metadata, geometry_output_from_cleanup_result, plan_canvas_placements,
+        };
+        use crate::engine::render::clean_page_with_color;
+        use crate::io::png::RgbImage;
+        use crate::{LayoutMode, ManualContentBoxes, NormalizedRect, OutputMode};
+
+        let geometry = page(72.0, 72.0, 0);
+        let mut gray = scan_primitives::GrayImage::new(300, 300, 240);
+        let mut color = RgbImage::new(300, 300, [240, 240, 240]);
+        for y in 40..220 {
+            for x in 40..220 {
+                gray.set(x, y, 80);
+                color.set(x, y, [40, 90, 200]);
+            }
+        }
+        let run_case = |left_mm: f64, overflow_left: usize| -> Option<LosslessPlacement> {
+            let mut opts = options([left_mm, 0.0, 0.0, 0.0], PageAlignment::TopLeft);
+            opts.dpi = 300.0;
+            opts.source_dpi = Some(300.0);
+            opts.layout = LayoutMode::Single;
+            opts.output_mode = OutputMode::Color;
+            opts.crop_content = true;
+            opts.match_page_size = true;
+            opts.normalize_illumination = false;
+            opts.despeckle = false;
+            opts.manual_content_boxes = ManualContentBoxes {
+                full: Some(NormalizedRect {
+                    x: 0.03,
+                    y: 0.04,
+                    width: 0.8,
+                    height: 0.78,
+                    rotation: OrthogonalRotation::None,
+                }),
+                left: None,
+                right: None,
+            };
+            let mut result = clean_page_with_color(&gray, Some(&color), &opts, 0).unwrap();
+            let output = &mut result.outputs[0];
+            let left_pt = left_mm * 72.0 / 25.4;
+            let left_px = (left_mm * 300.0 / 25.4).round() as usize;
+            let canvas = DocumentCanvas {
+                width_points: 57.60 + left_pt,
+                height_points: 56.16,
+                width_px: output.metadata.output_width + left_px,
+                height_px: output.metadata.output_height,
+            };
+            let geometry_output = geometry_output_from_cleanup_result(output, &opts);
+            let placement = plan_canvas_placements(&[geometry_output], &canvas)[0];
+            apply_canvas_metadata(&mut output.metadata, placement, &canvas);
+            output.metadata.matched_canvas_intrinsic_overflow_left = overflow_left;
+
+            let rewritten = record_source_preservation_json(
+                &serde_json::to_vec(&output.metadata).unwrap(),
+                &geometry,
+                &opts,
+            )
+            .unwrap()
+            .unwrap();
+            let parsed: CleanupMetadata = serde_json::from_slice(&rewritten).unwrap();
+            parsed.source_pdf_placement
+        };
+
+        // 0 mm left margin: artwork starts at x = 0.
+        let zero = run_case(0.0, 0).expect("0 mm case should preserve source");
+        let zero_clip = zero.source_clip_rect.unwrap();
+        let zero_ct = zero.content_transform.unwrap();
+        let zero_x = zero_clip.x * zero_ct.scale + zero_ct.translate_x;
+        assert!(zero_x.abs() < 0.25, "expected x ~ 0, got {zero_x}");
+
+        // 4 mm left margin (11.34 pt): artwork must land at x ~ 11.34 pt, not 0.
+        let four = run_case(4.0, 0).expect("4 mm case should preserve source");
+        let four_clip = four.source_clip_rect.unwrap();
+        let four_ct = four.content_transform.unwrap();
+        let four_x = four_clip.x * four_ct.scale + four_ct.translate_x;
+        let expected_left_pt = 4.0 * 72.0 / 25.4;
+        assert!(
+            (four_x - expected_left_pt).abs() < 0.3,
+            "expected left margin ~ {expected_left_pt} pt, got {four_x} pt"
+        );
+        assert!(
+            (four.crop_rect.width - (57.60 + expected_left_pt)).abs() < 0.01,
+            "canvas width should grow by 4 mm"
+        );
+
+        // Unrepresentable clipped intrinsic overflow falls back to raster export.
+        assert!(
+            run_case(4.0, 12).is_none(),
+            "clipped intrinsic overflow must fall back to raster instead of shifting content"
+        );
     }
 }
