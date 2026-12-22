@@ -480,6 +480,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
 
             let mut list = div()
                 .id((self.id.clone(), "listbox"))
+                .debug_selector(|| "select-listbox".into())
                 .role(Role::ListBox)
                 .aria_label(self.label)
                 .track_focus(&list_focus)
@@ -634,15 +635,15 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
 
                 row = row.child(text_col);
 
-                if is_selected {
-                    row = row.child(
-                        svg()
-                            .path("ph:check")
-                            .size(px(CONTROL_ICON_SM * scale))
-                            .flex_none()
-                            .text_color(theme.primary),
-                    );
-                }
+                // Every row keeps the check's room, so selecting never resizes the list.
+                row = row.child(
+                    svg()
+                        .path("ph:check")
+                        .size(px(CONTROL_ICON_SM * scale))
+                        .flex_none()
+                        .text_color(theme.primary)
+                        .when(!is_selected, |check| check.invisible()),
+                );
 
                 list = list.child(row);
             }
@@ -1087,6 +1088,44 @@ mod tests {
         cx.update(|_, cx| {
             Settings::set_preference(PreferenceEdit::UiScale(2), cx);
         });
+    }
+
+    #[gpui::test]
+    fn selecting_another_option_keeps_the_list_width(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let entity = cx.update(|cx| {
+            Select::new(
+                vec![
+                    SelectOption::new("short", "Short"),
+                    SelectOption::new("long", "A label much wider than the trigger of this select"),
+                ],
+                Some("short"),
+                cx,
+            )
+        });
+        let view = entity.clone();
+        let handle = cx.open_window(size(px(700.), px(320.)), move |_, _| SelectHarness {
+            select: view,
+            picked: Rc::default(),
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+        });
+        let mut widths = Vec::new();
+        for move_key in ["down", "up"] {
+            cx.simulate_keystrokes("enter");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            widths.push(cx.debug_bounds("select-listbox").unwrap().size.width);
+            cx.simulate_keystrokes(move_key);
+            cx.simulate_keystrokes("enter");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert!((widths[0] - widths[1]).abs() <= px(0.5), "{widths:?}");
     }
 
     #[gpui::test]
