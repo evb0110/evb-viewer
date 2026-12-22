@@ -2968,8 +2968,11 @@ mod tests {
 
                 // Reset and test Cleaned view.
                 viewer.scan_edit(|o| o.edit_page(1, |p| p.manual_split = None), cx);
-                viewer.scan.preview_ui.cleaned_combined_bounds = Some(orig_bounds);
-                viewer.scan.preview_ui.cleaned_seam_x = Some(px(300.));
+                let left_sheet = Bounds::new(point(px(100.), px(50.)), size(px(190.), px(300.)));
+                let right_sheet = Bounds::new(point(px(310.), px(50.)), size(px(190.), px(300.)));
+                viewer.scan.preview_ui.stage_bounds = Some(orig_bounds);
+                viewer.scan.preview_ui.cleaned_cutter =
+                    overlays::CutterLine::for_cleaned_spread(left_sheet, right_sheet, None);
 
                 let press_clean = MouseDownEvent {
                     position: point(px(301.), px(150.)),
@@ -3007,6 +3010,52 @@ mod tests {
             });
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cleaned_spread_has_separate_sheets_and_divider_stays_within_sheet_and_stage() {
+        let stage = Bounds::new(point(px(20.), px(40.)), size(px(800.), px(600.)));
+        let sizes = [(500.0_f32, 700.0_f32), (500.0_f32, 700.0_f32)];
+        let (union, halves) = preview::fit_cleaned_spread(stage, &sizes, 1.0, (0.0, 0.0));
+        assert_eq!(halves.len(), 2);
+        let (left, right) = (halves[0], halves[1]);
+        assert!(
+            right.left() - left.right() >= px(16.0),
+            "spread halves must be separate sheets with a gap: left={left:?}, right={right:?}"
+        );
+        let line = overlays::CutterLine::for_cleaned_spread(left, right, None)
+            .expect("divider line for 2-half spread");
+        assert!(
+            line.x > left.right() && line.x < right.left(),
+            "divider must stand inside the gap: x={:?}, left.right={:?}, right.left={:?}",
+            line.x,
+            left.right(),
+            right.left()
+        );
+        assert_eq!(line.top, union.top());
+        assert_eq!(line.bottom, union.bottom());
+        assert!(line.top >= stage.top() && line.bottom <= stage.bottom());
+
+        // Zero overhang: hit_test rejects points just above or below the sheet edges.
+        assert!(line.hit_test(stage, point(line.x, line.top + px(1.0))));
+        assert!(!line.hit_test(stage, point(line.x, line.top - px(1.0))));
+        assert!(!line.hit_test(stage, point(line.x, line.bottom + px(1.0))));
+
+        // Zoomed in past stage edges: clipped_to keeps the divider strictly inside the stage.
+        let (_, zoomed_halves) = preview::fit_cleaned_spread(stage, &sizes, 2.0, (0.0, 0.0));
+        let zoomed_line =
+            overlays::CutterLine::for_cleaned_spread(zoomed_halves[0], zoomed_halves[1], None)
+                .unwrap();
+        let (clipped_top, clipped_bottom) = zoomed_line.clipped_to(stage).unwrap();
+        assert!(clipped_top >= stage.top() && clipped_bottom <= stage.bottom());
+        assert!(!zoomed_line.hit_test(stage, point(zoomed_line.x, stage.bottom() + px(2.0))));
+
+        // Original view uses the same CutterLine contract with zero overhang.
+        let orig = Bounds::new(point(px(100.), px(60.)), size(px(500.), px(400.)));
+        let orig_line = overlays::CutterLine::for_original(orig, 0.5).unwrap();
+        assert_eq!(orig_line.top, orig.top());
+        assert_eq!(orig_line.bottom, orig.bottom());
+        assert!(!orig_line.hit_test(stage, point(orig_line.x, orig.bottom() + px(2.0))));
     }
 
     #[gpui::test]

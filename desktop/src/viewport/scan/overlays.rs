@@ -3,7 +3,7 @@
 use super::super::Viewer;
 use super::{
     Area, CutterDrag, Drag, Grip, PlacementDrag, Rendered, Shown, Side, ZoneDrag, ZoneKind,
-    ZoneToolMode, preview::PREVIEW_ZOOM_MIN,
+    ZoneToolMode,
 };
 use crate::scan::{
     findings,
@@ -24,15 +24,87 @@ use serde_json::{Value, json};
 pub(super) const NUDGE: f64 = 0.005;
 /// How near an edge or corner a press grips it.
 pub(super) const GRIP: f32 = 8.;
-/// How near the cleaned spread seam a press grips the cutter.
+/// How near the spread divider a press grips it.
 const SEAM_GRIP: f32 = 12.;
-/// Vertical overhang of the cleaned spread cutter above and below the combined spread sheet.
-const CUTTER_OVERHANG: f32 = 12.;
 /// The smallest content box a drag leaves, as a share of the page.
 pub(super) const MIN_BOX: f64 = 0.02;
 /// Minimum pointer travel before a press on the cleaned page or spread divider becomes a drag.
 pub(super) const PLACEMENT_DRAG_THRESHOLD: f32 = 4.0;
 pub(super) const CUTTER_DRAG_THRESHOLD: f32 = 4.0;
+
+/// Screen geometry of the vertical spread divider, shared by painting, hit testing, and drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CutterLine {
+    pub(super) x: Pixels,
+    pub(super) top: Pixels,
+    pub(super) bottom: Pixels,
+    /// Horizontal span used to convert drag pixels into normalized split deltas.
+    pub(super) span_left: Pixels,
+    pub(super) span_width: Pixels,
+}
+
+impl CutterLine {
+    /// Returns the vertical segment clamped inside `stage`, or `None` if outside `stage`.
+    pub(super) fn clipped_to(self, stage: Bounds<Pixels>) -> Option<(Pixels, Pixels)> {
+        let top = self.top.max(stage.top());
+        let bottom = self.bottom.min(stage.bottom());
+        (bottom > top).then_some((top, bottom))
+    }
+
+    /// Divider geometry on the Original sheet (`fitted`) at normalized `cut_x`, exactly as high
+    /// as the sheet.
+    pub(super) fn for_original(fitted: Bounds<Pixels>, cut_x: f64) -> Option<Self> {
+        let w = f32::from(fitted.size.width);
+        let h = f32::from(fitted.size.height);
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        Some(Self {
+            x: fitted.origin.x + px(cut_x as f32 * w),
+            top: fitted.top(),
+            bottom: fitted.bottom(),
+            span_left: fitted.left(),
+            span_width: fitted.size.width,
+        })
+    }
+
+    /// Divider geometry standing in the gap between the two Cleaned sheets (`left`, `right`),
+    /// exactly as high as the sheets.
+    pub(super) fn for_cleaned_spread(
+        left: Bounds<Pixels>,
+        right: Bounds<Pixels>,
+        drag_offset: Option<f32>,
+    ) -> Option<Self> {
+        let union = left.union(&right);
+        let w = f32::from(union.size.width);
+        let h = f32::from(union.size.height);
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let rest_x = (f32::from(left.right()) + f32::from(right.left())) * 0.5;
+        let x = match drag_offset {
+            Some(offset) => {
+                (rest_x + offset * w).clamp(f32::from(union.left()), f32::from(union.right()))
+            }
+            None => rest_x,
+        };
+        Some(Self {
+            x: px(x),
+            top: union.top(),
+            bottom: union.bottom(),
+            span_left: union.left(),
+            span_width: union.size.width,
+        })
+    }
+
+    /// Hit-tests `pos` against the divider line as painted inside `stage`.
+    pub(super) fn hit_test(self, stage: Bounds<Pixels>, pos: Point<Pixels>) -> bool {
+        let Some((top, bottom)) = self.clipped_to(stage) else {
+            return false;
+        };
+        (f32::from(pos.x) - f32::from(self.x)).abs() <= SEAM_GRIP && pos.y >= top && pos.y <= bottom
+    }
+}
 
 pub(super) const FIXED_ALIGNMENTS: [Alignment; 9] = [
     Alignment::TopLeft,
@@ -266,6 +338,7 @@ pub(super) fn paint_paper_border(window: &mut Window, fitted: Bounds<Pixels>, bo
 /// with centered 6-dot grab pill, and manual picture/fill zone rectangles.
 pub(super) fn paint_original_overlays(
     window: &mut Window,
+    stage: Bounds<Pixels>,
     fitted: Bounds<Pixels>,
     boxes: &[BoxOverlay],
     show_boxes: bool,
@@ -350,9 +423,10 @@ pub(super) fn paint_original_overlays(
     }
 
     // 3. Vertical spread cutter line and centered grab pill (`CutterOverlay.vue`).
-    if let Some((cut_x, _manual)) = cutter {
-        let cx_f = x + cut_x as f32 * w;
-        paint_spread_cutter(window, fitted, cx_f, colors);
+    if let Some((cut_x, _manual)) = cutter
+        && let Some(line) = CutterLine::for_original(fitted, cut_x)
+    {
+        paint_spread_cutter(window, line, stage, colors);
     }
 
     // 4. Manual picture & fill zone rectangles (`ZoneEditorOverlay.vue`).
@@ -474,45 +548,38 @@ fn paint_crop_outline(window: &mut Window, bounds: Bounds<Pixels>, stroke: Hsla,
     }
 }
 
-/// Paints Stable's vertical slate spread cutter line and centered 6-dot grab pill at `seam_x`,
-/// extending `12px` above and below `combined` (`CutterOverlay.vue`).
+/// Paints Stable's vertical slate spread cutter line and centered 6-dot grab pill for `line`,
+/// clamped strictly within `stage` with zero overhang beyond the sheet height (`CutterOverlay.vue`).
 pub(super) fn paint_spread_cutter(
     window: &mut Window,
-    combined: Bounds<Pixels>,
-    seam_x: f32,
+    line: CutterLine,
+    stage: Bounds<Pixels>,
     colors: OverlayColors,
 ) {
-    let (cw, ch) = (
-        f32::from(combined.size.width),
-        f32::from(combined.size.height),
-    );
-    if cw <= 0.0 || ch <= 0.0 {
+    let Some((y_top, y_bottom)) = line.clipped_to(stage) else {
+        return;
+    };
+    let line_h = f32::from(y_bottom - y_top);
+    if line_h <= 0.0 {
         return;
     }
-    let y_top = f32::from(combined.origin.y) - CUTTER_OVERHANG;
-    let line_h = ch + CUTTER_OVERHANG * 2.0;
+    let seam_x = f32::from(line.x);
     let line_color = colors.primary;
 
     // Contrast halo behind the line (`box-shadow: 0 0 0 1px var(--app-bg)`).
     window.paint_quad(fill_quad(
-        Bounds::new(
-            point(px(seam_x - 2.5), px(y_top)),
-            size(px(5.0), px(line_h)),
-        ),
+        Bounds::new(point(px(seam_x - 2.5), y_top), size(px(5.0), px(line_h))),
         colors.chrome.opacity(0.85),
     ));
     window.paint_quad(fill_quad(
-        Bounds::new(
-            point(px(seam_x - 1.5), px(y_top)),
-            size(px(3.0), px(line_h)),
-        ),
+        Bounds::new(point(px(seam_x - 1.5), y_top), size(px(3.0), px(line_h))),
         line_color,
     ));
 
     // Centered vertical rounded grab pill (`16px x 26px`, 6-dot vertical grip, matching CutterOverlay.vue).
     let pill_w = 16.0_f32;
     let pill_h = 26.0_f32;
-    let cy_f = f32::from(combined.origin.y) + ch * 0.5;
+    let cy_f = f32::from(line.top + (line.bottom - line.top) * 0.5);
     let pill_x = seam_x - pill_w * 0.5;
     let pill_y = cy_f - pill_h * 0.5;
     window.paint_quad(quad(
@@ -918,34 +985,30 @@ impl Viewer {
             });
             if let Some(cut_x) =
                 self.scan_cutter_x(self.scan_current_preview(), &page, record.as_ref())
+                && let Some(line) = CutterLine::for_original(image, cut_x)
+                && line.hit_test(self.scan.preview_ui.stage_bounds.unwrap_or(image), p)
             {
-                let cut_screen_x = px(ix + cut_x as f32 * iw);
-                if (f32::from(p.x) - f32::from(cut_screen_x)).abs() <= GRIP
-                    && p.y >= image.origin.y - px(GRIP)
-                    && p.y <= image.origin.y + image.size.height + px(GRIP)
-                {
-                    if event.click_count == 2 {
-                        let current_page = self.scan.page;
-                        self.scan_edit(
-                            |o| o.edit_page(current_page, |pg| pg.manual_split = None),
-                            cx,
-                        );
-                        self.record(json!({"event": "scan-cutter-reset", "page": current_page}));
-                        return true;
-                    }
-                    let rotation = self
-                        .scan_current_preview()
-                        .map_or(page.rotation_degrees, |sh| sh.rotation);
-                    self.scan.cutter_drag = Some(CutterDrag {
-                        start_x: cut_x,
-                        now_x: cut_x,
-                        start_px: f32::from(p.x),
-                        moved: false,
-                        rotation,
-                    });
-                    cx.notify();
+                if event.click_count == 2 {
+                    let current_page = self.scan.page;
+                    self.scan_edit(
+                        |o| o.edit_page(current_page, |pg| pg.manual_split = None),
+                        cx,
+                    );
+                    self.record(json!({"event": "scan-cutter-reset", "page": current_page}));
                     return true;
                 }
+                let rotation = self
+                    .scan_current_preview()
+                    .map_or(page.rotation_degrees, |sh| sh.rotation);
+                self.scan.cutter_drag = Some(CutterDrag {
+                    start_x: cut_x,
+                    now_x: cut_x,
+                    start_px: f32::from(p.x),
+                    moved: false,
+                    rotation,
+                });
+                cx.notify();
+                return true;
             }
         }
         let mut hit = None;
@@ -1043,10 +1106,12 @@ impl Viewer {
             if !cutter.moved && delta_px.abs() < CUTTER_DRAG_THRESHOLD {
                 return;
             }
+            let span_w = CutterLine::for_original(image, cutter.start_x)
+                .map_or(iw, |line| f32::from(line.span_width).max(1.0));
             let started = !cutter.moved;
             let start_x = cutter.start_x;
             cutter.moved = true;
-            cutter.now_x = clamp_split_x(start_x + f64::from(delta_px / iw));
+            cutter.now_x = clamp_split_x(start_x + f64::from(delta_px / span_w));
             if started {
                 self.record(json!({"event": "scan-cutter-start", "x": start_x}));
             }
@@ -1180,29 +1245,28 @@ impl Viewer {
             .map(|(half, _)| half)
     }
 
-    /// Handles a left mouse press near the Cleaned spread seam (`±12px`).
-    /// Returns `true` if the seam was hit (either resetting `manual_split` on double-click or
-    /// starting a cutter drag).
+    /// Handles a left mouse press near the Cleaned spread divider using the same `CutterLine`
+    /// geometry that paints it.
     pub(super) fn scan_cleaned_cutter_press(
         &mut self,
         event: &MouseDownEvent,
         running: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if running || self.scan.zoom > PREVIEW_ZOOM_MIN + 0.001 {
+        if running {
             return false;
         }
-        let (Some(combined), Some(seam_x)) = (
-            self.scan.preview_ui.cleaned_combined_bounds,
-            self.scan.preview_ui.cleaned_seam_x,
-        ) else {
+        let Some(line) = self.scan.preview_ui.cleaned_cutter else {
             return false;
         };
+        let stage = self.scan.preview_ui.stage_bounds.unwrap_or_else(|| {
+            Bounds::new(
+                point(line.span_left, line.top),
+                size(line.span_width, line.bottom - line.top),
+            )
+        });
         let p = event.position;
-        if (f32::from(p.x) - f32::from(seam_x)).abs() > SEAM_GRIP
-            || p.y < combined.origin.y - px(CUTTER_OVERHANG)
-            || p.y > combined.origin.y + combined.size.height + px(CUTTER_OVERHANG)
-        {
+        if !line.hit_test(stage, p) {
             return false;
         }
         if event.click_count == 2 {
@@ -1245,7 +1309,7 @@ impl Viewer {
         event: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(combined) = self.scan.preview_ui.cleaned_combined_bounds else {
+        let Some(line) = self.scan.preview_ui.cleaned_cutter else {
             return false;
         };
         let Some(cutter) = &mut self.scan.cutter_drag else {
@@ -1258,7 +1322,7 @@ impl Viewer {
         let started = !cutter.moved;
         let start_x = cutter.start_x;
         cutter.moved = true;
-        let cw = f32::from(combined.size.width).max(1.0);
+        let cw = f32::from(line.span_width).max(1.0);
         let dx = f64::from(delta_px / cw);
         let next_x = clamp_split_x(start_x + dx);
         let changed = (next_x - cutter.now_x).abs() > 1e-6;

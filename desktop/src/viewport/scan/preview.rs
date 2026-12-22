@@ -6,9 +6,9 @@ use super::{
     Area, DetailKey, DetailTile, Key, PreviewViewMode, Rendered, Shown, ZoneKind, ZoneToolMode,
     controls::{half_key, short_mode_key},
     overlays::{
-        BoxOverlay, OverlayColors, ZoneOverlay, paint_cleaned_overlays, paint_content_box,
-        paint_original_overlays, paint_paper_backdrop, paint_paper_border, paint_spread_cutter,
-        zone_bounds_from_drag, zone_layer_key,
+        BoxOverlay, CutterLine, OverlayColors, ZoneOverlay, paint_cleaned_overlays,
+        paint_content_box, paint_original_overlays, paint_paper_backdrop, paint_paper_border,
+        paint_spread_cutter, zone_bounds_from_drag, zone_layer_key,
     },
 };
 use crate::{
@@ -61,8 +61,7 @@ pub(super) struct PanDrag {
 pub(super) struct PreviewUiState {
     pub(super) pan_drag: Option<PanDrag>,
     pub(super) stage_bounds: Option<Bounds<Pixels>>,
-    pub(super) cleaned_combined_bounds: Option<Bounds<Pixels>>,
-    pub(super) cleaned_seam_x: Option<Pixels>,
+    pub(super) cleaned_cutter: Option<CutterLine>,
     pub(super) error_details_open: bool,
     pub(super) size_review_generation: u64,
     pub(super) matched_size_reviews: Vec<(String, job::MatchedSizeReview)>,
@@ -320,10 +319,13 @@ pub(super) fn fit(bounds: Bounds<Pixels>, width: f32, height: f32) -> Bounds<Pix
     )
 }
 
+/// Inline padding inside each half-column of a 2-sheet cleaned spread (`PreviewShell.vue`),
+/// guaranteeing a clear gap between the two sheets where the divider stands.
+const SPREAD_COLUMN_PAD: f32 = tokens::SPACE_3XL;
+
 /// Fits `width` × `height` inside `slot` using the single scale that fits every canvas in
 /// `all_canvases` into an equal-sized slot (`resolvePreviewOutputFitSizes`), so spread halves
 /// keep their true relative proportions and align vertically.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn fit_with_shared_scale(
     slot: Bounds<Pixels>,
     width: f32,
@@ -354,8 +356,9 @@ pub(super) fn fit_with_shared_scale(
     )
 }
 
-/// Fits 1 cleaned output or a 2-half spread touching side-by-side (`gap = 0`) inside `bounds`.
-/// Returns `(combined_rect, half_rects)`.
+/// Fits 1 cleaned output or a 2-half spread as separate sheets in equal half-columns separated by a
+/// gap (`CleanedCanvas.vue` + `resolvePreviewOutputFitRects`), then applies `(zoom, pan)` uniformly
+/// across the sheets and the gap. Returns `(union_rect, half_rects)`.
 pub(super) fn fit_cleaned_spread(
     bounds: Bounds<Pixels>,
     sizes: &[(f32, f32)],
@@ -369,37 +372,64 @@ pub(super) fn fit_cleaned_spread(
             (combined, vec![combined])
         }
         _ => {
-            let total_w: f32 = sizes.iter().map(|(w, _)| *w).sum();
-            let total_h: f32 = sizes.iter().map(|(_, h)| *h).fold(0.0_f32, f32::max);
-            let combined = zoomed_bounds(fit(bounds, total_w, total_h), zoom, pan);
-            let ox = f32::from(combined.origin.x);
-            let oy = f32::from(combined.origin.y);
-            let cw = f32::from(combined.size.width);
-            let ch = f32::from(combined.size.height);
-            if total_w <= 0.0 || total_h <= 0.0 || cw <= 0.0 || ch <= 0.0 {
+            let count = sizes.len();
+            let bw = f32::from(bounds.size.width);
+            let bh = f32::from(bounds.size.height);
+            if bw <= 0.0 || bh <= 0.0 {
                 return (
-                    combined,
-                    vec![Bounds::new(combined.origin, size(px(0.), px(0.))); sizes.len()],
+                    Bounds::new(bounds.origin, size(px(0.), px(0.))),
+                    vec![Bounds::new(bounds.origin, size(px(0.), px(0.))); count],
                 );
             }
-            let mut rects = Vec::with_capacity(sizes.len());
-            let mut cur_x = ox;
-            let right_edge = ox + cw;
+            let col_w = bw / count as f32;
+            let pad = SPREAD_COLUMN_PAD.min(col_w * 0.15);
+            let slot_w = (col_w - pad * 2.0).max(0.0);
+            let mut fitted_rects = Vec::with_capacity(count);
             for (i, &(wi, hi)) in sizes.iter().enumerate() {
-                let half_w = if i + 1 == sizes.len() {
-                    (right_edge - cur_x).max(0.0)
-                } else {
-                    cw * (wi / total_w)
-                };
-                let half_h = ch * (hi / total_h);
-                let half_y = oy + (ch - half_h) * 0.5;
-                rects.push(Bounds::new(
-                    point(px(cur_x), px(half_y)),
-                    size(px(half_w), px(half_h)),
-                ));
-                cur_x += half_w;
+                let slot = Bounds::new(
+                    point(
+                        bounds.origin.x + px(col_w * i as f32 + pad),
+                        bounds.origin.y,
+                    ),
+                    size(px(slot_w), bounds.size.height),
+                );
+                fitted_rects.push(fit_with_shared_scale(slot, wi, hi, sizes));
             }
-            (combined, rects)
+            let fitted_union = fitted_rects
+                .iter()
+                .copied()
+                .reduce(|a, b| a.union(&b))
+                .unwrap_or_else(|| Bounds::new(bounds.origin, size(px(0.), px(0.))));
+            let union = zoomed_bounds(fitted_union, zoom, pan);
+            let fu_w = f32::from(fitted_union.size.width);
+            let fu_h = f32::from(fitted_union.size.height);
+            if fu_w <= 0.0 || fu_h <= 0.0 {
+                return (union, fitted_rects);
+            }
+            let sx = f32::from(union.size.width) / fu_w;
+            let sy = f32::from(union.size.height) / fu_h;
+            let rects = fitted_rects
+                .into_iter()
+                .map(|r| {
+                    Bounds::new(
+                        point(
+                            union.origin.x
+                                + px(
+                                    (f32::from(r.origin.x) - f32::from(fitted_union.origin.x)) * sx
+                                ),
+                            union.origin.y
+                                + px(
+                                    (f32::from(r.origin.y) - f32::from(fitted_union.origin.y)) * sy
+                                ),
+                        ),
+                        size(
+                            px(f32::from(r.size.width) * sx),
+                            px(f32::from(r.size.height) * sy),
+                        ),
+                    )
+                })
+                .collect();
+            (union, rects)
         }
     }
 }
@@ -1639,7 +1669,7 @@ impl Viewer {
                                 });
                                 (fitted, original_image)
                             },
-                            move |_, (fitted, image), window, _| {
+                            move |stage, (fitted, image), window, _| {
                                 paint_paper_backdrop(window, fitted, dark);
                                 let _ = window.paint_image(
                                     fitted,
@@ -1652,6 +1682,7 @@ impl Viewer {
                                 paint_paper_border(window, fitted, border_color);
                                 paint_original_overlays(
                                     window,
+                                    stage,
                                     fitted,
                                     &boxes,
                                     show_original_boxes,
@@ -1791,7 +1822,7 @@ impl Viewer {
                     .flex_1()
                     .min_w_0()
                     .size_full()
-                    .when(can_pan, |el| el.overflow_hidden())
+                    .overflow_hidden()
                     .when(is_panning, |el| el.cursor_grabbing())
                     .when(!is_panning && cutter_dragging, |el| el.cursor_col_resize())
                     .when(!is_panning && !cutter_dragging && can_pan, |el| {
@@ -1803,14 +1834,20 @@ impl Viewer {
                     .child(
                         canvas(
                             move |bounds, _, cx| {
-                                let (combined_rect, half_rects) =
+                                let (_, half_rects) =
                                     fit_cleaned_spread(bounds, &canvas_sizes, zoom, pan);
+                                let rest_cutter = (half_rects.len() == 2)
+                                    .then(|| {
+                                        CutterLine::for_cleaned_spread(
+                                            half_rects[0],
+                                            half_rects[1],
+                                            None,
+                                        )
+                                    })
+                                    .flatten();
                                 entity_clean.update(cx, |viewer, _| {
                                     viewer.scan.preview_ui.stage_bounds = Some(bounds);
-                                    viewer.scan.preview_ui.cleaned_combined_bounds =
-                                        Some(combined_rect);
-                                    viewer.scan.preview_ui.cleaned_seam_x =
-                                        (half_rects.len() == 2).then(|| half_rects[0].right());
+                                    viewer.scan.preview_ui.cleaned_cutter = rest_cutter;
                                     viewer.scan.output_bounds.clear();
                                     for (&half, &rect) in
                                         output_halves.iter().zip(half_rects.iter())
@@ -1818,17 +1855,16 @@ impl Viewer {
                                         viewer.scan_output_painted(half, rect);
                                     }
                                 });
-                                (combined_rect, half_rects)
+                                half_rects
                             },
-                            move |_, (combined_rect, half_rects), window, _| {
+                            move |stage, half_rects, window, _| {
                                 if half_rects.is_empty() {
                                     return;
                                 }
-                                // One unified paper backdrop & pure white sheet under the spread.
-                                paint_paper_backdrop(window, combined_rect, dark);
                                 for (item, &fitted_half) in
                                     paint_outputs.iter().zip(half_rects.iter())
                                 {
+                                    paint_paper_backdrop(window, fitted_half, dark);
                                     let _ = window.paint_image(
                                         fitted_half,
                                         fitted_half,
@@ -1864,12 +1900,7 @@ impl Viewer {
                                             );
                                         }
                                     }
-                                }
-                                // One outer border around the combined spread rect.
-                                paint_paper_border(window, combined_rect, border_color);
-                                for (item, &fitted_half) in
-                                    paint_outputs.iter().zip(half_rects.iter())
-                                {
+                                    paint_paper_border(window, fitted_half, border_color);
                                     if show_content_boxes {
                                         paint_content_box(
                                             window,
@@ -1889,23 +1920,14 @@ impl Viewer {
                                         overlay_colors,
                                     );
                                 }
-                                if half_rects.len() == 2 {
-                                    let base_seam = f32::from(half_rects[0].right());
-                                    let seam_x = match cutter_drag_offset {
-                                        Some(offset) => (base_seam
-                                            + offset * f32::from(combined_rect.size.width))
-                                        .clamp(
-                                            f32::from(combined_rect.left()),
-                                            f32::from(combined_rect.right()),
-                                        ),
-                                        None => base_seam,
-                                    };
-                                    paint_spread_cutter(
-                                        window,
-                                        combined_rect,
-                                        seam_x,
-                                        overlay_colors,
-                                    );
+                                if half_rects.len() == 2
+                                    && let Some(line) = CutterLine::for_cleaned_spread(
+                                        half_rects[0],
+                                        half_rects[1],
+                                        cutter_drag_offset,
+                                    )
+                                {
+                                    paint_spread_cutter(window, line, stage, overlay_colors);
                                 }
                             },
                         )
