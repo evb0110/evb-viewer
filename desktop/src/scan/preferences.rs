@@ -272,9 +272,99 @@ fn merge_page_override(loaded: &PageOverride, edited_page: &PageOverride) -> Pag
     target
 }
 
+/// Only the document-wide preference fields changed by an edit, merged over what is stored on disk
+/// so untouched preferences from another open document are never overwritten.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GeneralPatch {
+    pub preserve_original_quality: Option<bool>,
+    pub binarization: Option<Binarization>,
+    pub normalize_illumination: Option<bool>,
+    pub reading_order: Option<ReadingOrder>,
+    pub thickness: Option<i8>,
+    pub crop: Option<bool>,
+    pub match_page_size: Option<bool>,
+    pub page_alignment: Option<Alignment>,
+    pub despeckle_level: Option<Despeckle>,
+    pub auto_dewarp: Option<bool>,
+    pub auto_dewarp_depth: Option<Option<f64>>,
+    pub skip_blank_pages: Option<bool>,
+}
+
+impl GeneralPatch {
+    pub fn diff(before: &Options, after: &Options) -> Self {
+        Self {
+            preserve_original_quality: (before.preserve_original_quality
+                != after.preserve_original_quality)
+                .then_some(after.preserve_original_quality),
+            binarization: (before.binarization != after.binarization).then_some(after.binarization),
+            normalize_illumination: (before.normalize_illumination != after.normalize_illumination)
+                .then_some(after.normalize_illumination),
+            reading_order: (before.reading_order != after.reading_order)
+                .then_some(after.reading_order),
+            thickness: (before.thickness != after.thickness).then_some(after.thickness),
+            crop: (before.crop != after.crop).then_some(after.crop),
+            match_page_size: (before.match_page_size != after.match_page_size)
+                .then_some(after.match_page_size),
+            page_alignment: (before.page_alignment != after.page_alignment)
+                .then_some(after.page_alignment),
+            despeckle_level: (before.despeckle_level != after.despeckle_level)
+                .then_some(after.despeckle_level),
+            auto_dewarp: (before.auto_dewarp != after.auto_dewarp).then_some(after.auto_dewarp),
+            auto_dewarp_depth: (before.auto_dewarp_depth != after.auto_dewarp_depth)
+                .then_some(after.auto_dewarp_depth),
+            skip_blank_pages: (before.skip_blank_pages != after.skip_blank_pages)
+                .then_some(after.skip_blank_pages),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn merge_from(&mut self, newer: &Self) {
+        if let Some(v) = newer.preserve_original_quality {
+            self.preserve_original_quality = Some(v);
+        }
+        if let Some(v) = newer.binarization {
+            self.binarization = Some(v);
+        }
+        if let Some(v) = newer.normalize_illumination {
+            self.normalize_illumination = Some(v);
+        }
+        if let Some(v) = newer.reading_order {
+            self.reading_order = Some(v);
+        }
+        if let Some(v) = newer.thickness {
+            self.thickness = Some(v);
+        }
+        if let Some(v) = newer.crop {
+            self.crop = Some(v);
+        }
+        if let Some(v) = newer.match_page_size {
+            self.match_page_size = Some(v);
+        }
+        if let Some(v) = newer.page_alignment {
+            self.page_alignment = Some(v);
+        }
+        if let Some(v) = newer.despeckle_level {
+            self.despeckle_level = Some(v);
+        }
+        if let Some(v) = newer.auto_dewarp {
+            self.auto_dewarp = Some(v);
+        }
+        if let Some(v) = newer.auto_dewarp_depth {
+            self.auto_dewarp_depth = Some(v);
+        }
+        if let Some(v) = newer.skip_blank_pages {
+            self.skip_blank_pages = Some(v);
+        }
+    }
+}
+
 impl Saved {
     /// Records `options`' document-wide preferences for every document. Per-document choices
     /// (page overrides, layout mode, output mode, margins) are never persisted.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn record(&mut self, options: &Options) {
         self.preferences = Options {
             layout_mode: LayoutMode::Auto,
@@ -284,6 +374,46 @@ impl Saved {
             margins_mm: self.preferences.margins_mm,
             ..options.clone()
         };
+    }
+
+    /// Applies only the changed general preference fields in `patch` over the stored preferences.
+    pub fn apply_patch(&mut self, patch: &GeneralPatch) {
+        if let Some(v) = patch.preserve_original_quality {
+            self.preferences.preserve_original_quality = v;
+        }
+        if let Some(v) = patch.binarization {
+            self.preferences.binarization = v;
+        }
+        if let Some(v) = patch.normalize_illumination {
+            self.preferences.normalize_illumination = v;
+        }
+        if let Some(v) = patch.reading_order {
+            self.preferences.reading_order = v;
+        }
+        if let Some(v) = patch.thickness {
+            self.preferences.thickness = v;
+        }
+        if let Some(v) = patch.crop {
+            self.preferences.crop = v;
+        }
+        if let Some(v) = patch.match_page_size {
+            self.preferences.match_page_size = v;
+        }
+        if let Some(v) = patch.page_alignment {
+            self.preferences.page_alignment = v;
+        }
+        if let Some(v) = patch.despeckle_level {
+            self.preferences.despeckle_level = v;
+        }
+        if let Some(v) = patch.auto_dewarp {
+            self.preferences.auto_dewarp = v;
+        }
+        if let Some(v) = patch.auto_dewarp_depth {
+            self.preferences.auto_dewarp_depth = v;
+        }
+        if let Some(v) = patch.skip_blank_pages {
+            self.preferences.skip_blank_pages = v;
+        }
     }
 
     pub fn to_value(&self) -> Value {
@@ -302,11 +432,24 @@ pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
 }
 
 /// Reads, records and writes `options`' general preferences in one step.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn update(profile: &Path, options: &Options, now_ms: f64) -> std::io::Result<()> {
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut saved = load(profile, now_ms)?;
     saved.record(options);
+    save(profile, &saved)
+}
+
+/// Reads the current profile file, overlays only the changed fields in `patch`, and saves.
+pub fn update_patch(profile: &Path, patch: &GeneralPatch, now_ms: f64) -> std::io::Result<()> {
+    if patch.is_empty() {
+        return Ok(());
+    }
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut saved = load(profile, now_ms)?;
+    saved.apply_patch(patch);
     save(profile, &saved)
 }
 

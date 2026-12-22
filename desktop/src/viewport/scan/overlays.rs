@@ -884,14 +884,14 @@ impl Viewer {
 
     /// True when no preview is shown yet or the shown preview matches `page`'s current rotation.
     /// Guards source-relative editing against stale retained previews (R2.5).
-    pub(super) fn scan_rotation_matches(&self, page: &PageOverride) -> bool {
-        self.scan_current_preview()
+    pub(super) fn scan_rotation_matches(&self, page: &PageOverride, cx: &gpui::App) -> bool {
+        self.scan_current_preview(cx)
             .is_none_or(|sh| sh.rotation == page.rotation_degrees)
     }
 
     /// Writes `area` as the manual box of `half` on the shown page.
     pub(super) fn scan_commit_box(&mut self, half: Half, area: Area, cx: &mut Context<Self>) {
-        let Some(shown) = self.scan_current_preview() else {
+        let Some(shown) = self.scan_current_preview(cx) else {
             return;
         };
         let page_num = self.scan.page;
@@ -943,7 +943,7 @@ impl Viewer {
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
         let boxes: Vec<Value> = self
-            .scan_current_preview()
+            .scan_current_preview(cx)
             .map(|shown| {
                 shown
                     .outputs
@@ -973,7 +973,7 @@ impl Viewer {
     pub(super) fn scan_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
-        if !self.scan_rotation_matches(&page) {
+        if !self.scan_rotation_matches(&page, cx) {
             return false;
         }
         let p = event.position;
@@ -1155,7 +1155,7 @@ impl Viewer {
                     .cloned()
             });
             if let Some(cut_x) =
-                self.scan_cutter_x(self.scan_current_preview(), &page, record.as_ref())
+                self.scan_cutter_x(self.scan_current_preview(cx), &page, record.as_ref())
                 && let Some(line) = CutterLine::for_original(image, cut_x)
                 && line.hit_test(self.scan.preview_ui.stage_bounds.unwrap_or(image), p)
             {
@@ -1169,7 +1169,7 @@ impl Viewer {
                     return true;
                 }
                 let rotation = self
-                    .scan_current_preview()
+                    .scan_current_preview(cx)
                     .map_or(page.rotation_degrees, |sh| sh.rotation);
                 self.scan.cutter_drag = Some(CutterDrag {
                     start_x: cut_x,
@@ -1184,10 +1184,12 @@ impl Viewer {
         }
         let mut hit = None;
         for output in self
-            .scan_current_preview()
+            .scan_current_preview(cx)
             .map_or(&[][..], |s| &s.outputs[..])
         {
-            let shown = self.scan_current_preview().expect("iterating its outputs");
+            let shown = self
+                .scan_current_preview(cx)
+                .expect("iterating its outputs");
             let Some(area) = self.scan_box(shown, output, &page) else {
                 continue;
             };
@@ -1292,7 +1294,7 @@ impl Viewer {
         let Some(drag) = &self.scan.drag else {
             return;
         };
-        let Some(region) = self.scan_current_preview().and_then(|shown| {
+        let Some(region) = self.scan_current_preview(cx).and_then(|shown| {
             shown
                 .outputs
                 .iter()
@@ -1334,7 +1336,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let current_page_opt = self.scan_options(cx).page(self.scan.page);
-        let rotation_ok = self.scan_rotation_matches(&current_page_opt);
+        let rotation_ok = self.scan_rotation_matches(&current_page_opt, cx);
         if let Some(zone_drag) = self.scan.zone_drag.take() {
             if !rotation_ok || zone_drag.rotation != current_page_opt.rotation_degrees {
                 cx.notify();
@@ -1421,27 +1423,7 @@ impl Viewer {
             cx.notify();
             return;
         }
-        if let Some(cutter) = self.scan.cutter_drag.take() {
-            if rotation_ok
-                && cutter.rotation == current_page_opt.rotation_degrees
-                && cutter.moved
-                && (cutter.now_x - cutter.start_x).abs() > 1e-6
-            {
-                let page = self.scan.page;
-                self.scan_edit(
-                    |o| {
-                        o.edit_page(page, |p| {
-                            p.manual_split = Some(Split {
-                                x_normalized: cutter.now_x,
-                                rotation_degrees: cutter.rotation,
-                            });
-                        })
-                    },
-                    cx,
-                );
-                self.record(json!({"event": "scan-cutter", "page": page, "x": cutter.now_x}));
-            }
-            cx.notify();
+        if self.scan_cleaned_cutter_release(cx) {
             return;
         }
         let Some(drag) = self.scan.drag.take() else {
@@ -1510,7 +1492,7 @@ impl Viewer {
         }
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
-        if !self.scan_rotation_matches(&page) {
+        if !self.scan_rotation_matches(&page, cx) {
             return false;
         }
         let record = self.shared().and_then(|shared| {
@@ -1521,10 +1503,10 @@ impl Viewer {
                 .cloned()
         });
         let cut_x = self
-            .scan_cutter_x(self.scan_current_preview(), &page, record.as_ref())
+            .scan_cutter_x(self.scan_current_preview(cx), &page, record.as_ref())
             .unwrap_or(0.5);
         let rotation = self
-            .scan_current_preview()
+            .scan_current_preview(cx)
             .map_or(page.rotation_degrees, |sh| sh.rotation);
         self.scan.cutter_drag = Some(CutterDrag {
             start_x: cut_x,
@@ -1547,7 +1529,7 @@ impl Viewer {
         };
         let rtl_spread = self.scan_options(cx).reading_order == ReadingOrder::Rtl
             && self
-                .scan_current_preview()
+                .scan_current_preview(cx)
                 .is_some_and(|sh| sh.outputs.len() > 1);
         let sign = if rtl_spread { -1.0 } else { 1.0 };
         let Some(cutter) = &mut self.scan.cutter_drag else {
@@ -1581,7 +1563,7 @@ impl Viewer {
             return false;
         };
         let current_page_opt = self.scan_options(cx).page(self.scan.page);
-        if self.scan_rotation_matches(&current_page_opt)
+        if self.scan_rotation_matches(&current_page_opt, cx)
             && cutter.rotation == current_page_opt.rotation_degrees
             && cutter.moved
             && (cutter.now_x - cutter.start_x).abs() > 1e-6
@@ -1623,10 +1605,12 @@ impl Viewer {
         let p = event.position;
         let mut hit = None;
         for output in self
-            .scan_current_preview()
+            .scan_current_preview(cx)
             .map_or(&[][..], |s| &s.outputs[..])
         {
-            let shown = self.scan_current_preview().expect("iterating its outputs");
+            let shown = self
+                .scan_current_preview(cx)
+                .expect("iterating its outputs");
             let Some(area) = self.scan_box(shown, output, &page) else {
                 continue;
             };
@@ -1709,7 +1693,7 @@ impl Viewer {
         let grip = drag.grip;
         let start = drag.start;
         let from = drag.from;
-        let Some((region, canvas_content)) = self.scan_current_preview().and_then(|shown| {
+        let Some((region, canvas_content)) = self.scan_current_preview(cx).and_then(|shown| {
             shown
                 .outputs
                 .iter()

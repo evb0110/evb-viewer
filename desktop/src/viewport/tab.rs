@@ -1334,6 +1334,9 @@ impl Viewer {
         if let Ok(Some(map)) = &moved {
             Self::follow(&mut view, map);
         }
+        if !matches!(moved, Ok(None)) && self.scan_open() {
+            self.scan_drop_gestures();
+        }
         let rerun = self
             .found()
             .filter(|found| {
@@ -1422,6 +1425,8 @@ impl Viewer {
                     }
                     viewer.rail.selection = selection;
                     viewer.tab.generation = generation;
+                    let new_pages = viewer.pages().len() as u32;
+                    viewer.scan_follow_pages(&moved, new_pages, cx);
                     viewer.record(json!({"event": "reopened", "page": viewer.page,
                         "pageSelection": viewer.rail.selection.pages.iter().collect::<Vec<_>>()}));
                     if let Some((query, ordinal)) = rerun {

@@ -4008,22 +4008,16 @@ impl Viewer {
         frame
     }
 
-    /// After the canvas painted: mark painted tiles, drain retired ones,
-    /// log a rest, and return the images the window may drop.
-    fn painted(
+    /// Marks painted tile keys, advances active and closing tile drains,
+    /// and returns retired GPU images that are no longer held by a fade.
+    pub(super) fn retire_painted_tiles(
         &mut self,
-        mut keys: Vec<TileKey>,
-        refused: bool,
-        window: &Window,
+        keys: &[TileKey],
         cx: &mut Context<Self>,
     ) -> Vec<Arc<RenderImage>> {
         let mut dropped = Vec::new();
-        if !keys.is_empty() {
-            self.painted_frames += 1;
-        }
-        keys.extend(self.rail.take_painted());
         if let Some(document) = self.document.as_mut() {
-            for key in &keys {
+            for key in keys {
                 document.tiles.painted(key, &mut self.ledger);
             }
             dropped.extend(document.tiles.frame_painted(&mut self.ledger));
@@ -4043,6 +4037,23 @@ impl Viewer {
             self.record(line);
             self.advance_script(cx);
         }
+        dropped
+    }
+
+    /// After the canvas painted: mark painted tiles, drain retired ones,
+    /// log a rest, and return the images the window may drop.
+    fn painted(
+        &mut self,
+        mut keys: Vec<TileKey>,
+        refused: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Arc<RenderImage>> {
+        if !keys.is_empty() {
+            self.painted_frames += 1;
+        }
+        keys.extend(self.rail.take_painted());
+        let dropped = self.retire_painted_tiles(&keys, cx);
         self.released = !dropped.is_empty();
         self.check_rest(refused, window, cx);
         if self.rested {

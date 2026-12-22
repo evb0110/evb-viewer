@@ -141,6 +141,10 @@ impl PageMap {
         })
     }
 
+    pub fn previous_count(&self) -> u32 {
+        self.previous
+    }
+
     pub fn next_count(&self) -> u32 {
         self.pages.len() as u32
     }

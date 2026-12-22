@@ -255,11 +255,6 @@ pub(super) fn resolve_mixed<T: PartialEq>(values: impl IntoIterator<Item = T>) -
     }
 }
 
-pub(super) fn round_tenth(v: f64) -> f64 {
-    let r = (v * 10.0).round() / 10.0;
-    if r == 0.0 { 0.0 } else { r }
-}
-
 pub(super) fn clean_up_pages_label(
     selected_pages: &[u32],
     leader: u32,
@@ -1653,14 +1648,7 @@ impl Viewer {
             subs.push(cx.subscribe(
                 &doc_margin_linked,
                 |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
-                    let Some(mm) = *val else {
-                        return;
-                    };
-                    let next = Margins::all(mm).clamped();
-                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
-                        ui.synced_doc_margin_linked = Some(next.top_mm);
-                    }
-                    viewer.scan_edit(|o| o.set_document_margins(next), cx);
+                    viewer.scan_apply_doc_margin_linked(*val, cx);
                 },
             ));
             for (idx, (field, side)) in [
@@ -1675,31 +1663,14 @@ impl Viewer {
                 subs.push(cx.subscribe(
                     field,
                     move |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
-                        let Some(mm) = *val else {
-                            return;
-                        };
-                        let mut next = viewer.scan_options(cx).margins_mm;
-                        set_margin_side(&mut next, side, mm);
-                        let next = next.clamped();
-                        if let Some(ui) = viewer.scan.controls_ui.as_mut() {
-                            ui.synced_doc_margin_sides[idx] = margin_side(next, side);
-                        }
-                        viewer.scan_edit(|o| o.set_document_margins(next), cx);
+                        viewer.scan_apply_doc_margin_side(idx, side, *val, cx);
                     },
                 ));
             }
             subs.push(cx.subscribe(
                 &doc_dewarp_depth,
                 |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
-                    let next = val.map(|v| {
-                        round_tenth(v.clamp(AUTO_DEWARP_DEPTH_MIN, AUTO_DEWARP_DEPTH_MAX))
-                    });
-                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
-                        ui.synced_doc_dewarp_depth = next;
-                    }
-                    if viewer.scan_options(cx).auto_dewarp_depth != next {
-                        viewer.scan_edit(|o| o.auto_dewarp_depth = next, cx);
-                    }
+                    viewer.scan_apply_doc_dewarp_depth(*val, cx);
                 },
             ));
 
@@ -1726,36 +1697,13 @@ impl Viewer {
             subs.push(cx.subscribe(
                 &page_skew,
                 |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
-                    let next = val.map(|v| {
-                        round_tenth(v.clamp(MANUAL_SKEW_MIN_DEGREES, MANUAL_SKEW_MAX_DEGREES))
-                    });
-                    // Match Stable's `emitManualSkew`: blurring an automatic page without
-                    // changing its displayed baseline (0°) must not write a manual override.
-                    let unchanged = viewer
-                        .scan
-                        .controls_ui
-                        .as_ref()
-                        .is_some_and(|ui| ui.synced_page_skew == next);
-                    if unchanged {
-                        return;
-                    }
-                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
-                        ui.synced_page_skew = next;
-                    }
-                    viewer.scan_edit_scope(|p| p.manual_skew_degrees = next, cx);
+                    viewer.scan_apply_page_skew(*val, cx);
                 },
             ));
             subs.push(cx.subscribe(
                 &page_margin_linked,
                 |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
-                    let Some(mm) = *val else {
-                        return;
-                    };
-                    let next = Margins::all(mm).clamped();
-                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
-                        ui.synced_page_margin_linked = Some(next.top_mm);
-                    }
-                    viewer.scan_edit_scope(|p| p.margins_mm = Some(next), cx);
+                    viewer.scan_apply_page_margin_linked(*val, cx);
                 },
             ));
             for (idx, (field, side)) in [
@@ -1770,22 +1718,7 @@ impl Viewer {
                 subs.push(cx.subscribe(
                     field,
                     move |viewer, _, NumberCommitted(val): &NumberCommitted, cx| {
-                        let Some(mm) = *val else {
-                            return;
-                        };
-                        let clamped = mm.clamp(0.0, MARGIN_MAX_MM);
-                        if let Some(ui) = viewer.scan.controls_ui.as_mut() {
-                            ui.synced_page_margin_sides[idx] = Some(clamped);
-                        }
-                        let doc_margins = viewer.scan_options(cx).margins_mm;
-                        viewer.scan_edit_scope(
-                            |p| {
-                                let mut m = p.margins_mm.unwrap_or(doc_margins);
-                                set_margin_side(&mut m, side, clamped);
-                                p.margins_mm = Some(m.clamped());
-                            },
-                            cx,
-                        );
+                        viewer.scan_apply_page_margin_side(idx, side, *val, cx);
                     },
                 ));
             }
@@ -2005,6 +1938,150 @@ impl Viewer {
         ui.handles()
     }
 
+    fn scan_apply_doc_margin_linked(&mut self, val: Option<f64>, cx: &mut Context<Self>) {
+        let Some(mm) = val else {
+            return;
+        };
+        let next = Margins::all(mm).clamped();
+        if let Some(ui) = self.scan.controls_ui.as_mut() {
+            ui.synced_doc_margin_linked = Some(next.top_mm);
+        }
+        self.scan_edit(|o| o.set_document_margins(next), cx);
+    }
+
+    fn scan_apply_doc_margin_side(
+        &mut self,
+        idx: usize,
+        side: Side,
+        val: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mm) = val else {
+            return;
+        };
+        let mut next = self.scan_options(cx).margins_mm;
+        set_margin_side(&mut next, side, mm);
+        let next = next.clamped();
+        if let Some(ui) = self.scan.controls_ui.as_mut() {
+            ui.synced_doc_margin_sides[idx] = margin_side(next, side);
+        }
+        self.scan_edit(|o| o.set_document_margins(next), cx);
+    }
+
+    fn scan_apply_doc_dewarp_depth(&mut self, val: Option<f64>, cx: &mut Context<Self>) {
+        if let Some(ui) = self.scan.controls_ui.as_mut() {
+            ui.synced_doc_dewarp_depth = val;
+        }
+        if self.scan_options(cx).auto_dewarp_depth != val {
+            self.scan_edit(|o| o.auto_dewarp_depth = val, cx);
+        }
+    }
+
+    fn scan_apply_page_skew(&mut self, val: Option<f64>, cx: &mut Context<Self>) {
+        // Match Stable's `emitManualSkew`: blurring an automatic page without
+        // changing its displayed baseline (0°) must not write a manual override.
+        let unchanged = self
+            .scan
+            .controls_ui
+            .as_ref()
+            .is_some_and(|ui| ui.synced_page_skew == val);
+        if unchanged {
+            return;
+        }
+        if let Some(ui) = self.scan.controls_ui.as_mut() {
+            ui.synced_page_skew = val;
+        }
+        self.scan_edit_scope(|p| p.manual_skew_degrees = val, cx);
+    }
+
+    fn scan_apply_page_margin_linked(&mut self, val: Option<f64>, cx: &mut Context<Self>) {
+        let Some(mm) = val else {
+            return;
+        };
+        let next = Margins::all(mm).clamped();
+        if let Some(ui) = self.scan.controls_ui.as_mut() {
+            ui.synced_page_margin_linked = Some(next.top_mm);
+        }
+        self.scan_edit_scope(|p| p.margins_mm = Some(next), cx);
+    }
+
+    fn scan_apply_page_margin_side(
+        &mut self,
+        idx: usize,
+        side: Side,
+        val: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mm) = val else {
+            return;
+        };
+        let clamped = mm.clamp(0.0, MARGIN_MAX_MM);
+        if let Some(ui) = self.scan.controls_ui.as_mut() {
+            ui.synced_page_margin_sides[idx] = Some(clamped);
+        }
+        let doc_margins = self.scan_options(cx).margins_mm;
+        self.scan_edit_scope(
+            |p| {
+                let mut m = p.margins_mm.unwrap_or(doc_margins);
+                set_margin_side(&mut m, side, clamped);
+                p.margins_mm = Some(m.clamped());
+            },
+            cx,
+        );
+    }
+
+    /// Synchronously commits any in-progress scan panel number field against its current
+    /// page/scope before Run, page/selection changes, tab switches, or link toggles.
+    pub(super) fn scan_commit_active_numbers(&mut self, cx: &mut Context<Self>) {
+        let Some(ui) = self.scan.controls_ui.as_ref() else {
+            return;
+        };
+        match self.scan.settings_tab {
+            SettingsTab::Document => {
+                let linked = ui.doc_margin_linked.clone();
+                let sides = [
+                    (0, Side::Top, ui.doc_margin_top.clone()),
+                    (1, Side::Bottom, ui.doc_margin_bottom.clone()),
+                    (2, Side::Left, ui.doc_margin_left.clone()),
+                    (3, Side::Right, ui.doc_margin_right.clone()),
+                ];
+                let dewarp = ui.doc_dewarp_depth.clone();
+                if let Some(val) = linked.update(cx, |f, cx| f.commit_value(cx)) {
+                    self.scan_apply_doc_margin_linked(val, cx);
+                }
+                for (idx, side, field) in sides {
+                    if let Some(val) = field.update(cx, |f, cx| f.commit_value(cx)) {
+                        self.scan_apply_doc_margin_side(idx, side, val, cx);
+                    }
+                }
+                if let Some(val) = dewarp.update(cx, |f, cx| f.commit_value(cx)) {
+                    self.scan_apply_doc_dewarp_depth(val, cx);
+                }
+            }
+            SettingsTab::Page => {
+                let skew = ui.page_skew.clone();
+                let linked = ui.page_margin_linked.clone();
+                let sides = [
+                    (0, Side::Top, ui.page_margin_top.clone()),
+                    (1, Side::Bottom, ui.page_margin_bottom.clone()),
+                    (2, Side::Left, ui.page_margin_left.clone()),
+                    (3, Side::Right, ui.page_margin_right.clone()),
+                ];
+                if let Some(val) = skew.update(cx, |f, cx| f.commit_value(cx)) {
+                    self.scan_apply_page_skew(val, cx);
+                }
+                if let Some(val) = linked.update(cx, |f, cx| f.commit_value(cx)) {
+                    self.scan_apply_page_margin_linked(val, cx);
+                }
+                for (idx, side, field) in sides {
+                    if let Some(val) = field.update(cx, |f, cx| f.commit_value(cx)) {
+                        self.scan_apply_page_margin_side(idx, side, val, cx);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn scan_menu_layer(&self, cx: &App) -> Option<AnyElement> {
         let ui = self.scan.controls_ui.as_ref()?;
         menu_layer(&ui.apply_scope_menu, cx)
@@ -2014,7 +2091,12 @@ impl Viewer {
         if let Some(shared) = self.shared().cloned() {
             let pages = self.scan_page_count();
             shared.update(cx, |document, cx| {
-                if document.scan.detecting.is_some() {
+                if document
+                    .scan
+                    .detecting
+                    .as_ref()
+                    .is_some_and(|d| !d.stop.stopped())
+                {
                     document.stop_scan_detection(cx);
                 } else {
                     document.scan.retry();
@@ -2026,6 +2108,7 @@ impl Viewer {
     }
 
     pub(super) fn scan_start_run(&mut self, pages_only: bool, cx: &mut Context<Self>) {
+        self.scan_commit_active_numbers(cx);
         let Some(shared) = self.shared().cloned() else {
             return;
         };
@@ -2062,6 +2145,7 @@ impl Viewer {
     }
 
     fn scan_set_margins_linked(&mut self, linked: bool, cx: &mut Context<Self>) {
+        self.scan_commit_active_numbers(cx);
         self.scan.margins_linked = linked;
         if linked {
             let options = self.scan_options(cx);
@@ -2094,6 +2178,7 @@ impl Viewer {
     }
 
     fn scan_copy_page_to_scope(&mut self, scope: CopyScope, cx: &mut Context<Self>) {
+        self.scan_commit_active_numbers(cx);
         let total = self.scan_page_count();
         let selected = self.scan_selected_pages();
         if scope == CopyScope::Selected && selected.len() < 2 {
@@ -2112,6 +2197,7 @@ impl Viewer {
     }
 
     fn scan_open_apply_scope_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scan_commit_active_numbers(cx);
         let handles = self.ensure_scan_controls_ui(cx);
         let menu = handles.apply_scope_menu;
         if menu.read(cx).is_open() {
@@ -2256,6 +2342,7 @@ impl Viewer {
                 .on_change(move |next, _, cx| {
                     viewer_tab.update(cx, |viewer, cx| {
                         if viewer.scan.settings_tab != next {
+                            viewer.scan_commit_active_numbers(cx);
                             viewer.scan.settings_tab = next;
                             cx.notify();
                         }
@@ -2367,7 +2454,7 @@ impl Viewer {
         let blank_page_count = pages.iter().filter(|page| page.blank()).count();
 
         let preview_output_mode = self
-            .scan_current_preview()
+            .scan_current_preview(cx)
             .and_then(|shown| shown.outputs.first().map(|o| o.mode));
 
         let stacked_rows = self.scan_narrow() || self.scan.settings_width < 304.0;
@@ -5205,6 +5292,272 @@ mod tests {
         cx.update(|window, _| assert!(!window.is_window_active()));
         cx.read(|cx| assert!(!view.read(cx).scan.compare_original_held));
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scan_follows_page_move_drops_gestures_and_rejects_stale_preview_generation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::history::pages::PageMap;
+        use crate::viewport::scan::{Area, Drag, Grip, Key, Rendered};
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-follow-page-move", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_scan(window, cx);
+                v.scan_select_page(2, Modifiers::none(), cx);
+                v.scan_select_page(
+                    4,
+                    Modifiers {
+                        control: true,
+                        ..Modifiers::default()
+                    },
+                    cx,
+                );
+                v.scan.page = 2;
+                v.scan.anchor = Some(2);
+                let generation = v.shared().unwrap().read(cx).generation;
+                let frame = image::Frame::new(image::RgbaImage::from_pixel(
+                    2,
+                    2,
+                    image::Rgba([255, 255, 255, 255]),
+                ));
+                let img = Arc::new(gpui::RenderImage::new(vec![frame]));
+                v.scan.shown = Some(Arc::new(Rendered {
+                    key: Key {
+                        page: 2,
+                        settings: String::new(),
+                        records: 0,
+                        generation,
+                    },
+                    original: img,
+                    turned: (2, 2),
+                    rotation: 0,
+                    outputs: Vec::new(),
+                    detected: true,
+                }));
+                v.scan.drag = Some(Drag {
+                    half: Half::Full,
+                    grip: Grip::Move,
+                    start: gpui::point(px(0.), px(0.)),
+                    from: Area {
+                        x: 0.1,
+                        y: 0.1,
+                        w: 0.5,
+                        h: 0.5,
+                    },
+                    now: Area {
+                        x: 0.2,
+                        y: 0.2,
+                        w: 0.5,
+                        h: 0.5,
+                    },
+                });
+                assert!(v.scan_current_preview(cx).is_some());
+
+                // Another pane bumps the shared generation by moving page 2 (0-based 1) to page 3 (0-based 2).
+                v.shared().unwrap().update(cx, |doc, _| doc.generation += 1);
+                // Old preview must be rejected immediately before reopen finishes.
+                assert!(v.scan_current_preview(cx).is_none());
+
+                let move_map = PageMap::move_pages(4, &[1], 3).unwrap();
+                v.scan_follow_pages(&Ok(Some(move_map)), 4, cx);
+                assert_eq!(v.scan.page, 3);
+                assert_eq!(
+                    v.scan.selected.iter().copied().collect::<Vec<_>>(),
+                    vec![3, 4]
+                );
+                assert_eq!(v.scan.anchor, Some(3));
+                assert!(v.scan.drag.is_none());
+
+                // Deleting the leader (page 3) moves leader to nearest surviving page (new page 3 = old 4).
+                let del_leader = PageMap::delete(4, &[2]).unwrap();
+                v.scan_follow_pages(&Ok(Some(del_leader)), 3, cx);
+                assert_eq!(v.scan.page, 3);
+                assert_eq!(v.scan.selected.iter().copied().collect::<Vec<_>>(), vec![3]);
+
+                // Deleting the last page when leader is on it clamps leader to nearest surviving page (2).
+                let del_last = PageMap::delete(3, &[2]).unwrap();
+                v.scan_follow_pages(&Ok(Some(del_last)), 2, cx);
+                assert_eq!(v.scan.page, 2);
+                assert_eq!(v.scan.selected.iter().copied().collect::<Vec<_>>(), vec![2]);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn uncommitted_scan_number_commits_before_run_page_change_and_tab_switch(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-uncommitted-numbers", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_scan(window, cx);
+                v.scan.settings_tab = SettingsTab::Page;
+                let _ = v.ensure_scan_controls_ui(cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        // 1. Type 2.5 into Page 1 skew without pressing Enter/blur, then click Page 2.
+        cx.update(|window, cx| {
+            let skew = view
+                .read(cx)
+                .scan
+                .controls_ui
+                .as_ref()
+                .unwrap()
+                .page_skew
+                .clone();
+            skew.update(cx, |n, cx| {
+                n.field()
+                    .update(cx, |f, cx| f.sync_text("2.5", false, Some(window), cx));
+            });
+            view.update(cx, |v, cx| v.scan_select_page(2, Modifiers::none(), cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let opts = view.read(cx).scan_options(cx);
+            assert_eq!(opts.page(1).manual_skew_degrees, Some(2.5));
+            assert_eq!(opts.page(2).manual_skew_degrees, None);
+        });
+
+        // 2. Type 11 into Page 2 margin without pressing Enter/blur, then switch to Document tab.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let margin = view
+                .read(cx)
+                .scan
+                .controls_ui
+                .as_ref()
+                .unwrap()
+                .page_margin_linked
+                .clone();
+            margin.update(cx, |n, cx| {
+                n.field()
+                    .update(cx, |f, cx| f.sync_text("11", false, Some(window), cx));
+            });
+            view.update(cx, |v, cx| {
+                v.scan_commit_active_numbers(cx);
+                v.scan.settings_tab = SettingsTab::Document;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let opts = view.read(cx).scan_options(cx);
+            assert_eq!(opts.page(2).margins_mm, Some(Margins::all(11.0)));
+        });
+
+        // 3. Type 14 into Document margin without Enter/blur, then invoke Run.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let margin = view
+                .read(cx)
+                .scan
+                .controls_ui
+                .as_ref()
+                .unwrap()
+                .doc_margin_linked
+                .clone();
+            margin.update(cx, |n, cx| {
+                n.field()
+                    .update(cx, |f, cx| f.sync_text("14", false, Some(window), cx));
+            });
+            view.update(cx, |v, cx| v.scan_start_run(false, cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                view.read(cx).scan_options(cx).margins_mm,
+                Margins::all(14.0)
+            );
+        });
+
+        // 4. Escape (revert) still discards an uncommitted edit.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.scan.settings_tab = SettingsTab::Page;
+                v.scan_select_page(1, Modifiers::none(), cx);
+            });
+            window.draw(cx).clear(cx);
+            let skew = view
+                .read(cx)
+                .scan
+                .controls_ui
+                .as_ref()
+                .unwrap()
+                .page_skew
+                .clone();
+            skew.update(cx, |n, cx| {
+                n.field()
+                    .update(cx, |f, cx| f.sync_text("4.0", false, Some(window), cx));
+                n.revert(window, cx);
+            });
+            view.update(cx, |v, cx| v.scan_select_page(2, Modifiers::none(), cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                view.read(cx).scan_options(cx).page(1).manual_skew_degrees,
+                Some(2.5)
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scan_rail_paint_retires_closing_tile_caches(cx: &mut gpui::TestAppContext) {
+        use crate::tiles::{TileKey, Tiles};
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-retire-closing", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_scan(window, cx);
+                let mut closing = Tiles::default();
+                let key = TileKey {
+                    document: 99,
+                    revision: Arc::from("rev-old"),
+                    appearance: 0,
+                    page: 1,
+                    rotation: 0,
+                    scale: 1.0_f64.to_bits(),
+                    raster: (64, 64),
+                    rect: [0, 0, 64, 64],
+                };
+                let frame = image::Frame::new(image::RgbaImage::from_pixel(
+                    2,
+                    2,
+                    image::Rgba([255, 255, 255, 255]),
+                ));
+                let img = Arc::new(gpui::RenderImage::new(vec![frame]));
+                assert!(closing.insert_cached_thumbnail(key.clone(), img, &mut v.ledger));
+                closing.painted(&key, &mut v.ledger);
+                closing.close(&mut v.ledger);
+                assert!(closing.draining() > 0);
+                v.closing.push(closing);
+            });
+        });
+
+        // Two scan frames advance and drop the closing tile cache via Viewer::retire_painted_tiles.
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        cx.read(|cx| {
+            assert!(
+                view.read(cx).closing.is_empty(),
+                "scan rail paint must drain viewer.closing caches"
+            );
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }

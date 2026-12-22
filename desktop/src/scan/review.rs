@@ -168,6 +168,17 @@ impl EditDelta {
         }
     }
 
+    fn remap(&mut self, map: &PageMap) -> bool {
+        self.pages.retain_mut(|(page, _, _)| {
+            let Some(next) = map.map(page.saturating_sub(1)) else {
+                return false;
+            };
+            *page = next + 1;
+            true
+        });
+        self.document.is_some() || !self.pages.is_empty()
+    }
+
     fn rebase_on_loaded(&mut self, loaded: &Options) {
         if let Some((before, after)) = &mut self.document {
             let mut loaded_doc = loaded.clone();
@@ -251,6 +262,8 @@ pub struct Review {
     pub saves: u64,
     /// Monotonic edit generation awaiting persistence; compared with `prefs_saved`.
     pub prefs_dirty: u64,
+    /// Only the document-wide preference fields changed since the last write.
+    pub pending_prefs_patch: preferences::GeneralPatch,
     /// Highest `prefs_dirty` generation confirmed written to disk.
     pub prefs_saved: u64,
     /// Whether a background preference write is currently in flight.
@@ -262,6 +275,15 @@ pub struct Review {
 }
 
 impl Review {
+    fn note_general_prefs_change(&mut self, before: &Options) {
+        let patch = preferences::GeneralPatch::diff(before, &self.options);
+        if !patch.is_empty() {
+            self.pending_prefs_patch.merge_from(&patch);
+            self.prefs_dirty += 1;
+            self.prefs_retries = 0;
+        }
+    }
+
     /// Changes the choices as one undoable edit. Returns whether anything changed.
     pub fn edit(&mut self, edit: impl FnOnce(&mut Options)) -> bool {
         let before = self.options.clone();
@@ -274,6 +296,7 @@ impl Review {
         {
             self.acknowledged_size_keys.clear();
         }
+        self.note_general_prefs_change(&before);
         self.processed_pages.clear();
         self.undo.push(delta);
         if self.undo.len() > UNDO_LIMIT {
@@ -296,7 +319,9 @@ impl Review {
         let Some(delta) = self.undo.pop() else {
             return false;
         };
+        let before = self.options.clone();
         delta.undo(&mut self.options);
+        self.note_general_prefs_change(&before);
         self.processed_pages.clear();
         self.redo.push(delta);
         self.rebuild_size_warnings();
@@ -307,7 +332,9 @@ impl Review {
         let Some(delta) = self.redo.pop() else {
             return false;
         };
+        let before = self.options.clone();
         delta.redo(&mut self.options);
+        self.note_general_prefs_change(&before);
         self.processed_pages.clear();
         self.undo.push(delta);
         self.rebuild_size_warnings();
@@ -315,6 +342,7 @@ impl Review {
     }
 
     /// Clears in-memory undo/redo history while keeping the current choices.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn forget_history(&mut self) {
         self.undo.clear();
         self.redo.clear();
@@ -337,7 +365,8 @@ impl Review {
                 self.deleted_page_overrides.remove(0);
             }
         }
-        self.forget_history();
+        self.undo.retain_mut(|delta| delta.remap(map));
+        self.redo.retain_mut(|delta| delta.remap(map));
         self.processed_pages.clear();
         self.matched_size_reviews.clear();
         self.acknowledged_size_keys.clear();
@@ -350,10 +379,14 @@ impl Review {
         mut restored: Option<&mut BTreeMap<u32, PageOverride>>,
     ) -> BTreeMap<u32, PageOverride> {
         let mut previous = std::mem::take(&mut options.page_overrides);
+        let mut survived = vec![false; map.previous_count() as usize];
         let mut next = BTreeMap::new();
         for (page, slot) in (1u32..).zip(map.slots()) {
             match slot {
                 Slot::From(old) => {
+                    if let Some(flag) = survived.get_mut(*old as usize) {
+                        *flag = true;
+                    }
                     if let Some(choice) = previous.remove(&(old + 1)) {
                         next.insert(page, choice);
                     }
@@ -367,8 +400,18 @@ impl Review {
                 }
             }
         }
+        let mut dropped = BTreeMap::new();
+        for (old_idx, &kept) in survived.iter().enumerate() {
+            if !kept {
+                let old_page = old_idx as u32 + 1;
+                let effective = previous
+                    .remove(&old_page)
+                    .unwrap_or_else(|| options.page_override_defaults.clone());
+                dropped.insert(old_page, effective);
+            }
+        }
         options.page_overrides = next;
-        previous
+        dropped
     }
 
     /// Merges the stored preferences that finished loading with any edits made meanwhile, and
@@ -641,12 +684,18 @@ impl Review {
         }
     }
 
-    /// Cleanup `serial` ended; only the one running settles.
+    /// Cleanup `serial` ended; only the one running settles. A stop requested before the
+    /// UI accepted the completion wins over an `Opened` outcome.
     pub fn end_run(&mut self, serial: u64, end: RunEnd) -> bool {
         if self.run.as_ref().is_none_or(|run| run.serial != serial) {
             return false;
         }
         let run = self.run.take().expect("checked above");
+        let end = if run.stop.stopped() && matches!(end, RunEnd::Opened(_)) {
+            RunEnd::Stopped
+        } else {
+            end
+        };
         if matches!(end, RunEnd::Opened(_)) {
             self.processed_pages.extend(run.pages);
         } else {
@@ -686,9 +735,13 @@ impl Review {
         }
     }
 
-    /// Asks detection to run again for the current choices after it was stopped or failed.
+    /// Asks detection to run again for the current choices after it was stopped or failed,
+    /// detaching any still-exiting cancelled detection so a new request starts fresh.
     pub fn retry(&mut self) {
         self.ended = None;
+        if self.detecting.as_ref().is_some_and(|d| d.stop.stopped()) {
+            self.detecting = None;
+        }
     }
 }
 
@@ -1060,5 +1113,104 @@ mod tests {
         assert!(!review.options.page(2).excluded);
         assert_eq!(review.options.page(2).rotation_degrees, 0);
         assert_eq!(review.options.page(2).manual_content_boxes.full, None);
+    }
+
+    #[test]
+    fn delete_undo_restores_effective_inherited_choices_after_apply_to_all() {
+        use crate::scan::settings::CopyScope;
+
+        let mut review = Review::default();
+        let crop_90 = Rect {
+            rotation_degrees: 90,
+            x_normalized: 0.1,
+            y_normalized: 0.1,
+            width_normalized: 0.8,
+            height_normalized: 0.8,
+        };
+        assert!(review.edit(|o| {
+            o.edit_page(1, |p| {
+                p.rotate_to(90);
+                p.manual_content_boxes.full = Some(crop_90);
+            });
+            o.copy_page_to_scope(1, 3, &[1], CopyScope::All);
+        }));
+        assert!(review.options.page_overrides.is_empty());
+        assert_eq!(review.options.page(2).rotation_degrees, 90);
+
+        // Delete page 2, then apply 180 deg to all surviving pages.
+        let delete_p2 = PageMap::delete(3, &[1]).unwrap();
+        review.moved(&delete_p2, Some(42));
+        assert!(review.edit(|o| {
+            o.edit_page(1, |p| {
+                p.rotate_to(180);
+                p.manual_content_boxes.full = None;
+            });
+            o.copy_page_to_scope(1, 2, &[1], CopyScope::All);
+        }));
+        assert_eq!(review.options.page(1).rotation_degrees, 180);
+        assert_eq!(review.options.page(2).rotation_degrees, 180);
+
+        // Undoing the deletion must restore page 2's effective 90 deg rotation and crop.
+        review.moved(&delete_p2.invert(), Some(42));
+        assert_eq!(review.options.page(1).rotation_degrees, 180);
+        assert_eq!(review.options.page(2).rotation_degrees, 90);
+        assert_eq!(
+            review.options.page(2).manual_content_boxes.full,
+            Some(crop_90)
+        );
+        assert_eq!(review.options.page(3).rotation_degrees, 180);
+    }
+
+    #[test]
+    fn undo_and_redo_survive_page_reorder_and_drop_deleted_page_entries() {
+        use crate::scan::settings::Margins;
+
+        let mut review = Review::default();
+        let crop = Rect {
+            rotation_degrees: 0,
+            x_normalized: 0.05,
+            y_normalized: 0.1,
+            width_normalized: 0.85,
+            height_normalized: 0.75,
+        };
+        assert!(review.edit(|o| {
+            o.edit_page(2, |p| p.manual_content_boxes.full = Some(crop));
+        }));
+        assert!(review.edit(|o| {
+            o.edit_page(3, |p| p.rotate_to(90));
+        }));
+        assert!(review.edit(|o| o.margins_mm = Margins::all(12.0)));
+
+        // Reorder: move page 3 (0-based 2) to position 0 -> [old3, old1, old2].
+        let reorder = PageMap::move_pages(3, &[2], 0).unwrap();
+        review.moved(&reorder, Some(50));
+        assert!(review.can_undo());
+        assert_eq!(review.options.page(1).rotation_degrees, 90);
+        assert_eq!(review.options.page(3).manual_content_boxes.full, Some(crop));
+
+        // Undo document edit, then rotation (now on page 1), then crop (now on page 3).
+        assert!(review.undo());
+        assert_eq!(review.options.margins_mm, Margins::default());
+        assert!(review.undo());
+        assert_eq!(review.options.page(1).rotation_degrees, 0);
+        assert_eq!(review.options.page(3).manual_content_boxes.full, Some(crop));
+        assert!(review.undo());
+        assert_eq!(review.options.page(3).manual_content_boxes.full, None);
+
+        // Redo restores them at their remapped positions.
+        assert!(review.redo() && review.redo() && review.redo());
+        assert_eq!(review.options.page(3).manual_content_boxes.full, Some(crop));
+        assert_eq!(review.options.page(1).rotation_degrees, 90);
+        assert_eq!(review.options.margins_mm, Margins::all(12.0));
+
+        // Deleting page 1 drops the rotation delta while keeping surviving page 3's crop delta
+        // (now at page 2) and the document margin delta.
+        let delete_p1 = PageMap::delete(3, &[0]).unwrap();
+        review.moved(&delete_p1, Some(51));
+        assert!(review.undo()); // margin
+        assert_eq!(review.options.margins_mm, Margins::default());
+        assert!(review.undo()); // crop on surviving page 2 (deleted page 1's rotation delta was dropped)
+        assert_eq!(review.options.page(2).manual_content_boxes.full, None);
+        assert!(!review.can_undo());
     }
 }

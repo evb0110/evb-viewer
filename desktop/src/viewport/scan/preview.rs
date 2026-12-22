@@ -587,12 +587,12 @@ pub(super) fn detail_tile_geometry(
 }
 
 impl Viewer {
-    /// The shown preview when it is of the page and turn the workspace shows.
-    pub(super) fn scan_current_preview(&self) -> Option<&Rendered> {
-        self.scan
-            .shown
-            .as_deref()
-            .filter(|shown| shown.key.page == self.scan.page)
+    /// The shown preview when it is of the page and document generation the workspace shows.
+    pub(super) fn scan_current_preview(&self, cx: &gpui::App) -> Option<&Rendered> {
+        let generation = self.shared().map(|shared| shared.read(cx).generation);
+        self.scan.shown.as_deref().filter(|shown| {
+            shown.key.page == self.scan.page && Some(shown.key.generation) == generation
+        })
     }
 
     pub(super) fn scan_set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
@@ -885,7 +885,7 @@ impl Viewer {
             }
             return;
         }
-        let Some(shown) = self.scan_current_preview() else {
+        let Some(shown) = self.scan_current_preview(cx) else {
             self.scan.clear_detail();
             return;
         };
@@ -1649,7 +1649,8 @@ impl Viewer {
         let amber: Hsla = rgba(palette.warning).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let page = self.scan.page;
-        let shown = self.scan_current_preview();
+        let generation = self.shared().map(|shared| shared.read(cx).generation);
+        let shown = self.scan_current_preview(cx);
         let options = self.scan_options(cx);
         let own = options.page(page);
         let running = self.shared().is_some_and(|shared| {
@@ -1661,7 +1662,7 @@ impl Viewer {
             .scan
             .failed
             .as_ref()
-            .filter(|(k, _)| k.page == page)
+            .filter(|(k, _)| k.page == page && Some(k.generation) == generation)
             .map(|(_, err)| err.clone());
         let showing_original = options.preserve_original_quality
             || self.scan.compare_original_held

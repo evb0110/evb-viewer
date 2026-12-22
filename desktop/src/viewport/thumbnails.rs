@@ -234,6 +234,23 @@ pub(super) fn comfort_padding(viewport_height: f64) -> f64 {
 /// Shared current-page reveal policy (`resolveDocumentThumbnailRevealScrollTop`, SB-T6).
 /// Returns `None` when the page already lies within the comfort viewport; centres
 /// distant pages and shifts nearby pages just enough to restore the comfort inset.
+/// Adjusts an anchored row's viewport-relative top offset when a thumbnail rail resizes,
+/// scaling a partially clipped top row and clamping a previously fully visible row.
+pub(super) fn adjust_resize_anchor_top(
+    top: f64,
+    old_row_height: f64,
+    new_row_height: f64,
+    viewport_height: f64,
+) -> f64 {
+    if top < 0.0 {
+        top * new_row_height / old_row_height.max(1.0)
+    } else if top + old_row_height <= viewport_height {
+        top.min((viewport_height - new_row_height).max(0.0))
+    } else {
+        top
+    }
+}
+
 pub(super) fn resolve_reveal_scroll_top(
     scroll_top: f64,
     viewport_height: f64,
@@ -763,13 +780,7 @@ impl Viewer {
             self.rail.row_top(count - 1) + row_height + f64::from(RAIL_PADDING)
         };
         if let Some((index, top)) = scroll_anchor {
-            let top = if top < 0.0 {
-                top * row_height / old_height
-            } else if top + old_height <= height {
-                top.min((height - row_height).max(0.0))
-            } else {
-                top
-            };
+            let top = adjust_resize_anchor_top(top, old_height, row_height, height);
             self.rail.scroll = (self.rail.row_top(index) - top) as f32;
         }
         self.rail.layout_key = Some(key);

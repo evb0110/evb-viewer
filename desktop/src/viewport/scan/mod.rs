@@ -583,6 +583,7 @@ impl Viewer {
     }
 
     fn close_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scan_commit_active_numbers(cx);
         self.scan.retire_pending();
         self.scan.retire_detail();
         if let Some(shared) = self.shared().cloned() {
@@ -726,7 +727,96 @@ impl Viewer {
         );
     }
 
+    /// Cancels in-progress scan workspace gestures and clears preview hit targets
+    /// when the underlying document or shown page changes.
+    pub(super) fn scan_drop_gestures(&mut self) {
+        self.scan.drag = None;
+        self.scan.cutter_drag = None;
+        self.scan.zone_drag = None;
+        self.scan.selected_zone = None;
+        self.scan.placement_drag = None;
+        self.scan.active_placement = None;
+        self.scan.crop_focus = None;
+        self.scan.output_bounds.clear();
+        self.scan.image = None;
+        self.scan.preview_ui.cleaned_cutter = None;
+        self.scan.preview_ui.pan_drag = None;
+        self.scan.measured = None;
+    }
+
+    /// Follows a page move or deletion for the open Scan Cleanup workspace using the
+    /// same `PageMap` as the reader, dropping running gestures and clamping when the
+    /// identity history was forgotten.
+    pub(super) fn scan_follow_pages(
+        &mut self,
+        moved: &Result<
+            Option<crate::history::pages::PageMap>,
+            crate::workspace::document::Forgotten,
+        >,
+        new_pages: u32,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.scan.open {
+            return;
+        }
+        let max_page = new_pages.max(1);
+        match moved {
+            Ok(Some(map)) => {
+                let next_page =
+                    (map.locate(self.scan.page.saturating_sub(1)) + 1).clamp(1, max_page);
+                let mut next_selected: BTreeSet<u32> = self
+                    .scan
+                    .selected
+                    .iter()
+                    .filter_map(|&p| map.map(p.saturating_sub(1)).map(|i| i + 1))
+                    .filter(|&p| p >= 1 && p <= max_page)
+                    .collect();
+                if next_selected.is_empty() {
+                    next_selected.insert(next_page);
+                }
+                let next_anchor = self
+                    .scan
+                    .anchor
+                    .and_then(|a| map.map(a.saturating_sub(1)).map(|i| i + 1))
+                    .filter(|&p| p >= 1 && p <= max_page)
+                    .or(Some(next_page));
+                self.scan.page = next_page;
+                self.scan.selected = next_selected;
+                self.scan.anchor = next_anchor;
+                if self.scan.scope == EditScope::Selected && self.scan.selected.len() < 2 {
+                    self.scan.scope = EditScope::Page;
+                }
+            }
+            Ok(None) => {
+                let next_page = self.scan.page.clamp(1, max_page);
+                self.scan.page = next_page;
+                self.scan.selected.retain(|&p| p >= 1 && p <= max_page);
+                if self.scan.selected.is_empty() {
+                    self.scan.selected.insert(next_page);
+                }
+                return;
+            }
+            Err(_) => {
+                let next_page = self.scan.page.clamp(1, max_page);
+                self.scan.page = next_page;
+                self.scan.selected = BTreeSet::from([next_page]);
+                self.scan.anchor = Some(next_page);
+                self.scan.scope = EditScope::Page;
+            }
+        }
+        self.scan.retire_pending();
+        self.scan.clear_detail();
+        self.scan_drop_gestures();
+        self.record(json!({
+            "event": "scan-pages-followed",
+            "page": self.scan.page,
+            "selected": self.scan.selected.iter().collect::<Vec<_>>(),
+        }));
+        cx.notify();
+    }
+
     fn scan_page_to(&mut self, page: u32, cx: &mut Context<Self>) {
+        self.scan_commit_active_numbers(cx);
         let page = page.clamp(1, self.scan_page_count());
         self.scan.selected.clear();
         self.scan.selected.insert(page);
@@ -736,14 +826,7 @@ impl Viewer {
         }
         if page != self.scan.page {
             self.scan.page = page;
-            self.scan.drag = None;
-            self.scan.cutter_drag = None;
-            self.scan.zone_drag = None;
-            self.scan.selected_zone = None;
-            self.scan.placement_drag = None;
-            self.scan.active_placement = None;
-            self.scan.crop_focus = None;
-            self.scan.output_bounds.clear();
+            self.scan_drop_gestures();
             self.record(json!({"event": "scan-page", "page": page}));
             cx.notify();
         }

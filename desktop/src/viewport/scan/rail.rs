@@ -430,13 +430,8 @@ impl Viewer {
                 .find(|&&(p, _, _)| p == anchor_page)
         {
             let new_row_h = ScanRail::row_total_height(new_thumb_h);
-            let adjusted_top = if rel_top < 0.0 {
-                rel_top * new_row_h / old_row_h.max(1.0)
-            } else if rel_top + old_row_h <= visible {
-                rel_top.min((visible - new_row_h).max(0.0))
-            } else {
-                rel_top
-            };
+            let adjusted_top =
+                thumbnails::adjust_resize_anchor_top(rel_top, old_row_h, new_row_h, visible);
             self.scan.rail.scroll = (new_top - adjusted_top) as f32;
         }
 
@@ -577,6 +572,7 @@ impl Viewer {
         modifiers: Modifiers,
         cx: &mut Context<Self>,
     ) {
+        self.scan_commit_active_numbers(cx);
         let total = self.scan_page_count();
         let page = page.clamp(1, total);
         let toggle = modifiers.control || modifiers.platform;
@@ -1378,18 +1374,9 @@ impl Viewer {
                                 }
                             }
                         }
-                        if !painted.is_empty() {
-                            let dropped = entity.update(cx, |viewer, _| {
-                                let mut dropped = Vec::new();
-                                if let Some(document) = viewer.document.as_mut() {
-                                    for key in &painted {
-                                        document.tiles.painted(key, &mut viewer.ledger);
-                                    }
-                                    dropped
-                                        .extend(document.tiles.frame_painted(&mut viewer.ledger));
-                                }
-                                dropped
-                            });
+                        if !painted.is_empty() || !entity.read(cx).closing.is_empty() {
+                            let dropped = entity
+                                .update(cx, |viewer, cx| viewer.retire_painted_tiles(&painted, cx));
                             for image in dropped {
                                 let _ = window.drop_image(image);
                             }
