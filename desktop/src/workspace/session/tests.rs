@@ -2619,8 +2619,6 @@ fn window_of(
 
 #[gpui::test]
 fn files_dropped_on_a_tab_strip_open_in_its_pane(cx: &mut gpui::TestAppContext) {
-    // Each dropped path is probed on its own thread, which may finish mid-test.
-    cx.executor().allow_parking();
     let (root, handle, mut view) = window_of("strip-drop", &["one.pdf", "two.pdf"], cx);
     view.dispatch_action(crate::shell::commands::NewPaneRight);
     view.run_until_parked();
