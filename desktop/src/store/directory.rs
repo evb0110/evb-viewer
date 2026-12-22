@@ -997,7 +997,8 @@ impl DocumentDirectory {
         // S0: refusals that need no effect come first, so a refused Save leaves the edits where they were.
         let resolved_target = match save_as {
             Some(target) => {
-                self.check_save_as_target(target)?;
+                Self::check_save_as_target(&self.manifest.ext, target)?;
+                self.check_reserved_target(target)?;
                 Some(fsio::resolve_destination(target)?)
             }
             None if self.protected.is_some() => return Ok(SaveResult::NeedsSaveAs),
@@ -1104,29 +1105,50 @@ impl DocumentDirectory {
         result
     }
 
-    /// `isAllowedOriginalSavePath` and the signed-original policy of `documentSave.service.ts`.
-    fn check_save_as_target(&self, target: &Path) -> Result<(), StoreError> {
-        let allowed = target.is_absolute()
-            && target
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| {
-                    matches!(
-                        ext.trim_end().to_lowercase().as_str(),
-                        "pdf" | "djvu" | "djv"
-                    )
-                });
-        if !allowed {
+    /// A Save As name must represent the document's format and round-trip through the manifest.
+    pub(crate) fn check_save_as_target(source_ext: &str, target: &Path) -> Result<(), StoreError> {
+        if target.to_str().is_none() {
+            return Err(StoreError::Invalid(
+                "Choose a file name that uses valid Unicode".into(),
+            ));
+        }
+        let extension = target
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+            .trim_end();
+        let pdf = extension.eq_ignore_ascii_case("pdf");
+        let djvu = extension.eq_ignore_ascii_case("djvu") || extension.eq_ignore_ascii_case("djv");
+        if !(target.is_absolute() && (pdf || djvu)) {
             return Err(StoreError::ReservedTarget(format!(
                 "Save As needs an absolute PDF or DjVu path: {}",
                 target.display()
             )));
         }
+        let source_djvu =
+            source_ext.eq_ignore_ascii_case("djvu") || source_ext.eq_ignore_ascii_case("djv");
+        if source_djvu != djvu {
+            return Err(StoreError::Invalid(if source_djvu {
+                "Choose a .djvu or .djv extension for this DjVu document".into()
+            } else {
+                "Choose a .pdf extension for this PDF document".into()
+            }));
+        }
+        Ok(())
+    }
+
+    /// `isAllowedOriginalSavePath` and the signed-original policy of `documentSave.service.ts`.
+    fn check_reserved_target(&self, target: &Path) -> Result<(), StoreError> {
         let resolved_root = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
         let resolved_target = target
             .parent()
             .and_then(|parent| std::fs::canonicalize(parent).ok())
             .unwrap_or_else(|| target.to_path_buf());
+        if resolved_target.to_str().is_none() {
+            return Err(StoreError::Invalid(
+                "Choose a folder with a valid Unicode path".into(),
+            ));
+        }
         if resolved_target.starts_with(&resolved_root) {
             return Err(StoreError::ReservedTarget(
                 "cannot save into the application's own store".into(),
