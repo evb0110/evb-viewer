@@ -165,6 +165,11 @@ impl SharedDocument {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_test_destination(&mut self, destination: PathBuf) {
+        self.destination = destination;
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_test_inventory(&mut self, inventory: AnnotationInventory) {
         self.inventory = Some(inventory);
     }
