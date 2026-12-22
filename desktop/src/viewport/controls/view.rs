@@ -11,9 +11,8 @@ use crate::shell::{
 use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens};
 use crate::workspace::{recent::Entry, session};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Edges, Focusable, IntoElement, MouseButton,
-    MouseDownEvent, Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*,
-    px, svg,
+    AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
+    Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -1099,6 +1098,7 @@ impl Viewer {
             div()
                 .w_full()
                 .h(px(tokens::ZOOM_MENU_SEPARATOR_HEIGHT))
+                .flex_none()
                 .bg(theme.border)
                 .my(px(8.0 * scale))
         };
@@ -1118,6 +1118,10 @@ impl Viewer {
             .shadow_md()
             .flex()
             .flex_col()
+            .when_some(
+                crate::ui::menu::toolbar_menu_max_height(window, anchor_pos.y),
+                |panel, height| panel.max_h(height).overflow_y_scroll(),
+            )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(
                 cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
@@ -1139,6 +1143,7 @@ impl Viewer {
             )
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .flex_col()
                     .gap(px(4.0 * scale))
@@ -1166,6 +1171,7 @@ impl Viewer {
             .child(divider())
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(4.0 * scale))
@@ -1190,29 +1196,42 @@ impl Viewer {
                         cx,
                     )),
             )
-            .child(div().mt(px(4.0 * scale)).flex().child(toggle_button(
-                "zoom-to-area-item",
-                "ph:selection-plus",
-                None,
-                text(cx, "zoom.zoomToArea"),
-                text(cx, "zoom.zoomToArea"),
-                self.area_armed,
-                Action::ZoomToArea,
-                cx,
-            )))
-            .child(div().mt(px(4.0 * scale)).flex().child(toggle_button(
-                "zoom-equalize-widths",
-                "ph:arrows-out-line-horizontal",
-                None,
-                text(cx, "zoom.equalizePageWidths"),
-                text(cx, "zoom.equalizePageWidths"),
-                self.equalize_widths,
-                Action::EqualizePageWidths,
-                cx,
-            )))
+            .child(
+                div()
+                    .mt(px(4.0 * scale))
+                    .flex_none()
+                    .flex()
+                    .child(toggle_button(
+                        "zoom-to-area-item",
+                        "ph:selection-plus",
+                        None,
+                        text(cx, "zoom.zoomToArea"),
+                        text(cx, "zoom.zoomToArea"),
+                        self.area_armed,
+                        Action::ZoomToArea,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .mt(px(4.0 * scale))
+                    .flex_none()
+                    .flex()
+                    .child(toggle_button(
+                        "zoom-equalize-widths",
+                        "ph:arrows-out-line-horizontal",
+                        None,
+                        text(cx, "zoom.equalizePageWidths"),
+                        text(cx, "zoom.equalizePageWidths"),
+                        self.equalize_widths,
+                        Action::EqualizePageWidths,
+                        cx,
+                    )),
+            )
             .child(divider())
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(4.0 * scale))
@@ -1252,7 +1271,7 @@ impl Viewer {
             deferred(
                 anchored()
                     .position(anchor_pos)
-                    .snap_to_window_with_margin(Edges::all(px(8.0)))
+                    .snap_to_window_with_margin(px(crate::ui::menu::MENU_MARGIN))
                     .child(content),
             )
             .with_priority(100)

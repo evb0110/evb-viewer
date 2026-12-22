@@ -483,6 +483,18 @@ fn mount_with_state(
         .bg(theme.border)
         .hover(move |s| s.bg(theme.primary.opacity(0.6)))
         .cursor_col_resize()
+        .when(drag_state.read(cx).is_some(), |sash| {
+            sash.child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    |_, _, window, _| {
+                        window.set_window_cursor_style(gpui::CursorStyle::ResizeColumn)
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+        })
         .on_mouse_down(
             MouseButton::Left,
             move |event: &MouseDownEvent, window, cx| {

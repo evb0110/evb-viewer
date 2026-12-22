@@ -1718,6 +1718,7 @@ impl Viewer {
                 .child(rail)
         };
         let entity = cx.entity();
+        let resizing_panel = self.scan.resizing_panel.is_some();
         let measure = canvas(
             move |bounds, _, cx| {
                 let width = f32::from(bounds.size.width);
@@ -1735,7 +1736,11 @@ impl Viewer {
                     });
                 }
             },
-            |_, (), _, _| {},
+            move |_, (), window, _| {
+                if resizing_panel {
+                    window.set_window_cursor_style(gpui::CursorStyle::ResizeColumn);
+                }
+            },
         )
         .absolute()
         .size_full();

@@ -4847,6 +4847,21 @@ impl Render for Viewer {
                     }
                 }),
             )
+            .when(self.sidebar_dragging() || self.review_dragging(), |root| {
+                let cursor = if self.sidebar_dragging() {
+                    gpui::CursorStyle::ResizeLeftRight
+                } else {
+                    gpui::CursorStyle::ResizeColumn
+                };
+                root.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| window.set_window_cursor_style(cursor),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             .child(match scan {
                 Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
                 None => {

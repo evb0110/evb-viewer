@@ -4534,6 +4534,7 @@ impl WorkspaceWindow {
                 let entity = cx.entity();
                 let split = id.clone();
                 let orientation = *orientation;
+                let dragging = self.dragging.as_ref() == Some(id);
                 let bounds = canvas(
                     move |bounds, _, cx| {
                         entity.update(cx, |workspace, _| {
@@ -4542,7 +4543,15 @@ impl WorkspaceWindow {
                                 .insert(split.clone(), (orientation, bounds));
                         })
                     },
-                    |_, _, _, _| {},
+                    move |_, _, window, _| {
+                        if dragging {
+                            window.set_window_cursor_style(if horizontal {
+                                gpui::CursorStyle::ResizeColumn
+                            } else {
+                                gpui::CursorStyle::ResizeRow
+                            });
+                        }
+                    },
                 )
                 .absolute()
                 .size_full();
@@ -4957,6 +4966,7 @@ impl Render for WorkspaceWindow {
             if !event.dragging() {
                 workspace.dragging = None;
                 workspace.schedule_checkpoint(cx);
+                cx.notify();
                 return;
             }
             if let Some((orientation, bounds)) = workspace.split_bounds.get(&split) {
@@ -4983,6 +4993,7 @@ impl Render for WorkspaceWindow {
             cx.listener(|workspace, _, _, cx| {
                 if workspace.dragging.take().is_some() {
                     workspace.schedule_checkpoint(cx);
+                    cx.notify();
                 }
             }),
         )
