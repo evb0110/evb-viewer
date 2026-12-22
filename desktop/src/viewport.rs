@@ -3793,6 +3793,7 @@ impl Viewer {
                 }
             }
         }
+        let resizing = self.sidebar_dragging();
         // Priority 4 (SB-T4): separate thumbnail lane with tier concurrency (1/2/4),
         // visible before overscan. Yield to an immediately-started text/zone read so
         // the visible page's text layer never queues behind thumbnails.
@@ -3800,9 +3801,20 @@ impl Viewer {
             && !started_text_or_zones
             && let Some(document) = self.document.as_mut()
         {
+            // The page asks anew at every width of a moving sidebar edge, so one thumbnail at a
+            // time goes past it.
+            let max_rail_in_flight = if resizing { 1 } else { max_rail_in_flight };
             while document.tiles.rail_in_flight_len() < max_rail_in_flight {
                 let next_id = self.tile_request_id.wrapping_add(1);
-                let Some(key) = document.tiles.next_rail_request(next_id, &self.ledger) else {
+                let next = if resizing {
+                    let visible = self.rail.wanted();
+                    document
+                        .tiles
+                        .next_priority_rail_request(next_id, visible, &self.ledger)
+                } else {
+                    document.tiles.next_rail_request(next_id, &self.ledger)
+                };
+                let Some(key) = next else {
                     break;
                 };
                 self.tile_request_id = next_id;
@@ -4293,12 +4305,15 @@ impl Viewer {
             dropped.append(&mut document.dropped_stand_ins);
         }
         // A picture still fading out leaves the atlas when its fade ends.
+        let left = self.rail.take_left_pictures();
+        self.retire_unowned(left);
         dropped.retain(|image| {
-            !self.stretched.values().any(|page| {
-                page.images
-                    .iter()
-                    .any(|(_, shown)| Arc::ptr_eq(shown, image))
-            })
+            !self.rail.holds_picture(image)
+                && !self.stretched.values().any(|page| {
+                    page.images
+                        .iter()
+                        .any(|(_, shown)| Arc::ptr_eq(shown, image))
+                })
         });
         dropped.append(&mut self.retired_stand_ins);
         for tiles in &mut self.closing {
