@@ -232,6 +232,14 @@ try {
 
         // Nsis7z silently skips PE files in BCJ2 streams. Match the shipping afterPack hook.
         process.env.ELECTRON_BUILDER_7Z_FILTER = 'BCJ';
+        // The patched builder keeps the NSIS payload non-solid for any dictionary size.
+        process.env.ELECTRON_BUILDER_NSIS_DICT_MB = '32';
+        // The release job's system fpm packs the .deb through tar and xz. (The builder's bundled
+        // fpm overwrites XZ_OPT.) Ubuntu 22.04 cannot read xz's ARM64 filter.
+        if (process.platform === 'linux') {
+            const filter = process.arch === 'x64' ? '--x86 ' : '';
+            process.env.XZ_OPT = `--threads=1 ${filter}--lzma2=preset=6,dict=32MiB`;
+        }
         const platform = { darwin: Platform.MAC, linux: Platform.LINUX, win32: Platform.WINDOWS }[process.platform];
         const arch = { arm64: Arch.arm64, x64: Arch.x64 }[process.arch];
         const artifacts = await build({

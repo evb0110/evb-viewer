@@ -1,6 +1,22 @@
+diff --git a/out/targets/differentialUpdateInfoBuilder.js b/out/targets/differentialUpdateInfoBuilder.js
+index 87f8a777d5342907fe3841dd5d85bcbf8b01a56f..21ab7d868b8734e0abb239be174b918bcf3d39ad 100644
+--- a/out/targets/differentialUpdateInfoBuilder.js
++++ b/out/targets/differentialUpdateInfoBuilder.js
+@@ -52,7 +52,8 @@ function configureDifferentialAwareArchiveOptions(archiveOptions) {
+      2018/01/11 11:31:43:0435 File has 234 changed blocks
+   
+      */
+-    archiveOptions.dictSize = 1;
++    // Native Next trades block reuse for a smaller full installer; Stable leaves this unset.
++    archiveOptions.dictSize = Number(process.env.ELECTRON_BUILDER_NSIS_DICT_MB || 1);
+     // solid compression leads to a lot of changed blocks
+     archiveOptions.solid = false;
+     // do not allow to change compression level to avoid different packages
+diff --git a/out/util/filter.js b/out/util/filter.js
+index 369783eff5c64c342831dd3544c3f51e490b0e93..71dcc43c2d5155665b86809120ff374744514485 100644
 --- a/out/util/filter.js
 +++ b/out/util/filter.js
-@@ -5,16 +5,7 @@
+@@ -5,16 +5,7 @@ exports.createFilter = createFilter;
  const path = require("path");
  /** @internal */
  function hasMagic(pattern) {
@@ -18,6 +34,8 @@
  }
  // sometimes, destination may not contain path separator in the end (path to folder), but the src does. So let's ensure paths have path separators in the end
  function ensureEndSlash(s) {
+diff --git a/scheme.json b/scheme.json
+index bee12b64d777332cb095efcc700cdec0b64cb0c0..934d0069efa6cb0160c2190f817cdacb962e6eb1 100644
 --- a/scheme.json
 +++ b/scheme.json
 @@ -978,7 +978,8 @@

@@ -53,6 +53,7 @@ if [[ "$#" == 1 && "$1" == --next ]]; then
       -e 's/#9eafbf/#748397/g' resources/icon.svg >"$out/icon.svg"
   render "$out/icon.svg" next
   desktop_icons next "$out"
+  node desktop/scripts/repack-icons.mjs "$out/icon.png" "$out/icon.icns"
   exit 0
 elif [[ "$#" != 0 ]]; then
   echo "Usage: $0 [--next]" >&2
