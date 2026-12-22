@@ -310,6 +310,22 @@ impl Field {
         self.width = (f32::from(available) - 12.).max(1.);
     }
 
+    /// Updates the composer's layout width when its panel is resized.
+    pub(crate) fn set_composer_width(&mut self, width: f32) {
+        let width = width.max(1.);
+        if (self.width - width).abs() > f32::EPSILON {
+            self.width = width;
+            self.layout = None;
+            self.laid_out.clear();
+            self.goal_x = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layout_width(&self) -> f32 {
+        self.width
+    }
+
     /// A FreeText field occupies the content area inside the PDF label.
     pub(crate) fn set_label_layout(&mut self, content: gpui::Size<Pixels>, em: f32, ink: Hsla) {
         self.bare = true;
@@ -993,7 +1009,7 @@ impl Field {
     /// The layout of the current text. An input method asks for bounds right
     /// after a preedit change, before the next frame lays it out.
     fn current_layout(&mut self, window: &mut Window) -> Option<Rc<Layout<Piece>>> {
-        if self.laid_out != self.text {
+        if self.layout.is_none() || self.laid_out != self.text {
             self.layout = Some(Rc::new(self.layout(window)));
             self.laid_out = self.text.clone();
         }

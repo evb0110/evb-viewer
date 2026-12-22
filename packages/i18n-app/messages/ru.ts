@@ -256,6 +256,7 @@ export default {
         send: 'Отправить',
         sendSteer: 'Отправить уточнение',
         stop: 'Стоп',
+        stopping: 'Остановка…',
         copyMessage: 'Копировать сообщение',
         copyMessageCopied: 'Скопировано',
         working: 'Работает',

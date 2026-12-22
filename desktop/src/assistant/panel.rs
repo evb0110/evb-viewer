@@ -18,10 +18,9 @@ use crate::{
         theme::{KeyboardControl, Theme},
     },
     viewport::Viewer,
-    workspace::window::WorkspaceWindow,
 };
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding,
+    AnyElement, App, AppContext, ClickEvent, Entity, FocusHandle, Focusable, KeyBinding,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role as A11y,
     ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
 };
@@ -87,12 +86,35 @@ fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
+/// Content width inside the composer field for a panel of `panel_width` px:
+/// subtracts the panel border, two 8 px composer insets, and the field's own
+/// 6 px horizontal padding.
+fn composer_field_width(panel_width: f32) -> f32 {
+    (panel_width - 1. - 16. - 12.).max(1.)
+}
+
+fn sync_composer_width(field: &Entity<Field>, panel_width: f32, cx: &mut App) {
+    let width = composer_field_width(panel_width);
+    field.update(cx, |field, _| field.set_composer_width(width));
+}
+
+fn busy_status_text(status: &Status, tool: Option<&str>, cx: &App) -> String {
+    if matches!(status, Status::Stopping) {
+        return text(cx, "assistant.stopping");
+    }
+    let mut working = text(cx, "assistant.working");
+    if let Some(tool) = tool {
+        working = format!("{working} · {tool}");
+    }
+    working
+}
+
 fn ensure(owner: &DocumentTab, cx: &mut App) {
     if cx.global::<Assistant>().panels.contains_key(owner) {
         return;
     }
-    // Panel border, two 8px insets and the text field’s own 6px padding.
-    let field = cx.new(|cx| Field::composer(WIDTH - 1. - 16. - 12., cx));
+    let width = cx.global::<Settings>().active.assistant_width as f32;
+    let field = cx.new(|cx| Field::composer(composer_field_width(width), cx));
     let panel = Panel {
         open: false,
         field,
@@ -1187,7 +1209,7 @@ pub fn mount(
     tab: Option<String>,
     viewer: Option<Entity<Viewer>>,
     window: &mut Window,
-    cx: &mut Context<WorkspaceWindow>,
+    cx: &mut App,
 ) -> Option<(AnyElement, gpui::Pixels)> {
     let window_id = window.window_handle().window_id().as_u64();
     if cx.global::<Assistant>().guides.contains(&window_id) {
@@ -1445,13 +1467,9 @@ pub fn mount(
         );
     }
     if let Some(conversation) = conversation.filter(|c| c.busy()) {
-        let mut working = text(cx, "assistant.working");
-        if let Some(tool) = &conversation.tool {
-            working = format!("{working} · {tool}");
-        }
-        if matches!(conversation.status, Status::Stopping) {
-            working = text(cx, "assistant.interrupted");
-        }
+        let working = busy_status_text(&conversation.status, conversation.tool.as_deref(), cx);
+        let show_tool =
+            conversation.tool.is_some() && !matches!(conversation.status, Status::Stopping);
         messages = messages.child(
             div()
                 .id("assistant-status")
@@ -1460,11 +1478,11 @@ pub fn mount(
                 .px_2()
                 .py_1()
                 .rounded_md()
-                .when(conversation.tool.is_some(), |d| {
+                .when(show_tool, |d| {
                     d.border_1().border_color(theme.primary).bg(theme.selected)
                 })
                 .text_xs()
-                .text_color(if conversation.tool.is_some() {
+                .text_color(if show_tool {
                     theme.primary
                 } else {
                     theme.muted
@@ -1649,6 +1667,13 @@ pub fn mount(
         move |_, cx| toggle_picker(&picker_owner, cx),
         summary.clone(),
     );
+    let persisted_width = cx.global::<Settings>().active.assistant_width as f32;
+    let drag_state = window.use_state(cx, |_, _| None::<(f32, f32, f32)>);
+    let panel_width = drag_state
+        .read(cx)
+        .map(|(_, _, live)| live)
+        .unwrap_or(persisted_width);
+    sync_composer_width(&field, panel_width, cx);
     let composer = div()
         .id("assistant-composer")
         .key_context("AssistantComposer")
@@ -1699,12 +1724,6 @@ pub fn mount(
         .on_action(move |_: &SendMessage, window, cx| {
             send(&send_target, window, cx);
         });
-    let persisted_width = cx.global::<Settings>().active.assistant_width as f32;
-    let drag_state = window.use_state(cx, |_, _| None::<(f32, f32, f32)>);
-    let panel_width = drag_state
-        .read(cx)
-        .map(|(_, _, live)| live)
-        .unwrap_or(persisted_width);
     let drag_down = drag_state.clone();
     let drag_move = drag_state.clone();
     let drag_up = drag_state.clone();
@@ -2069,6 +2088,148 @@ mod tests {
             assert_eq!(
                 cx.global::<Assistant>().panels[&tab].copied,
                 Some(CopiedTarget::Message(0))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn stopping_status_uses_ongoing_copy_instead_of_past_tense_interrupted(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            assert_eq!(busy_status_text(&Status::Starting, None, cx), "Working");
+            assert_eq!(
+                busy_status_text(&Status::Streaming, Some("read_pages"), cx),
+                "Working · read_pages"
+            );
+            let stopping = busy_status_text(&Status::Stopping, Some("read_pages"), cx);
+            assert_eq!(stopping, "Stopping…");
+            assert_ne!(stopping, text(cx, "assistant.interrupted"));
+
+            for locale in ["de", "fr", "ru"] {
+                Settings::set_preference(
+                    PreferenceEdit::Locale(crate::shell::catalog::language(locale)),
+                    cx,
+                );
+                let localized = busy_status_text(&Status::Stopping, None, cx);
+                assert_ne!(localized, "assistant.stopping", "missing key for {locale}");
+                assert_ne!(
+                    localized,
+                    text(cx, "assistant.interrupted"),
+                    "{locale} stopping status must differ from past-tense interrupted"
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn composer_width_tracks_saved_and_resized_panel_width(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let options = crate::viewport::Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: std::time::Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        let viewer_options = options.clone();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+            Settings::set_preference(PreferenceEdit::AssistantWidth(520.0), cx);
+            crate::ui::install(cx);
+            let recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+            crate::workspace::session::install(None, None, recent, options, (800., 600.), cx);
+            runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
+            assert!(runtime::enabled(cx));
+        });
+
+        struct MountHost {
+            viewer: Entity<Viewer>,
+        }
+        impl gpui::Render for MountHost {
+            fn render(
+                &mut self,
+                window: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let mounted = mount(
+                    Some("tab-resize".into()),
+                    Some(self.viewer.clone()),
+                    window,
+                    cx,
+                );
+                div()
+                    .size_full()
+                    .children(mounted.map(|(element, _)| element))
+            }
+        }
+
+        let (_, visual) = cx.add_window_view(move |window, cx| {
+            let viewer = cx.new(|cx| {
+                Viewer::tab(
+                    viewer_options,
+                    crate::viewport::TabSeed {
+                        tab_id: Some("tab-resize".into()),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            });
+            MountHost { viewer }
+        });
+
+        let owner = DocumentTab {
+            tab: "tab-resize".into(),
+            document: None,
+        };
+        visual.update(|window, cx| {
+            ensure(&owner, cx);
+            // Created at the saved 520 px width instead of hardcoded 384 px.
+            assert_eq!(
+                cx.global::<Assistant>().panels[&owner]
+                    .field
+                    .read(cx)
+                    .layout_width(),
+                composer_field_width(520.0)
+            );
+
+            set_open(&owner, true, window, cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                cx.global::<Assistant>().panels[&owner]
+                    .field
+                    .read(cx)
+                    .layout_width(),
+                composer_field_width(520.0)
+            );
+
+            // Narrowing to the minimum width shrinks the composer to fit.
+            Settings::set_preference(PreferenceEdit::AssistantWidth(ASSISTANT_WIDTH_MIN), cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                cx.global::<Assistant>().panels[&owner]
+                    .field
+                    .read(cx)
+                    .layout_width(),
+                composer_field_width(ASSISTANT_WIDTH_MIN as f32)
+            );
+
+            // Widening to the maximum width expands the composer with the panel.
+            Settings::set_preference(PreferenceEdit::AssistantWidth(ASSISTANT_WIDTH_MAX), cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                cx.global::<Assistant>().panels[&owner]
+                    .field
+                    .read(cx)
+                    .layout_width(),
+                composer_field_width(ASSISTANT_WIDTH_MAX as f32)
             );
         });
     }

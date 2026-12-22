@@ -819,6 +819,7 @@ export default {
         send: 'Envoyer',
         sendSteer: 'Envoyer une instruction',
         stop: 'Arrêter',
+        stopping: 'Arrêt…',
         copyMessage: 'Copier le message',
         copyMessageCopied: 'Copié',
         working: 'En cours',
