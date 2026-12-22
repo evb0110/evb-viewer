@@ -409,6 +409,11 @@ impl Field {
         self.composition.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_bare(&self) -> bool {
+        self.bare
+    }
+
     fn new(focus_handle: FocusHandle, mode: Mode, width: f32) -> Self {
         Self {
             mode,
