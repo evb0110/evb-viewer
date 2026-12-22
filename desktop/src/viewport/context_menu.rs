@@ -199,22 +199,6 @@ fn annotation_supports_color(entity: &Entity) -> bool {
     matches!(entity.kind, Kind::TextMarkup | Kind::Note | Kind::Shape)
 }
 
-fn collapse_paragraphs(text: &str) -> String {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    normalized
-        .split("\n\n")
-        .map(|para| {
-            para.lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .filter(|para| !para.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
 fn push_separator(entries: &mut Vec<ui::MenuEntry<Choice>>) {
     if !entries.is_empty() && !matches!(entries.last(), Some(ui::MenuEntry::Separator)) {
         entries.push(ui::MenuEntry::Separator);
@@ -585,13 +569,7 @@ impl Viewer {
                 self.dispatch(Action::Copy, Origin::Menu, target, window, cx);
             }
             CanvasChoice::CopySelectionParagraphs => {
-                if let Some(doc) = &self.document {
-                    let selected = doc.text.copy_text();
-                    let formatted = collapse_paragraphs(&selected);
-                    if !formatted.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(formatted));
-                    }
-                }
+                self.copy_selection(true, cx);
             }
             CanvasChoice::MarkupSelection(action) => {
                 self.mark_selection(action, cx);

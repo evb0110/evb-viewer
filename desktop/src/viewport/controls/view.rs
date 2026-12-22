@@ -1657,6 +1657,25 @@ impl Viewer {
             );
         }
 
+        if let Some(reason) = self.controls.copy_notice.clone() {
+            let dismiss_viewer = weak.clone();
+            items.push(
+                ToastItem::new(
+                    format!("viewer-copy-{tab_id}"),
+                    ToastTone::Warning,
+                    text(cx, "assistant.copyFailed"),
+                )
+                .description(reason)
+                .lifetime(ToastLifetime::Failure)
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                        viewer.controls.copy_notice = None;
+                        cx.notify();
+                    });
+                }),
+            );
+        }
+
         if let Some((key, path)) = &self.controls.error {
             let retry = if !key.starts_with("errors.recent.") {
                 path.clone().filter(|p| p.is_absolute())
