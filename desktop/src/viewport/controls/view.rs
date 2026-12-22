@@ -577,7 +577,6 @@ impl Viewer {
                 })
                 .on_mouse_down_out(cx.listener(|viewer, _, window, cx| {
                     viewer.blur_page_editor(window, cx);
-<<<<<<< HEAD
                 }));
             #[cfg(target_os = "linux")]
             let editor = {
@@ -591,9 +590,6 @@ impl Viewer {
                 })
             };
             let editor = editor
-                .child(div().flex_1().min_w_0().flex().items_center().child(field))
-=======
-                }))
                 .child(
                     div()
                         .flex_1()
@@ -603,7 +599,6 @@ impl Viewer {
                         .items_center()
                         .child(field),
                 )
->>>>>>> pr/3047
                 .when(show_edges && count > 0, |row| {
                     row.child(
                         div()

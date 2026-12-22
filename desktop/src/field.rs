@@ -1874,15 +1874,10 @@ impl Render for Field {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-<<<<<<< HEAD
             .on_mouse_move(cx.listener(Self::on_mouse_move));
         #[cfg(target_os = "linux")]
         let el = el.on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_mouse_down));
         el.overflow_hidden()
-            .when(self.bare, |el| el.flex_1().min_w_0().w_full())
-=======
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .overflow_hidden()
             .when(self.bare, |el| {
                 el.flex_1()
                     .min_w_0()
@@ -1895,7 +1890,6 @@ impl Render for Field {
                         el.h_full().flex().items_center()
                     })
             })
->>>>>>> pr/3047
             .when(!self.bare, |el| {
                 el.flex_none()
                     .w(px(self.width + 2.0 * 6.0))
