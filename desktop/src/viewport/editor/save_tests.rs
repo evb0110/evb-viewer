@@ -460,3 +460,33 @@ fn draft_commands_do_not_run_after_a_history_change_or_close(cx: &mut gpui::Test
     });
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn draft_commands_cancel_a_close_if_submission_is_already_busy(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::TabEvent;
+    use crate::workspace::close::{Changes, Scope};
+
+    let (dir, view, cx) = editable_tab("draft-busy-close", cx);
+    let cancelled = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = cancelled.clone();
+    let _events = cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &TabEvent, _| {
+            if matches!(event, TabEvent::Cancelled(Scope::Tab)) {
+                observed.set(true);
+            }
+        })
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.edit_draft(sticky("Keep typing"), window, cx);
+            viewer.editor.set_busy_for_test(true);
+            viewer.save_and_close(Scope::Tab, Changes::default(), window, cx);
+            assert!(viewer.editor.busy());
+            assert_eq!(viewer.note_draft(cx).unwrap().text, "Keep typing");
+            assert!(viewer.editor.last_publish_target.is_none());
+        })
+    });
+    cx.run_until_parked();
+    assert!(cancelled.get(), "a pending close still waits for a Save");
+    fs::remove_dir_all(dir).unwrap();
+}

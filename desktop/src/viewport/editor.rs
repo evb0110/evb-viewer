@@ -916,6 +916,9 @@ impl Viewer {
 
     fn finish_note(&mut self, intent: FinishNote, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.busy {
+            if matches!(intent, FinishNote::Then(_)) {
+                self.settle_close(false, cx);
+            }
             return;
         }
         // Only an explicit submit validates an empty field. Commands and
