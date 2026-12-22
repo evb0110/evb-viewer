@@ -1898,7 +1898,6 @@ impl Viewer {
                         .px_1p5()
                         .py_1()
                         .rounded_md()
-                        .cursor_pointer()
                         .hover(move |s| s.bg(theme.hover))
                         .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                             viewer.toggle_sidebar_numbering(cx);
@@ -1985,7 +1984,6 @@ impl Viewer {
                                                 .keyboard_control(theme)
                                                 .text_xs()
                                                 .text_color(theme.primary)
-                                                .cursor_pointer()
                                                 .child(
                                                     strings
                                                         .text("pageNumbering.resetOpeningPage")
@@ -2225,7 +2223,6 @@ impl Viewer {
                 .flex_1()
                 .h_full()
                 .bg(theme.scrim)
-                .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();

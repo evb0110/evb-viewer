@@ -623,7 +623,6 @@ impl Viewer {
             .rounded(px(tokens::CONTROL_RADIUS))
             .bg(muted)
             .hover(move |row| row.bg(theme.hover))
-            .cursor_pointer()
             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.text)
@@ -733,7 +732,7 @@ impl Viewer {
             })
             .when(!current, |row| row.hover(move |row| row.bg(theme.hover)))
             .when(cursor && ring, |row| row.border_color(focus_ring(cx)))
-            .cursor_pointer()
+            .map(crate::ui::navigation_cursor)
             .child(
                 div()
                     .flex_none()

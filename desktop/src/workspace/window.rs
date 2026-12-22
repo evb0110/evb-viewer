@@ -3695,6 +3695,17 @@ impl WorkspaceWindow {
         let reserve_start = if left_edge { reserve_start } else { px(0.) };
         let reserve_end =
             pane_title_row_reserve_end(right_edge, reserve_end, self.assistant_reserve);
+        // A narrow strip gives its free drag space, then width of the new-tab button, to its
+        // controls, so they never lie over each other.
+        let new_tab_width = px(tokens::TAB_NEW_WIDTH * scale);
+        let beside_new_tab = px((chrome::ROW - 2. * tokens::TAB_NEW_BLOCK_INSET
+            + 3. * tokens::SPACE_SM
+            + tokens::SPACE_3XL)
+            * scale);
+        let free = width - reserve_start - reserve_end - beside_new_tab;
+        let given = (new_tab_width - free).clamp(px(0.), reserve_end.min(px(chrome::DRAG_SPACE)));
+        let reserve_end = reserve_end - given;
+        let new_tab_width = new_tab_width.min((free + given).max(px(tokens::TAB_CLOSE_SIZE)));
         let row = (chrome::ROW * scale).max(if title_row { chrome::ROW } else { 0. });
         // Only the front pane's shown tab joins the toolbar at full contrast (`split-inactive`).
         let quiet = self.model.panes.len() > 1 && !active_pane;
@@ -4096,7 +4107,7 @@ impl WorkspaceWindow {
                     strings.text("tabs.newTab").to_owned(),
                 )
                 .shortcut(Action::NewTab.hint())
-                .width(px(tokens::TAB_NEW_WIDTH * scale))
+                .width(new_tab_width)
                 .height(px(row - 2. * tokens::TAB_NEW_BLOCK_INSET * scale))
                 .icon_size(px(14. * scale))
                 .radius(px(tokens::CONTROL_RADIUS))

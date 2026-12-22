@@ -346,7 +346,6 @@ pub(super) fn render_presets(
                 })
                 .when(!disabled, |el| {
                     el.keyboard_control(theme)
-                        .cursor_pointer()
                         .hover(move |s| s.bg(theme.hover))
                         .on_click(move |_: &ClickEvent, window, cx| {
                             send_preset(&preset_target, sent.clone(), prompt, window, cx);
@@ -478,7 +477,6 @@ pub(super) fn render_composer(
         })
         .when(!action_disabled, |el| {
             el.keyboard_control(theme)
-                .cursor_pointer()
                 .hover(|s| s.opacity(0.9))
                 .on_click(move |_: &ClickEvent, window, cx| {
                     if show_stop {
@@ -548,7 +546,6 @@ pub(super) fn render_composer(
                         .border_1()
                         .border_color(theme.border)
                         .overflow_hidden()
-                        .cursor_pointer()
                         .on_click(move |_: &ClickEvent, _, cx| {
                             open_image_preview(&preview_owner, index, cx);
                         })
@@ -584,7 +581,6 @@ pub(super) fn render_composer(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .cursor_pointer()
                         .hover(move |s| s.bg(theme.hover))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
@@ -808,7 +804,6 @@ pub(super) fn render_lightbox(
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
                 .hover(move |s| s.bg(theme.hover))
                 .on_click(move |_: &ClickEvent, _, cx| {
                     cx.stop_propagation();
@@ -837,7 +832,6 @@ pub(super) fn render_lightbox(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .cursor_pointer()
                     .hover(move |s| s.bg(theme.hover))
                     .on_click(move |_: &ClickEvent, _, cx| {
                         cx.stop_propagation();
@@ -890,7 +884,6 @@ pub(super) fn render_lightbox(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .cursor_pointer()
                     .hover(move |s| s.bg(theme.hover))
                     .on_click(move |_: &ClickEvent, _, cx| {
                         cx.stop_propagation();

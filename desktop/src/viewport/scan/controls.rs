@@ -1015,7 +1015,6 @@ fn placement_picker(
         .when(disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
         .when(!disabled, |el| {
             el.keyboard_control(*theme)
-                .cursor_pointer()
                 .hover(move |st| st.bg(hover_bg))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_, window, cx| {
@@ -1082,7 +1081,6 @@ fn placement_picker(
             theme.text
         })
         .keyboard_control(*theme)
-        .cursor_pointer()
         .hover(move |st| st.bg(hover_bg))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
@@ -1257,7 +1255,6 @@ fn panel_action_button(
         })
         .when(!disabled, |d| {
             d.keyboard_control(*theme)
-                .cursor_pointer()
                 .hover(move |st| st.bg(hover_bg))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(on_click)
@@ -2508,7 +2505,6 @@ impl Viewer {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.primary)
             .keyboard_control(*theme)
-            .cursor_pointer()
             .hover(|st| st.underline())
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| {
@@ -3046,7 +3042,7 @@ impl Viewer {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.primary)
                                         .keyboard_control(*theme)
-                                        .cursor_pointer()
+                                        .map(crate::ui::navigation_cursor)
                                         .hover(|st| st.underline())
                                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                                             window.prevent_default()
@@ -3416,7 +3412,6 @@ impl Viewer {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text)
                                     .keyboard_control(*theme)
-                                    .cursor_pointer()
                                     .hover({
                                         let hover = theme.hover;
                                         move |st| st.bg(hover)
@@ -3446,7 +3441,6 @@ impl Viewer {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(primary_fg)
                                     .keyboard_control(*theme)
-                                    .cursor_pointer()
                                     .hover({
                                         let err_hover = theme.error.opacity(0.88);
                                         move |st| st.bg(err_hover)
@@ -4250,7 +4244,6 @@ impl Viewer {
             .text_size(s(tokens::TEXT_SIZE_BODY_SM))
             .font_weight(FontWeight::MEDIUM)
             .keyboard_control(*theme)
-            .cursor_pointer()
             .hover(move |st| st.bg(apply_hover))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| {
@@ -4427,7 +4420,6 @@ impl Viewer {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
                         .keyboard_control(*theme)
-                        .cursor_pointer()
                         .hover(move |st| st.bg(hover_bg))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(move |_, window, cx| {

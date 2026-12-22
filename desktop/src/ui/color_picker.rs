@@ -551,7 +551,6 @@ pub fn color_picker(
                     .bg(color)
                     .border_2()
                     .border_color(if is_selected { fg } else { color.darken(0.12) })
-                    .cursor_pointer()
                     .on_hover(move |entered, window, cx| {
                         if *entered {
                             picker_hover.update(cx, |p, cx| p.hover_swatch(color, window, cx));
@@ -641,7 +640,6 @@ pub fn color_picker(
                         .debug_selector(|| "color-picker-cancel".into())
                         .role(Role::Button)
                         .aria_label(labels.cancel.clone())
-                        .cursor_pointer()
                         .rounded(px(CONTROL_RADIUS))
                         .px(px(SPACE_XL))
                         .py(px(SPACE_SM))
@@ -659,7 +657,6 @@ pub fn color_picker(
                         .id("color-picker-apply")
                         .role(Role::Button)
                         .aria_label(labels.apply.clone())
-                        .cursor_pointer()
                         .rounded(px(CONTROL_RADIUS))
                         .px(px(SPACE_XL))
                         .py(px(SPACE_SM))

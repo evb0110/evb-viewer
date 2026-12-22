@@ -783,7 +783,6 @@ fn render_timeline_contents(
                                                         .bg(theme.elevated)
                                                         .text_size(px(tokens::TEXT_SIZE_KICKER))
                                                         .text_color(theme.text)
-                                                        .cursor_pointer()
                                                         .hover(move |s| s.bg(theme.hover))
                                                         .on_click(
                                                             move |_: &ClickEvent, window, cx| {
@@ -1102,7 +1101,6 @@ fn render_timeline_contents(
                     .role(A11y::Button)
                     .aria_label(SharedString::from(scroll_label.clone()))
                     .keyboard_control(theme)
-                    .cursor_pointer()
                     .flex()
                     .items_center()
                     .gap(px(tokens::SPACE_SM))

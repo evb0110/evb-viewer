@@ -1089,7 +1089,7 @@ impl Viewer {
                     .text_size(s(tokens::TEXT_SIZE_BODY_SM))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text)
-                    .cursor_pointer()
+                    .map(crate::ui::navigation_cursor)
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
@@ -1174,7 +1174,6 @@ impl Viewer {
                 .rounded(s(tokens::CONTROL_RADIUS))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .cursor_pointer()
                 .hover(move |st| st.bg(trigger_hover))
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                     window.prevent_default()
@@ -1490,7 +1489,6 @@ impl Viewer {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.strong)
                     .whitespace_nowrap()
-                    .cursor_pointer()
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
@@ -1523,8 +1521,7 @@ impl Viewer {
                     .text_color(primary_fg)
                     .whitespace_nowrap()
                     .when(can_run, |el| {
-                        el.cursor_pointer()
-                            .hover(move |st| st.bg(primary_hover))
+                        el.hover(move |st| st.bg(primary_hover))
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })

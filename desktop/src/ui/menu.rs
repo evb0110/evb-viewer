@@ -588,7 +588,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         } else {
                             colors.hover
                         };
-                        el.cursor_pointer().hover(move |s| s.bg(hover_bg))
+                        el.hover(move |s| s.bg(hover_bg))
                     })
                     .app_tooltip(btn.label.clone(), "")
                     .child(
@@ -673,7 +673,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         .when(disabled, |el| el.opacity(OPACITY_DISABLED))
                         .when(!disabled, |el| {
                             let hover_bg = colors.hover;
-                            el.cursor_pointer().hover(move |s| s.bg(hover_bg))
+                            el.hover(move |s| s.bg(hover_bg))
                         })
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                             if *entered && !disabled && this.highlighted != Some(ix) {
@@ -1413,7 +1413,6 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                             })
-                            .when(!disabled, |el| el.cursor_pointer())
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();
@@ -1525,7 +1524,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 } else {
                                     colors.hover
                                 };
-                                el.cursor_pointer().hover(move |st| st.bg(hover_bg))
+                                el.hover(move |st| st.bg(hover_bg))
                             })
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
@@ -1604,7 +1603,6 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                             })
-                            .when(!disabled, |el| el.cursor_pointer())
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();
@@ -1669,7 +1667,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         })
                         .when(!disabled, |el| {
                             let hover_bg = colors.hover;
-                            el.cursor_pointer().hover(move |st| st.bg(hover_bg))
+                            el.hover(move |st| st.bg(hover_bg))
                         })
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                             if *entered && !disabled {
@@ -1770,7 +1768,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         })
                         .when(!disabled, |el| {
                             let hover_bg = colors.hover;
-                            el.cursor_pointer().hover(move |st| st.bg(hover_bg))
+                            el.hover(move |st| st.bg(hover_bg))
                         })
                         .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
                             if *entered && !disabled {

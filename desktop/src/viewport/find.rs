@@ -1820,7 +1820,6 @@ impl Viewer {
                 })
                 .when(has_matches, |b| {
                     b.keyboard_control(theme)
-                        .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                             viewer.input("search-step", json!({"forward": forward}));
@@ -1912,7 +1911,6 @@ impl Viewer {
                     .when(on, |b| b.bg(theme.selected))
                     .when(!on, |b| b.hover(move |s| s.bg(hover_bg)))
                     .keyboard_control(theme)
-                    .cursor_pointer()
                     .child(glyph)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                         viewer.toggle_option(index, cx);
@@ -1967,7 +1965,6 @@ impl Viewer {
             .when(has_query || searching, |b| {
                 b.track_focus(&focuses.action)
                     .keyboard_control(theme)
-                    .cursor_pointer()
                     .hover(|s| s.opacity(0.9))
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                         let Some(sidebar) = &viewer.tab.sidebar else {

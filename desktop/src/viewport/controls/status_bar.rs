@@ -230,7 +230,6 @@ impl Viewer {
         if let Some(path) = file_path.clone().filter(|p| p.is_absolute()) {
             folder_btn = folder_btn
                 .keyboard_control(theme)
-                .cursor_pointer()
                 .hover(move |s| s.bg(theme.hover).text_color(theme.text))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_: &ClickEvent, _, cx| {
@@ -337,7 +336,6 @@ impl Viewer {
             if actionable {
                 save_btn = save_btn
                     .keyboard_control(theme)
-                    .cursor_pointer()
                     .hover(move |s| s.bg(theme.hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -416,7 +414,6 @@ impl Viewer {
                     .role(Role::Button)
                     .aria_label(SharedString::from(status.tooltip))
                     .keyboard_control(theme)
-                    .cursor_pointer()
                     .hover(move |s| {
                         s.bg(theme.hover)
                             .text_color(if is_idle { theme.text } else { tint })

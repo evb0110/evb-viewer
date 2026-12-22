@@ -439,7 +439,6 @@ impl RenderOnce for FieldFrame {
                         .size(px(CONTROL_HEIGHT_XS * scale))
                         .flex_none()
                         .rounded(px(SPACE_SM))
-                        .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .child(
                             svg()

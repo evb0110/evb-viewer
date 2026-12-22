@@ -478,11 +478,8 @@ impl RenderOnce for Dialog {
                 && selected.is_none()
                 && self.focus.is_focused(window)
                 && (self.autofocus_close || window.last_input_was_keyboard());
-            let icon = if self.on_back.is_some() {
-                "ph:arrow-left"
-            } else {
-                "ph:x"
-            };
+            let back = self.on_back.is_some();
+            let icon = if back { "ph:arrow-left" } else { "ph:x" };
             let close = self.on_back.unwrap_or(dismiss);
             header = header.child(
                 div()
@@ -514,7 +511,7 @@ impl RenderOnce for Dialog {
                             .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),
                         ])
                     })
-                    .cursor_pointer()
+                    .when(back, crate::ui::navigation_cursor)
                     .hover(move |s| s.bg(theme.hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_: &ClickEvent, window, cx| close(window, cx))
@@ -659,8 +656,7 @@ impl RenderOnce for Dialog {
                         .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
                 .when(!button.disabled, move |s| {
-                    s.cursor_pointer()
-                        .hover(move |s| s.bg(hover))
+                    s.hover(move |s| s.bg(hover))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(move |_: &ClickEvent, window, cx| press(window, cx))
                 })

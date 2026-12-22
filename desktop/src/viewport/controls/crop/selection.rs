@@ -584,10 +584,10 @@ impl Viewer {
                         .child(
                             div()
                                 .id("cancel-crop")
+                                .cursor_default()
                                 .debug_selector(|| "cancel-crop".into())
                                 .role(Role::Button)
                                 .aria_label(SharedString::from(cancel.clone()))
-                                .cursor_pointer()
                                 .rounded(pad(tokens::CONTROL_RADIUS))
                                 .border_1()
                                 .border_color(theme.strong_border)

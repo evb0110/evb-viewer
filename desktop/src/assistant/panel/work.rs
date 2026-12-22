@@ -271,7 +271,6 @@ impl RenderOnce for WorkGroupTrigger {
             .rounded(px(tokens::RADIUS_MD))
             .text_size(px(tokens::TEXT_SIZE_BODY_SM))
             .text_color(theme.muted)
-            .cursor_pointer()
             .hover(move |s| s.text_color(hover_fg))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_: &ClickEvent, window, cx| {

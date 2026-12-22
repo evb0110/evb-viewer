@@ -392,7 +392,6 @@ pub(super) fn render_provider_banner(
                                 .px(px(tokens::SPACE_3XL))
                                 .py(px(tokens::SPACE_SM))
                                 .rounded(px(tokens::RADIUS_SM))
-                                .cursor_pointer()
                                 .text_size(px(tokens::TEXT_SIZE_KICKER))
                                 .text_color(theme.text)
                                 .hover(move |s| s.bg(theme.hover))

@@ -685,7 +685,6 @@ fn action_button(
         let key_act = on_activate.clone();
         btn = btn
             .keyboard_control(theme)
-            .cursor_pointer()
             .hover(move |s| {
                 if primary {
                     s.bg(primary_hover).border_color(primary_hover)
@@ -775,7 +774,6 @@ fn compact_button(
         })
         .when(!disabled, |d| {
             d.keyboard_control(theme)
-                .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
@@ -1014,7 +1012,6 @@ fn render_assistant_band(
             })
             .when(layout.editable, |d| {
                 d.keyboard_control(theme)
-                    .cursor_pointer()
                     .hover(move |s| s.bg(theme.hover).text_color(theme.text))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_, window, cx| open_add(window, cx))
@@ -1186,7 +1183,6 @@ fn render_rail_row(
                 .when(!instance.enabled && !selected, |d| {
                     d.opacity(tokens::OPACITY_MUTED)
                 })
-                .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_: &ClickEvent, window, cx| select(window, cx))
                 .child(settings_icon(instance, layout))
@@ -1361,7 +1357,6 @@ fn swatches(
                 } else {
                     gpui::transparent_black()
                 })
-                .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_, window, cx| on_select(color, window, cx))
                 .child(
@@ -1682,7 +1677,6 @@ fn render_status_section(
         .rounded(px(tokens::RADIUS_MD))
         .border_1()
         .border_color(theme.border)
-        .cursor_pointer()
         .map(|d| match color.and_then(provider_icon::accent_colors) {
             Some((fill, _)) => d.bg(fill),
             None => d.hover(move |s| s.bg(theme.hover)).child(
@@ -2674,7 +2668,6 @@ fn render_add_form(
                     theme.chrome
                 })
                 .when(!selected, |d| d.hover(move |s| s.bg(theme.elevated)))
-                .cursor_pointer()
                 .on_click(move |_, window, cx| choose(window, cx))
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
                     let count = Driver::ALL.len();
@@ -3097,19 +3090,22 @@ fn render_mcp_band(
                     .whitespace_normal()
                     .child(strings.text("settings.agentMcpInstallHint").to_owned()),
             )
-            .child(action_button(
-                "settings-mcp-install-codex",
-                ActionButtonSpec {
-                    debug_name: "settings-mcp-install-codex".into(),
-                    icon: "ph:arrow-square-out",
-                    label: strings.text("settings.agentMcpInstallCodex").to_owned(),
-                    primary: false,
-                    disabled: false,
-                    dark,
-                },
-                layout,
-                |_, cx| cx.open_url(codex_registration::INSTALL_URL),
-            ))
+            .child(
+                action_button(
+                    "settings-mcp-install-codex",
+                    ActionButtonSpec {
+                        debug_name: "settings-mcp-install-codex".into(),
+                        icon: "ph:arrow-square-out",
+                        label: strings.text("settings.agentMcpInstallCodex").to_owned(),
+                        primary: false,
+                        disabled: false,
+                        dark,
+                    },
+                    layout,
+                    |_, cx| cx.open_url(codex_registration::INSTALL_URL),
+                )
+                .map(crate::ui::navigation_cursor),
+            )
     });
 
     div()

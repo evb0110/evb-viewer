@@ -22,7 +22,7 @@ pub const ROW: f32 = tokens::TABBAR_HEIGHT;
 const TRAFFIC_LIGHTS: (f32, f32) = (12., 11.);
 const TRAFFIC_LIGHT_SPACE: f32 = 80.;
 /// Stable keeps `--app-window-drag-space` (3rem) free at the row's end.
-const DRAG_SPACE: f32 = 48.;
+pub const DRAG_SPACE: f32 = 48.;
 /// The Windows caption buttons are 46 px wide, as the overlay Electron draws.
 const CAPTION_BUTTON: f32 = 46.;
 

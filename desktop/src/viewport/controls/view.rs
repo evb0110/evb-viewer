@@ -416,6 +416,12 @@ impl Viewer {
             }
             viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
         }));
+        if matches!(
+            action,
+            Action::Reader(Command::NavigateBack | Command::NavigateForward)
+        ) {
+            button = button.navigates();
+        }
         if action == Action::Reader(Command::ContinuousScroll) {
             button = button.pressed(selected);
         }
@@ -824,7 +830,6 @@ impl Viewer {
             if page_state.enabled {
                 display = display
                     .keyboard_control(theme)
-                    .cursor_pointer()
                     .hover(move |s| s.bg(theme.hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -916,7 +921,6 @@ impl Viewer {
         if enabled {
             display = display
                 .keyboard_control(theme)
-                .cursor_pointer()
                 .hover(move |s| s.bg(theme.hover))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
@@ -1021,7 +1025,7 @@ impl Viewer {
                 })
                 .text_size(px(text_sm))
                 .text_color(if is_active { theme.text } else { theme.muted })
-                .cursor_pointer()
+                .cursor_default()
                 .hover(move |s| {
                     if is_active {
                         s.bg(theme.selected)
@@ -1142,7 +1146,7 @@ impl Viewer {
                 })
                 .text_size(px(text_sm))
                 .text_color(if is_active { theme.text } else { theme.muted })
-                .cursor_pointer()
+                .cursor_default()
                 .hover(move |s| {
                     if is_active {
                         s.bg(theme.selected)
@@ -1437,7 +1441,6 @@ impl Viewer {
             let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
             btn = btn
                 .keyboard_control(theme)
-                .cursor_pointer()
                 .hover(move |s| {
                     s.bg(if active_state {
                         theme.selected
@@ -1956,7 +1959,6 @@ impl Viewer {
                     .keyboard_control(theme)
                     .aria_label(cancel.clone())
                     .flex_none()
-                    .cursor_pointer()
                     .text_color(theme.primary)
                     .child(cancel)
                     .on_click(|_, _, cx| application::cancel(cx)),
@@ -2542,7 +2544,6 @@ impl Viewer {
                                 .text_size(px(tokens::TEXT_SIZE_UI * scale))
                                 .text_color(theme.text)
                                 .whitespace_nowrap()
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(theme.hover))
                                 .child(
                                     svg()
@@ -2596,7 +2597,6 @@ impl Viewer {
                         .border_1()
                         .border_color(theme.border)
                         .text_color(theme.text)
-                        .cursor_pointer()
                         .hover(move |s| s.bg(theme.selected))
                         .child(retry_text)
                         .on_click(|_: &ClickEvent, _, cx| session::retry_recent(cx)),
@@ -2842,7 +2842,7 @@ impl Viewer {
                     } else {
                         divider
                     })
-                    .cursor_pointer()
+                    .map(crate::ui::navigation_cursor)
                     .hover(move |s| s.bg(theme.hover))
                     .child(name_cell);
 
@@ -2856,6 +2856,7 @@ impl Viewer {
                         );
                         let mut loc_btn = div()
                             .id(SharedString::from(format!("recent-reveal:{tip}")))
+                            .cursor_default()
                             .role(Role::Button)
                             .aria_label(loc_aria)
                             .app_tooltip_with(loc_tip, "", loc_detail, crate::ui::TOOLTIP_DELAY)
@@ -2884,7 +2885,6 @@ impl Viewer {
                             );
                         if let Some(reveal_path) = reveal_target {
                             loc_btn = loc_btn
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(theme.hover).text_color(theme.text))
                                 .on_click(move |_: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
@@ -3061,7 +3061,6 @@ impl Viewer {
                         .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.chrome)
-                        .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
                         .child(
                             svg()

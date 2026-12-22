@@ -2848,7 +2848,6 @@ impl Viewer {
                 .when(!disabled && !is_current, |el| {
                     let hover_fg = theme.strong;
                     el.keyboard_control(theme)
-                        .cursor_pointer()
                         .hover(move |st| st.bg(hover_tint).text_color(hover_fg))
                 })
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
@@ -3544,7 +3543,6 @@ fn render_alert(
                     .when(disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
                     .when(!disabled, |el| {
                         el.keyboard_control(theme)
-                            .cursor_pointer()
                             .hover(move |st| st.bg(theme.hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();

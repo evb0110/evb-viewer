@@ -1433,7 +1433,6 @@ impl Viewer {
                                 .min_h(px(32.0 * scale))
                                 .text_xs()
                                 .text_color(theme.primary)
-                                .cursor_pointer()
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                                     viewer.rail.selection.clear();
                                     viewer.rested = false;
@@ -1660,7 +1659,7 @@ impl Viewer {
                         .flex_row()
                         .items_center()
                         .gap(px(INLINE_COL_GAP))
-                        .cursor_pointer()
+                        .map(crate::ui::navigation_cursor)
                         .when(
                             drag_targets
                                 .as_ref()
@@ -1740,7 +1739,7 @@ impl Viewer {
                                             .border_color(theme.error)
                                             .text_xs()
                                             .text_color(theme.error)
-                                            .cursor_pointer()
+                                            .cursor_default()
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(|_, _: &MouseDownEvent, _, cx| {
@@ -1824,7 +1823,7 @@ impl Viewer {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .cursor_pointer()
+                                .cursor_default()
                                 .when(!show_check, |el| {
                                     el.opacity(0.0)
                                         .group_hover(row_group.clone(), |s| s.opacity(1.0))

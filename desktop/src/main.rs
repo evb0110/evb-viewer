@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn only_a_panic_of_the_markdown_crate_is_left_to_its_catcher() {
         for file in [
-            "/home/r/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/markdown-1.0.0/src/to_mdast.rs",
+            "/opt/r/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/markdown-1.0.0/src/to_mdast.rs",
             r"C:\r\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\markdown-1.0.0\src\to_mdast.rs",
         ] {
             assert!(in_markdown_parser(file), "{file}");

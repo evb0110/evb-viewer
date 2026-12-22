@@ -1366,7 +1366,6 @@ impl Viewer {
                                 .border_color(theme.border)
                                 .bg(theme.chrome)
                                 .text_color(theme.text)
-                                .cursor_pointer()
                                 .hover(move |el| el.bg(theme.selected))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()

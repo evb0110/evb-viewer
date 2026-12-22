@@ -44,6 +44,7 @@ pub struct IconButton {
     content: Content,
     role: Role,
     disabled: bool,
+    navigates: bool,
     selected: Option<bool>,
     pressed: Option<bool>,
     width: Option<Pixels>,
@@ -84,6 +85,11 @@ impl IconButton {
         Self::with_content(id, label, Content::Custom(content.into_any_element()))
     }
 
+    pub(crate) fn navigates(mut self) -> Self {
+        self.navigates = true;
+        self
+    }
+
     fn with_content(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
@@ -99,6 +105,7 @@ impl IconButton {
             content,
             role: Role::Button,
             disabled: false,
+            navigates: false,
             selected: None,
             pressed: None,
             width: None,
@@ -323,6 +330,11 @@ impl RenderOnce for IconButton {
         let mut button = button
             .id(self.id)
             .role(self.role)
+            .when_else(
+                self.navigates && !self.disabled,
+                super::navigation_cursor,
+                |el| el.cursor_default(),
+            )
             .aria_label(label.clone())
             .when_some(self.description.clone(), |el, desc| {
                 el.aria_description(desc)
@@ -391,7 +403,6 @@ impl RenderOnce for IconButton {
         } else {
             button = button
                 .keyboard_control(theme)
-                .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();

@@ -755,7 +755,6 @@ impl Viewer {
         } else {
             choose_btn = choose_btn
                 .keyboard_control(theme)
-                .cursor_pointer()
                 .hover(move |s| {
                     if choose_primary {
                         s.bg(primary_hover).border_color(primary_hover)
@@ -911,7 +910,6 @@ impl Viewer {
                 if enabled {
                     b = b
                         .keyboard_control(theme)
-                        .cursor_pointer()
                         .hover(move |s| s.bg(theme.hover))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
                 } else {
@@ -1073,7 +1071,6 @@ impl Viewer {
                         if enabled {
                             b = b
                                 .keyboard_control(theme)
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(theme.hover))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
@@ -1408,7 +1405,6 @@ impl Viewer {
             } else {
                 primary_btn = primary_btn
                     .keyboard_control(theme)
-                    .cursor_pointer()
                     .hover(move |s| s.bg(primary_hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
@@ -1434,7 +1430,6 @@ impl Viewer {
                     .border_color(theme.border)
                     .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                     .text_color(theme.text)
-                    .cursor_pointer()
                     .hover(move |s| s.bg(theme.hover))
                     .children(icon_svg("ph:x", 14.0 * scale, theme.text))
                     .child(label)

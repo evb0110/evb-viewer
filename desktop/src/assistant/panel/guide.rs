@@ -365,7 +365,6 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
             .font_weight(FontWeight::MEDIUM)
             .text_color(if copied { theme.success } else { theme.text })
-            .cursor_pointer()
             .hover(move |s| s.bg(theme.hover))
             .keyboard_control(theme)
             .child(

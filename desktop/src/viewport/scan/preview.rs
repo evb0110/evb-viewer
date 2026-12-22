@@ -1166,8 +1166,7 @@ impl Viewer {
                     .whitespace_nowrap()
                     .app_tooltip(toggle_zoom_label, "")
                     .when(!running, |el| {
-                        el.cursor_pointer()
-                            .hover(move |s| s.bg(theme_copy.hover))
+                        el.hover(move |s| s.bg(theme_copy.hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1390,8 +1389,7 @@ impl Viewer {
                     .text_color(theme.text)
                     .app_tooltip(layer_label, "")
                     .when(!running, |el| {
-                        el.cursor_pointer()
-                            .hover(move |s| s.bg(theme_copy.hover))
+                        el.hover(move |s| s.bg(theme_copy.hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1453,8 +1451,7 @@ impl Viewer {
                         .text_color(theme.primary)
                         .font_weight(FontWeight::MEDIUM)
                         .when(!running, |el| {
-                            el.cursor_pointer()
-                                .hover(move |s| s.bg(theme_copy.hover))
+                            el.hover(move |s| s.bg(theme_copy.hover))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default();
                                 })
@@ -1617,8 +1614,7 @@ impl Viewer {
                     .text_color(theme.text)
                     .whitespace_nowrap()
                     .when(!running, |el| {
-                        el.cursor_pointer()
-                            .hover(move |s| s.bg(theme_copy.hover))
+                        el.hover(move |s| s.bg(theme_copy.hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -2052,9 +2048,6 @@ impl Viewer {
                     .when(!is_panning && !cutter_dragging && can_pan, |el| {
                         el.cursor_grab()
                     })
-                    .when(!is_panning && !cutter_dragging && !can_pan, |el| {
-                        el.cursor_pointer()
-                    })
                     .child(
                         canvas(
                             move |bounds, window, cx| {
@@ -2296,7 +2289,6 @@ impl Viewer {
                                     .bg(theme.chrome)
                                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                     .text_color(theme.text)
-                                    .cursor_pointer()
                                     .hover(move |s| s.bg(theme_copy.hover))
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
@@ -2319,7 +2311,6 @@ impl Viewer {
                                     ))
                                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                     .text_color(theme.muted)
-                                    .cursor_pointer()
                                     .hover(move |s| s.text_color(theme_copy.text))
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
@@ -2435,7 +2426,6 @@ impl Viewer {
                                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(theme_copy.hover))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default();
@@ -2467,7 +2457,6 @@ impl Viewer {
                                         .gap(px(tokens::SPACE_SM * scale))
                                         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                         .text_color(theme.muted)
-                                        .cursor_pointer()
                                         .hover(move |s| s.text_color(theme_copy.text))
                                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                                             window.prevent_default();

@@ -172,7 +172,6 @@ impl RenderOnce for Switch {
             .child(
                 copy.id(copy_id)
                     .when(disabled, |el| el.opacity(0.75))
-                    .when(!disabled, |el| el.cursor_pointer())
                     .on_click(move |_, window, cx| {
                         if !disabled && let Some(handler) = &on_row_click {
                             handler(!checked, window, cx);
