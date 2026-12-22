@@ -7,11 +7,12 @@
 //! (SB-T8, ED-30), Select All / Invert / selection bar / checkboxes / visible
 //! page labels (SB-T9, SB-T10), and external file drop insertion at the target
 //! slot (ED-31).
-use super::{Placed, Source, Viewer, pages::Selection};
+use super::{Placed, Source, Viewer, controls::Choice, pages::Selection};
 use crate::{
+    application::update,
     shell::{commands::Action, settings::Settings, theme::Theme},
     tiles::{self, TileKey},
-    ui::{TooltipExt as _, tokens},
+    ui::{self, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, Bounds, BoxShadow, ClickEvent, Context, Corners, Hsla, KeyDownEvent, MouseButton,
@@ -27,6 +28,7 @@ use std::{
 
 /// Rail content inset around the page list (`--app-sidebar-content-padding: 0.5rem`, 8 px).
 const RAIL_PADDING: f32 = 8.0;
+const RAIL_INSET_X: f32 = 14.0;
 /// Vertical gap between inline thumbnail rows (`DocumentThumbnailLayout.itemGap`).
 const ROW_GAP: f32 = 8.0;
 /// Vertical padding inside each inline row (`--app-space-6xl: 0.625rem`, 10 px).
@@ -69,6 +71,7 @@ const DEFAULT_ASPECT_RATIO: f64 = 297.0 / 210.0;
 const MIN_ASPECT_RATIO: f64 = 0.5;
 /// How far a press moves before it is a drag, logical pixels.
 const DRAG_START: f32 = 6.0;
+const DRAG_SOURCE_OPACITY: f32 = 0.35;
 /// Raster width quantization bucket (`DEFAULT_THUMBNAIL_RASTER_WIDTH_BUCKET`, SB-T4).
 pub(super) const RASTER_WIDTH_BUCKET: u32 = 32;
 /// Maximum single-tile thumbnail raster width (covers `SIDEBAR_WIDTH_MAX` 520 px at 2x DPR).
@@ -311,8 +314,7 @@ impl RailBar {
 /// Resolves Stable's compact horizontal inline thumbnail preview width
 /// (`useDocumentThumbnailController.ts::INLINE_FRAME_SHARE = 0.38`).
 pub(super) fn inline_preview_width(rail_width: f64, rail_height: f64, aspect_ratio: f64) -> f64 {
-    let content_w = (rail_width - 2.0 * f64::from(RAIL_PADDING)).max(1.0);
-    let available = (content_w - f64::from(ROW_CHROME_X)).max(1.0);
+    let available = (rail_width - f64::from(2.0 * RAIL_INSET_X + ROW_CHROME_X)).max(1.0);
     let content_h = (rail_height - 2.0 * f64::from(RAIL_PADDING)).max(f64::from(ROW_MIN_HEIGHT));
     let width_for_height = (content_h - f64::from(ROW_CHROME_Y)).max(1.0)
         / aspect_ratio.clamp(MIN_ASPECT_RATIO, DEFAULT_ASPECT_RATIO);
@@ -531,11 +533,19 @@ impl Rail {
         self.held = 0.0;
         self.wanted_visible.clear();
         self.wanted_overscan.clear();
-        self.auto_scroll_task = None;
+        self.finish_reorder();
         self.follow_settle_task = None;
-        self.drag_pointer_y = None;
         self.thumb_drag = None;
         self.reveal.reset();
+    }
+
+    fn finish_reorder(&mut self) -> Option<(usize, u32)> {
+        self.drag_pointer_y = None;
+        self.auto_scroll_task = None;
+        let (page, _) = self.press.take()?;
+        let slot = self.dropping.take()?;
+        self.dragged = true;
+        Some((page, slot))
     }
 
     pub(super) fn clear(&mut self) {
@@ -822,7 +832,7 @@ impl Viewer {
         } else {
             0.0
         };
-        let row_w = (rail_w - 2.0 * f64::from(RAIL_PADDING) - scrollbar_reserve).max(1.0);
+        let row_w = (rail_w - f64::from(RAIL_INSET_X + RAIL_PADDING) - scrollbar_reserve).max(1.0);
         let thumb_inset_x = f64::from(ROW_PAD_X + ROW_BORDER);
         let now = Instant::now();
 
@@ -930,7 +940,7 @@ impl Viewer {
             let thumb_offset_y = ((total_h - thumb_h) / 2.0).max(0.0);
             let row_bounds = Bounds::new(
                 point(
-                    bounds.origin.x + px(RAIL_PADDING),
+                    bounds.origin.x + px(RAIL_INSET_X),
                     bounds.origin.y + px(row_y as f32),
                 ),
                 size(px(row_w as f32), px(total_h as f32)),
@@ -1158,7 +1168,7 @@ impl Viewer {
                     gpui::point(bounds.center().x, y)
                 })
                 .unwrap_or_else(|| window.mouse_position());
-            self.page_menu(Some(page), anchor, window, cx);
+            self.thumbnail_menu(page, anchor, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1171,8 +1181,13 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
-        if key == "escape" && !m.modified() && !self.rail.selection.pages.is_empty() {
-            self.rail.selection.clear();
+        if key == "escape"
+            && !m.modified()
+            && (self.rail.dropping.is_some() || !self.rail.selection.pages.is_empty())
+        {
+            if self.rail.finish_reorder().is_none() {
+                self.rail.selection.clear();
+            }
             self.rested = false;
             cx.notify();
             cx.stop_propagation();
@@ -1207,16 +1222,48 @@ impl Viewer {
         cx.stop_propagation();
     }
 
+    fn thumbnail_menu(
+        &mut self,
+        page: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.accepts_input() || !update::accepting(cx) {
+            return;
+        }
+        let strings = &cx.global::<Settings>().active.strings;
+        let mut entries =
+            self.page_menu_entries(self.page_targets_at(page), self.focus_state(window, cx), cx);
+        entries.extend([
+            ui::MenuEntry::Separator,
+            ui::MenuItem::new(Choice::SelectAllPages, strings.text("pageOps.selectAll")).into(),
+            ui::MenuItem::new(
+                Choice::InvertPageSelection,
+                strings.text("pageOps.invertSelection"),
+            )
+            .into(),
+        ]);
+        self.open_menu(
+            strings.text("contextMenu.pageMenu").to_owned(),
+            entries,
+            ui::MenuAnchor::Point(position),
+            tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+            window,
+            cx,
+        );
+    }
+
     fn selection_bar_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let selected_count = self.rail.selection.pages.len();
         if selected_count == 0 {
             return None;
         }
-        let count = self.pages().len();
         let active = &cx.global::<Settings>().active;
         let dark = active.dark;
         let theme = Theme::new(dark);
         let strings = &active.strings;
+        let scale = active.scale();
         let is_djvu = self
             .document
             .as_ref()
@@ -1228,8 +1275,6 @@ impl Viewer {
 
         let selected_label = strings.count("pageOps.pagesSelected", selected_count);
         let deselect_label = strings.text("pageOps.deselect").to_owned();
-        let select_all_label = strings.text("pageOps.selectAll").to_owned();
-        let invert_label = strings.text("pageOps.invertSelection").to_owned();
         let rotate_ccw_label = strings.text("pageOps.rotateCcw").to_owned();
         let rotate_cw_label = strings.text("pageOps.rotateCw").to_owned();
         let extract_label = strings.text("pageOps.extractPages").to_owned();
@@ -1246,12 +1291,11 @@ impl Viewer {
                     theme.text
                 };
                 crate::ui::IconButton::new(id, icon, label)
-                    .width(px(26.))
-                    .height(px(24.))
-                    .icon_size(px(crate::ui::tokens::CONTROL_ICON_SM))
-                    .radius(px(crate::ui::tokens::CONTROL_RADIUS))
+                    .size(px(32.0 * scale))
+                    .icon_size(px(16.0 * scale))
+                    .radius(px(tokens::CONTROL_RADIUS))
                     .icon_color(fg)
-                    .border_color(theme.border)
+                    .hover_fg(fg)
                     .hover_bg(theme.selected)
                     .disabled(ops_disabled)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -1270,13 +1314,17 @@ impl Viewer {
                 .id("page-selection-bar")
                 .flex()
                 .flex_col()
-                .gap_1()
-                .p_1p5()
-                .rounded_md()
-                .border_1()
+                .flex_none()
+                .w_full()
+                .gap(px(tokens::SPACE_3XS * scale))
+                .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                .pt(px(tokens::SPACE_SM * scale))
+                .pb(px(tokens::SPACE_3XL * scale))
+                .mb_2()
+                .border_t_1()
                 .border_color(theme.border)
-                .bg(theme.elevated)
-                .text_xs()
+                .bg(theme.selected)
+                .text_sm()
                 .child(
                     div()
                         .flex()
@@ -1296,6 +1344,10 @@ impl Viewer {
                                 .id("page-selection-deselect")
                                 .role(Role::Button)
                                 .aria_label(deselect_label.clone())
+                                .flex()
+                                .items_center()
+                                .min_h(px(32.0 * scale))
+                                .text_xs()
                                 .text_color(theme.primary)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
@@ -1310,53 +1362,7 @@ impl Viewer {
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_1()
-                        .child(
-                            div()
-                                .id("page-selection-all")
-                                .role(Role::Button)
-                                .aria_label(select_all_label.clone())
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_color(theme.text)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(theme.selected))
-                                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                                    viewer.rail.selection.select_all(count);
-                                    viewer.rested = false;
-                                    cx.notify();
-                                }))
-                                .child(select_all_label),
-                        )
-                        .child(
-                            div()
-                                .id("page-selection-invert")
-                                .role(Role::Button)
-                                .aria_label(invert_label.clone())
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_color(theme.text)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(theme.selected))
-                                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                                    viewer.rail.selection.invert(count);
-                                    viewer.rested = false;
-                                    cx.notify();
-                                }))
-                                .child(invert_label),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
+                        .gap(px(tokens::SPACE_3XS * scale))
                         .child(action_btn(
                             "page-selection-rotate-ccw",
                             rotate_ccw_label,
@@ -1374,7 +1380,7 @@ impl Viewer {
                         .child(action_btn(
                             "page-selection-extract",
                             extract_label,
-                            "ph:export",
+                            "ph:file-arrow-down",
                             false,
                             Action::ExtractPages,
                         ))
@@ -1385,13 +1391,13 @@ impl Viewer {
                             false,
                             Action::ExportImages,
                         ))
-                        .child(action_btn(
+                        .child(div().ml_auto().child(action_btn(
                             "page-selection-delete",
                             delete_label,
                             "ph:trash",
                             true,
                             Action::DeletePages,
-                        )),
+                        ))),
                 )
                 .into_any_element(),
         )
@@ -1484,6 +1490,11 @@ impl Viewer {
         let label = active.strings.text("sidebar.pages").to_owned();
         let opening_page = self.rail_opening_page();
         let selection_bar = self.selection_bar_element(cx);
+        let drag_targets = self
+            .rail
+            .dropping
+            .zip(self.rail.press)
+            .map(|(_, (page, _))| self.page_targets_at(page).pages);
 
         // One accessible, clickable compact horizontal inline row per virtualized page
         // matching Stable's DocumentThumbnailItem.vue (.is-inline) + PdfThumbnails.css.
@@ -1558,12 +1569,20 @@ impl Viewer {
                     .items_center()
                     .gap(px(INLINE_COL_GAP))
                     .cursor_pointer()
-                    .hover(move |s| {
-                        if is_current || is_selected {
-                            s.bg(theme.text.opacity(0.03))
-                        } else {
-                            s.bg(theme.text.opacity(0.04))
-                        }
+                    .when(
+                        drag_targets
+                            .as_ref()
+                            .is_some_and(|targets| targets.contains(&(page as u32 - 1))),
+                        |row| row.opacity(DRAG_SOURCE_OPACITY),
+                    )
+                    .when(drag_targets.is_none(), |row| {
+                        row.hover(move |s| {
+                            if is_current || is_selected {
+                                s.bg(theme.text.opacity(0.03))
+                            } else {
+                                s.bg(theme.text.opacity(0.04))
+                            }
+                        })
                     })
                     .aria_description(description)
                     // The rail takes the keys after a click.
@@ -1581,7 +1600,7 @@ impl Viewer {
                         cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
-                            viewer.page_menu(Some(page), event.position, window, cx);
+                            viewer.thumbnail_menu(page, event.position, window, cx);
                         }),
                     )
                     .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
@@ -1871,10 +1890,9 @@ impl Viewer {
                     return;
                 };
                 if !event.dragging() {
-                    viewer.rail.press = None;
-                    viewer.rail.dropping = None;
-                    viewer.rail.drag_pointer_y = None;
-                    viewer.rail.auto_scroll_task = None;
+                    if viewer.rail.finish_reorder().is_some() {
+                        cx.notify();
+                    }
                     return;
                 }
                 let moved = event.position - start;
@@ -1897,20 +1915,21 @@ impl Viewer {
                     if viewer.rail.thumb_drag.take().is_some() {
                         return;
                     }
-                    let press = viewer.rail.press.take();
-                    viewer.rail.drag_pointer_y = None;
-                    viewer.rail.auto_scroll_task = None;
-                    let Some(slot) = viewer.rail.dropping.take() else {
-                        return;
-                    };
-                    viewer.rail.dragged = true;
-                    let Some((page, _)) = press else {
+                    let Some((page, slot)) = viewer.rail.finish_reorder() else {
                         return;
                     };
                     // A drag of a selected page moves the selection, any other only itself.
                     let targets = viewer.page_targets_at(page);
                     viewer.drop_pages(targets, slot, cx);
                     cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
+                    if viewer.rail.finish_reorder().is_some() {
+                        cx.notify();
+                    }
                 }),
             )
             .child(
@@ -2041,6 +2060,16 @@ impl Viewer {
                                 );
                                 blank_rows += 1;
                             }
+                            // The raster and its row fill are painted on the rail canvas.
+                            if drag_targets
+                                .as_ref()
+                                .is_some_and(|targets| targets.contains(&(item.page as u32 - 1)))
+                            {
+                                window.paint_quad(fill(
+                                    item.row_bounds,
+                                    theme.chrome.opacity(1.0 - DRAG_SOURCE_OPACITY),
+                                ));
+                            }
                             // The slot a drop lands in: a 2 px bar inset inside the row's top or bottom edge.
                             let drop_bar = |y: Pixels| {
                                 Bounds::new(
@@ -2100,10 +2129,7 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .w_full()
-                .gap_1()
-                // Selection actions live in the footer below the rail so checking page 1
-                // never shifts thumbnail rows downward under the pointer (`PdfSidebar.vue`).
-                .child(rail)
+                .child(div().flex().flex_col().flex_1().px_2().child(rail))
                 .children(selection_bar)
                 .into_any_element(),
         )
@@ -2113,6 +2139,17 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letter_thumbnail_at_default_rail_width_matches_the_compact_preview() {
+        let width = inline_preview_width(255.0, 540.0, 792.0 / 612.0);
+        assert_eq!(width, 79.0);
+        assert_eq!(
+            Rail::row_total_height(width * 792.0 / 612.0) + f64::from(ROW_GAP),
+            133.0
+        );
+        assert!(inline_preview_width(375.0, 540.0, 792.0 / 612.0) > width);
+    }
 
     /// SB-T4 / §7 Second review: thumbnail raster width rounds up to 32 px buckets.
     #[test]
