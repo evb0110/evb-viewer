@@ -958,10 +958,17 @@ impl Scratch {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
         loop {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = root.join(format!("evb-viewer-next-{pid}-{nanos}-{sequence}"));
-            match fs::create_dir(&path) {
+            match builder.create(&path) {
                 Ok(()) => return Ok(Self(path, None)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
@@ -1053,6 +1060,16 @@ mod job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn q85_scratch_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = Scratch::create().unwrap();
+        let mode = fs::metadata(scratch.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
 
     #[test]
     fn concurrent_jobs_get_distinct_scratch_directories() {
