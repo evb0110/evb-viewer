@@ -251,6 +251,7 @@ struct ToolbarLayout {
     tasks: bool,
     interaction: bool,
     fit: bool,
+    continuous_scroll: bool,
     nav_history: bool,
 }
 
@@ -268,6 +269,9 @@ impl ToolbarLayout {
             tasks: width >= 28.5 * em,
             interaction: width >= 31.0 * em,
             fit: width >= 34.0 * em,
+            // Owner request for N7: Continuous Scroll stays inline right after Fit Height and
+            // folds away before Fit Width / Fit Height on narrow windows.
+            continuous_scroll: width >= 36.0 * em,
             nav_history: width >= 38.0 * em,
         }
     }
@@ -365,6 +369,9 @@ impl Viewer {
         .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
             viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
         }));
+        if action == Action::Reader(Command::ContinuousScroll) {
+            button = button.pressed(selected);
+        }
         if action == Action::Reader(Command::QuickNote) {
             let hint = if state.selected {
                 text(cx, "annotations.placeHint")
@@ -1349,7 +1356,10 @@ impl Viewer {
                         .items_center()
                         .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
                         .child(self.control(Reader(FitWidth), focus, cx))
-                        .child(self.control(Reader(FitHeight), focus, cx)),
+                        .child(self.control(Reader(FitHeight), focus, cx))
+                        .when(layout.continuous_scroll, |group| {
+                            group.child(self.control(Reader(ContinuousScroll), focus, cx))
+                        }),
                 );
             }
 
@@ -2986,30 +2996,52 @@ mod tests {
     fn toolbar_clusters_collapse_cleanly_from_1920_to_minimum_width() {
         let wide = ToolbarLayout::for_width(1920.0);
         assert!(wide.edges && wide.file && wide.history && wide.nav_history);
-        assert!(wide.tasks && wide.interaction && wide.fit && wide.page_edges && wide.zoom_steps);
+        assert!(
+            wide.tasks
+                && wide.interaction
+                && wide.fit
+                && wide.continuous_scroll
+                && wide.page_edges
+                && wide.zoom_steps
+        );
 
-        // At 1280 px, Fit, Interaction, Tasks, History, File, Edges, Page edges and Zoom steps are inline,
-        // while Back/Forward (38em = 1368 px) collapses first, matching Stable's PdfToolbar.vue.
-        let standard = ToolbarLayout::for_width(1280.0);
-        assert!(standard.edges && standard.file && standard.history && standard.tasks);
-        assert!(standard.interaction && standard.fit && standard.page_edges && standard.zoom_steps);
-        assert!(!standard.nav_history);
+        let w1440 = ToolbarLayout::for_width(1440.0);
+        assert!(w1440.nav_history && w1440.continuous_scroll && w1440.fit);
+
+        // Continuous Scroll (36em = 1296 px) folds away before Fit Width / Fit Height (34em = 1224 px).
+        let w1280 = ToolbarLayout::for_width(1280.0);
+        assert!(w1280.edges && w1280.file && w1280.history && w1280.tasks);
+        assert!(w1280.interaction && w1280.fit && w1280.page_edges && w1280.zoom_steps);
+        assert!(!w1280.continuous_scroll && !w1280.nav_history);
 
         // At 1024 px (C10 macOS parity reference), Stable keeps First/Last («/») inline (> 520 px)
         // and folds Annotate & Scan & OCR (28.5em = 1026 px) into More tools.
         let w1024 = ToolbarLayout::for_width(1024.0);
         assert!(w1024.page_edges && w1024.edges && w1024.zoom_steps && w1024.file && w1024.history);
-        assert!(!w1024.tasks && !w1024.interaction && !w1024.fit && !w1024.nav_history);
+        assert!(
+            !w1024.tasks
+                && !w1024.interaction
+                && !w1024.fit
+                && !w1024.continuous_scroll
+                && !w1024.nav_history
+        );
 
         // At minimum width (~480 px), secondary clusters collapse while Page, Zoom display and More stay.
         let min = ToolbarLayout::for_width(480.0);
         assert!(!min.page_edges && !min.edges && !min.zoom_steps && !min.file);
-        assert!(!min.history && !min.tasks && !min.interaction && !min.fit && !min.nav_history);
+        assert!(
+            !min.history
+                && !min.tasks
+                && !min.interaction
+                && !min.fit
+                && !min.continuous_scroll
+                && !min.nav_history
+        );
 
-        // Stable collapse order: nav_history (1368) -> fit (1224) -> interaction (1116)
+        // Collapse order: nav_history (1368) -> continuous_scroll (1296) -> fit (1224) -> interaction (1116)
         // -> tasks (1026) -> history (792) -> file (720) -> zoom_steps (612) -> edges (540) -> page_edges (520).
         let w1180 = ToolbarLayout::for_width(1180.0);
-        assert!(!w1180.fit && w1180.interaction && w1180.tasks);
+        assert!(!w1180.continuous_scroll && !w1180.fit && w1180.interaction && w1180.tasks);
         let w1060 = ToolbarLayout::for_width(1060.0);
         assert!(!w1060.interaction && w1060.tasks && w1060.history);
         let w840 = ToolbarLayout::for_width(840.0);
@@ -3019,6 +3051,7 @@ mod tests {
         let strings = crate::shell::catalog::Strings::default();
         assert_eq!(strings.text("mobile.annotate"), "Annotate");
         assert_eq!(strings.text("toolbar.scanAndOcr"), "Scan & OCR");
+        assert_eq!(strings.text("zoom.continuousScroll"), "Continuous Scroll");
     }
 
     #[test]
@@ -3729,6 +3762,293 @@ mod tests {
                     "retained unsaved output toast must have only Save As as primary button"
                 );
             });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn continuous_scroll_toolbar_button_toggles_preserves_place_and_never_overlaps(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::layout::{PageBox, ViewMode};
+        use crate::shell::{
+            catalog::{Command, language},
+            commands::Action,
+            menu_icons,
+            settings::{PreferenceEdit, Settings},
+        };
+        use gpui::{Bounds, Pixels, point, px, size};
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("continuous-toolbar", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_accessibility_activation();
+
+        // Give the test document 6 pages so Single, Facing, FacingFirstSingle and Fit Height
+        // scrolling/anchoring are genuinely exercised.
+        cx.simulate_window_resize(handle, size(px(1440.0), px(820.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let page = PageBox {
+                    view_box: [0.0, 0.0, 612.0, 792.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                if let Some(doc) = &mut viewer.document {
+                    doc.pages = vec![page; 6];
+                }
+                viewer.viewport = (900.0, 650.0);
+                viewer.scale_factor = 1.0;
+                viewer.continuous = true;
+                viewer.jump(3);
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        // 1. Icon parity with menu entry + accessible name + pressed (`toggled`) state.
+        let action = Action::Reader(Command::ContinuousScroll);
+        assert_eq!(action.descriptor().2, menu_icons::icon(action));
+        assert_eq!(action.descriptor().1, "zoom.continuousScroll");
+        assert_eq!(menu_icons::icon(action), "ph:scroll");
+
+        cx.update(|window, cx| {
+            let tree = window
+                .debug_a11y_tree_json()
+                .expect("a11y tree available after draw");
+            let parsed: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let find_btn = |val: &serde_json::Value, name: &str| -> Option<serde_json::Value> {
+                val.get("nodes")?
+                    .as_object()?
+                    .values()
+                    .find(|node| {
+                        let Some(aria) = node.get("aria") else {
+                            return false;
+                        };
+                        let role_ok = aria
+                            .get("role")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|r| r.eq_ignore_ascii_case("button"));
+                        aria.get("label").and_then(|v| v.as_str()) == Some(name) && role_ok
+                    })
+                    .cloned()
+            };
+            let btn = find_btn(&parsed, "Continuous Scroll").unwrap_or_else(|| {
+                panic!("Continuous Scroll toggle button must be in toolbar at 1440 px; tree={tree}")
+            });
+            let toggled_str = |node: &serde_json::Value| {
+                node.get("aria")
+                    .and_then(|a| a.get("toggled"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_ascii_lowercase)
+            };
+            assert_eq!(
+                toggled_str(&btn).as_deref(),
+                Some("true"),
+                "Continuous Scroll button must expose pressed=true when active: {btn}"
+            );
+
+            // Toggle off through command dispatch -> pressed flips to false, disabled matches menu.
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|d| d.id);
+                viewer.dispatch(action, Origin::Toolbar, target, window, cx);
+                assert!(!viewer.continuous);
+                let focus = viewer.focus_state(window, cx);
+                assert_eq!(
+                    action.state(focus).enabled,
+                    !viewer.editor.composing(),
+                    "toolbar button enablement must match menu entry condition"
+                );
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let tree_off = window.debug_a11y_tree_json().unwrap();
+            let parsed_off: serde_json::Value = serde_json::from_str(&tree_off).unwrap();
+            let btn_off = find_btn(&parsed_off, "Continuous Scroll").unwrap();
+            assert_eq!(
+                toggled_str(&btn_off).as_deref(),
+                Some("false"),
+                "Continuous Scroll button must expose pressed=false when inactive: {btn_off}"
+            );
+            // Toggle back on.
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|d| d.id);
+                viewer.dispatch(action, Origin::Toolbar, target, window, cx);
+                assert!(viewer.continuous);
+            });
+        });
+
+        // 2. Toggling preserves current page and place across Single, Facing, FacingFirstSingle,
+        // and Fit Height.
+        for &(mode, zoom) in &[
+            (ViewMode::Single, super::super::Zoom::Manual(1.25)),
+            (ViewMode::Facing, super::super::Zoom::Manual(1.0)),
+            (ViewMode::FacingFirstSingle, super::super::Zoom::Manual(1.0)),
+            (ViewMode::Single, super::super::Zoom::FitHeight),
+            (ViewMode::Facing, super::super::Zoom::FitHeight),
+        ] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.continuous = true;
+                    viewer.set_view_mode(mode);
+                    viewer.zoom_to(zoom, viewer.centre());
+                    viewer.jump(3);
+                    // Scroll partway down page 3 when manual zoom makes the page taller than viewport.
+                    if let Some(geom) = viewer.geometry.clone() {
+                        let page_rect = geom.page_rects[2];
+                        let extra = (page_rect.height - geom.viewport_height * 0.5).max(0.0);
+                        let max_top = (geom.content_height - geom.viewport_height).max(0.0);
+                        viewer.scroll.top = (page_rect.top + extra * 0.3).min(max_top);
+                    }
+                    let anchor_before = viewer.geometry.as_ref().map(|g| {
+                        g.anchor_from_scroll(viewer.scroll, (0.5, 0.5))
+                    });
+                    let page_before = viewer.page;
+                    let target = viewer.document.as_ref().map(|d| d.id);
+
+                    // Continuous -> Paged
+                    viewer.dispatch(action, Origin::Toolbar, target, window, cx);
+                    assert!(!viewer.continuous, "mode={mode:?} zoom={zoom:?}");
+                    assert_eq!(
+                        viewer.page, page_before,
+                        "page must hold continuous->paged ({mode:?}, {zoom:?})"
+                    );
+                    if let (Some(a0), Some(g1)) = (anchor_before, viewer.geometry.as_ref()) {
+                        let a1 = g1.anchor_from_scroll(viewer.scroll, (0.5, 0.5));
+                        if g1.content_height > g1.viewport_height + 1.0 {
+                            assert!(
+                                (a1.page_y_fraction - a0.page_y_fraction).abs() < 0.08,
+                                "place must hold continuous->paged ({mode:?}, {zoom:?}): {a0:?} -> {a1:?}"
+                            );
+                        }
+                    }
+
+                    // Paged -> Continuous
+                    viewer.dispatch(action, Origin::Toolbar, target, window, cx);
+                    assert!(viewer.continuous, "mode={mode:?} zoom={zoom:?}");
+                    assert_eq!(
+                        viewer.page, page_before,
+                        "page must hold paged->continuous ({mode:?}, {zoom:?})"
+                    );
+                    if let (Some(a0), Some(g2)) = (anchor_before, viewer.geometry.as_ref())
+                        && !matches!(zoom, super::super::Zoom::FitHeight)
+                    {
+                        let a2 = g2.anchor_from_scroll(viewer.scroll, (0.5, 0.5));
+                        assert!(
+                            (a2.page_y_fraction - a0.page_y_fraction).abs() < 0.08,
+                            "place must hold paged->continuous ({mode:?}, {zoom:?}): {a0:?} -> {a2:?}"
+                        );
+                    }
+                });
+            });
+        }
+
+        // 3. Painted layout matrix: check non-overlap, fold order (Continuous Scroll folds before
+        // Fit Width / Fit Height), and centre alignment across 1000/1180/1250/1440/1920 + split
+        // pane (720/960), 100% and 125% interface size, and English, German, Russian.
+        let locales = ["en", "de", "ru"];
+        let scales = [(2usize, 1.0f32), (4usize, 1.25f32)];
+        let widths = [720.0f32, 960.0, 1000.0, 1180.0, 1250.0, 1440.0, 1920.0];
+
+        for loc in locales {
+            for &(scale_ix, scale_factor) in &scales {
+                cx.update(|_, cx| {
+                    Settings::set_preference(PreferenceEdit::Locale(language(loc)), cx);
+                    Settings::set_preference(PreferenceEdit::UiScale(scale_ix), cx);
+                });
+                for &w in &widths {
+                    cx.simulate_window_resize(handle, size(px(w), px(820.0)));
+                    cx.update(|window, cx| {
+                        view.update(cx, |viewer, _| viewer.buttons.clear());
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        // Second draw ensures `pane_width` state has updated from `window.viewport_size()`.
+                        view.update(cx, |viewer, _| viewer.buttons.clear());
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+
+                        let mut btns: Vec<(&'static str, Bounds<Pixels>)> =
+                            view.read(cx).buttons.clone();
+                        btns.sort_by(|a, b| {
+                            f32::from(a.1.origin.x)
+                                .partial_cmp(&f32::from(b.1.origin.x))
+                                .unwrap()
+                        });
+                        assert!(
+                            !btns.is_empty(),
+                            "toolbar buttons must paint for locale={loc} scale={scale_factor} w={w}"
+                        );
+                        for pair in btns.windows(2) {
+                            let (id_a, a) = pair[0];
+                            let (id_b, b) = pair[1];
+                            let right_a = f32::from(a.right());
+                            let left_b = f32::from(b.left());
+                            assert!(
+                                right_a <= left_b + 0.5,
+                                "toolbar overlap at locale={loc} scale={scale_factor} w={w}: \
+                                 {id_a} right={right_a:.1} > {id_b} left={left_b:.1}"
+                            );
+                        }
+                        let rightmost = btns
+                            .iter()
+                            .map(|(_, b)| f32::from(b.right()))
+                            .fold(0.0f32, f32::max);
+                        assert!(
+                            rightmost <= w + 1.0,
+                            "toolbar overflows viewport at locale={loc} scale={scale_factor} w={w}: rightmost={rightmost:.1}"
+                        );
+
+                        let eff = w / scale_factor;
+                        let pos = |id: &str| btns.iter().find(|(k, _)| *k == id).map(|(_, b)| *b);
+                        if eff >= 36.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
+                            let fit_h = pos("fit-page").expect("fit-page present");
+                            let mode = pos("mode").expect("continuous-scroll present");
+                            assert!(
+                                f32::from(mode.left()) >= f32::from(fit_h.right()),
+                                "continuous-scroll must sit right after fit-height ({loc}, {scale_factor}, {w})"
+                            );
+                        } else if eff >= 34.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
+                            assert!(
+                                pos("fit-page").is_some() && pos("mode").is_none(),
+                                "continuous-scroll must fold before fit-width/fit-height ({loc}, {scale_factor}, {w})"
+                            );
+                        } else {
+                            assert!(
+                                pos("mode").is_none(),
+                                "continuous-scroll must be folded at narrow eff={eff:.1} ({loc}, {scale_factor}, {w})"
+                            );
+                        }
+
+                        // At wide widths (1440 / 1920 at 100%), verify the centre group stays near
+                        // the horizontal centre of the toolbar.
+                        if (scale_factor - 1.0).abs() < 0.01 && (w == 1440.0 || w == 1920.0) {
+                            let page_nav = pos("page-navigation").unwrap();
+                            let mode = pos("mode").unwrap();
+                            let center_mid =
+                                (f32::from(page_nav.left()) + f32::from(mode.right())) * 0.5;
+                            let bar_mid = w * 0.5;
+                            assert!(
+                                (center_mid - bar_mid).abs() < 220.0,
+                                "centre group drifted far from centre at locale={loc} w={w}: \
+                                 center_mid={center_mid:.1}, bar_mid={bar_mid:.1}"
+                            );
+                        }
+                    });
+                }
+            }
+        }
+
+        // Restore English / 100% scale and confirm point(0,0) unused warning avoided.
+        let _ = point(px(0.0), px(0.0));
+        cx.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::Locale(language("en")), cx);
+            Settings::set_preference(PreferenceEdit::UiScale(2), cx);
         });
         let _ = std::fs::remove_dir_all(dir);
     }
