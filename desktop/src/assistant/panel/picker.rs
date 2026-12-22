@@ -701,21 +701,32 @@ pub(super) fn render_picker_control(
         .map(|e| e.label.clone())
         .unwrap_or_default();
 
+    let saved_model = snapshot
+        .selected_instance
+        .as_ref()
+        .and_then(|inst| runtime::choice_for(owner, &inst.id, cx).model);
+    let is_checking = snapshot.selected_instance.as_ref().is_some_and(|inst| {
+        matches!(
+            cx.global::<Assistant>().catalogs.get(&inst.id),
+            None | Some(Catalog::Checking)
+        )
+    });
+
+    // While checking with no resolved/saved model yet, show icon-only (matching Stable).
     let model_label = snapshot
         .selected_model
         .as_ref()
         .map(|m| m.label.clone())
+        .or_else(|| saved_model.clone())
         .or_else(|| {
-            snapshot
-                .selected_instance
-                .as_ref()
-                .and_then(|inst| runtime::choice_for(owner, &inst.id, cx).model)
-        })
-        .or_else(|| {
-            snapshot
-                .selected_instance
-                .as_ref()
-                .map(|inst| inst.display_name.clone())
+            if is_checking {
+                Some(String::new())
+            } else {
+                snapshot
+                    .selected_instance
+                    .as_ref()
+                    .map(|inst| inst.display_name.clone())
+            }
         })
         .unwrap_or_else(|| text(cx, "assistant.selectInstance"));
 
@@ -725,14 +736,10 @@ pub(super) fn render_picker_control(
     } else {
         detail_parts.push(text(cx, "assistant.selectInstance"));
     }
-    if snapshot.selected_model.is_some()
-        || snapshot
-            .selected_instance
-            .as_ref()
-            .and_then(|inst| runtime::choice_for(owner, &inst.id, cx).model)
-            .is_some()
-    {
+    if snapshot.selected_model.is_some() || saved_model.is_some() {
         detail_parts.push(model_label.clone());
+    } else if is_checking {
+        detail_parts.push(text(cx, "assistant.loadingModels"));
     }
     if !effort_label.is_empty() {
         detail_parts.push(effort_label.clone());
@@ -794,14 +801,16 @@ pub(super) fn render_picker_control(
         let badge = instance_badge(inst, &all_instances);
         trigger = trigger.child(render_provider_icon(inst.driver, &badge, 16.0, theme));
     }
-    trigger = trigger.child(
-        div()
-            .min_w_0()
-            .truncate()
-            .text_size(px(tokens::TEXT_SIZE_BODY))
-            .text_color(theme.text)
-            .child(model_label),
-    );
+    if !model_label.is_empty() {
+        trigger = trigger.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(tokens::TEXT_SIZE_BODY))
+                .text_color(theme.text)
+                .child(model_label),
+        );
+    }
     if !effort_label.is_empty() || snapshot.selected_fast {
         let traits_color = if is_open { theme.text } else { theme.muted };
         trigger = trigger.child(
