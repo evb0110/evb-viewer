@@ -16,10 +16,11 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
+    ui::{self, TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, MouseButton, Role, SharedString, Task, Window, div,
-    prelude::*, px,
+    AnyElement, BoxShadow, ClickEvent, Context, FontWeight, MouseButton, Role, SharedString, Task,
+    Window, div, point, prelude::*, px, rgba, svg,
 };
 use std::path::{Path, PathBuf};
 
@@ -31,6 +32,9 @@ struct ExportOutcome {
     reveal: Option<PathBuf>,
 }
 
+const DJVU_BANNER_MAX_WIDTH: f32 = 864.0;
+const DJVU_BANNER_NARROW_WIDTH: f32 = 340.0;
+
 #[derive(Default)]
 pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
@@ -38,6 +42,10 @@ pub(super) struct Export {
     outcome: Option<ExportOutcome>,
     /// Non-blocking print warning toast (omitted annotations / layout warnings, matching Stable).
     print_warning: Option<(String, String)>,
+    /// Per-open-document dismiss state for the floating DjVu banner.
+    djvu_banner_dismissed: bool,
+    /// Last measured narrow-layout state for the floating DjVu banner (`area` width <= threshold).
+    djvu_banner_narrow: bool,
     _task: Option<Task<()>>,
 }
 
@@ -484,76 +492,255 @@ impl Viewer {
         )
     }
 
-    /// View-only banner shown above DjVu documents with a direct Convert to PDF action (B5).
-    pub(super) fn djvu_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn djvu_banner_visible(&self) -> bool {
         let is_djvu = self
             .document
             .as_ref()
             .is_some_and(|doc| matches!(doc.source, super::Source::Djvu(_)));
-        if !is_djvu || self.converting() {
+        is_djvu
+            && !self.converting()
+            && !self.export.djvu_banner_dismissed
+            && !self.is_settings_page()
+            && !self.is_combine_page()
+    }
+
+    pub(super) fn dismiss_djvu_banner(&mut self, cx: &mut Context<Self>) {
+        if !self.export.djvu_banner_dismissed {
+            self.export.djvu_banner_dismissed = true;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn reset_djvu_banner(&mut self) {
+        self.export.djvu_banner_dismissed = false;
+    }
+
+    pub(super) fn sync_djvu_banner_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if width <= 0.0 || !self.djvu_banner_visible() {
+            return;
+        }
+        let scale = cx.global::<Settings>().active.scale();
+        let narrow = width <= DJVU_BANNER_NARROW_WIDTH * scale;
+        if self.export.djvu_banner_narrow != narrow {
+            self.export.djvu_banner_narrow = narrow;
+            let entity = cx.entity();
+            cx.defer(move |cx| {
+                entity.update(cx, |_, cx| cx.notify());
+            });
+        }
+    }
+
+    /// Floating view-only pill banner anchored near top-center of the DjVu document viewport
+    /// matching Stable's `DjvuBanner.vue` (B5 / Track K).
+    pub(super) fn djvu_banner(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.djvu_banner_visible() {
             return None;
         }
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
+        let palette = if active.dark {
+            tokens::DARK
+        } else {
+            tokens::LIGHT
+        };
+        let shadows: Vec<BoxShadow> = palette
+            .shadow_popup
+            .iter()
+            .map(|s| BoxShadow {
+                color: rgba(s.color).into(),
+                offset: point(px(s.x), px(s.y)),
+                blur_radius: px(s.blur),
+                spread_radius: px(s.spread),
+                inset: false,
+            })
+            .collect();
+        let narrow = if self.viewport.0 > 0.0 {
+            self.export.djvu_banner_narrow
+        } else {
+            let pane_width = self.effective_pane_width(window);
+            pane_width > 0.0 && pane_width <= DJVU_BANNER_NARROW_WIDTH * scale
+        };
+
         let hint = active.strings.text("djvu.bannerHint").to_owned();
         let action_label = active.strings.text("djvu.convertToPdf").to_owned();
-        let entity = cx.entity();
-        Some(
+        let close_label = active.strings.text("common.close").to_owned();
+        let convert_entity = cx.entity();
+        let dismiss_entity = cx.entity();
+
+        let info_icon = svg()
+            .path("ph:info")
+            .size(px(tokens::ICON_SIZE_MD * scale))
+            .flex_none()
+            .text_color(theme.primary);
+
+        let convert_btn = div()
+            .flex_none()
+            .on_children_prepainted(move |bounds, _, cx| {
+                if let Some(btn_bounds) = bounds.first().copied() {
+                    convert_entity.update(cx, |viewer, _| {
+                        viewer
+                            .sidebar_bounds
+                            .insert("djvu-banner-convert", btn_bounds);
+                    });
+                }
+            })
+            .child(
+                div()
+                    .id("djvu-banner-convert")
+                    .debug_selector(|| "djvu-banner-convert".into())
+                    .role(Role::Button)
+                    .keyboard_control(theme)
+                    .flex_none()
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .px(px(tokens::SPACE_3XL * scale))
+                    .py(px(tokens::SPACE_SM * scale))
+                    .bg(theme.primary.opacity(0.10))
+                    .text_size(px(tokens::FONT_SIZE_XS * scale))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.primary)
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.primary.opacity(0.15)))
+                    .aria_label(SharedString::from(action_label.clone()))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        viewer.open_output(crate::shell::commands::Action::ConvertDjvu, window, cx);
+                    }))
+                    .child(action_label),
+            );
+
+        let dismiss_btn = div()
+            .flex_none()
+            .debug_selector(|| "djvu-banner-dismiss".into())
+            .on_children_prepainted(move |bounds, _, cx| {
+                if let Some(btn_bounds) = bounds.first().copied() {
+                    dismiss_entity.update(cx, |viewer, _| {
+                        viewer
+                            .sidebar_bounds
+                            .insert("djvu-banner-dismiss", btn_bounds);
+                    });
+                }
+            })
+            .child(
+                ui::IconButton::new("djvu-banner-dismiss", "ph:x", close_label)
+                    .size(px(tokens::CONTROL_HEIGHT_XS * scale))
+                    .icon_size(px(tokens::CONTROL_ICON_SM * scale))
+                    .radius(px(tokens::CONTROL_RADIUS))
+                    .icon_color(theme.muted)
+                    .hover_bg(theme.hover)
+                    .hover_fg(theme.text)
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.dismiss_djvu_banner(cx);
+                    })),
+            );
+
+        let actions = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .when(narrow, |d| d.flex_wrap())
+            .gap(px(tokens::SPACE_SM * scale))
+            .child(convert_btn)
+            .child(dismiss_btn);
+
+        let pill = if narrow {
             div()
                 .id("djvu-banner")
+                .debug_selector(|| "djvu-banner".into())
                 .role(Role::Status)
                 .aria_label(SharedString::from(hint.clone()))
+                .occlude()
+                .w_full()
                 .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .px_3()
-                .py_1()
-                .bg(theme.overlay)
-                .border_b_1()
+                .flex_col()
+                .gap(px(tokens::SPACE_SM * scale))
+                .py(px(tokens::SPACE_SM * scale))
+                .px(px(tokens::SPACE_LG * scale))
+                .bg(theme.elevated.opacity(0.94))
+                .border_1()
                 .border_color(theme.border)
-                .text_size(px(13. * scale))
-                .text_color(theme.text)
-                .child(div().flex_1().min_w_0().whitespace_normal().child(hint))
+                .rounded(px(tokens::RADIUS_XL))
+                .shadow(shadows)
                 .child(
                     div()
-                        .flex_none()
-                        .on_children_prepainted(move |bounds, _, cx| {
-                            if let Some(btn_bounds) = bounds.first().copied() {
-                                entity.update(cx, |viewer, _| {
-                                    viewer
-                                        .sidebar_bounds
-                                        .insert("djvu-banner-convert", btn_bounds);
-                                });
-                            }
-                        })
+                        .flex()
+                        .items_start()
+                        .gap(px(tokens::SPACE_XL * scale))
+                        .child(div().pt(px(tokens::SPACE_2XS * scale)).child(info_icon))
                         .child(
                             div()
-                                .id("djvu-banner-convert")
-                                .role(Role::Button)
-                                .keyboard_control(theme)
-                                .flex_none()
-                                .rounded_md()
-                                .px_2p5()
-                                .py_1()
-                                .bg(theme.primary)
-                                .text_color(theme.chrome)
-                                .cursor_pointer()
-                                .aria_label(SharedString::from(action_label.clone()))
-                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                    viewer.open_output(
-                                        crate::shell::commands::Action::ConvertDjvu,
-                                        window,
-                                        cx,
-                                    );
-                                }))
-                                .child(action_label),
+                                .id("djvu-banner-text")
+                                .debug_selector(|| "djvu-banner-text".into())
+                                .flex_1()
+                                .min_w_0()
+                                .py(px(tokens::SPACE_2XS * scale))
+                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                .text_color(theme.muted)
+                                .whitespace_normal()
+                                .child(hint),
                         ),
+                )
+                .child(
+                    div()
+                        .pl(px((tokens::ICON_SIZE_MD + tokens::SPACE_XL) * scale))
+                        .child(actions),
+                )
+        } else {
+            div()
+                .id("djvu-banner")
+                .debug_selector(|| "djvu-banner".into())
+                .role(Role::Status)
+                .aria_label(SharedString::from(hint.clone()))
+                .occlude()
+                .max_w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::SPACE_XL * scale))
+                .py(px(tokens::SPACE_SM * scale))
+                .px(px(tokens::SPACE_LG * scale))
+                .bg(theme.elevated.opacity(0.94))
+                .border_1()
+                .border_color(theme.border)
+                .rounded_full()
+                .shadow(shadows)
+                .child(info_icon)
+                .child(
+                    div()
+                        .id("djvu-banner-text")
+                        .debug_selector(|| "djvu-banner-text".into())
+                        .min_w_0()
+                        .flex_shrink(1.0)
+                        .truncate()
+                        .py(px(tokens::SPACE_2XS * scale))
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .text_color(theme.muted)
+                        .app_tooltip(hint.clone(), "")
+                        .child(hint),
+                )
+                .child(actions)
+        };
+
+        Some(
+            div()
+                .absolute()
+                .top(px(tokens::SPACE_LG * scale))
+                .left(px(tokens::SPACE_12XL * scale))
+                .right(px((tokens::SPACE_12XL + tokens::SCROLLBAR_SIZE) * scale))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(DJVU_BANNER_MAX_WIDTH * scale))
+                        .flex()
+                        .justify_center()
+                        .child(pill),
                 )
                 .into_any_element(),
         )
@@ -1159,6 +1346,153 @@ mod tests {
                 );
             });
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn djvu_banner_dismisses_per_document_keeps_menu_action_and_resets_on_reopen(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::engine::{DjvuDocument, DjvuPageSize};
+        use crate::shell::commands::Focus;
+
+        let (dir, view, cx) = editable_tab("djvu-banner-dismiss", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(720.)));
+
+        let make_djvu_source = || {
+            let size = DjvuPageSize {
+                width: 1200,
+                height: 1600,
+                dpi: 150,
+                rotation: 0,
+            };
+            crate::viewport_djvu::Djvu::new(DjvuDocument {
+                epoch: 1,
+                page_count: 1,
+                doc_type: "single".into(),
+                pages: vec![Some(size)],
+            })
+            .unwrap()
+        };
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (djvu, pages) = make_djvu_source();
+                let doc = viewer.document.as_mut().unwrap();
+                doc.source = crate::viewport::Source::Djvu(djvu);
+                doc.pages = pages;
+                doc.pages_generation += 1;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        let banner_bounds = cx
+            .debug_bounds("djvu-banner")
+            .expect("DjVu document shows the floating banner");
+        let text_bounds = cx
+            .debug_bounds("djvu-banner-text")
+            .expect("DjVu banner text renders with non-zero width");
+        assert!(
+            f32::from(text_bounds.size.width) > 20.0,
+            "banner text must not collapse in fit-content pill: {text_bounds:?}"
+        );
+        assert!(
+            cx.debug_bounds("djvu-banner-convert").is_some(),
+            "Convert to PDF button renders inside DjVu banner"
+        );
+        assert!(
+            cx.update(|_, cx| view
+                .read(cx)
+                .sidebar_bounds
+                .contains_key("djvu-banner-convert")),
+            "Convert to PDF button keeps sidebar_bounds tracking"
+        );
+        let dismiss_bounds = cx
+            .debug_bounds("djvu-banner-dismiss")
+            .expect("Dismiss icon button renders inside DjVu banner");
+        assert!(
+            banner_bounds.contains(&dismiss_bounds.center()),
+            "Dismiss button sits inside the floating pill"
+        );
+
+        // Narrow viewport switches cleanly to wrapped layout without clipping or collapsing.
+        cx.simulate_resize(gpui::size(px(300.), px(720.)));
+        cx.run_until_parked();
+        let narrow_banner = cx
+            .debug_bounds("djvu-banner")
+            .expect("DjVu banner stays visible at narrow width");
+        let narrow_text = cx
+            .debug_bounds("djvu-banner-text")
+            .expect("DjVu banner text stays visible at narrow width");
+        assert!(
+            f32::from(narrow_text.size.width) > 20.0,
+            "narrow DjVu banner text stays readable: {narrow_text:?}"
+        );
+        assert!(
+            narrow_banner.size.height > banner_bounds.size.height,
+            "narrow DjVu banner stacks vertically instead of clipping: wide={banner_bounds:?} narrow={narrow_banner:?}"
+        );
+
+        // Restore wide viewport and click Dismiss: hides the banner while keeping File -> Convert to PDF enabled.
+        cx.simulate_resize(gpui::size(px(1024.), px(720.)));
+        cx.run_until_parked();
+        let dismiss_bounds = cx
+            .debug_bounds("djvu-banner-dismiss")
+            .expect("Dismiss button renders after returning to wide viewport");
+        cx.simulate_click(dismiss_bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("djvu-banner").is_none(),
+            "clicking Dismiss must hide the DjVu banner"
+        );
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.export.djvu_banner_dismissed);
+            assert!(!viewer.sidebar_bounds.contains_key("djvu-banner-convert"));
+            assert!(!viewer.sidebar_bounds.contains_key("djvu-banner-dismiss"));
+            let focus: Focus = viewer.focus_state(window, cx);
+            assert!(
+                Action::ConvertDjvu.state(focus).enabled,
+                "File -> Convert to PDF must stay enabled after dismissing the banner"
+            );
+        });
+
+        // Opening a new document resets the dismiss flag so the banner shows again.
+        let second_path = dir.join("second.pdf");
+        fs::write(&second_path, b"%PDF-1.4\n").unwrap();
+        cx.update(|_, cx| {
+            let opened = cx
+                .global::<crate::workspace::session::Session>()
+                .readers
+                .inert_pdf(
+                    second_path.clone(),
+                    crate::layout::PageBox {
+                        view_box: [0., 0., 612., 792.],
+                        rotation: 0,
+                        user_unit: 1.,
+                    },
+                );
+            view.update(cx, |viewer, cx| {
+                viewer.release(cx);
+                viewer.accept(opened, cx);
+                assert!(
+                    !viewer.export.djvu_banner_dismissed,
+                    "opening a new document must clear djvu_banner_dismissed"
+                );
+                let (djvu, pages) = make_djvu_source();
+                let doc = viewer.document.as_mut().unwrap();
+                doc.source = crate::viewport::Source::Djvu(djvu);
+                doc.pages = pages;
+                doc.pages_generation += 1;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("djvu-banner").is_some(),
+            "opening a new document must reset the DjVu banner dismiss state and show it again"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }
