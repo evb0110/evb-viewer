@@ -1330,6 +1330,7 @@ impl Viewer {
         if !outline.edit_mode {
             outline.rename = None;
             outline.drag = None;
+            outline.suppress_next_click = false;
             self.close_menu(window, cx);
         }
         cx.notify();
@@ -1455,6 +1456,38 @@ impl Viewer {
         self.edit_outline("move", cx, |items| {
             edit::move_to(items, &source, &destination)
         });
+    }
+
+    fn bookmark_row_press(
+        &mut self,
+        source: Path,
+        start: Point<Pixels>,
+        allow_drag: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(outline) = self.outline() {
+            // A fresh pointer press on any row always starts a new gesture,
+            // clearing any leftover suppression from a prior cross-row drag or
+            // Escape-cancelled drag where no source-row click fired.
+            outline.suppress_next_click = false;
+        }
+        if allow_drag {
+            self.bookmark_drag_press(source, start, cx);
+        }
+    }
+
+    fn bookmark_row_click(&mut self, clicked: &Row, cx: &mut Context<Self>) {
+        if let Some(outline) = self.outline()
+            && outline.suppress_next_click
+        {
+            outline.suppress_next_click = false;
+            return;
+        }
+        if let Some(outline) = self.outline() {
+            outline.selected = Some(clicked.path.clone());
+        }
+        self.go_to_bookmark(clicked, cx);
+        cx.notify();
     }
 
     fn bookmark_drag_press(&mut self, source: Path, start: Point<Pixels>, cx: &mut Context<Self>) {
@@ -2407,13 +2440,16 @@ impl Viewer {
                                     MouseButton::Left,
                                     move |event: &MouseDownEvent, window, cx| {
                                         window.focus(&focus_down, cx);
-                                        if can_edit && !is_renaming {
-                                            let path = drag_path.clone();
-                                            let pos = event.position;
-                                            entity_drag.update(cx, |viewer, cx| {
-                                                viewer.bookmark_drag_press(path, pos, cx);
-                                            });
-                                        }
+                                        let path = drag_path.clone();
+                                        let pos = event.position;
+                                        entity_drag.update(cx, |viewer, cx| {
+                                            viewer.bookmark_row_press(
+                                                path,
+                                                pos,
+                                                can_edit && !is_renaming,
+                                                cx,
+                                            );
+                                        });
                                     },
                                 )
                                 .on_mouse_down(
@@ -2443,17 +2479,7 @@ impl Viewer {
                                 .on_click(move |_: &ClickEvent, _, cx| {
                                     let clicked = clicked.clone();
                                     entity_click.update(cx, |viewer, cx| {
-                                        if let Some(outline) = viewer.outline()
-                                            && outline.suppress_next_click
-                                        {
-                                            outline.suppress_next_click = false;
-                                            return;
-                                        }
-                                        if let Some(outline) = viewer.outline() {
-                                            outline.selected = Some(clicked.path.clone());
-                                        }
-                                        viewer.go_to_bookmark(&clicked, cx);
-                                        cx.notify();
+                                        viewer.bookmark_row_click(&clicked, cx);
                                     });
                                 });
                             if can_edit {
@@ -3328,6 +3354,135 @@ mod tests {
                     "inline rename must use bare full-width style rather than fixed 172 px"
                 );
                 viewer.finish_rename(false, window, cx);
+            });
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn bookmark_click_after_drag_drop_or_escape_cancel_navigates_on_first_click(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("bookmarks-post-drag-click", cx);
+        let entry =
+            |title: &str, page: u64| json!({"title": title, "pageIndex": page, "items": []});
+        cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                shared.edits.as_mut().expect("edits").import_metadata(
+                    crate::history::metadata::Metadata {
+                        bookmarks: Some(vec![
+                            entry("Chapter 1", 0),
+                            entry("Chapter 2", 1),
+                            entry("Chapter 3", 2),
+                            entry("Chapter 4", 2),
+                            entry("Chapter 5", 3),
+                        ]),
+                        ..Default::default()
+                    },
+                );
+                cx.notify();
+            });
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+                viewer.toggle_bookmark_edit_mode(window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert_eq!(viewer.page, 1);
+                assert_eq!(viewer.pages().len(), 4);
+
+                // 1) Drag Chapter 3 onto Chapter 2 (cross-row drop: no click fires on Chapter 3).
+                viewer.bookmark_row_press(vec![2], point(px(40.), px(140.)), true, cx);
+                if let Some(drag) = viewer.outline().and_then(|o| o.drag.as_mut()) {
+                    drag.active = true;
+                    drag.target = Some(DropDestination::Target {
+                        path: vec![1],
+                        position: DropPosition::Child,
+                    });
+                }
+                viewer.bookmark_drag_finish(cx);
+
+                // Click Chapter 5 once in Edit Mode -> must go to page 4 immediately.
+                let ch5 = viewer
+                    .sync_outline()
+                    .expect("outline")
+                    .0
+                    .iter()
+                    .find(|r| r.title == "Chapter 5")
+                    .cloned()
+                    .expect("Chapter 5");
+                viewer.bookmark_row_press(ch5.path.clone(), point(px(40.), px(220.)), true, cx);
+                viewer.bookmark_drag_finish(cx);
+                viewer.bookmark_row_click(&ch5, cx);
+                assert_eq!(
+                    viewer.page, 4,
+                    "first click after cross-row drag must navigate"
+                );
+
+                // Return to page 1.
+                let ch1 = viewer
+                    .sync_outline()
+                    .expect("outline")
+                    .0
+                    .iter()
+                    .find(|r| r.title == "Chapter 1")
+                    .cloned()
+                    .expect("Chapter 1");
+                viewer.bookmark_row_press(ch1.path.clone(), point(px(40.), px(60.)), true, cx);
+                viewer.bookmark_drag_finish(cx);
+                viewer.bookmark_row_click(&ch1, cx);
+                assert_eq!(viewer.page, 1);
+
+                // 2) Drag Chapter 4 over Chapter 1, cancel with Escape, leave Edit Mode,
+                // then click Chapter 5 once in Read Mode -> must go to page 4 immediately.
+                viewer.bookmark_row_press(vec![2], point(px(40.), px(180.)), true, cx);
+                if let Some(drag) = viewer.outline().and_then(|o| o.drag.as_mut()) {
+                    drag.active = true;
+                    drag.target = Some(DropDestination::Target {
+                        path: vec![0],
+                        position: DropPosition::Before,
+                    });
+                }
+                assert!(viewer.cancel_bookmark_drag(cx));
+                viewer.bookmark_drag_finish(cx);
+
+                // Exit Edit Mode and click Chapter 5 in Read Mode (allow_drag = false).
+                viewer.toggle_bookmark_edit_mode(window, cx);
+                viewer.bookmark_row_press(ch5.path.clone(), point(px(40.), px(220.)), false, cx);
+                viewer.bookmark_row_click(&ch5, cx);
+                assert_eq!(
+                    viewer.page, 4,
+                    "first click in Read Mode after Escape-cancelled drag must navigate"
+                );
+
+                // 3) Re-enter Edit Mode: Escape cancel while still in Edit Mode, then click Chapter 1 once.
+                viewer.toggle_bookmark_edit_mode(window, cx);
+                viewer.bookmark_row_press(vec![2], point(px(40.), px(180.)), true, cx);
+                if let Some(drag) = viewer.outline().and_then(|o| o.drag.as_mut()) {
+                    drag.active = true;
+                }
+                assert!(viewer.cancel_bookmark_drag(cx));
+                // Same-row click immediately after cancelled drag (without fresh press) is suppressed.
+                viewer.bookmark_row_click(&ch1, cx);
+                assert_eq!(
+                    viewer.page, 4,
+                    "same-row release after drag must stay suppressed"
+                );
+                // Next fresh click on Chapter 1 navigates immediately.
+                viewer.bookmark_row_press(ch1.path.clone(), point(px(40.), px(60.)), true, cx);
+                viewer.bookmark_drag_finish(cx);
+                viewer.bookmark_row_click(&ch1, cx);
+                assert_eq!(
+                    viewer.page, 1,
+                    "first fresh click after Escape-cancelled drag must navigate"
+                );
             });
         });
 
