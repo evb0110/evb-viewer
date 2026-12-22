@@ -16,7 +16,8 @@
 use super::{
     tokens::{
         CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
-        ICON_SIZE_XS, OPACITY_DISABLED, SPACE_3XS, SPACE_6XL, SPACE_SM, TEXT_SIZE_BODY_SM,
+        FONT_SIZE_XS, ICON_SIZE_XS, OPACITY_DISABLED, SPACE_3XS, SPACE_6XL, SPACE_SM,
+        TEXT_SIZE_BODY_SM,
     },
     tooltip::TooltipExt as _,
 };
@@ -26,10 +27,14 @@ use crate::{
 };
 use gpui::{
     App, AppContext as _, BoxShadow, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    point, prelude::FluentBuilder, px, svg,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, point, prelude::FluentBuilder, px, svg,
 };
+use std::time::Duration;
+
+const STEP_HOLD_DELAY: Duration = Duration::from_millis(400);
+const STEP_HOLD_INTERVAL: Duration = Duration::from_millis(60);
 
 /// Range, step, and empty-value rules for [`NumberField`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -158,22 +163,10 @@ pub fn parse_localized_number(raw: &str, unit_suffix: Option<&str>) -> Option<f6
         .then_some(if parsed == 0.0 { 0.0 } else { parsed })
 }
 
-/// Formats `value` using `decimal_sep` (`"."` or `","`), trimming redundant trailing zeros.
+/// Formats `value` using `decimal_sep` (`"."` or `","`), trimming redundant trailing zeros
+/// with ECMA-402 half-away-from-zero rounding via `shell::catalog::format_decimal_plain`.
 pub fn format_localized_number(value: f64, precision: u8, decimal_sep: &str) -> String {
-    let value = if value == 0.0 { 0.0 } else { value };
-    let prec = usize::from(precision.min(6));
-    let raw = format!("{value:.prec$}");
-    let trimmed = if prec > 0 {
-        let t = raw.trim_end_matches('0');
-        t.strip_suffix('.').unwrap_or(t)
-    } else {
-        raw.as_str()
-    };
-    if decimal_sep == "." {
-        trimmed.to_owned()
-    } else {
-        trimmed.replace('.', decimal_sep)
-    }
+    crate::shell::catalog::format_decimal_plain(value, usize::from(precision.min(6)), decimal_sep)
 }
 
 /// Density matching Stable's `AppInputNumber` (`default` vs `compact` for dense grids).
@@ -188,7 +181,7 @@ pub enum NumberDensity {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NumberChanged(pub Option<f64>);
 
-/// Emitted when a numeric edit commits (stepper click, arrow key, Enter, or blur).
+/// Emitted when a numeric edit commits (stepper release, arrow key release, Enter, or blur).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NumberCommitted(pub Option<f64>);
 
@@ -202,6 +195,16 @@ pub struct NumberField {
     value: Option<f64>,
     last_text: String,
     unit_suffix: Option<String>,
+    /// True while arrow-key repeats or a held stepper button have updated `value`
+    /// without yet emitting the single trailing [`NumberCommitted`].
+    pending_step_commit: bool,
+    /// Identifies which stepper button (`Some(true)` = increment, `Some(false)` = decrement)
+    /// is currently held down so the opposite button's `on_mouse_up_out` never cancels it.
+    active_stepper: Option<bool>,
+    /// Remembers the stepper that just handled a pointer press so the trailing
+    /// `ClickEvent` does not double-step (while AT-SPI synthetic clicks still step).
+    consumed_click: Option<bool>,
+    hold_task: Option<Task<()>>,
     _observe: Subscription,
 }
 
@@ -272,6 +275,10 @@ impl NumberField {
                 value,
                 last_text: text,
                 unit_suffix: None,
+                pending_step_commit: false,
+                active_stepper: None,
+                consumed_click: None,
+                hold_task: None,
                 _observe: observe,
             }
         })
@@ -297,6 +304,10 @@ impl NumberField {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        self.hold_task = None;
+        self.pending_step_commit = false;
+        self.active_stepper = None;
+        self.consumed_click = None;
         self.config = config;
         self.committed = self.committed.map(|v| config.clamp_and_round(v));
         self.value = self.value.map(|v| config.clamp_and_round(v));
@@ -319,6 +330,10 @@ impl NumberField {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        self.hold_task = None;
+        self.pending_step_commit = false;
+        self.active_stepper = None;
+        self.consumed_click = None;
         let clamped = value.map(|v| self.config.clamp_and_round(v));
         let sep = active_decimal_separator(cx);
         let formatted = clamped
@@ -333,9 +348,15 @@ impl NumberField {
         cx.notify();
     }
 
-    /// Steps the current value by `delta` (clamped and rounded), emitting
-    /// [`NumberChanged`] / [`NumberCommitted`] when the value changes.
-    pub fn step_by(&mut self, delta: f64, window: &mut Window, cx: &mut Context<Self>) {
+    /// Applies one live step without committing yet, emitting [`NumberChanged`]
+    /// if the value moved. Call [`Self::flush_step_commit`] on key/pointer release
+    /// so holding an arrow key or stepper produces one [`NumberCommitted`] at the end.
+    fn step_preview(
+        &mut self,
+        delta: f64,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let base = parse_localized_number(self.field.read(cx).text(), self.unit_suffix.as_deref())
             .or(self.value)
             .or(self.committed)
@@ -344,24 +365,103 @@ impl NumberField {
         let sep = active_decimal_separator(cx);
         let formatted = format_localized_number(next, self.config.effective_precision(), sep);
         let value_changed = self.value != Some(next);
-        let committed_changed = self.committed != Some(next);
-        self.committed = Some(next);
+        self.pending_step_commit = true;
         self.value = Some(next);
         self.last_text = formatted.clone();
         self.field.update(cx, |field, cx| {
-            field.sync_text(&formatted, false, Some(window), cx);
+            field.sync_text(&formatted, false, window, cx);
         });
         if value_changed {
             cx.emit(NumberChanged(Some(next)));
         }
-        if committed_changed {
-            cx.emit(NumberCommitted(Some(next)));
-        }
         cx.notify();
+        value_changed
+    }
+
+    /// Emits a single [`NumberCommitted`] if any live step changed the value
+    /// since the last committed baseline.
+    fn flush_step_commit(&mut self, cx: &mut Context<Self>) {
+        if !self.pending_step_commit {
+            return;
+        }
+        self.pending_step_commit = false;
+        if self.committed != self.value {
+            self.committed = self.value;
+            cx.emit(NumberCommitted(self.value));
+            cx.notify();
+        }
+    }
+
+    fn begin_stepper_hold(
+        &mut self,
+        is_increment: bool,
+        delta: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_stepper = Some(is_increment);
+        self.consumed_click = Some(is_increment);
+        self.step_preview(delta, Some(window), cx);
+        self.hold_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(STEP_HOLD_DELAY).await;
+            loop {
+                let keep_going = weak.update(cx, |this, cx| {
+                    if this.field.read(cx).is_disabled()
+                        || this.active_stepper != Some(is_increment)
+                    {
+                        this.hold_task = None;
+                        this.active_stepper = None;
+                        this.flush_step_commit(cx);
+                        return false;
+                    }
+                    this.step_preview(delta, None, cx)
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+                cx.background_executor().timer(STEP_HOLD_INTERVAL).await;
+            }
+        }));
+    }
+
+    fn end_stepper_hold(
+        &mut self,
+        is_increment: bool,
+        released_outside: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_stepper != Some(is_increment) {
+            return;
+        }
+        self.active_stepper = None;
+        if released_outside && self.consumed_click == Some(is_increment) {
+            self.consumed_click = None;
+        }
+        self.hold_task = None;
+        self.flush_step_commit(cx);
+    }
+
+    fn cancel_hold_if_disabled(&mut self, cx: &mut Context<Self>) {
+        if self.hold_task.is_some() || self.pending_step_commit || self.active_stepper.is_some() {
+            self.hold_task = None;
+            self.active_stepper = None;
+            self.consumed_click = None;
+            self.flush_step_commit(cx);
+        }
+    }
+
+    /// Steps the current value by `delta` (clamped and rounded), emitting
+    /// [`NumberChanged`] / [`NumberCommitted`] when the value changes.
+    pub fn step_by(&mut self, delta: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.hold_task = None;
+        self.step_preview(delta, Some(window), cx);
+        self.flush_step_commit(cx);
     }
 
     /// Jumps to `target` (e.g. Home -> min, End -> max) and commits if changed.
     pub fn jump_to(&mut self, target: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.hold_task = None;
+        self.pending_step_commit = false;
         let next = self.config.clamp_and_round(target);
         let sep = active_decimal_separator(cx);
         let formatted = format_localized_number(next, self.config.effective_precision(), sep);
@@ -386,6 +486,10 @@ impl NumberField {
     /// and emits [`NumberCommitted`] only when the committed value changed.
     /// Invalid non-empty text reverts to the last committed baseline.
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hold_task = None;
+        self.pending_step_commit = false;
+        self.active_stepper = None;
+        self.consumed_click = None;
         let raw = self.field.read(cx).text().to_owned();
         let next = if raw.trim().is_empty() {
             if self.config.allow_empty {
@@ -421,6 +525,10 @@ impl NumberField {
 
     /// Reverts uncommitted edits back to the last committed baseline.
     pub fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hold_task = None;
+        self.pending_step_commit = false;
+        self.active_stepper = None;
+        self.consumed_click = None;
         let sep = active_decimal_separator(cx);
         let formatted = self
             .committed
@@ -501,6 +609,13 @@ impl NumberFieldElement {
         self
     }
 
+    /// Convenience for `.density(NumberDensity::Compact)` (Stable's `size="xs"` 24 px height
+    /// with 12 px text, matching `FieldFrame::compact()` and `SelectElement::compact()`).
+    pub fn compact(mut self) -> Self {
+        self.density = NumberDensity::Compact;
+        self
+    }
+
     pub fn steppers(mut self, show: bool) -> Self {
         self.steppers = show;
         self
@@ -551,15 +666,24 @@ impl RenderOnce for NumberFieldElement {
                 read.unit_suffix.as_deref() != self.unit_suffix.as_deref(),
             )
         };
+        let compact = self.density == NumberDensity::Compact;
         let centered = self.steppers;
-        let needs_layout = field.read(cx).needs_inline_number_layout(centered, scale);
+        let needs_layout = field
+            .read(cx)
+            .needs_inline_number_layout(centered, compact, scale);
         let needs_disabled = field.read(cx).is_disabled() != self.disabled;
         if needs_layout || needs_disabled {
             let disabled = self.disabled;
             field.update(cx, |f, cx| {
-                f.set_inline_number_layout(centered, scale, cx);
+                f.set_inline_number_layout(centered, compact, scale, cx);
                 f.set_disabled(disabled, Some(window), cx);
             });
+            if disabled {
+                let entity = self.entity.clone();
+                cx.defer(move |cx| {
+                    entity.update(cx, |this, cx| this.cancel_hold_if_disabled(cx));
+                });
+            }
         }
         let field_focus = field.focus_handle(cx);
         let focused = !self.disabled && field_focus.is_focused(window);
@@ -608,12 +732,17 @@ impl RenderOnce for NumberFieldElement {
             theme.strong_border
         };
 
-        let compact = self.density == NumberDensity::Compact;
-        let step_btn_size = if compact {
+        let frame_height = if compact {
             CONTROL_HEIGHT_XS
         } else {
-            CONTROL_HEIGHT_SM - 4.0
+            CONTROL_HEIGHT_SM
         };
+        let text_size = if compact {
+            FONT_SIZE_XS
+        } else {
+            TEXT_SIZE_BODY_SM
+        };
+        let step_btn_size = frame_height - 4.0;
         let step_icon_size = if compact {
             ICON_SIZE_XS
         } else {
@@ -626,6 +755,7 @@ impl RenderOnce for NumberFieldElement {
         };
 
         let key_entity = self.entity.clone();
+        let key_up_entity = self.entity.clone();
         let up_entity = self.entity.clone();
         let down_entity = self.entity.clone();
         let home_entity = self.entity.clone();
@@ -638,10 +768,15 @@ impl RenderOnce for NumberFieldElement {
         let make_step_btn = |suffix: &'static str,
                              icon: &'static str,
                              btn_label: SharedString,
+                             is_increment: bool,
                              delta: f64,
                              btn_disabled: bool| {
-            let step_entity = self.entity.clone();
-            let focus_after = field_focus.clone();
+            let down_entity = self.entity.clone();
+            let up_entity = self.entity.clone();
+            let up_out_entity = self.entity.clone();
+            let click_entity = self.entity.clone();
+            let focus_after_down = field_focus.clone();
+            let focus_after_click = field_focus.clone();
             let hover_fg = theme.strong;
             let hover_bg = theme.hover;
             div()
@@ -669,14 +804,45 @@ impl RenderOnce for NumberFieldElement {
                     el.cursor_pointer()
                         .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
                 })
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    window.prevent_default();
+                    if btn_disabled {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    window.focus(&focus_after_down, cx);
+                    down_entity.update(cx, |this, cx| {
+                        this.begin_stepper_hold(is_increment, delta, window, cx)
+                    });
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    up_entity.update(cx, |this, cx| {
+                        this.end_stepper_hold(is_increment, false, cx)
+                    });
+                })
+                .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                    up_out_entity
+                        .update(cx, |this, cx| this.end_stepper_hold(is_increment, true, cx));
+                })
                 .on_click(move |_, window, cx| {
                     if btn_disabled {
                         return;
                     }
                     cx.stop_propagation();
-                    window.focus(&focus_after, cx);
-                    step_entity.update(cx, |this, cx| this.step_by(delta, window, cx));
+                    let already_handled = click_entity.update(cx, |this, cx| {
+                        if this.consumed_click == Some(is_increment) {
+                            this.consumed_click = None;
+                            this.end_stepper_hold(is_increment, false, cx);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if already_handled {
+                        return;
+                    }
+                    window.focus(&focus_after_click, cx);
+                    click_entity.update(cx, |this, cx| this.step_by(delta, window, cx));
                 })
                 .child(svg().path(icon).size(s(step_icon_size)).flex_none())
         };
@@ -693,7 +859,7 @@ impl RenderOnce for NumberFieldElement {
             .items_center()
             .when_some(self.width, |el, w| el.w(w))
             .when(self.width.is_none(), |el| el.w_full())
-            .h(s(CONTROL_HEIGHT_SM))
+            .h(s(frame_height))
             .px(s(pad_x))
             .gap(s(SPACE_3XS))
             .rounded(s(CONTROL_RADIUS))
@@ -731,14 +897,18 @@ impl RenderOnce for NumberFieldElement {
                     return;
                 }
                 cx.stop_propagation();
-                up_entity.update(cx, |this, cx| this.step_by(config.step, window, cx));
+                up_entity.update(cx, |this, cx| {
+                    this.step_preview(config.step, Some(window), cx);
+                });
             })
             .capture_action(move |_: &crate::field::Down, window, cx| {
                 if disabled || down_entity.read(cx).field().read(cx).is_composing() {
                     return;
                 }
                 cx.stop_propagation();
-                down_entity.update(cx, |this, cx| this.step_by(-config.step, window, cx));
+                down_entity.update(cx, |this, cx| {
+                    this.step_preview(-config.step, Some(window), cx);
+                });
             })
             .capture_action(move |_: &crate::field::Home, window, cx| {
                 if disabled || home_entity.read(cx).field().read(cx).is_composing() {
@@ -782,15 +952,25 @@ impl RenderOnce for NumberFieldElement {
                 match event.keystroke.key.as_str() {
                     "pageup" => {
                         cx.stop_propagation();
-                        key_entity
-                            .update(cx, |this, cx| this.step_by(config.step * 10.0, window, cx));
+                        key_entity.update(cx, |this, cx| {
+                            this.step_preview(config.step * 10.0, Some(window), cx);
+                        });
                     }
                     "pagedown" => {
                         cx.stop_propagation();
-                        key_entity
-                            .update(cx, |this, cx| this.step_by(-config.step * 10.0, window, cx));
+                        key_entity.update(cx, |this, cx| {
+                            this.step_preview(-config.step * 10.0, Some(window), cx);
+                        });
                     }
                     _ => {}
+                }
+            })
+            .capture_key_up(move |event: &KeyUpEvent, _, cx| {
+                if matches!(
+                    event.keystroke.key.as_str(),
+                    "up" | "down" | "pageup" | "pagedown"
+                ) {
+                    key_up_entity.update(cx, |this, cx| this.flush_step_commit(cx));
                 }
             });
 
@@ -799,6 +979,7 @@ impl RenderOnce for NumberFieldElement {
                 "decrement",
                 "ph:minus",
                 self.decrement_label,
+                false,
                 -config.step,
                 dec_disabled,
             ));
@@ -822,7 +1003,7 @@ impl RenderOnce for NumberFieldElement {
                         .items_center()
                         .when(self.steppers, |el| el.justify_center())
                         .overflow_hidden()
-                        .text_size(s(TEXT_SIZE_BODY_SM))
+                        .text_size(s(text_size))
                         .text_color(theme.dimmed)
                         .truncate()
                         .child(self.placeholder.unwrap_or_default()),
@@ -836,7 +1017,7 @@ impl RenderOnce for NumberFieldElement {
                 div()
                     .flex_none()
                     .pr(s(SPACE_3XS))
-                    .text_size(s(TEXT_SIZE_BODY_SM))
+                    .text_size(s(text_size))
                     .text_color(theme.muted)
                     .whitespace_nowrap()
                     .child(unit),
@@ -848,6 +1029,7 @@ impl RenderOnce for NumberFieldElement {
                 "increment",
                 "ph:plus",
                 self.increment_label,
+                true,
                 config.step,
                 inc_disabled,
             ));
@@ -880,6 +1062,10 @@ mod tests {
         assert_eq!(format_localized_number(2.0, 1, ","), "2");
         assert_eq!(format_localized_number(-0.0, 1, "."), "0");
         assert_eq!(format_localized_number(1.25, 2, "."), "1.25");
+        // Half-away-from-zero rounding from catalog::format_decimal_plain, with no grouping.
+        assert_eq!(format_localized_number(1.25, 1, "."), "1.3");
+        assert_eq!(format_localized_number(-1.25, 1, ","), "-1,3");
+        assert_eq!(format_localized_number(1000.5, 1, ","), "1000,5");
     }
 
     struct NumberHarness {
@@ -1163,6 +1349,171 @@ mod tests {
         assert_eq!(
             view.read_with(&cx, |h, cx| h.number.read(cx).value()),
             Some(25.0)
+        );
+    }
+
+    #[gpui::test]
+    fn holding_arrow_keys_and_stepper_emits_one_commit_on_release(cx: &mut TestAppContext) {
+        struct StepHarness {
+            number: Entity<NumberField>,
+            changed: Vec<Option<f64>>,
+            committed: Vec<Option<f64>>,
+        }
+        impl Render for StepHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().p(px(12.)).w(px(200.)).child(number_field(
+                    &self.number,
+                    "hold-num",
+                    "Start at",
+                    "Decrease",
+                    "Increase",
+                    cx,
+                ))
+            }
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+        });
+        let handle = cx.open_window(size(px(240.), px(100.)), |_, cx| {
+            let number = NumberField::new(
+                NumberFieldConfig::range(1.0, 100.0, 1.0),
+                Some(10.0),
+                "Start at",
+                cx,
+            );
+            cx.subscribe(
+                &number,
+                |this: &mut StepHarness, _, ev: &NumberChanged, cx| {
+                    this.changed.push(ev.0);
+                    cx.notify();
+                },
+            )
+            .detach();
+            cx.subscribe(
+                &number,
+                |this: &mut StepHarness, _, ev: &NumberCommitted, cx| {
+                    this.committed.push(ev.0);
+                    cx.notify();
+                },
+            )
+            .detach();
+            StepHarness {
+                number,
+                changed: Vec::new(),
+                committed: Vec::new(),
+            }
+        });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // Focus field and hold Up for 3 key repeats before releasing.
+        cx.update(|window, cx| {
+            let fh = view.read(cx).number.focus_handle(cx);
+            window.focus(&fh, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("up up up");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(&cx, |h, _| h.changed.clone()),
+            vec![Some(11.0), Some(12.0), Some(13.0)]
+        );
+        assert!(
+            view.read_with(&cx, |h, _| h.committed.is_empty()),
+            "arrow repeats must not emit NumberCommitted before key release"
+        );
+
+        let keystroke = gpui::Keystroke::parse("up").unwrap();
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(&cx, |h, _| h.committed.clone()),
+            vec![Some(13.0)]
+        );
+
+        // Press and hold the increment stepper button past the repeat delay, then release.
+        let inc = cx.debug_bounds("hold-num-increment").unwrap();
+        cx.simulate_mouse_down(inc.center(), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(Duration::from_millis(530));
+        cx.run_until_parked();
+        assert!(
+            view.read_with(&cx, |h, cx| h.number.read(cx).value().unwrap_or(0.0)
+                >= 16.0),
+            "holding stepper must keep incrementing live"
+        );
+        assert_eq!(
+            view.read_with(&cx, |h, _| h.committed.len()),
+            1,
+            "holding stepper must not emit NumberCommitted before mouse release"
+        );
+
+        cx.simulate_mouse_up(inc.center(), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let final_val = view.read_with(&cx, |h, cx| h.number.read(cx).value());
+        assert_eq!(
+            view.read_with(&cx, |h, _| h.committed.clone()),
+            vec![Some(13.0), final_val]
+        );
+    }
+
+    #[gpui::test]
+    fn compact_number_field_is_24px_tall_with_12px_text(cx: &mut TestAppContext) {
+        struct CompactHarness {
+            number: Entity<NumberField>,
+        }
+        impl Render for CompactHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().p(px(12.)).w(px(160.)).child(
+                    number_field(
+                        &self.number,
+                        "compact-num",
+                        "Opening page",
+                        "Decrease",
+                        "Increase",
+                        cx,
+                    )
+                    .compact(),
+                )
+            }
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+        });
+        let handle = cx.open_window(size(px(200.), px(80.)), |_, cx| CompactHarness {
+            number: NumberField::new(
+                NumberFieldConfig::range(1.0, 999.0, 1.0),
+                Some(1.0),
+                "Opening page",
+                cx,
+            ),
+        });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let bounds = cx.debug_bounds("compact-num").unwrap();
+        assert!(
+            (f32::from(bounds.size.height) - CONTROL_HEIGHT_XS).abs() < 0.5,
+            "expected compact height {CONTROL_HEIGHT_XS}px, got {:?}",
+            bounds.size.height
+        );
+        assert!(
+            !view.read_with(&cx, |h, cx| h
+                .number
+                .read(cx)
+                .field()
+                .read(cx)
+                .needs_inline_number_layout(true, true, 1.0)),
+            "inner Field must be configured for compact 12px typography"
         );
     }
 }

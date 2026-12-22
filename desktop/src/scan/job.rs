@@ -310,6 +310,19 @@ impl Records {
         }
         review
     }
+
+    #[cfg(test)]
+    pub fn for_test(root: &Path, basis: Basis, detection: String, pages: Vec<PageRecord>) -> Self {
+        Self {
+            output: jobs::Output::for_test(root),
+            basis,
+            detection,
+            calibration: String::new(),
+            summary: Value::Null,
+            matched_size_review: None,
+            pages,
+        }
+    }
 }
 
 /// Reads every record of a detection's output file (`scanSession.ts` `range`).

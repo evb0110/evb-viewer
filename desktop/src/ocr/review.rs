@@ -666,12 +666,12 @@ impl Draft {
         }
     }
 
-    fn set(&mut self, (index, text, direction): (usize, String, Choice), back: bool) {
+    fn set(&mut self, (index, text, direction): (usize, String, Choice), back: bool) -> bool {
         let Some(paragraph) = self.paragraphs.get_mut(index) else {
-            return;
+            return false;
         };
         if paragraph.text == text && paragraph.direction == direction {
-            return;
+            return false;
         }
         let stack = if back { &mut self.redo } else { &mut self.undo };
         stack.push((index, paragraph.text.clone(), paragraph.direction));
@@ -680,11 +680,13 @@ impl Draft {
         }
         paragraph.text = text;
         paragraph.direction = direction;
+        true
     }
 
     pub fn edit(&mut self, index: usize, text: String, direction: Choice) {
-        self.set((index, text, direction), false);
-        self.redo.clear();
+        if self.set((index, text, direction), false) {
+            self.redo.clear();
+        }
     }
 
     /// Undo (`back`) or Redo of the draft.
