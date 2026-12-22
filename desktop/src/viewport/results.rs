@@ -346,10 +346,15 @@ impl Viewer {
             .coverage
             .filter(|_| !found.searching)
             .and_then(|coverage| incomplete_text(coverage, &strings));
-        if !found.searching && found.results.is_empty() {
+        if !found.searching && !found.cancelled && found.results.is_empty() {
+            let title = if incomplete.is_some() {
+                "searchResults.noResultsInCoverage"
+            } else {
+                "searchResults.noResults"
+            };
             return empty(
                 "ph:magnifying-glass",
-                strings.text("searchResults.noResults"),
+                strings.text(title),
                 incomplete
                     .unwrap_or_else(|| strings.text("searchResults.noResultsHint").to_owned()),
             );
@@ -357,6 +362,8 @@ impl Viewer {
 
         let summary = if found.searching && found.results.is_empty() {
             strings.text("searchResults.searching").to_owned()
+        } else if found.cancelled && found.results.is_empty() {
+            strings.text("searchResults.noResultsInCoverage").to_owned()
         } else {
             format!(
                 "{} {}",
@@ -366,7 +373,9 @@ impl Viewer {
                     .replace("{query}", &found.query.text)
             )
         };
-        let progress = found.progress.filter(|_| found.searching);
+        let progress = found
+            .progress
+            .filter(|_| found.searching || found.cancelled);
         let caption = |text: String, color: Hsla| {
             div()
                 .flex_none()
@@ -966,7 +975,7 @@ mod tests {
              limit. To continue, extract pages 1201\u{2013}2000 into a new PDF and search it. \
              Some text could not be read. Search results may be incomplete."
         );
-        let show = |cx: &mut VisualTestContext, searching: bool| {
+        let show = |cx: &mut VisualTestContext, coverage, searching: bool| {
             cx.update(|_, cx| {
                 view.update(cx, |viewer, cx| {
                     let found = viewer.found_mut().unwrap();
@@ -978,12 +987,23 @@ mod tests {
             cx.run_until_parked();
         };
         // Not while the search still runs.
-        show(cx, true);
+        show(cx, coverage, true);
         assert!(cx.debug_bounds("search-incomplete").is_none());
-        show(cx, false);
+        show(cx, coverage, false);
         let warning = cx.debug_bounds("search-incomplete").expect("the warning");
         let list = cx.debug_bounds("search-results-rows").unwrap();
         assert!(warning.bottom() <= list.top());
+        let skipped = crate::search::Coverage {
+            pages_scanned: coverage.page_count,
+            truncated: false,
+            ..coverage
+        };
+        show(cx, skipped, false);
+        assert_eq!(
+            incomplete_text(skipped, &strings).unwrap(),
+            "Some text could not be read. Search results may be incomplete."
+        );
+        assert!(cx.debug_bounds("search-incomplete").is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 

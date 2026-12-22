@@ -1494,6 +1494,9 @@ impl Viewer {
     }
 
     pub(super) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_search_run(cx) {
+            return;
+        }
         window.focus(&self.focus, cx);
         cx.notify();
     }

@@ -103,9 +103,9 @@ pub struct Source {
 pub enum PageText {
     /// Text, flagged incomplete when the page also has unmapped glyphs.
     Text { text: String, incomplete: bool },
-    /// The page declined text extraction or holds only unmapped glyphs.
+    /// The page could not supply searchable text within the page limit.
     Unavailable,
-    /// The page's text is over `MAX_PAGE_TEXT_BYTES`. The index ends here.
+    /// The index reached its total text budget and ends here.
     OverBudget,
 }
 
@@ -659,7 +659,7 @@ pub fn project(content: &Content, view: ViewBox) -> Result<Mapped, PageText> {
         }
         bytes += item.str.len() + usize::from(item.has_eol);
         if bytes > MAX_PAGE_TEXT_BYTES {
-            return Err(PageText::OverBudget);
+            return Err(PageText::Unavailable);
         }
         accepted.push(Positioned::new(entry, item));
     }
@@ -680,7 +680,7 @@ pub fn page_text(content: Option<&Content>, view: ViewBox) -> PageText {
         return PageText::Unavailable;
     }
     if mapped.text.len() > MAX_PAGE_TEXT_BYTES {
-        return PageText::OverBudget;
+        return PageText::Unavailable;
     }
     PageText::Text {
         text: mapped.text,
