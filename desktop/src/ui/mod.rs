@@ -337,7 +337,6 @@ mod tests {
         // Open pull requests rewrite these; remove each entry as its file is fixed.
         const PENDING: &[&str] = &[
             "assistant/panel.rs",
-            "ui/dialog.rs",
             "ui/menu.rs",
             "viewport/annotations_panel.rs",
             "viewport/controls/output.rs",
