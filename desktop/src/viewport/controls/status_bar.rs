@@ -450,6 +450,7 @@ impl Viewer {
             .id("status-bar")
             .debug_selector(|| "status-bar".to_owned())
             .role(Role::Status)
+            .w_full()
             .flex_none()
             .flex()
             .items_center()
