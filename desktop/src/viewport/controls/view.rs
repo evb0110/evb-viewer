@@ -15,7 +15,6 @@ use gpui::{
     MouseDownEvent, Role, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
     svg,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use unicode_segmentation::UnicodeSegmentation;
 
 fn diagnostic_id(action: Action) -> &'static str {
