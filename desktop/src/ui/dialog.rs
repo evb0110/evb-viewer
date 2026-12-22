@@ -105,6 +105,7 @@ impl DialogButton {
 
     /// Place this button on the leading edge of the footer while keeping it in
     /// the dialog's button focus and selection order.
+    #[allow(dead_code)]
     pub fn leading(mut self) -> Self {
         self.leading = true;
         self
@@ -118,7 +119,6 @@ pub struct Dialog {
     focus: FocusHandle,
     title: SharedString,
     description: Option<SharedString>,
-    description_size: f32,
     body: Vec<AnyElement>,
     footer_leading: Option<AnyElement>,
     buttons: Vec<DialogButton>,
@@ -147,7 +147,6 @@ impl Dialog {
             focus: focus.clone(),
             title: title.into(),
             description: None,
-            description_size: tokens::FONT_SIZE_SM,
             body: Vec::new(),
             footer_leading: None,
             buttons: Vec::new(),
@@ -171,13 +170,6 @@ impl Dialog {
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
-        self
-    }
-
-    /// Override the header description font size before UI scale (default `FONT_SIZE_SM`,
-    /// e.g. `TEXT_SIZE_KICKER` for `OcrPopup.vue`'s document subtitle).
-    pub fn description_size(mut self, size: f32) -> Self {
-        self.description_size = size;
         self
     }
 
@@ -206,6 +198,7 @@ impl Dialog {
     }
 
     /// Show or hide the hairline border below the header (default on).
+    #[allow(dead_code)]
     pub fn header_border(mut self, show: bool) -> Self {
         self.header_border = show;
         self
@@ -242,6 +235,7 @@ impl Dialog {
     }
 
     /// Optional status or accessory element placed on the leading edge of the footer.
+    #[allow(dead_code)]
     pub fn footer_leading(mut self, element: impl IntoElement) -> Self {
         self.footer_leading = Some(element.into_any_element());
         self
