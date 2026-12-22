@@ -184,6 +184,12 @@ impl Store {
         Ok(Some(store))
     }
 
+    pub fn needs_activation_inspection(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.activation.is_some())
+    }
+
     /// Keep the claim alive until the receipt has reached disk, even if
     /// the final window closes while the background job is running.
     pub fn activation_write(

@@ -5,7 +5,7 @@ use crate::{engine::Error, store::witness};
 use std::{
     fs::{self, File},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -43,6 +43,17 @@ impl Grant {
             return self.path == other.path;
         }
         (self.source.dev, self.source.ino) == (other.source.dev, other.source.ino)
+    }
+
+    /// Match an unpinned destination against the file selected by this grant.
+    pub fn names(&self, path: &Path) -> bool {
+        witness::path_stat(path).ok().flatten().is_some_and(|stat| {
+            if self.source.ino == 0 || stat.ino == 0 {
+                self.path == path
+            } else {
+                (self.source.dev, self.source.ino) == (stat.dev, stat.ino)
+            }
+        })
     }
 
     pub fn recheck(&self) -> Result<(), Error> {

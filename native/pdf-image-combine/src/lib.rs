@@ -64,6 +64,7 @@ pub use evb_image_codecs::{
 };
 
 pub const DEFAULT_DPI: u32 = 72;
+/// The desktop reader caps packed scan pages at 160 megapixels.
 pub const DEFAULT_MAX_BILEVEL_PIXELS: u64 = 160_000_000;
 /// Output cap for byte-returning native IPC adapters.
 pub const PDF_COMBINE_MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;

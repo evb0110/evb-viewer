@@ -71,12 +71,12 @@ impl Entry {
         self.timestamp
     }
 
-    /// Use the shortest trailing directory that distinguishes two equal
-    /// basenames. The display text never participates in opening a file.
+    /// Show the last two directories, extending the suffix for equal
+    /// basenames when needed. The display text never participates in opening a file.
     pub fn location(&self, entries: &[Self]) -> String {
         let path = Path::new(&self.original_path);
         let parent = path.parent().unwrap_or(path);
-        for ancestor in parent.ancestors().skip(1) {
+        for ancestor in parent.ancestors().skip(2) {
             let suffix = parent.strip_prefix(ancestor).unwrap();
             if !entries.iter().any(|other| {
                 other.file_name == self.file_name
@@ -85,10 +85,14 @@ impl Entry {
                         .parent()
                         .is_some_and(|p| p.ends_with(suffix))
             }) {
-                return suffix.to_string_lossy().into_owned();
+                return suffix
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
             }
         }
-        parent.to_string_lossy().into_owned()
+        parent
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/")
     }
 }
 
@@ -192,9 +196,8 @@ impl Recent {
         let Some(profile) = self.path.as_deref().and_then(Path::parent) else {
             return Ok(());
         };
-        let mut reloaded = Self::load(Some(profile), false)?;
+        let reloaded = Self::load(Some(profile), false)?;
         if reloaded.writable {
-            reloaded.check_availability();
             *self = reloaded;
             Ok(())
         } else {
@@ -214,10 +217,16 @@ impl Recent {
         Ok(self.entries.len() != before)
     }
 
-    pub(super) fn check_availability(&mut self) {
-        for entry in self.entries.iter_mut().take(LIMIT) {
-            entry.unavailable = !Path::new(&entry.original_path).is_file();
+    pub(super) fn mark_unavailable(&mut self, path: &str) -> bool {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.original_path == path && !entry.unavailable)
+        {
+            entry.unavailable = true;
+            return true;
         }
+        false
     }
 
     fn save(&mut self) -> io::Result<()> {
@@ -235,14 +244,14 @@ impl Recent {
     }
 
     /// An open moves the file to the front, keeping its stored view (`addRecentFile`).
-    pub fn opened(&mut self, path: &Path) -> io::Result<()> {
+    pub fn opened(&mut self, path: &Path) -> io::Result<bool> {
         if !self.writable {
             return Err(io::Error::other(
                 "recent files cannot be updated after a load error",
             ));
         }
         let Some((size, modified)) = version(path) else {
-            return Ok(());
+            return Ok(false);
         };
         let original = path.to_string_lossy().into_owned();
         let saved_entries = self.entries.clone();
@@ -275,7 +284,7 @@ impl Recent {
             self.entries = saved_entries;
             return Err(error);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Remembers where a reader left a file already in the list; never adds one.
@@ -462,20 +471,30 @@ mod tests {
     #[test]
     fn missing_history_entries_are_removed_by_exact_path_only() {
         let dir = tempfile::tempdir().unwrap();
-        let first = dir.path().join("first").join("same.pdf");
-        let second = dir.path().join("second").join("same.pdf");
+        let first = dir.path().join("first/Fixtures/Synthetic PDFs/same.pdf");
+        let second = dir.path().join("second/Fixtures/Synthetic PDFs/same.pdf");
         let mut recent = Recent::load(Some(dir.path()), false).unwrap();
         for file in [&first, &second] {
-            fs::create_dir(file.parent().unwrap()).unwrap();
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, "present").unwrap();
             recent.opened(file).unwrap();
         }
-        assert_eq!(recent.entries()[0].location(recent.entries()), "second");
-        assert_eq!(recent.entries()[1].location(recent.entries()), "first");
+        assert_eq!(
+            recent.entries()[0].location(&recent.entries()[..1]),
+            "Fixtures/Synthetic PDFs"
+        );
+        assert_eq!(
+            recent.entries()[0].location(recent.entries()),
+            "second/Fixtures/Synthetic PDFs"
+        );
+        assert_eq!(
+            recent.entries()[1].location(recent.entries()),
+            "first/Fixtures/Synthetic PDFs"
+        );
         assert!(recent.remember(&second, view(7)).unwrap());
         assert!(!recent.remove_missing(&first).unwrap());
         fs::remove_file(&first).unwrap();
-        recent.check_availability();
+        assert!(recent.mark_unavailable(&first.to_string_lossy()));
         assert!(!recent.entries()[0].unavailable);
         assert!(recent.entries()[1].unavailable);
         assert!(recent.remove_missing(&first).unwrap());

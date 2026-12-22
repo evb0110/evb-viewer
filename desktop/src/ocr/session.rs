@@ -189,7 +189,13 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             Vec::new(),
         ),
         Outcome::Applied { outline } => {
-            let mut lines = Vec::new();
+            let mut lines: Vec<String> = outline
+                .errors
+                .iter()
+                .cloned()
+                .chain(outline.warnings(true).filter_map(diagnostic))
+                .collect();
+            let warn = !lines.is_empty();
             let kept = outline.kept_pages();
             if kept > 0 {
                 lines.push(fill(
@@ -197,14 +203,6 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                     &[("count", strings.format_uint(kept as u64))],
                 ));
             }
-            let warnings: Vec<String> = outline
-                .errors
-                .iter()
-                .cloned()
-                .chain(outline.warnings(true).filter_map(diagnostic))
-                .collect();
-            let warn = !warnings.is_empty();
-            lines.extend(warnings);
             lines.dedup();
             let title = if warn {
                 "ocr.partialComplete"

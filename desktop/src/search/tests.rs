@@ -798,7 +798,7 @@ fn probe_view_session_replies() {
 }
 
 #[test]
-fn a_page_past_either_limit_ends_the_index() {
+fn only_the_document_text_budget_ends_the_index() {
     use super::{MAX_TOTAL_TEXT_BYTES, budgeted};
     let page = |len: usize| PageText::Text {
         text: "a".repeat(len),
@@ -810,7 +810,34 @@ fn a_page_past_either_limit_ends_the_index() {
     assert_eq!(total, MAX_TOTAL_TEXT_BYTES);
     let mut total = 0;
     let long = page(text::MAX_PAGE_TEXT_BYTES + 1);
-    assert_eq!(budgeted(long, &mut total), PageText::OverBudget);
+    assert_eq!(budgeted(long, &mut total), PageText::Unavailable);
+    assert_eq!(budgeted(page(4), &mut total), page(4));
+    assert_eq!(total, 4);
+}
+
+#[test]
+fn an_oversized_pdf_page_writes_a_missing_text_record_before_later_text() {
+    let line = |number, text: &str| {
+        serde_json::to_vec(&serde_json::json!([
+            {"pageNumber": number, "view": [0, 0, 600, 800]},
+            {"content": {"items": [{"str": text, "transform": [12, 0, 0, 12, 10, 700],
+                "width": 30, "height": 12, "hasEOL": false}], "styles": {}}},
+            null
+        ]))
+        .unwrap()
+    };
+    let mut records = Vec::new();
+    for line in [
+        line(1, &"a".repeat(text::MAX_PAGE_TEXT_BYTES + 1)),
+        line(2, "hit"),
+    ] {
+        let (page, text) = super::pdf_line(&line).unwrap();
+        super::write_record(&mut records, page, &text).unwrap();
+    }
+    assert_eq!(
+        records,
+        b"\x01\0\0\0\x02\0\0\0\0\0\0\0\x02\0\0\0\0\0\0\0\x03\0\0\0hit"
+    );
 }
 
 #[test]

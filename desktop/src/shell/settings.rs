@@ -156,24 +156,14 @@ impl PerformanceMode {
 /// `penPressure` (`packages/contracts/settings.ts`, handoff 4 for A7; pressure rendering stays
 /// out under D28, while storage preserves the Stable preference key).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
-)]
 pub enum PenPressure {
-    #[default]
     Off,
+    #[default]
     Normal,
     Strong,
 }
 
-#[allow(
-    dead_code,
-    reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
-)]
 impl PenPressure {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Normal, Self::Strong];
-
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
@@ -497,6 +487,10 @@ pub struct Preferences {
     /// `annotationKeepActive`: keep the armed annotation tool active after creating an annotation.
     pub annotation_keep_active: bool,
     /// `penPressure`: `"off"` | `"normal"` | `"strong"` (A7 storage).
+    #[allow(
+        dead_code,
+        reason = "Stable preference retained without a pressure control"
+    )]
     pub pen_pressure: PenPressure,
     /// `sidebarWidth`: persisted sidebar width in logical pixels (220..=520, default 272, W34).
     pub sidebar_width: f64,
@@ -742,7 +736,6 @@ pub enum PreferenceEdit {
     SuppressUnencryptedSaveNotice(bool),
     PenTabletMode(bool),
     AnnotationKeepActive(bool),
-    PenPressure(PenPressure),
     SidebarWidth(f64),
     AssistantWidth(f64),
 }
@@ -1153,10 +1146,6 @@ impl Settings {
                 store.active.annotation_keep_active = enabled;
                 store.data["annotationKeepActive"] = enabled.into();
             }
-            PreferenceEdit::PenPressure(pressure) => {
-                store.active.pen_pressure = pressure;
-                store.data["penPressure"] = pressure.as_str().into();
-            }
             PreferenceEdit::SidebarWidth(width) => {
                 let clamped = clamp_panel_width(
                     Some(width),
@@ -1505,7 +1494,7 @@ mod tests {
         // Seed a file with foreign/deferred keys to verify they are preserved untouched.
         fs::write(
             dir.path().join("settings.json"),
-            br#"{"version":2,"clientDiagnosticsPreference":"denied","usageCountEnabled":false,"suppressDefaultViewerPrompt":true,"customFuture":{"k":1}}"#,
+            br#"{"version":2,"clientDiagnosticsPreference":"denied","usageCountEnabled":false,"suppressDefaultViewerPrompt":true,"customFuture":{"k":1},"penPressure":"strong"}"#,
         )
         .unwrap();
 
@@ -1521,7 +1510,11 @@ mod tests {
             assert!(!defaults.optimize_pdf_on_save_as);
             assert!(!defaults.pen_tablet_mode);
             assert!(!defaults.annotation_keep_active);
-            assert_eq!(defaults.pen_pressure, PenPressure::Off);
+            assert_eq!(defaults.pen_pressure, PenPressure::Strong);
+            assert_eq!(
+                Preferences::from_json(&json!({})).pen_pressure,
+                PenPressure::Normal
+            );
             assert!(!defaults.suppress_unencrypted_save_notice);
 
             Settings::set_preference(
@@ -1543,7 +1536,6 @@ mod tests {
             Settings::set_preference(PreferenceEdit::OptimizePdfOnSaveAs(true), cx);
             Settings::set_preference(PreferenceEdit::PenTabletMode(true), cx);
             Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
-            Settings::set_preference(PreferenceEdit::PenPressure(PenPressure::Strong), cx);
             Settings::set_preference(PreferenceEdit::SuppressUnencryptedSaveNotice(true), cx);
         });
         cx.run_until_parked();
@@ -1597,7 +1589,7 @@ mod tests {
         assert_eq!(bad.default_view_mode, ViewMode::Single);
         assert_eq!(bad.tab_memory_policy, TabMemoryPolicy::Conservative);
         assert_eq!(bad.performance_mode, PerformanceMode::Auto);
-        assert_eq!(bad.pen_pressure, PenPressure::Off);
+        assert_eq!(bad.pen_pressure, PenPressure::Normal);
         assert_eq!(bad.default_annotation_color, DEFAULT_ANNOTATION_COLOR);
     }
 

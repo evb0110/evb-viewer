@@ -625,6 +625,7 @@ fn provider_initials_and_badge_match_stable() {
         id: id.into(),
         driver,
         display_name: name.into(),
+        accent_color: None,
         enabled,
         binary_path: None,
         home_path: None,
@@ -635,6 +636,7 @@ fn provider_initials_and_badge_match_stable() {
         environment: Vec::new(),
         custom_models: Vec::new(),
         hidden_models: Vec::new(),
+        customized: true,
     };
     let single = vec![
         mk("codex", Driver::Codex, "Codex", true),
@@ -662,6 +664,7 @@ fn model_search_ranking_and_jump_shortcuts_match_stable() {
         id: id.into(),
         driver,
         display_name: name.into(),
+        accent_color: None,
         enabled: true,
         binary_path: None,
         home_path: None,
@@ -672,6 +675,7 @@ fn model_search_ranking_and_jump_shortcuts_match_stable() {
         environment: Vec::new(),
         custom_models: Vec::new(),
         hidden_models: Vec::new(),
+        customized: true,
     };
     let codex = mk_inst("codex", Driver::Codex, "Codex");
     let claude = mk_inst("claude", Driver::Claude, "Claude");
@@ -827,6 +831,7 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
                 id: "codex".into(),
                 driver: Driver::Codex,
                 display_name: "Codex".into(),
+                accent_color: None,
                 enabled: true,
                 binary_path: None,
                 home_path: None,
@@ -837,11 +842,13 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
                 environment: Vec::new(),
                 custom_models: Vec::new(),
                 hidden_models: Vec::new(),
+                customized: true,
             },
             Instance {
                 id: "claude".into(),
                 driver: Driver::Claude,
                 display_name: "Claude".into(),
+                accent_color: None,
                 enabled: true,
                 binary_path: None,
                 home_path: None,
@@ -852,6 +859,7 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
                 environment: Vec::new(),
                 custom_models: Vec::new(),
                 hidden_models: Vec::new(),
+                customized: true,
             },
         ]);
         assistant.selected = Some("codex".into());
@@ -1135,6 +1143,7 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
             id: "codex".into(),
             driver: Driver::Codex,
             display_name: "Codex".into(),
+            accent_color: None,
             enabled: true,
             binary_path: None,
             home_path: None,
@@ -1145,6 +1154,7 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
             environment: Vec::new(),
             custom_models: Vec::new(),
             hidden_models: Vec::new(),
+            customized: true,
         }]);
         assistant.selected = Some("codex".into());
     });

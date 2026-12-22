@@ -6,6 +6,8 @@
 //! `Switch`, `text_field`) persisting through the single `Settings` writer.
 #[path = "settings_assistant.rs"]
 mod settings_assistant;
+#[path = "settings_providers.rs"]
+mod settings_providers;
 
 use super::{super::editor::SWATCHES, Viewer};
 use crate::{
@@ -14,10 +16,7 @@ use crate::{
     shell::{
         catalog::LANGUAGES,
         commands::shortcut_reference,
-        settings::{
-            PenPressure, PerformanceMode, PreferenceEdit, Settings, TabMemoryPolicy, ViewMode,
-            ZOOMS,
-        },
+        settings::{PerformanceMode, PreferenceEdit, Settings, TabMemoryPolicy, ViewMode, ZOOMS},
         theme::{KeyboardControl, Theme},
     },
     ui::{self, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _, tokens},
@@ -28,8 +27,13 @@ use gpui::{
     KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
     relative, rgba, svg,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use icu_normalizer::DecomposingNormalizerBorrowed;
-use std::path::{Path, PathBuf};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 const UI_SCALE_KEYS: [&str; 5] = [
@@ -213,20 +217,6 @@ fn tab_memory_options(cx: &App) -> Vec<SelectOption<TabMemoryPolicy>> {
         .collect()
 }
 
-fn pen_pressure_options(cx: &App) -> Vec<SelectOption<PenPressure>> {
-    PenPressure::ALL
-        .into_iter()
-        .map(|pressure| {
-            let label = match pressure {
-                PenPressure::Off => text(cx, "settings.penPressureOff"),
-                PenPressure::Normal => text(cx, "settings.penPressureNormal"),
-                PenPressure::Strong => text(cx, "settings.penPressureStrong"),
-            };
-            SelectOption::new(pressure, label)
-        })
-        .collect()
-}
-
 fn performance_mode_options(cx: &App) -> Vec<SelectOption<PerformanceMode>> {
     PerformanceMode::ALL
         .into_iter()
@@ -250,9 +240,8 @@ pub(super) struct SettingsPage {
     pub view_mode: Entity<ui::Select<ViewMode>>,
     pub scroll_mode: Entity<ui::Select<bool>>,
     pub tab_memory: Entity<ui::Select<TabMemoryPolicy>>,
-    pub pen_pressure: Entity<ui::Select<PenPressure>>,
     pub performance_mode: Entity<ui::Select<PerformanceMode>>,
-    assistant: Entity<settings_assistant::AssistantSettingsState>,
+    assistant: Entity<settings_providers::AssistantSettingsState>,
     /// One focus handle per annotation colour, for the radio group's arrow keys.
     swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
@@ -274,7 +263,6 @@ impl SettingsPage {
         let view_mode_val = active.default_view_mode;
         let scroll_mode_val = active.continuous;
         let tab_memory_val = active.tab_memory_policy;
-        let pen_pressure_val = active.pen_pressure;
         let performance_mode_val = active.performance_mode;
 
         let search_label = text(cx, "settings.search");
@@ -292,11 +280,11 @@ impl SettingsPage {
         let view_mode = ui::Select::new(view_mode_options(cx), Some(view_mode_val), cx);
         let scroll_mode = ui::Select::new(scroll_mode_options(cx), Some(scroll_mode_val), cx);
         let tab_memory = ui::Select::new(tab_memory_options(cx), Some(tab_memory_val), cx);
-        let pen_pressure = ui::Select::new(pen_pressure_options(cx), Some(pen_pressure_val), cx);
         let performance_mode =
             ui::Select::new(performance_mode_options(cx), Some(performance_mode_val), cx);
-        let assistant = settings_assistant::AssistantSettingsState::new(cx);
         settings_assistant::prepare_on_open(cx);
+        let scroll = ScrollHandle::new();
+        let assistant = settings_providers::AssistantSettingsState::new(scroll.clone(), window, cx);
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&assistant, |_, _, cx| {
@@ -348,14 +336,6 @@ impl SettingsPage {
             },
         ));
         subscriptions.push(cx.subscribe(
-            &pen_pressure,
-            |_, _, event: &ui::SelectChanged<PenPressure>, cx| {
-                if can_edit_settings(cx) {
-                    Settings::set_preference(PreferenceEdit::PenPressure(event.0), cx);
-                }
-            },
-        ));
-        subscriptions.push(cx.subscribe(
             &performance_mode,
             |_, _, event: &ui::SelectChanged<PerformanceMode>, cx| {
                 if can_edit_settings(cx) {
@@ -381,11 +361,10 @@ impl SettingsPage {
             view_mode,
             scroll_mode,
             tab_memory,
-            pen_pressure,
             performance_mode,
             assistant,
             swatches: std::array::from_fn(|_| cx.focus_handle()),
-            scroll: ScrollHandle::new(),
+            scroll,
             shortcuts_open: false,
             about_open: false,
             synced_language: lang_idx,
@@ -415,7 +394,6 @@ impl SettingsPage {
         let view_mode_val = active.default_view_mode;
         let scroll_mode_val = active.continuous;
         let tab_memory_val = active.tab_memory_policy;
-        let pen_pressure_val = active.pen_pressure;
         let performance_mode_val = active.performance_mode;
 
         if lang_idx != self.synced_language {
@@ -424,7 +402,6 @@ impl SettingsPage {
             let next_view = view_mode_options(cx);
             let next_scroll = scroll_mode_options(cx);
             let next_mem = tab_memory_options(cx);
-            let next_pen = pen_pressure_options(cx);
             let next_perf = performance_mode_options(cx);
             self.zoom.update(cx, |s, cx| s.set_options(next_zoom, cx));
             self.view_mode
@@ -433,8 +410,6 @@ impl SettingsPage {
                 .update(cx, |s, cx| s.set_options(next_scroll, cx));
             self.tab_memory
                 .update(cx, |s, cx| s.set_options(next_mem, cx));
-            self.pen_pressure
-                .update(cx, |s, cx| s.set_options(next_pen, cx));
             self.performance_mode
                 .update(cx, |s, cx| s.set_options(next_perf, cx));
         }
@@ -449,8 +424,6 @@ impl SettingsPage {
             .update(cx, |s, cx| s.set_selected(Some(scroll_mode_val), cx));
         self.tab_memory
             .update(cx, |s, cx| s.set_selected(Some(tab_memory_val), cx));
-        self.pen_pressure
-            .update(cx, |s, cx| s.set_selected(Some(pen_pressure_val), cx));
         self.performance_mode
             .update(cx, |s, cx| s.set_selected(Some(performance_mode_val), cx));
     }
@@ -465,19 +438,12 @@ fn fold_label(text: &str) -> String {
         .collect()
 }
 
-/// Every query word appears somewhere in a row's labels and choices.
+/// Every query word appears somewhere in the section or shortcut labels.
 pub(super) fn matches_query(query: &str, haystacks: &[&str]) -> bool {
     let text = fold_label(&haystacks.join(" "));
     fold_label(query)
         .split_whitespace()
         .all(|word| text.contains(word))
-}
-
-/// `matches_query` over a row's own labels plus the choices its select offers.
-fn matches_choices<T>(query: &str, labels: &[&str], choices: &[SelectOption<T>]) -> bool {
-    let mut haystacks = labels.to_vec();
-    haystacks.extend(choices.iter().map(|option| option.label.as_ref()));
-    matches_query(query, &haystacks)
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -490,6 +456,7 @@ fn text(cx: &App, key: &'static str) -> String {
 fn shortcuts_content(
     keys_desc: String,
     matched_shortcuts: Vec<(&'static str, String, Vec<String>)>,
+    mono_font: &'static str,
     theme: Theme,
     palette: tokens::Palette,
     scale: f32,
@@ -519,6 +486,7 @@ fn shortcuts_content(
                             div()
                                 .min_w_0()
                                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                .line_height(relative(tokens::LINE_HEIGHT_BASE))
                                 .text_color(theme.text)
                                 .whitespace_normal()
                                 .child(label),
@@ -541,7 +509,7 @@ fn shortcuts_content(
                                         .bg(rgba(palette.bg))
                                         .border_1()
                                         .border_color(theme.strong_border)
-                                        .font_family(tokens::FONT_MONO[0])
+                                        .font_family(mono_font)
                                         .text_size(px(tokens::FONT_SIZE_2XS * scale))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text)
@@ -601,7 +569,10 @@ impl Viewer {
 
     pub(super) fn close_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_author_name(cx);
-        if self.controls.settings_page.take().is_some() {
+        if let Some(page) = self.controls.settings_page.take() {
+            // Closing the page does not blur the field being edited.
+            page.assistant
+                .update(cx, |assistant, cx| assistant.commit_all(window, cx));
             window.focus(&self.focus, cx);
             self.record(serde_json::json!({"event": "settings-page", "open": false}));
             cx.notify();
@@ -647,14 +618,17 @@ impl Viewer {
         let scale = settings.scale();
         let viewport_width = self.effective_pane_width(window);
         let layout = start_layout(viewport_width, scale);
-        // Narrow Combine scrolls as one page, rail included, and stacks the rail
-        // below Stable's 28rem (`PdfEmptyState.vue`). The other sections keep theirs.
-        let page_scrolls = active == StartRailSection::Combine && !layout.side_rail;
-        let stacked = page_scrolls && viewport_width <= 448.0 * scale;
+        let page_scrolls = !layout.side_rail && active != StartRailSection::Settings;
+        let stacked = !layout.side_rail && viewport_width <= 448.0 * scale;
         let pane_py = if page_scrolls {
             0.0
         } else {
             START_PANE_PADDING.0
+        };
+        let pane_px = if page_scrolls {
+            0.0
+        } else {
+            START_PANE_PADDING.1 * scale
         };
         let recent_count = session::recent_entries(cx).len();
 
@@ -666,7 +640,7 @@ impl Viewer {
         let rail_item = |id: &'static str,
                          icon: &'static str,
                          label: String,
-                         tip: String,
+                         disabled_reason: Option<String>,
                          badge: Option<usize>,
                          is_active: bool| {
             let icon_color = if is_active {
@@ -674,6 +648,28 @@ impl Viewer {
             } else {
                 rail_item_fg
             };
+            let label: SharedString = label.into();
+            let clipped = Rc::new(Cell::new(false));
+            let measure = {
+                let label = label.clone();
+                let clipped = clipped.clone();
+                gpui::canvas(
+                    move |bounds, window, _| {
+                        let style = window.text_style();
+                        let run = style.to_run(label.len());
+                        let width = window
+                            .text_system()
+                            .shape_line(label, px(tokens::TEXT_SIZE_UI * scale), &[run], None)
+                            .width;
+                        clipped.set(width > bounds.size.width);
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0()
+            };
+            let disabled = disabled_reason.is_some();
+            let tip = disabled_reason.map_or_else(|| label.clone(), SharedString::from);
             div()
                 .id(id)
                 .role(Role::Button)
@@ -704,7 +700,15 @@ impl Viewer {
                         .flex_none()
                         .text_color(icon_color),
                 )
-                .child(div().min_w_0().flex_1().truncate().child(label))
+                .child(
+                    div()
+                        .relative()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .child(label)
+                        .child(measure),
+                )
                 .children(badge.filter(|&count| count > 0).map(|count| {
                     div()
                         .flex_none()
@@ -714,7 +718,9 @@ impl Viewer {
                         .text_color(theme.muted)
                         .child(count.to_string())
                 }))
-                .app_tooltip(tip, "")
+                .app_tooltip_when(tip, "", "", ui::TOOLTIP_DELAY, move || {
+                    disabled || clipped.get()
+                })
         };
 
         let combine_busy = self.combine_busy();
@@ -722,12 +728,8 @@ impl Viewer {
         let recent_btn = rail_item(
             "start-rail-recent",
             "ph:clock",
-            recent_label.clone(),
-            if combine_busy {
-                leave_tip.clone()
-            } else {
-                recent_label
-            },
+            recent_label,
+            combine_busy.then(|| leave_tip.clone()),
             Some(recent_count),
             active == StartRailSection::Recent,
         )
@@ -745,8 +747,8 @@ impl Viewer {
         let combine_btn = rail_item(
             "start-rail-combine",
             "ph:stack-plus",
-            combine_label.clone(),
             combine_label,
+            None,
             None,
             active == StartRailSection::Combine,
         )
@@ -757,12 +759,8 @@ impl Viewer {
         let settings_btn = rail_item(
             "start-rail-settings",
             "ph:gear",
-            settings_label.clone(),
-            if combine_busy {
-                leave_tip
-            } else {
-                settings_label
-            },
+            settings_label,
+            combine_busy.then_some(leave_tip),
             None,
             active == StartRailSection::Settings,
         )
@@ -817,7 +815,9 @@ impl Viewer {
             .when(!layout.side_rail, |d| {
                 d.flex_col().gap(px(tokens::SPACE_9XL * scale))
             })
-            .px(px(start_shell_padding(viewport_width, scale)))
+            .px(px(start_shell_padding(viewport_width, scale)
+                + START_PANE_PADDING.1 * scale
+                - pane_px))
             .w_full()
             .max_w(px(START_SHELL_MAX_WIDTH * scale))
             .h_full()
@@ -829,7 +829,6 @@ impl Viewer {
             .pb(px(
                 (START_PANE_PADDING.0 - pane_py + tokens::SPACE_12XL) * scale
             ))
-            .when(page_scrolls, |d| d.overflow_y_scroll())
             .child(rail)
             .child(
                 div()
@@ -843,6 +842,11 @@ impl Viewer {
                     .child(main_content),
             );
 
+        let shell = if page_scrolls {
+            shell.overflow_y_scrollbar().into_any_element()
+        } else {
+            shell.into_any_element()
+        };
         div()
             .id(root_id)
             .debug_selector(move || root_id.to_owned())
@@ -850,7 +854,7 @@ impl Viewer {
             .inset_0()
             .overflow_hidden()
             .py(px(pane_py * scale))
-            .px(px(START_PANE_PADDING.1 * scale))
+            .px(px(pane_px))
             .bg(start_bg(dark))
             .child(shell)
             .into_any_element()
@@ -874,7 +878,10 @@ impl Viewer {
         let t = |key: &'static str| text(cx, key);
 
         if let Some(error_key) = settings.error {
-            let error_message = t(error_key);
+            let error_message = t(match error_key {
+                "errors.settings.storageUnavailable" => "errors.settings.load",
+                key => key,
+            });
             let retry_label = t("common.retry");
             let main = div()
                 .flex()
@@ -896,11 +903,8 @@ impl Viewer {
                         .flex()
                         .flex_col()
                         .items_center()
-                        .justify_center()
-                        .flex_1()
                         .w_full()
-                        .gap(px(tokens::SPACE_3XL * scale))
-                        .pb(px(tokens::SPACE_12XL * scale))
+                        .gap(px(tokens::SPACE_9XL * scale))
                         .child(
                             svg()
                                 .path("ph:warning-circle")
@@ -1022,7 +1026,6 @@ impl Viewer {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .overflow_y_scroll()
                 .on_action(cx.listener(|viewer, _: &field::CancelSearch, _, cx| {
                     if let Some(page) = viewer.controls.settings_page.as_mut() {
                         page.about_open = false;
@@ -1144,6 +1147,7 @@ impl Viewer {
                                 ),
                         ),
                 )
+                .overflow_y_scrollbar()
                 .into_any_element();
             return self.start_shell(StartRailSection::Settings, main, window, cx);
         }
@@ -1208,7 +1212,7 @@ impl Viewer {
 
         // Switch row matching Stable's `AppSwitch size="sm"` rows (`ui::Switch`):
         // `offset = true` aligns into the right control column (General / Viewer Defaults);
-        // `offset = false` sits flush-left with optional help text underneath (Save / Pen / Assistant).
+        // `offset = false` sits flush-left.
         let switch_row = |control: ui::Switch, offset: bool| -> AnyElement {
             let control = div().flex_1().min_w_0().child(control);
             if offset && two_col {
@@ -1227,14 +1231,36 @@ impl Viewer {
             }
         };
 
+        let switch_with_help = |control: ui::Switch, help: String| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(tokens::SPACE_XS * scale))
+                .child(control)
+                .child(
+                    div()
+                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                        .text_color(theme.muted)
+                        .whitespace_normal()
+                        .child(help),
+                )
+                .into_any_element()
+        };
+
         // Flat hairline-divided section matching `.app-inspector-section.settings-band`
         // (`settings-panel-shared.css` & `main.css:1154`).
         let section_band = |id: &'static str, title: String, rows: Vec<AnyElement>| {
             div()
                 .id(id)
+                .debug_selector(move || id.to_owned())
                 .flex()
                 .flex_col()
-                .gap(px(tokens::SPACE_9XL * scale))
+                .gap(px(if id == "settings-section-about" {
+                    tokens::SPACE_SM * scale
+                } else {
+                    tokens::SPACE_9XL * scale
+                }))
                 .w_full()
                 .max_w(px(tokens::CONTENT_WIDTH_LG * scale))
                 .py(px(tokens::SPACE_15XL * scale))
@@ -1245,6 +1271,7 @@ impl Viewer {
                         .aria_label(title.clone())
                         .font_family(display_font)
                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
+                        .line_height(relative(tokens::LINE_HEIGHT_SNUG))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(theme.strong)
                         .child(title),
@@ -1257,14 +1284,31 @@ impl Viewer {
 
         // 1. General
         let general_title = t("settings.general");
-        let mut general_rows: Vec<AnyElement> = Vec::new();
         let theme_label = t("settings.theme");
         let light_label = t("settings.themeLight");
         let dark_label = t("settings.themeDark");
-        if matches_query(
-            &query,
-            &[&general_title, &theme_label, &light_label, &dark_label],
-        ) {
+        let lang_label = t("settings.language");
+        let scale_label = t("settings.uiScale");
+        let title_bar_label = t("settings.systemTitleBar");
+        let author_label = t("settings.author");
+        let author_desc = t("settings.authorDescription");
+        let scale_choices = UI_SCALE_KEYS.map(&t);
+        let locales = language_options();
+        let mut general_labels = vec![
+            general_title.as_str(),
+            &theme_label,
+            &light_label,
+            &dark_label,
+            &lang_label,
+            &scale_label,
+            &title_bar_label,
+            &author_label,
+            &author_desc,
+        ];
+        general_labels.extend(scale_choices.iter().map(String::as_str));
+        general_labels.extend(locales.iter().map(|option| option.label.as_ref()));
+        if matches_query(&query, &general_labels) {
+            let mut general_rows: Vec<AnyElement> = Vec::new();
             let control = ui::SegmentedControl::new(
                 "settings-theme",
                 theme_label.clone(),
@@ -1283,21 +1327,12 @@ impl Viewer {
             })
             .into_any_element();
             general_rows.push(form_row(theme_label, control, None));
-        }
 
-        let lang_label = t("settings.language");
-        if matches_choices(&query, &[&general_title, &lang_label], &language_options()) {
             let control = ui::select(&page.language, "settings-language", lang_label.clone(), cx)
                 .disabled(!editable)
                 .into_any_element();
             general_rows.push(form_row(lang_label, control, None));
-        }
 
-        let scale_label = t("settings.uiScale");
-        let scale_choices = UI_SCALE_KEYS.map(&t);
-        let mut scale_haystacks = vec![general_title.as_str(), &scale_label];
-        scale_haystacks.extend(scale_choices.iter().map(String::as_str));
-        if matches_query(&query, &scale_haystacks) {
             let current_scale_idx = scale_index(active.scale_id());
             let options = UI_SCALE_KEYS
                 .iter()
@@ -1318,10 +1353,7 @@ impl Viewer {
             })
             .into_any_element();
             general_rows.push(form_row(scale_label, control, None));
-        }
 
-        let title_bar_label = t("settings.systemTitleBar");
-        if matches_query(&query, &[&general_title, &title_bar_label]) {
             general_rows.push(switch_row(
                 ui::Switch::new("settings-system-title-bar", active.system_title_bar)
                     .size(SwitchSize::Sm)
@@ -1334,11 +1366,7 @@ impl Viewer {
                     }),
                 true,
             ));
-        }
 
-        let author_label = t("settings.author");
-        let author_desc = t("settings.authorDescription");
-        if matches_query(&query, &[&general_title, &author_label, &author_desc]) {
             let author_control = div()
                 .w_full()
                 .min_w_0()
@@ -1358,9 +1386,7 @@ impl Viewer {
                 )
                 .into_any_element();
             general_rows.push(form_row(author_label, author_control, Some(author_desc)));
-        }
 
-        if !general_rows.is_empty() {
             sections.push(section_band(
                 "settings-section-general",
                 general_title,
@@ -1370,22 +1396,45 @@ impl Viewer {
 
         // 2. Viewer Defaults
         let viewer_title = t("settings.viewerDefaults");
-        let mut viewer_rows: Vec<AnyElement> = Vec::new();
-
         let zoom_label = t("settings.defaultZoom");
-        if matches_choices(&query, &[&viewer_title, &zoom_label], &zoom_options(cx)) {
+        let view_mode_label = t("settings.defaultViewMode");
+        let scroll_label = t("settings.defaultScrollMode");
+        let remember_label = t("settings.rememberDocumentView");
+        let color_label = t("settings.defaultAnnotationColor");
+        let mem_label = t("settings.tabMemoryPolicy");
+        let viewer_options = zoom_options(cx)
+            .into_iter()
+            .map(|option| option.label)
+            .chain(view_mode_options(cx).into_iter().map(|option| option.label))
+            .chain(
+                scroll_mode_options(cx)
+                    .into_iter()
+                    .map(|option| option.label),
+            )
+            .chain(
+                tab_memory_options(cx)
+                    .into_iter()
+                    .map(|option| option.label),
+            )
+            .collect::<Vec<_>>();
+        let mut viewer_labels = vec![
+            viewer_title.as_str(),
+            &zoom_label,
+            &view_mode_label,
+            &scroll_label,
+            &remember_label,
+            &color_label,
+            &mem_label,
+        ];
+        viewer_labels.extend(viewer_options.iter().map(AsRef::as_ref));
+        if matches_query(&query, &viewer_labels) {
+            let mut viewer_rows: Vec<AnyElement> = Vec::new();
+
             let control = ui::select(&page.zoom, "settings-default-zoom", zoom_label.clone(), cx)
                 .disabled(!editable)
                 .into_any_element();
             viewer_rows.push(form_row(zoom_label, control, None));
-        }
 
-        let view_mode_label = t("settings.defaultViewMode");
-        if matches_choices(
-            &query,
-            &[&viewer_title, &view_mode_label],
-            &view_mode_options(cx),
-        ) {
             let control = ui::select(
                 &page.view_mode,
                 "settings-default-view-mode",
@@ -1395,14 +1444,7 @@ impl Viewer {
             .disabled(!editable)
             .into_any_element();
             viewer_rows.push(form_row(view_mode_label, control, None));
-        }
 
-        let scroll_label = t("settings.defaultScrollMode");
-        if matches_choices(
-            &query,
-            &[&viewer_title, &scroll_label],
-            &scroll_mode_options(cx),
-        ) {
             let control = ui::select(
                 &page.scroll_mode,
                 "settings-default-scroll-mode",
@@ -1412,10 +1454,7 @@ impl Viewer {
             .disabled(!editable)
             .into_any_element();
             viewer_rows.push(form_row(scroll_label, control, None));
-        }
 
-        let remember_label = t("settings.rememberDocumentView");
-        if matches_query(&query, &[&viewer_title, &remember_label]) {
             viewer_rows.push(switch_row(
                 ui::Switch::new("settings-remember-view", active.remember_view)
                     .size(SwitchSize::Sm)
@@ -1431,29 +1470,7 @@ impl Viewer {
                     }),
                 true,
             ));
-        }
 
-        let eq_label = t("zoom.equalizePageWidths");
-        if matches_query(&query, &[&viewer_title, &eq_label]) {
-            viewer_rows.push(switch_row(
-                ui::Switch::new("settings-equalize-widths", active.equalize_page_widths)
-                    .size(SwitchSize::Sm)
-                    .label(eq_label)
-                    .disabled(!editable)
-                    .on_change(move |checked, _, cx| {
-                        if can_edit_settings(cx) {
-                            Settings::set_preference(
-                                PreferenceEdit::EqualizePageWidths(checked),
-                                cx,
-                            );
-                        }
-                    }),
-                true,
-            ));
-        }
-
-        let color_label = t("settings.defaultAnnotationColor");
-        if matches_query(&query, &[&viewer_title, &color_label]) {
             let selected_ix = SWATCHES
                 .iter()
                 .position(|swatch| active.default_annotation_color.eq_ignore_ascii_case(swatch));
@@ -1545,14 +1562,7 @@ impl Viewer {
                 );
             }
             viewer_rows.push(form_row(color_label, row.into_any_element(), None));
-        }
 
-        let mem_label = t("settings.tabMemoryPolicy");
-        if matches_choices(
-            &query,
-            &[&viewer_title, &mem_label],
-            &tab_memory_options(cx),
-        ) {
             let control = ui::select(
                 &page.tab_memory,
                 "settings-tab-memory",
@@ -1562,9 +1572,7 @@ impl Viewer {
             .disabled(!editable)
             .into_any_element();
             viewer_rows.push(form_row(mem_label, control, None));
-        }
 
-        if !viewer_rows.is_empty() {
             sections.push(section_band(
                 "settings-section-viewer",
                 viewer_title,
@@ -1574,15 +1582,24 @@ impl Viewer {
 
         // 3. PDF Save As
         let save_title = t("settings.pdfSaveAs");
-        let mut save_rows: Vec<AnyElement> = Vec::new();
         let opt_label = t("settings.optimizePdfOnSaveAs");
         let opt_desc = t("settings.optimizePdfOnSaveAsDescription");
-        if matches_query(&query, &[&save_title, &opt_label, &opt_desc]) {
-            save_rows.push(switch_row(
+        let unenc_label = t("settings.suppressUnencryptedSaveNotice");
+        let unenc_desc = t("settings.suppressUnencryptedSaveNoticeDescription");
+        if matches_query(
+            &query,
+            &[
+                &save_title,
+                &opt_label,
+                &opt_desc,
+                &unenc_label,
+                &unenc_desc,
+            ],
+        ) {
+            let optimize = switch_with_help(
                 ui::Switch::new("settings-optimize-save-as", active.optimize_pdf_on_save_as)
                     .size(SwitchSize::Sm)
                     .label(opt_label)
-                    .description(opt_desc)
                     .disabled(!editable)
                     .on_change(move |checked, _, cx| {
                         if can_edit_settings(cx) {
@@ -1592,20 +1609,15 @@ impl Viewer {
                             );
                         }
                     }),
-                false,
-            ));
-        }
-        let unenc_label = t("settings.suppressUnencryptedSaveNotice");
-        let unenc_desc = t("settings.suppressUnencryptedSaveNoticeDescription");
-        if matches_query(&query, &[&save_title, &unenc_label, &unenc_desc]) {
-            save_rows.push(switch_row(
+                opt_desc,
+            );
+            let unencrypted = switch_with_help(
                 ui::Switch::new(
                     "settings-suppress-unencrypted",
                     active.suppress_unencrypted_save_notice,
                 )
                 .size(SwitchSize::Sm)
                 .label(unenc_label)
-                .description(unenc_desc)
                 .disabled(!editable)
                 .on_change(move |checked, _, cx| {
                     if can_edit_settings(cx) {
@@ -1615,51 +1627,37 @@ impl Viewer {
                         );
                     }
                 }),
-                false,
+                unenc_desc,
+            );
+            sections.push(section_band(
+                "settings-section-save",
+                save_title,
+                vec![optimize, unencrypted],
             ));
-        }
-        if !save_rows.is_empty() {
-            sections.push(section_band("settings-section-save", save_title, save_rows));
         }
 
         // 4. Pen Tablet
         let pen_title = t("settings.penTablet");
-        let mut pen_rows: Vec<AnyElement> = Vec::new();
         let pen_mode_label = t("annotations.penTabletMode");
         let pen_mode_desc = t("annotations.penTabletModeDescription");
         if matches_query(&query, &[&pen_title, &pen_mode_label, &pen_mode_desc]) {
-            pen_rows.push(switch_row(
+            let mode_row = switch_with_help(
                 ui::Switch::new("settings-pen-tablet-mode", active.pen_tablet_mode)
                     .size(SwitchSize::Sm)
                     .label(pen_mode_label)
-                    .description(pen_mode_desc)
                     .disabled(!editable)
                     .on_change(move |checked, _, cx| {
                         if can_edit_settings(cx) {
                             Settings::set_preference(PreferenceEdit::PenTabletMode(checked), cx);
                         }
                     }),
-                false,
+                pen_mode_desc,
+            );
+            sections.push(section_band(
+                "settings-section-pen",
+                pen_title,
+                vec![mode_row],
             ));
-        }
-        let pen_pressure_label = t("settings.penPressure");
-        if matches_choices(
-            &query,
-            &[&pen_title, &pen_pressure_label],
-            &pen_pressure_options(cx),
-        ) {
-            let control = ui::select(
-                &page.pen_pressure,
-                "settings-pen-pressure",
-                pen_pressure_label.clone(),
-                cx,
-            )
-            .disabled(!editable)
-            .into_any_element();
-            pen_rows.push(form_row(pen_pressure_label, control, None));
-        }
-        if !pen_rows.is_empty() {
-            sections.push(section_band("settings-section-pen", pen_title, pen_rows));
         }
 
         // 5. Performance
@@ -1667,11 +1665,7 @@ impl Viewer {
         let perf_intro = t("settings.performanceDescription");
         let perf_label = t("settings.performanceMode");
         let perf_desc = t("settings.performanceModeDescription");
-        if matches_choices(
-            &query,
-            &[&perf_title, &perf_intro, &perf_label, &perf_desc],
-            &performance_mode_options(cx),
-        ) {
+        if matches_query(&query, &[&perf_title, &perf_intro, &perf_label, &perf_desc]) {
             let control = ui::select(
                 &page.performance_mode,
                 "settings-performance-mode",
@@ -1726,10 +1720,11 @@ impl Viewer {
                 },
             )
             .full_width(false)
-            .label_font(display_font)
+            .heading_font(display_font)
             .child(shortcuts_content(
                 keys_desc,
                 matched_shortcuts,
+                ui::mono_font(cx),
                 theme,
                 palette,
                 scale,
@@ -1750,17 +1745,10 @@ impl Viewer {
         // 6. Updates (direct distribution builds only; matches SettingsUpdatesPanel.vue)
         let updates_title = t("settings.updates");
         let check_updates_label = t("settings.checkForUpdates");
-        let download_updates_label = t("updates.downloadAction");
-        let install_updates_label = t("updates.installAction");
         if update::supported(cx)
             && matches_query(
                 &query,
-                &[
-                    &updates_title,
-                    &check_updates_label,
-                    &download_updates_label,
-                    &install_updates_label,
-                ],
+                &[&updates_title, &check_updates_label, &t("updates.channel")],
             )
         {
             let checking = update::is_checking(cx);
@@ -1947,17 +1935,18 @@ impl Viewer {
         }
 
         // 7. EVB Assistant & External MCP
+        let assistant_layout = settings_assistant::AssistantSectionLayout {
+            theme,
+            scale,
+            editable,
+            main_width: layout.main_width,
+            two_col,
+            display_font,
+        };
         sections.extend(settings_assistant::render_sections(
             &page.assistant,
             &query,
-            settings_assistant::AssistantSectionLayout {
-                theme,
-                scale,
-                editable,
-                main_width: layout.main_width,
-                two_col,
-                display_font,
-            },
+            assistant_layout,
             cx,
         ));
 
@@ -2083,13 +2072,16 @@ impl Viewer {
                 div()
                     .w_full()
                     .max_w(px(tokens::CONTENT_WIDTH_SM * scale))
-                    .child(ui::search_field(
-                        &page.search,
-                        "settings-search",
-                        t("settings.search"),
-                        t("search.clearSearchLabel"),
-                        cx,
-                    )),
+                    .child(
+                        ui::search_field(
+                            &page.search,
+                            "settings-search",
+                            t("settings.search"),
+                            t("search.clearSearchLabel"),
+                            cx,
+                        )
+                        .icon_size(tokens::TOOLBAR_ICON_SIZE),
+                    ),
             );
 
         let mut bands = div()
@@ -2149,10 +2141,20 @@ impl Viewer {
                 cx.stop_propagation();
             }))
             .child(search_band)
-            .child(bands)
+            .child(bands.vertical_scrollbar(&page.scroll))
             .into_any_element();
 
-        self.start_shell(StartRailSection::Settings, main, window, cx)
+        let modal = settings_assistant::render_modal(&page.assistant, assistant_layout, cx);
+        let shell = self.start_shell(StartRailSection::Settings, main, window, cx);
+        match modal {
+            Some(modal) => div()
+                .absolute()
+                .inset_0()
+                .child(shell)
+                .child(modal)
+                .into_any_element(),
+            None => shell,
+        }
     }
 }
 
@@ -2218,7 +2220,7 @@ mod tests {
                     "toolbar.openPdf",
                     "toolbar.save",
                     "toolbar.saveAs",
-                    "menu.find",
+                    "documentSourceSidebar.searchPlaceholder",
                 ],
                 "shortcuts must start in Stable's document-first order"
             );
@@ -2378,6 +2380,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_click_on_a_provider_setting_keeps_the_keyboard_there(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("provider-focus", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        let profile = tempfile::tempdir().unwrap();
+        cx.update(|_, cx| {
+            crate::assistant::runtime::install_with(
+                Some(profile.path().to_owned()),
+                false,
+                Vec::new(),
+                cx,
+            )
+        });
+        open_on_empty_tab(&view, cx);
+        cx.simulate_input("codex");
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("settings-display-name").unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_input("X");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let names: Vec<String> = cx.update(|_, cx| {
+            let assistant = cx.global::<crate::assistant::runtime::Assistant>();
+            let list = assistant.instances.as_ref().unwrap();
+            list.iter().map(|i| i.label()).collect()
+        });
+        assert!(names[0].contains('X'), "{names:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn start_shell_keeps_stables_outer_padding(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("start-padding", cx);
         cx.simulate_resize(gpui::size(px(1024.), px(684.)));
@@ -2393,6 +2426,27 @@ mod tests {
             (f32::from(rail.top()) - (top + 32. + tokens::SPACE_10XL)).abs() < 1.,
             "{rail:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn recent_and_settings_share_the_stacked_rail(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("start-rail", cx);
+        cx.simulate_resize(gpui::size(px(420.), px(760.)));
+        open_on_empty_tab(&view, cx);
+        for root in ["settings-page", "start-page"] {
+            assert!(cx.debug_bounds(root).is_some());
+            let rail = cx.debug_bounds("start-rail").unwrap();
+            assert!(rail.size.height >= px(3. * START_RAIL_ITEM_HEIGHT));
+            cx.simulate_resize(gpui::size(px(1024.), px(760.)));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("start-rail").unwrap().size.width < rail.size.width);
+            cx.simulate_resize(gpui::size(px(420.), px(760.)));
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.close_settings_page(window, cx))
+            });
+            cx.run_until_parked();
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2444,7 +2498,34 @@ mod tests {
     }
 
     #[gpui::test]
-    fn settings_load_failure_shows_centered_retry_and_recovers_ui(cx: &mut gpui::TestAppContext) {
+    fn settings_search_preserves_all_rows_in_matching_sections(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("settings-section-search", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        open_on_empty_tab(&view, cx);
+        for (query, section) in [
+            ("zoom", "settings-section-viewer"),
+            ("dark", "settings-section-general"),
+            ("password", "settings-section-save"),
+        ] {
+            let full_height = cx.debug_bounds(section).unwrap().size.height;
+            cx.simulate_input(query);
+            cx.run_until_parked();
+            let result = cx
+                .debug_bounds(section)
+                .unwrap_or_else(|| panic!("{query} should show {section}"));
+            assert_eq!(
+                result.size.height, full_height,
+                "{query} should show every row"
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn settings_load_failure_shows_top_retry_and_recovers_ui(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("settings-retry-ui", cx);
         let profile = tempfile::tempdir().unwrap();
         let file = profile.path().join("settings.json");
@@ -2453,10 +2534,10 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1024.), px(900.)));
         open_on_empty_tab(&view, cx);
 
-        assert!(
-            cx.debug_bounds("settings-page-error").is_some(),
-            "load failure must render the in-place error state"
-        );
+        let error = cx.debug_bounds("settings-page-error").unwrap();
+        let content = cx.debug_bounds("settings-page").unwrap();
+        assert!(error.top() - content.top() < px(100.));
+        cx.update(|_, cx| assert!(!cx.global::<Settings>().active.dark));
         let retry_bounds = cx
             .debug_bounds("settings-page-retry")
             .expect("load failure must render the Retry button");
@@ -2679,10 +2760,6 @@ mod tests {
             "settings.suppressUnencryptedSaveNotice",
             "settings.suppressUnencryptedSaveNoticeDescription",
             "settings.penTablet",
-            "settings.penPressure",
-            "settings.penPressureOff",
-            "settings.penPressureNormal",
-            "settings.penPressureStrong",
             "settings.performance",
             "settings.performanceDescription",
             "settings.performanceMode",
@@ -2728,7 +2805,6 @@ mod tests {
             "zoom.singlePage",
             "zoom.facingPages",
             "zoom.facingWithFirstSingle",
-            "zoom.equalizePageWidths",
             "toolbar.save",
             "toolbar.settings",
             "dialogs.combineFiles",

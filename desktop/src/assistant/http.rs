@@ -14,10 +14,13 @@ use std::{
     time::Duration,
 };
 
-pub const MAX_BODY: usize = 1024 * 1024;
+#[cfg(test)]
+use super::limits::MAX_MESSAGE_BYTES;
+use super::limits::{MAX_HTTP_BODY, READ_TIMEOUT};
+
+pub const MAX_BODY: usize = MAX_HTTP_BODY;
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_CONNECTIONS: usize = 32;
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Set once: the client went away, or the server is stopping.
 #[derive(Clone, Default)]
@@ -450,13 +453,15 @@ fn read_response(stream: TcpStream) -> io::Result<(u16, Vec<u8>)> {
     }
     let mut body = Vec::new();
     match length {
-        Some(length) if length <= 64 * MAX_BODY => {
+        Some(length) if length <= MAX_MESSAGE_BYTES => {
             body.resize(length, 0);
             reader.read_exact(&mut body)?;
         }
         Some(_) => return Err(io::Error::other("response too large")),
         None => {
-            reader.take(64 * MAX_BODY as u64).read_to_end(&mut body)?;
+            reader
+                .take(MAX_MESSAGE_BYTES as u64)
+                .read_to_end(&mut body)?;
         }
     }
     Ok((status, body))
@@ -513,6 +518,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(status, 200);
+
+        // Payloads larger than the old 1 MiB cap (e.g. large bookmark batches) succeed.
+        let large_payload = vec![b'b'; 2 * 1024 * 1024];
+        let (status, echoed) =
+            post(port, "/", &[], &large_payload, Duration::from_secs(5)).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(echoed.len(), large_payload.len());
 
         let mut big = TcpStream::connect(("127.0.0.1", port)).unwrap();
         big.write_all(

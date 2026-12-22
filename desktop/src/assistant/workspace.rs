@@ -291,6 +291,12 @@ pub struct Outcome {
     pub successor: Option<Guard>,
 }
 
+pub struct SearchWindow {
+    pub results: Vec<crate::search::Hit>,
+    pub total_available: usize,
+    pub truncated: bool,
+}
+
 pub trait Workspace: Send + Sync {
     /// The window an external caller means: the given one or the front one.
     fn view(&self, window: Option<u64>, cancel: &Cancel) -> Result<WorkspaceView, String>;
@@ -316,9 +322,9 @@ pub trait Workspace: Send + Sync {
         tab: &TabView,
         query: crate::search::Query,
         pages: Option<&[u32]>,
-        limit: usize,
+        range: std::ops::Range<usize>,
         cancel: &Cancel,
-    ) -> Result<crate::search::Window, String>;
+    ) -> Result<SearchWindow, String>;
 }
 
 #[cfg(test)]
@@ -503,9 +509,9 @@ pub mod double {
             tab: &TabView,
             query: crate::search::Query,
             pages: Option<&[u32]>,
-            _limit: usize,
+            range: std::ops::Range<usize>,
             cancel: &Cancel,
-        ) -> Result<crate::search::Window, String> {
+        ) -> Result<SearchWindow, String> {
             if cancel.is_cancelled() {
                 return Err("MCP request cancelled.".into());
             }
@@ -568,11 +574,10 @@ pub mod double {
                     match_index += 1;
                 }
             }
-            Ok(crate::search::Window {
-                results,
+            Ok(SearchWindow {
+                results: results.into_iter().skip(range.start).collect(),
+                total_available: match_index,
                 truncated: false,
-                page_count: total_pages,
-                coverage: None,
             })
         }
     }

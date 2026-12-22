@@ -84,12 +84,97 @@ pub struct Contract {
     pub pi_extension: String,
 }
 
+/// Explicit Next-only MCP input schema additions layered on top of Stable's `contract.json`,
+/// so `contract.json` stays identical to what Stable generates.
+pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mut [Value]) {
+    let char_offset = (
+        "charOffset",
+        json!({
+            "type": "number",
+            "description": "Zero-based character offset into each page text for continuing past maxCharsPerPage. Defaults to 0.",
+        }),
+    );
+    let search_offset = (
+        "offset",
+        json!({
+            "type": "number",
+            "description": "Zero-based match offset for paginating past maxResults. Defaults to 0.",
+        }),
+    );
+
+    let insert_prop = |schema: &mut Value, (key, spec): (&str, &Value)| {
+        if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            props.insert(key.to_owned(), spec.clone());
+        }
+    };
+
+    for tool in tools {
+        let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        match name.as_str() {
+            "evb_read_document_pages" => {
+                if let Some(schema) = tool.get_mut("inputSchema") {
+                    insert_prop(schema, (char_offset.0, &char_offset.1));
+                }
+            }
+            "evb_search_document" | "evb_viewer_search_open_document" => {
+                if let Some(schema) = tool.get_mut("inputSchema") {
+                    insert_prop(schema, (search_offset.0, &search_offset.1));
+                }
+            }
+            "evb_read_action" | "evb_run_action" => {
+                if let Some(branches) = tool
+                    .get_mut("inputSchema")
+                    .and_then(|s| s.get_mut("oneOf"))
+                    .and_then(Value::as_array_mut)
+                {
+                    for branch in branches {
+                        let cap_id = branch
+                            .pointer("/properties/id/const")
+                            .and_then(Value::as_str);
+                        let addition = match cap_id {
+                            Some("document.read_pages") => Some((char_offset.0, &char_offset.1)),
+                            Some("document.search") => Some((search_offset.0, &search_offset.1)),
+                            _ => None,
+                        };
+                        if let Some(addition) = addition
+                            && let Some(input_schema) = branch.pointer_mut("/properties/input")
+                        {
+                            insert_prop(input_schema, addition);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for capability in capabilities {
+        let addition = match capability.get("id").and_then(Value::as_str) {
+            Some("document.read_pages") => Some((char_offset.0, &char_offset.1)),
+            Some("document.search") => Some((search_offset.0, &search_offset.1)),
+            _ => None,
+        };
+        if let Some(addition) = addition
+            && let Some(schema) = capability.get_mut("inputSchema")
+        {
+            insert_prop(schema, addition);
+        }
+    }
+}
+
 pub fn contract() -> &'static Contract {
     static CONTRACT: OnceLock<Contract> = OnceLock::new();
     CONTRACT.get_or_init(|| {
         let mut data: Value =
             serde_json::from_str(include_str!("contract.json")).expect("valid MCP contract");
         let take = |data: &mut Value, key: &str| data[key].take();
+        let mut tools: Vec<Value> =
+            serde_json::from_value(take(&mut data, "tools")).unwrap_or_default();
+        let mut capabilities: Vec<Value> =
+            serde_json::from_value(take(&mut data, "capabilities")).unwrap_or_default();
+        apply_next_schema_additions(&mut tools, &mut capabilities);
         Contract {
             protocol_version: take(&mut data, "protocolVersion")
                 .as_str()
@@ -100,7 +185,7 @@ pub fn contract() -> &'static Contract {
                 .as_str()
                 .unwrap_or_default()
                 .into(),
-            tools: serde_json::from_value(take(&mut data, "tools")).unwrap_or_default(),
+            tools,
             internal_overrides: serde_json::from_value(take(&mut data, "internalOverrides"))
                 .unwrap_or_default(),
             assistant_tools: serde_json::from_value(take(&mut data, "assistantTools"))
@@ -109,8 +194,7 @@ pub fn contract() -> &'static Contract {
             prompts: serde_json::from_value(take(&mut data, "prompts")).unwrap_or_default(),
             prompt_texts: serde_json::from_value(take(&mut data, "promptTexts"))
                 .unwrap_or_default(),
-            capabilities: serde_json::from_value(take(&mut data, "capabilities"))
-                .unwrap_or_default(),
+            capabilities,
             role_prompt: take(&mut data, "rolePrompt")
                 .as_str()
                 .unwrap_or_default()
@@ -479,6 +563,11 @@ impl Context<'_> {
             .and_then(Value::as_f64)
             .filter(|n| n.is_finite() && *n >= 1.0)
             .map_or(MAX_CHARS_PER_PAGE, |n| (n as usize).min(MAX_CHARS_CAP));
+        let char_offset = params
+            .get("charOffset")
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .map_or(0, |n| n.trunc() as usize);
         let texts = self.workspace.read_pages(&tab, &plan.pages, self.cancel)?;
         cancelled(self.cancel)?;
         let mut result = Map::new();
@@ -489,18 +578,20 @@ impl Context<'_> {
                 .into_iter()
                 .map(|(page, text)| {
                     let chars = text.chars().count();
-                    let truncated = chars > max;
+                    let start = char_offset.min(chars);
                     let has_text = !text.trim().is_empty();
-                    let text: String = if truncated {
-                        text.chars().take(max).collect()
-                    } else {
-                        text
-                    };
+                    let slice: String = text.chars().skip(start).take(max).collect();
+                    let returned_chars = slice.chars().count();
+                    let next_offset = start.saturating_add(returned_chars);
+                    let truncated = next_offset < chars;
                     json!({
                         "page": page,
-                        "text": text,
+                        "text": slice,
                         "textLength": chars,
                         "charCount": chars,
+                        "charOffset": start,
+                        "returnedChars": returned_chars,
+                        "nextCharOffset": if truncated { Value::from(next_offset) } else { Value::Null },
                         "truncated": truncated,
                         "hasText": has_text,
                     })
@@ -544,6 +635,11 @@ impl Context<'_> {
             .map_or(DEFAULT_SEARCH_RESULTS, |n| {
                 (n.trunc() as usize).clamp(1, MAX_SEARCH_RESULTS)
             });
+        let result_offset = params
+            .get("offset")
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .map_or(0, |n| n.trunc() as usize);
         let scope =
             pages::search_pages(params.as_object().unwrap_or(&Map::new()), tab.total_pages)?;
         let scoped_pages: Option<Vec<u32>> =
@@ -552,12 +648,11 @@ impl Context<'_> {
             &tab,
             search_query,
             scoped_pages.as_deref(),
-            limit,
+            result_offset..result_offset.saturating_add(limit),
             self.cancel,
         )?;
         cancelled(self.cancel)?;
-        let total_available = window.results.len();
-        let tool_truncated = total_available > limit;
+        let tool_truncated = window.results.len() > limit;
         let results: Vec<Value> = window
             .results
             .into_iter()
@@ -598,7 +693,9 @@ impl Context<'_> {
             "options": options,
             "results": results,
             "returnedResults": results.len(),
-            "totalAvailableResults": total_available,
+            "totalAvailableResults": window.total_available,
+            "offset": result_offset,
+            "nextOffset": tool_truncated.then(|| result_offset + results.len()),
             "truncated": window.truncated || tool_truncated,
             "searchTruncated": window.truncated,
             "toolTruncated": tool_truncated,

@@ -12,7 +12,7 @@ use crate::{
     engine::Error,
     jobs::Stop,
     pilot_edit::{AnnotationInventory, NoteDraft, NoteDrafts, PilotEdit, SaveDone, SaveTicket},
-    store::{fsio, lease::ReadLease},
+    store::lease::ReadLease,
 };
 use gpui::{App, AppContext, Context, Entity};
 use std::path::{Path, PathBuf};
@@ -279,19 +279,15 @@ impl SharedDocument {
     /// Whether `grant` names this document: the file it opened, even if renamed since, or the one it
     /// saves to.
     pub fn shows(&self, grant: &Grant) -> bool {
-        if self
-            .grant
-            .as_ref()
-            .is_some_and(|own| own.same_document(grant))
-        {
-            return true;
+        match &self.grant {
+            Some(own) => own.same_document(grant),
+            None => grant.names(&self.destination),
         }
-        fsio::same_file(&self.destination, &grant.path)
     }
 
     /// A view that attaches late can still hold the file a Save As left behind.
     pub fn adopt_grant(&mut self, grant: &Grant) {
-        if self.grant.is_none() && fsio::same_file(&self.destination, &grant.path) {
+        if self.grant.is_none() && grant.names(&self.destination) {
             self.grant = Some(grant.clone());
         }
     }

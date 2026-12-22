@@ -1616,6 +1616,41 @@ fn tiff_alpha_compositing_matches_scalar_formula_exhaustively() {
 }
 
 #[test]
+fn a_1_bit_frame_may_be_eight_times_the_gray_limit() {
+    let mut gray = Cursor::new(Vec::new());
+    TiffEncoder::new(&mut gray)
+        .unwrap()
+        .new_image::<colortype::Gray8>(16, 16)
+        .unwrap()
+        .write_data(&[0; 256])
+        .unwrap();
+    let gray = gray.into_inner();
+    let visit = |bytes: &[u8]| visit_tiff_pdf_pages_from_bytes(bytes, 32, None, 1, |_| Ok(()));
+    assert!(visit(&gray).is_err());
+
+    // Classic TIFF, one uncompressed 16x16 1-bit strip right after the IFD.
+    let tags: [(u16, u32); 6] = [
+        (256, 16),
+        (257, 16),
+        (258, 1),
+        (262, 1),
+        (273, 86),
+        (279, 32),
+    ];
+    let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+    tiff.extend_from_slice(&6u16.to_le_bytes());
+    for (tag, value) in tags {
+        tiff.extend_from_slice(&tag.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&value.to_le_bytes());
+    }
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    tiff.extend_from_slice(&[0; 32]);
+    assert_eq!(visit(&tiff).unwrap(), 1);
+}
+
+#[test]
 fn reads_multipage_tiff_beyond_previous_250_frame_cap() {
     let mut bytes = Cursor::new(Vec::new());
     {

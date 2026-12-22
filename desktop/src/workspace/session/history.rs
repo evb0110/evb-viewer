@@ -2,8 +2,8 @@
 //! reading positions and Clear History, and publish a read-only view to the UI.
 use super::{App, Path, PathBuf, ReadingView, Recent, Session, oneshot};
 use crate::workspace::recent::{Entry, LIMIT};
-use futures::{StreamExt, channel::mpsc};
-use std::sync::Arc;
+use futures::{FutureExt, StreamExt, channel::mpsc, future::Fuse};
+use std::{collections::HashSet, sync::Arc};
 
 enum Request {
     Opened(PathBuf),
@@ -37,6 +37,7 @@ impl History {
         let load_failed = recent.load_failed();
         let (requests, mut jobs) = mpsc::unbounded();
         let (updates, mut results) = mpsc::unbounded();
+        let executor = cx.background_executor().clone();
         cx.background_executor()
             .spawn(async move {
                 let publish = |r: &Recent| {
@@ -45,15 +46,55 @@ impl History {
                         load_failed: r.load_failed(),
                     });
                 };
-                recent.check_availability();
-                publish(&recent);
-                while let Some(job) = jobs.next().await {
-                    match job {
-                        Request::Opened(path) => {
-                            if let Err(error) = recent.opened(&path) {
-                                eprintln!("Cannot update recent files: {error}");
+                // A network folder can stall a stat indefinitely. Keep the history writer
+                // available, and drop the scan's result on Clear or a successful reload.
+                let scan = |recent: &Recent, pending: &mut HashSet<String>| {
+                    let paths: Vec<_> = recent
+                        .entries()
+                        .iter()
+                        .take(LIMIT)
+                        .map(|entry| entry.original_path.clone())
+                        .collect();
+                    *pending = paths.iter().cloned().collect();
+                    executor
+                        .spawn(async move {
+                            paths
+                                .into_iter()
+                                .filter(|path| !Path::new(path).is_file())
+                                .collect::<Vec<_>>()
+                        })
+                        .fuse()
+                };
+                let mut pending = HashSet::new();
+                let mut availability = scan(&recent, &mut pending);
+                loop {
+                    let job = futures::select_biased! {
+                        job = jobs.next() => job,
+                        missing = availability => {
+                            let mut changed = false;
+                            for path in missing {
+                                changed |= pending.remove(&path) && recent.mark_unavailable(&path);
                             }
+                            pending.clear();
+                            if changed {
+                                publish(&recent);
+                            }
+                            continue;
                         }
+                    };
+                    let Some(job) = job else { break };
+                    match job {
+                        Request::Opened(path) => match recent.opened(&path) {
+                            Ok(true) => {
+                                // This open is newer evidence than the in-flight scan.
+                                pending.remove(path.to_string_lossy().as_ref());
+                            }
+                            Ok(false) => continue,
+                            Err(error) => {
+                                eprintln!("Cannot update recent files: {error}");
+                                continue;
+                            }
+                        },
                         Request::Position(path, view) => match recent.remember(&path, view) {
                             Ok(false) => continue,
                             Ok(true) => {}
@@ -89,7 +130,9 @@ impl History {
                             }
                         }
                         Request::Reload => {
-                            let _ = recent.reload();
+                            if recent.reload().is_ok() {
+                                availability = scan(&recent, &mut pending);
+                            }
                         }
                         Request::Clear => {
                             if recent.clear().is_err() {
@@ -97,6 +140,8 @@ impl History {
                                     .unbounded_send(Update::Error("errors.recent.clear", None));
                                 continue;
                             }
+                            availability = Fuse::terminated();
+                            pending.clear();
                         }
                         Request::Flush(done) => {
                             let _ = done.send(());

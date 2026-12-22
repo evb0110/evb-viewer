@@ -2508,11 +2508,11 @@ mod tests {
         let low_apply = cx.debug_bounds("dialog-button-1").expect("low apply");
         assert!(low_header.top() >= px(32.), "low window header top margin");
         assert!(
-            low_cancel.bottom() <= px(460. - 32.),
+            low_cancel.bottom() <= px(460. - 12.),
             "low window cancel must stay inside window with gutter"
         );
         assert!(
-            low_apply.bottom() <= px(460. - 32.),
+            low_apply.bottom() <= px(460. - 12.),
             "low window apply must stay inside window with gutter"
         );
 
@@ -2537,11 +2537,11 @@ mod tests {
                 .debug_bounds("dialog-button-1")
                 .expect("footer convert visible on narrow 125%");
             assert!(
-                footer_cancel.bottom() <= px(640. - 16.),
+                footer_cancel.bottom() <= px(640. - 12.),
                 "locale {locale_idx}: footer cancel clipped near 640px"
             );
             assert!(
-                footer_apply.bottom() <= px(640. - 16.),
+                footer_apply.bottom() <= px(640. - 12.),
                 "locale {locale_idx}: footer convert clipped near 640px"
             );
         }

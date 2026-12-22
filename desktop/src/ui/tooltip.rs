@@ -176,6 +176,17 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
         detail: impl Into<SharedString>,
         delay: Duration,
     ) -> Self {
+        self.app_tooltip_when(label, shortcut, detail, delay, || true)
+    }
+
+    fn app_tooltip_when(
+        self,
+        label: impl Into<SharedString>,
+        shortcut: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+        delay: Duration,
+        visible: impl Fn() -> bool + 'static,
+    ) -> Self {
         let spec = TooltipSpec {
             label: label.into(),
             shortcut: shortcut.into(),
@@ -193,6 +204,7 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
         self.child(
             canvas(
                 move |_, window, _| {
+                    let spec = visible().then(|| prepaint_spec.clone());
                     let weak = window.with_global_id(
                         ElementId::Name("app-tooltip-anchor".into()),
                         |id, window| {
@@ -200,8 +212,8 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
                                 let state = state.unwrap_or_default();
                                 {
                                     let mut live = state.live.borrow_mut();
-                                    if live.spec.as_ref() != Some(&prepaint_spec) {
-                                        live.spec = Some(prepaint_spec.clone());
+                                    if live.spec != spec {
+                                        live.spec = spec;
                                         live.generation = live.generation.wrapping_add(1);
                                     }
                                 }

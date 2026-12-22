@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf, absolute},
 };
 
-const UNAVAILABLE: Blocked = Blocked::Home("dialogs.agentAssistant.providerFailureFallback");
+const UNAVAILABLE: Blocked = Blocked::Refused("dialogs.agentAssistant.providerFailureFallback");
 
 fn user_home(shell: &ShellEnvironment) -> Result<PathBuf, Blocked> {
     value(shell.get(), "HOME")
@@ -15,7 +15,7 @@ fn user_home(shell: &ShellEnvironment) -> Result<PathBuf, Blocked> {
         .ok_or(UNAVAILABLE)
 }
 
-fn expand(path: &Path, shell: &ShellEnvironment) -> Result<PathBuf, Blocked> {
+pub(super) fn expand(path: &Path, shell: &ShellEnvironment) -> Result<PathBuf, Blocked> {
     let Some(text) = path.to_str().map(str::trim) else {
         return Ok(path.to_owned());
     };
@@ -80,7 +80,7 @@ pub(super) fn apply(
 /// sessions are shared where links are supported, but sign-in stays private.
 fn ensure_shadow(base: &Path, shadow: &Path) -> Result<(), Blocked> {
     if base == shadow || crate::store::fsio::same_file(base, shadow) {
-        return Err(Blocked::Home("dialogs.agentAssistant.shadowSameAsBase"));
+        return Err(Blocked::Refused("dialogs.agentAssistant.shadowSameAsBase"));
     }
     match fs::symlink_metadata(shadow) {
         Ok(_) if shadow.is_dir() => return Ok(()),

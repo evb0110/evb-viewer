@@ -114,6 +114,7 @@ impl std::fmt::Debug for Dispatch {
 /// A row of a list the window shows on a view's menu (W17).
 pub(crate) struct ChoiceRow {
     pub label: String,
+    pub disabled: bool,
     /// A `ph:` icon name, or empty.
     pub icon: &'static str,
     /// Rows of one section sit between separators.
@@ -233,6 +234,7 @@ pub(super) struct Controls {
     equalize_notice: Option<equalize::EqualizeNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
+    recent_scroll: gpui::ScrollHandle,
     /// Persistent focus handle for the status-bar update control so keyboard
     /// focus is preserved across idle/checking/available/ready swaps.
     update_status_focus: FocusHandle,
@@ -269,6 +271,7 @@ impl Controls {
             task_manager_page: None,
             equalize_notice: None,
             recent_search: None,
+            recent_scroll: gpui::ScrollHandle::new(),
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
             pane_width: 0.0,
@@ -498,6 +501,7 @@ impl Viewer {
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
         self.controls.recent_search = None;
+        self.controls.recent_scroll = gpui::ScrollHandle::new();
         self.defaults(cx);
         self.scroll = Default::default();
         self.rotation = 0;
@@ -738,6 +742,7 @@ impl Viewer {
             has_next_page: next.is_some(),
             zoom_area: self.area_armed,
             tabs: self.tab.context.tabs,
+            can_reopen_closed_tab: crate::workspace::session::has_closed_tabs(cx),
             other_windows: crate::workspace::session::workspaces(cx)
                 .into_iter()
                 .filter(|other| other.window_id() != window.window_handle().window_id())
@@ -982,6 +987,7 @@ impl Viewer {
             }
             entries.push(
                 ui::MenuItem::new(Choice::Row(index), row.label)
+                    .disabled(row.disabled)
                     .icon(row.icon)
                     .into(),
             );
@@ -990,7 +996,7 @@ impl Viewer {
             title,
             entries,
             anchor,
-            ui::tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+            ui::menu::MenuLayout::Toolbar(ui::tokens::TAB_CONTEXT_MENU_MIN_WIDTH),
             window,
             cx,
         );
@@ -1180,7 +1186,7 @@ impl Viewer {
         label: String,
         entries: Vec<ui::MenuEntry<Choice>>,
         anchor: ui::MenuAnchor,
-        min_width: f32,
+        layout: impl Into<ui::menu::MenuLayout>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1214,7 +1220,7 @@ impl Viewer {
             }
         };
         menu.update(cx, |menu, cx| {
-            menu.open(label, entries, anchor, min_width, window, cx)
+            menu.open(label, entries, anchor, layout, window, cx)
         });
         cx.notify();
     }
@@ -1771,7 +1777,9 @@ impl Viewer {
     ) {
         let focus = self.focus_state(window, cx);
         let entries = self.command_entries(candidates, focus, cx);
+        let save = trigger == "save";
         let anchor = match self.buttons.iter().find(|(id, _)| *id == trigger) {
+            Some((_, bounds)) if !save => ui::MenuAnchor::BelowEnd(*bounds),
             Some((_, bounds)) => ui::MenuAnchor::Below(*bounds),
             None => ui::MenuAnchor::Point(window.mouse_position()),
         };
@@ -1779,7 +1787,11 @@ impl Viewer {
             text(cx, label),
             entries,
             anchor,
-            ui::tokens::TOOLBAR_SAVE_MENU_MIN_WIDTH,
+            ui::menu::MenuLayout::Toolbar(if save {
+                ui::tokens::TOOLBAR_SAVE_MENU_MIN_WIDTH
+            } else {
+                ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH
+            }),
             window,
             cx,
         );
@@ -1861,7 +1873,7 @@ impl Viewer {
         if self.converting() {
             return matches!(
                 action,
-                Action::NewTab | Action::NextTab | Action::PreviousTab
+                Action::NewTab | Action::ReopenClosedTab | Action::NextTab | Action::PreviousTab
             );
         }
         action.state(self.focus_state(window, cx)).enabled
@@ -1961,6 +1973,7 @@ impl Viewer {
         let workspace_only = matches!(
             action,
             NewTab
+                | ReopenClosedTab
                 | NewWhiteboard
                 | NextTab
                 | PreviousTab
@@ -2247,9 +2260,9 @@ impl Viewer {
                 }
             }
             ResetOpeningPage => self.set_opening_page(None, cx),
-            NewTab | NewWhiteboard | NextTab | PreviousTab | NewPaneRight | NewPaneDown
-            | SplitRight | SplitDown | MoveTabToNewWindow | MergeWindows | ToggleAssistant
-            | MaximizePane | CloseWindow | Quit => {
+            NewTab | ReopenClosedTab | NewWhiteboard | NextTab | PreviousTab | NewPaneRight
+            | NewPaneDown | SplitRight | SplitDown | MoveTabToNewWindow | MergeWindows
+            | ToggleAssistant | MaximizePane | CloseWindow | Quit => {
                 cx.emit(super::TabEvent::Workspace(action));
             }
             Menu => {

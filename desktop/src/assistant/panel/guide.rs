@@ -430,20 +430,26 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                 .gap(px(tokens::SPACE_SM * scale))
                 .child(
                     div()
-                        .id(("mcp-guide-command", idx))
                         .flex_1()
                         .min_w_0()
-                        .p(px(tokens::SPACE_6XL * scale))
+                        .overflow_hidden()
                         .rounded(px(tokens::RADIUS_MD))
                         .border_1()
                         .border_color(theme.border)
                         .bg(theme.elevated)
-                        .font_family(mono)
-                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                        .text_color(theme.text)
-                        .whitespace_nowrap()
-                        .child(snippet.clone())
-                        .overflow_x_scrollbar(),
+                        .child(
+                            div()
+                                .id(("mcp-guide-command", idx))
+                                .w_full()
+                                .min_w_0()
+                                .p(px(tokens::SPACE_6XL * scale))
+                                .font_family(mono)
+                                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                                .text_color(theme.text)
+                                .whitespace_nowrap()
+                                .child(snippet.clone())
+                                .overflow_x_scrollbar(),
+                        ),
                 )
                 .child(copy_btn),
         );

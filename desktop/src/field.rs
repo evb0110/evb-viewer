@@ -295,7 +295,7 @@ impl Field {
         field.font_size = tokens::TEXT_SIZE_BODY * scale;
         field.line_height = 20.0 * scale;
         field.align = align;
-        field.font_family = Some(tokens::FONT_MONO[0]);
+        field.font_family = Some(crate::ui::mono_font(cx));
         field
     }
 
@@ -311,6 +311,7 @@ impl Field {
         field.font_size = tokens::TEXT_SIZE_BODY_SM * scale;
         field.line_height = 20.0 * scale;
         field.align = TextAlign::Center;
+        field.font_family = Some(crate::ui::mono_font(cx));
         field
     }
 
@@ -651,23 +652,11 @@ impl Field {
     /// Updates scale and density of an inline text/search field (`FieldFrame`) in place.
     pub(crate) fn set_inline_text_layout(
         &mut self,
-        compact: bool,
-        scale: f32,
+        font_size: f32,
+        line_height: f32,
         cx: &mut Context<Self>,
     ) {
-        let font_size = if compact {
-            tokens::FONT_SIZE_XS * scale
-        } else {
-            tokens::FONT_SIZE_SM * scale
-        };
-        let line_height = if compact {
-            tokens::CONTROL_LINE_HEIGHT_XS * scale
-        } else {
-            tokens::CONTROL_LINE_HEIGHT_SM * scale
-        };
-        if (self.font_size - font_size).abs() > 1e-3
-            || (self.line_height - line_height).abs() > 1e-3
-        {
+        if self.needs_inline_text_layout(font_size, line_height) {
             self.font_size = font_size;
             self.line_height = line_height;
             self.layout = None;
@@ -675,17 +664,7 @@ impl Field {
         }
     }
 
-    pub(crate) fn needs_inline_text_layout(&self, compact: bool, scale: f32) -> bool {
-        let font_size = if compact {
-            tokens::FONT_SIZE_XS * scale
-        } else {
-            tokens::FONT_SIZE_SM * scale
-        };
-        let line_height = if compact {
-            tokens::CONTROL_LINE_HEIGHT_XS * scale
-        } else {
-            tokens::CONTROL_LINE_HEIGHT_SM * scale
-        };
+    pub(crate) fn needs_inline_text_layout(&self, font_size: f32, line_height: f32) -> bool {
         (self.font_size - font_size).abs() > 1e-3 || (self.line_height - line_height).abs() > 1e-3
     }
 
@@ -732,6 +711,35 @@ impl Field {
     pub fn compact(mut self) -> Self {
         self.font_size = tokens::FONT_SIZE_XS;
         self
+    }
+
+    /// Shapes the text in the monospace face, for paths, names and flags.
+    pub(crate) fn monospace(mut self, cx: &App) -> Self {
+        self.font_family = Some(crate::ui::mono_font(cx));
+        self
+    }
+
+    /// Puts the caret at the start, so a long value left alone shows its head.
+    pub(crate) fn rest(&mut self) {
+        self.anchor = 0;
+        self.head = 0;
+        self.affinity = Affinity::Downstream;
+    }
+
+    /// Turns a single-line field into a password field with the same text, or
+    /// back, as changing the `type` of Stable's input does.
+    pub(crate) fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        let (mode, direction) = if masked {
+            (Mode::Password, BaseDirection::Ltr)
+        } else {
+            (Mode::Search, BaseDirection::Auto)
+        };
+        if self.mode != mode {
+            self.mode = mode;
+            self.direction = direction;
+            self.layout = None;
+            cx.notify();
+        }
     }
 
     /// Whether an IME composition preedit is currently active.

@@ -17,9 +17,9 @@ use gpui::{
     AnyElement, App, AppContext as _, BoxShadow, ClickEvent, ClipboardItem, Context, Entity,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred, div, point,
-    prelude::FluentBuilder as _, px, rgba,
+    prelude::FluentBuilder as _, px, relative, rgba,
 };
-use gpui_component::{Icon, Sizable as _, Size};
+use gpui_component::{Icon, Sizable as _, Size, spinner::Spinner};
 use std::{
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
@@ -141,6 +141,7 @@ pub struct ToastItem {
     pub copy_text: Option<SharedString>,
     pub lifetime: ToastLifetime,
     pub dismissible: bool,
+    pub spinning: bool,
     pub actions: Vec<ToastAction>,
     /// Called once when explicitly dismissed (individually or via Dismiss all).
     pub on_dismiss: Option<WindowCallback>,
@@ -166,6 +167,7 @@ impl ToastItem {
                 ToastTone::Info | ToastTone::Success | ToastTone::Warning => ToastLifetime::Default,
             },
             dismissible: true,
+            spinning: false,
             actions: Vec::new(),
             on_dismiss: None,
             on_expire: None,
@@ -231,6 +233,7 @@ impl ToastItem {
         self.copy_text.hash(&mut hasher);
         self.lifetime.hash(&mut hasher);
         self.dismissible.hash(&mut hasher);
+        self.spinning.hash(&mut hasher);
         for action in &self.actions {
             action.id.hash(&mut hasher);
             action.label.hash(&mut hasher);
@@ -567,6 +570,7 @@ impl ToastHost {
                     continue;
                 }
                 entry.remaining = Some(remaining - elapsed);
+                changed = true;
             }
             kept.push(entry);
         }
@@ -716,11 +720,10 @@ impl Render for ToastHost {
                     ToastTone::Warning => tone_colors.2,
                     ToastTone::Error => tone_colors.3,
                 };
-                let card_border = match item.tone {
-                    ToastTone::Error => tone_colors.3.opacity(0.45),
-                    ToastTone::Warning => tone_colors.2.opacity(0.5),
-                    ToastTone::Info | ToastTone::Success => border_default,
-                };
+                let progress = entry
+                    .remaining
+                    .zip(item.lifetime.duration())
+                    .map(|(left, total)| (left.as_secs_f32() / total.as_secs_f32()).clamp(0., 1.));
                 let aria_text = match &item.description {
                     Some(desc) => SharedString::from(format!("{}. {}", item.title, desc)),
                     None => item.title.clone(),
@@ -907,6 +910,8 @@ impl Render for ToastHost {
                 div()
                     .id(SharedString::from(format!("toast-{id}")))
                     .occlude()
+                    .relative()
+                    .overflow_hidden()
                     .w(px(tokens::TOASTER_WIDTH))
                     .flex()
                     .flex_row()
@@ -914,9 +919,9 @@ impl Render for ToastHost {
                     .gap(px(tokens::SPACE_9XL))
                     .px(px(tokens::SPACE_12XL))
                     .py(px(tokens::SPACE_9XL))
-                    .rounded(px(tokens::RADIUS_2XL))
+                    .rounded(px(tokens::RADIUS_XL))
                     .border_1()
-                    .border_color(card_border)
+                    .border_color(border_default)
                     .bg(popover_bg)
                     .text_color(popover_fg)
                     .shadow(shadows.clone())
@@ -925,11 +930,17 @@ impl Render for ToastHost {
                             .flex_none()
                             .pt(px(tokens::SPACE_3XS))
                             .text_color(tone_color)
-                            .child(
+                            .child(if item.spinning {
+                                Spinner::new()
+                                    .icon(Icon::empty().path("ph:circle-notch"))
+                                    .with_size(Size::Size(px(tokens::CONTROL_ICON_SM)))
+                                    .into_any_element()
+                            } else {
                                 Icon::empty()
                                     .with_size(Size::Size(px(tokens::CONTROL_ICON_SM)))
-                                    .path(item.tone.icon()),
-                            ),
+                                    .path(item.tone.icon())
+                                    .into_any_element()
+                            }),
                     )
                     .child(
                         div()
@@ -977,6 +988,23 @@ impl Render for ToastHost {
                             }),
                     )
                     .children(dismiss_button)
+                    .children(progress.map(|fraction| {
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(tokens::SPACE_SM))
+                            .rounded_full()
+                            .bg(rgba(palette.bg_accented))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fraction))
+                                    .rounded_full()
+                                    .bg(tone_color),
+                            )
+                    }))
                     .into_any_element()
             })
             .collect();

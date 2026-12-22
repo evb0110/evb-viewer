@@ -13,8 +13,9 @@
 use super::{
     tokens::{
         COMPACT_TOUCH_TARGET, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM,
-        CONTROL_RADIUS, FOCUS_RING_WIDTH, FONT_SIZE_BASE, FONT_SIZE_SM, FONT_SIZE_XS,
-        OPACITY_DISABLED, SPACE_3XL, SPACE_3XS, SPACE_6XL, SPACE_SM,
+        CONTROL_LINE_HEIGHT_SM, CONTROL_LINE_HEIGHT_XS, CONTROL_RADIUS, FOCUS_RING_WIDTH,
+        FONT_SIZE_BASE, FONT_SIZE_SM, FONT_SIZE_XS, OPACITY_DISABLED, SPACE_3XL, SPACE_3XS,
+        SPACE_6XL, SPACE_SM, TEXT_SIZE_BODY_SM,
     },
     tooltip::TooltipExt as _,
 };
@@ -133,6 +134,7 @@ pub fn search_field(
         field: search.read(cx).field.clone(),
         placeholder: placeholder.into(),
         icon: Some("ph:magnifying-glass"),
+        icon_size: CONTROL_ICON_SM,
         clear_label: Some(clear_label.into()),
         on_clear: Some(Rc::new(move |window, cx| {
             clear_entity.update(cx, |s, cx| s.clear(window, cx));
@@ -143,6 +145,7 @@ pub fn search_field(
         invalid: false,
         height: CONTROL_HEIGHT_SM,
         touch: false,
+        neutral: false,
     }
 }
 
@@ -160,6 +163,7 @@ pub fn text_field(
         field: field.clone(),
         placeholder: placeholder.into(),
         icon: None,
+        icon_size: CONTROL_ICON_SM,
         clear_label: None,
         on_clear: None,
         trailing: Vec::new(),
@@ -168,6 +172,7 @@ pub fn text_field(
         invalid: false,
         height: CONTROL_HEIGHT_SM,
         touch: false,
+        neutral: false,
     }
 }
 
@@ -180,6 +185,7 @@ pub struct FieldFrame {
     field: Entity<Field>,
     placeholder: SharedString,
     icon: Option<&'static str>,
+    icon_size: f32,
     clear_label: Option<SharedString>,
     on_clear: Option<ClearHandler>,
     trailing: Vec<AnyElement>,
@@ -188,6 +194,7 @@ pub struct FieldFrame {
     invalid: bool,
     height: f32,
     touch: bool,
+    neutral: bool,
 }
 
 impl FieldFrame {
@@ -206,9 +213,27 @@ impl FieldFrame {
         self
     }
 
+    /// Stable's neutral, 28 px Recent search input.
+    pub fn neutral_small(mut self) -> Self {
+        self.height = 28.0;
+        self.neutral = true;
+        self
+    }
+
+    /// Stable's `size="sm"` input, for rows of a settings form.
+    pub fn small(mut self) -> Self {
+        self.height = 28.0;
+        self
+    }
+
     /// Sets or removes the leading Phosphor icon (e.g. `Some("ph:user")` or `None`).
     pub fn icon(mut self, icon: Option<&'static str>) -> Self {
         self.icon = icon;
+        self
+    }
+
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = size;
         self
     }
 
@@ -258,22 +283,40 @@ impl RenderOnce for FieldFrame {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let compact = self.height <= CONTROL_HEIGHT_XS;
-        let text_size = if compact { FONT_SIZE_XS } else { FONT_SIZE_SM };
+        let (text_size, line_height) = if self.height <= CONTROL_HEIGHT_XS {
+            (FONT_SIZE_XS, CONTROL_LINE_HEIGHT_XS)
+        } else if self.height < CONTROL_HEIGHT_SM {
+            (TEXT_SIZE_BODY_SM, CONTROL_LINE_HEIGHT_SM)
+        } else {
+            (FONT_SIZE_SM, CONTROL_LINE_HEIGHT_SM)
+        };
         let (is_empty, needs_layout) = {
             let read = self.field.read(cx);
             (
                 read.text().is_empty() && !read.is_composing(),
-                read.is_bare() && read.needs_inline_text_layout(compact, scale),
+                read.is_bare()
+                    && read.needs_inline_text_layout(text_size * scale, line_height * scale),
             )
         };
         if needs_layout {
             self.field.update(cx, |field, cx| {
-                field.set_inline_text_layout(compact, scale, cx);
+                field.set_inline_text_layout(text_size * scale, line_height * scale, cx);
             });
         }
         let focus_handle = self.field.focus_handle(cx);
         let focused = focus_handle.is_focused(window);
+        let focus_ink = if self.invalid {
+            theme.error
+        } else if self.neutral {
+            let palette = if dark {
+                super::tokens::DARK
+            } else {
+                super::tokens::LIGHT
+            };
+            gpui::rgba(palette.border_inverted).into()
+        } else {
+            theme.primary
+        };
         let disabled = self.disabled;
         let show_clear = !is_empty && !disabled && self.clear_label.is_some();
 
@@ -293,18 +336,13 @@ impl RenderOnce for FieldFrame {
             .border_color(if self.invalid {
                 theme.error
             } else if focused && !disabled {
-                theme.primary
+                focus_ink
             } else {
                 theme.strong_border
             })
             .when(focused && !disabled, |el| {
                 el.shadow(vec![BoxShadow {
-                    color: if self.invalid {
-                        theme.error
-                    } else {
-                        theme.primary
-                    }
-                    .opacity(0.25),
+                    color: focus_ink.opacity(0.25),
                     offset: point(px(0.), px(0.)),
                     blur_radius: px(0.),
                     spread_radius: px(FOCUS_RING_WIDTH),
@@ -324,7 +362,7 @@ impl RenderOnce for FieldFrame {
             frame = frame.child(
                 svg()
                     .path(icon)
-                    .size(px(CONTROL_ICON_SM * scale))
+                    .size(px(self.icon_size * scale))
                     .flex_none()
                     .text_color(theme.dimmed),
             );

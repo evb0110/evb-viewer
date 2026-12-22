@@ -458,7 +458,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             .collect();
 
         let is_table = self.variant == RadioCardVariant::Table;
-        let (pad_y, pad_x) = if is_table {
+        let compact_table = is_table && self.compact;
+        let (pad_y, pad_x) = if compact_table {
+            (tokens::SPACE_6XL, tokens::SPACE_9XL)
+        } else if is_table {
             // Stable (`AppRadioGroup.vue` `.app-radio-group--table.app-radio-group--md`):
             // 4 px vertical, 10 px horizontal (~66 px for a 3-line card).
             (tokens::SPACE_SM, tokens::SPACE_6XL)
@@ -548,7 +551,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 .track_focus(&handle)
                 .relative()
                 .flex()
-                .when_else(is_table, |el| el.items_center(), |el| el.items_start())
+                .when_else(
+                    is_table && !compact_table,
+                    |el| el.items_center(),
+                    |el| el.items_start(),
+                )
                 .when(is_horizontal, |el| el.flex_1().min_w_0())
                 .when(!is_horizontal, |el| el.w_full().min_w_0())
                 .py(s(pad_y))
@@ -661,7 +668,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .h(s(tokens::CONTROL_ICON_MD))
+                        .h(s(if compact_table {
+                            tokens::CONTROL_LINE_HEIGHT_XS
+                        } else {
+                            tokens::CONTROL_ICON_MD
+                        }))
                         .child(circle),
                 );
             }
@@ -701,8 +712,16 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                     .min_w_0()
                     .whitespace_normal()
                     .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-                    .line_height(relative(tokens::LINE_HEIGHT_SM))
-                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(relative(if compact_table {
+                        tokens::LINE_HEIGHT_XS
+                    } else {
+                        tokens::LINE_HEIGHT_SM
+                    }))
+                    .font_weight(if compact_table {
+                        FontWeight::NORMAL
+                    } else {
+                        FontWeight::MEDIUM
+                    })
                     .text_color(if item_disabled {
                         theme.muted
                     } else if is_selected {
@@ -752,7 +771,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 .flex_col()
                 .flex_1()
                 .min_w_0()
-                .gap(s(tokens::SPACE_3XS))
+                .when(!compact_table, |el| el.gap(s(tokens::SPACE_3XS)))
                 .child(header);
 
             if let Some(desc) = &opt.description {
@@ -1034,7 +1053,11 @@ impl RenderOnce for RadioGroup {
                 option.control(Role::RadioButton)
             };
             row.when(active, |row| row.aria_active_descendant())
-                .gap(pad(tokens::SPACE_3XL))
+                .gap(pad(if is_horizontal {
+                    tokens::SPACE_SM
+                } else {
+                    tokens::SPACE_3XL
+                }))
                 .child(circle)
                 .child(div().min_w_0().whitespace_normal().child(label))
         });
@@ -1043,7 +1066,7 @@ impl RenderOnce for RadioGroup {
             h_flex()
                 .flex_wrap()
                 .items_center()
-                .gap_x(pad(tokens::SPACE_10XL))
+                .gap_x(pad(tokens::SPACE_9XL))
                 .gap_y(pad(tokens::SPACE_SM))
                 .children(items)
         } else {

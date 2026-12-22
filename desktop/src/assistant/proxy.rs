@@ -17,14 +17,14 @@ use std::{
     time::Duration,
 };
 
+use super::limits::{MAX_MESSAGE_BYTES as MAX_MESSAGE, TOOL_CALL_TIMEOUT as TIMEOUT};
+
 const SUFFIX: &str = "app.asar/scripts/evb-mcp-proxy.mjs";
 /// Native CLI argument that starts the stdio-to-loopback MCP proxy without
 /// Electron's `ELECTRON_RUN_AS_NODE=1` or `app.asar` path.
 pub const NATIVE_ARG: &str = "--mcp-proxy";
 const DEFAULT_PORT: &str = "38672";
-const TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_BATCH: usize = 32;
-const MAX_MESSAGE: usize = 8 << 20;
 
 /// Recognizes either the native `evb-viewer-next --mcp-proxy` invocation or
 /// Electron's legacy `ELECTRON_RUN_AS_NODE=1 .../app.asar/scripts/evb-mcp-proxy.mjs`

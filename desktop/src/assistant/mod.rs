@@ -4,6 +4,7 @@ pub mod bridge;
 pub mod chat;
 pub mod codex_registration;
 pub mod http;
+pub mod limits;
 pub mod mcp;
 pub mod models;
 pub mod panel;
