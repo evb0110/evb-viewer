@@ -117,6 +117,117 @@ fn a_legacy_secret_asks_for_reauthorization_and_a_native_one_launches() {
 }
 
 #[test]
+fn pi_uses_the_account_folder_before_the_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Box::new(Memory::new()));
+    let shell = ShellEnvironment::new(vec![
+        ("TERM".into(), "xterm".into()),
+        ("HOME".into(), dir.path().into()),
+        ("PI_CODING_AGENT_DIR".into(), "~/default".into()),
+    ]);
+    let mut pi = Instance::slot(Driver::Pi, "pi-work");
+    pi.binary_path = Some(std::env::current_exe().unwrap());
+    pi.home_path = Some(r"  ~\work account  ".into());
+    let folder = |instance: &Instance| {
+        let launch = prepare(instance, &store, &shell).unwrap();
+        PathBuf::from(value(&launch.env, "PI_CODING_AGENT_DIR").unwrap())
+    };
+    assert_eq!(folder(&pi), dir.path().join("work account"));
+    pi.home_path = None;
+    assert_eq!(folder(&pi), dir.path().join("default"));
+    pi.environment.push(EnvEntry {
+        name: "PI_CODING_AGENT_DIR".into(),
+        value: Some("relative-folder".into()),
+        secret: false,
+        legacy_blob: false,
+    });
+    assert_eq!(
+        folder(&pi),
+        std::env::current_dir().unwrap().join("relative-folder")
+    );
+}
+
+#[test]
+fn codex_shadow_shares_configuration_but_keeps_its_own_login() {
+    use std::fs;
+    let (dir, path) = profile();
+    let store = Store::open(dir.path(), Box::new(Memory::new()));
+    let shell = ShellEnvironment::new(vec![
+        ("TERM".into(), "xterm".into()),
+        ("HOME".into(), dir.path().into()),
+        ("CODEX_HOME".into(), dir.path().join("inherited").into()),
+    ]);
+    let base = dir.path().join("base");
+    let shadow = dir.path().join("work");
+    fs::create_dir(&base).unwrap();
+    fs::create_dir(base.join("sessions")).unwrap();
+    let private = [
+        "auth.json",
+        "auth.lock",
+        "models_cache.json",
+        "log",
+        "memories",
+        "tmp",
+        ".DS_Store",
+    ];
+    for entry in private.into_iter().chain(["config.toml"]) {
+        fs::write(base.join(entry), entry).unwrap();
+    }
+    let file = serde_json::json!({"version": 1, "instances": [{
+        "id": "codex", "driver": "codex", "enabled": true, "displayName": "Work",
+        "homePath": "~/base", "shadowHomePath": "~/work",
+        "binaryPath": std::env::current_exe().unwrap(),
+    }]})
+    .to_string();
+    fs::write(&path, &file).unwrap();
+    let Load::Ok(mut accounts) = load(dir.path()) else {
+        panic!()
+    };
+    let mut codex = accounts.remove(0);
+    let launch = prepare(&codex, &store, &shell).unwrap();
+    assert_eq!(value(&launch.env, "CODEX_HOME"), Some(shadow.as_os_str()));
+    assert!(shadow.is_dir());
+    for entry in private {
+        assert!(!shadow.join(entry).is_symlink() && !shadow.join(entry).exists());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&shadow).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        for entry in ["config.toml", "sessions"] {
+            assert_eq!(fs::read_link(shadow.join(entry)).unwrap(), base.join(entry));
+        }
+    }
+    fs::write(shadow.join("auth.json"), "work login").unwrap();
+    fs::write(base.join("added-later"), "").unwrap();
+    prepare(&codex, &store, &shell).unwrap();
+    assert_eq!(
+        fs::read_to_string(shadow.join("auth.json")).unwrap(),
+        "work login"
+    );
+    assert_eq!(
+        fs::read_to_string(base.join("auth.json")).unwrap(),
+        "auth.json"
+    );
+    assert!(!shadow.join("added-later").exists());
+    codex.home_path = Some(shadow);
+    assert_eq!(
+        prepare(&codex, &store, &shell).err(),
+        Some(Blocked::Home("dialogs.agentAssistant.shadowSameAsBase"))
+    );
+    codex.home_path = None;
+    codex.shadow_home_path = Some(base.join("auth.json"));
+    assert!(matches!(
+        prepare(&codex, &store, &shell),
+        Err(Blocked::Home(_))
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), file);
+}
+
+#[test]
 fn a_missing_cli_is_reported_and_nothing_is_searched_beyond_the_named_places() {
     let dir = tempfile::tempdir().unwrap();
     let mut claude = Instance::slot(Driver::Claude, "claude");
