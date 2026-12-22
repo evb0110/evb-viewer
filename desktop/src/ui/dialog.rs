@@ -125,6 +125,7 @@ pub struct Dialog {
     keyboard: bool,
     panel_layout: bool,
     header_border: bool,
+    scrollbar_gutter: bool,
     close_ring: bool,
     width: f32,
     close_label: Option<SharedString>,
@@ -149,6 +150,7 @@ impl Dialog {
             keyboard: true,
             panel_layout: false,
             header_border: true,
+            scrollbar_gutter: true,
             close_ring: true,
             width: tokens::MODAL_MAX_WIDTH,
             close_label: None,
@@ -192,6 +194,13 @@ impl Dialog {
     #[allow(dead_code)]
     pub fn header_border(mut self, show: bool) -> Self {
         self.header_border = show;
+        self
+    }
+
+    /// Reserve a balanced scrollbar gutter on the dialog's inline edges (default on).
+    /// Set to `false` for dialogs matching Stable's 24 px modal padding.
+    pub fn scrollbar_gutter(mut self, show: bool) -> Self {
+        self.scrollbar_gutter = show;
         self
     }
 
@@ -316,6 +325,8 @@ impl RenderOnce for Dialog {
         };
         let inline = if self.panel_layout {
             tokens::SPACE_16XL
+        } else if !self.scrollbar_gutter {
+            padding
         } else {
             padding + tokens::SCROLLBAR_SIZE
         };
@@ -588,7 +599,8 @@ impl RenderOnce for Dialog {
             .flex_col()
             .overflow_hidden()
             .w(px(width))
-            .max_h(px((f32::from(viewport.height) - gutter).max(0.)))
+            .max_w_full()
+            .max_h_full()
             .rounded(pad(tokens::RADIUS_3XL))
             .bg(theme.overlay)
             .text_color(theme.text)
@@ -635,6 +647,7 @@ impl RenderOnce for Dialog {
         }
         let dismiss = self.on_dismiss;
         let on_bounds = self.on_bounds;
+        let scrim_pad = if wide { gutter } else { gutter * 0.5 };
         div()
             .absolute()
             .inset_0()
@@ -642,6 +655,7 @@ impl RenderOnce for Dialog {
             .flex()
             .items_center()
             .justify_center()
+            .p(px(scrim_pad))
             .bg(theme.scrim)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.prevent_default();

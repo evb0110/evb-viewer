@@ -1821,6 +1821,8 @@ impl Viewer {
 
         let mut modal = ui::Dialog::new(&shell.focus, strings.text("optimizePdf.title").to_owned())
             .width(tokens::OPTIMIZE_DIALOG_MAX_WIDTH)
+            .scrollbar_gutter(false)
+            .close_ring(false)
             .keyboard(false)
             .child(body);
         if !saving_locked {
