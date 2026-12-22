@@ -107,6 +107,7 @@ pub fn write_images(
                                         data,
                                         DEFAULT_MAX_IMAGE_PIXELS,
                                         None,
+                                        name,
                                     )?;
                                     Ok(vec![(page, rotation)])
                                 } else {
@@ -187,7 +188,7 @@ pub fn write_images(
                 let data = host.input(index)?;
                 if name_has_extension(name, &["jpeg", "jpg"]) {
                     let (page, rotation) =
-                        image::read_oriented_jpeg_page(data, DEFAULT_MAX_IMAGE_PIXELS, None)?;
+                        image::read_oriented_jpeg_page(data, DEFAULT_MAX_IMAGE_PIXELS, None, name)?;
                     emit(page, rotation)?;
                 } else {
                     image::visit_image_pages_from_loaded_file_bytes(

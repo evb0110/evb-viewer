@@ -89,7 +89,12 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<usize>
     let names = &options.names;
     let width = options.image_page_width_points;
     if !names.iter().any(|name| is_document(name)) {
-        return write_images(host, host.create("output")?, names, 0, names.len(), width);
+        let output = LazyOutput { host, file: None };
+        let result = write_images(host, output, names, 0, names.len(), width);
+        if result.is_err() {
+            host.remove("output")?;
+        }
+        return result;
     }
     // Keep a run of images together, so a mixed book is assembled once.
     let mut parts = Vec::new();
