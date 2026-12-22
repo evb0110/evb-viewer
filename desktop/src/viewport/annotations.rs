@@ -109,14 +109,18 @@ impl Document {
 
     /// The top right of the annotation as painted, including the view rotation.
     pub(super) fn note_anchor(&self, draft: &NoteDraft) -> Option<Point<Pixels>> {
+        self.note_marker_corners(draft)?
+            .into_iter()
+            .reduce(|a, b| point(a.x.max(b.x), a.y.min(b.y)))
+    }
+
+    /// The four corners of the note's page marker in window pixels, including view rotation.
+    pub(super) fn note_marker_corners(&self, draft: &NoteDraft) -> Option<[Point<Pixels>; 4]> {
         let placed = Placed {
             placement: self.text.placement(draft.page())?,
             page: *self.pages.get(draft.page() - 1)?,
         };
-        placed
-            .corners(draft.marker()?)
-            .into_iter()
-            .reduce(|a, b| point(a.x.max(b.x), a.y.min(b.y)))
+        Some(placed.corners(draft.marker()?))
     }
 
     /// Four logical pixels at the current zoom, in fractions of the page.
