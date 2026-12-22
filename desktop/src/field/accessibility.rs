@@ -100,10 +100,19 @@ impl Text {
         layout: &Layout<Piece>,
         bounds: Bounds<Pixels>,
         first: usize,
+        scroll_x: f32,
         scale: f32,
     ) {
         self.prepared.set(Some(Frame {
-            runs: runs(&field.text, layout, bounds, first, scale, field.line_height),
+            runs: runs(
+                &field.text,
+                layout,
+                bounds,
+                first,
+                scroll_x,
+                scale,
+                field.line_height,
+            ),
             anchor: field.anchor,
             head: field.head,
             affinity: field.affinity,
@@ -155,10 +164,11 @@ fn runs<P>(
     layout: &Layout<P>,
     bounds: Bounds<Pixels>,
     first: usize,
+    scroll_x: f32,
     scale: f32,
     line_height: f32,
 ) -> Vec<Run> {
-    let x = f32::from(bounds.left());
+    let x = f32::from(bounds.left()) - scroll_x;
     let mut result = Vec::new();
     for (index, line) in layout.lines.iter().enumerate() {
         let top = f32::from(bounds.top()) + line_y(index, first, line_height);
@@ -270,6 +280,7 @@ mod tests {
             &layout,
             Bounds::new(point(px(8.), px(60.)), size(px(width), px(70.))),
             first,
+            0.,
             2.,
             LINE_HEIGHT,
         )
@@ -332,5 +343,32 @@ mod tests {
             long.len()
         );
         assert!(wide[0].offsets.iter().all(|&n| long.is_char_boundary(n)));
+    }
+
+    #[test]
+    fn horizontal_scroll_shifts_accesskit_run_bounds_at_1x_and_2x() {
+        let text = "a".repeat(40);
+        let layout = text_layout::layout(
+            &text,
+            10_000.,
+            BaseDirection::Auto,
+            &mut |text, range, _| {
+                let count = text[range].graphemes(true).count();
+                Shaped {
+                    advances: vec![8.; count],
+                    width: count as f32 * 8.,
+                    payload: (),
+                }
+            },
+        );
+        let bounds = Bounds::new(point(px(20.), px(10.)), size(px(100.), px(20.)));
+        let scroll_x = 224.0;
+        let at_2x = runs(&text, &layout, bounds, 0, scroll_x, 2.0, LINE_HEIGHT);
+        let rect_2x = at_2x[0].node.bounds().unwrap();
+        // Right edge of 320px text scrolled by 224px inside x=20 field: (20 + 320 - 224) * 2 = 232.
+        assert!((rect_2x.x1 - 232.0).abs() < 0.01, "got {rect_2x:?}");
+        let at_1x = runs(&text, &layout, bounds, 0, scroll_x, 1.0, LINE_HEIGHT);
+        let rect_1x = at_1x[0].node.bounds().unwrap();
+        assert!((rect_1x.x1 - 116.0).abs() < 0.01, "got {rect_1x:?}");
     }
 }

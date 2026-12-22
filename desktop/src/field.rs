@@ -1714,11 +1714,13 @@ impl Element for FieldElement {
         let layout = field.layout(window);
         self.first_line = field.first_visible(&layout);
         if let Some(access) = &self.access {
+            let scroll_x = field.horizontal_scroll(&layout, bounds);
             access.prepare(
                 field,
                 &layout,
                 bounds,
                 self.first_line,
+                scroll_x,
                 window.scale_factor(),
             );
         }
