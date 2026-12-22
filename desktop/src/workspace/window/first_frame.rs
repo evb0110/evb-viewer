@@ -664,3 +664,29 @@ fn the_toolbar_knows_the_exact_page_area(cx: &mut TestAppContext) {
     }
     rig.finish();
 }
+
+/// A window that draws its own frame has a border inside its shadow. Pages fitted to an area with
+/// the border and then to the one without it are resized twice in every frame, so no old picture
+/// stays up until a zoomed page is sharp.
+#[gpui::test]
+fn the_page_area_leaves_out_the_border_of_a_drawn_frame(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(crate::store::testing::scratch("frame-border"), cx);
+    let window = rig.handle.window();
+    let left = gpui::Tiling {
+        left: true,
+        ..Default::default()
+    };
+    for scale in [1., 1.25, 1.5, 2.] {
+        rig.view.simulate_scale_factor_change(scale);
+        for tiling in [gpui::Tiling::default(), left, gpui::Tiling::tiled()] {
+            let frame = gpui::Decorations::Client { tiling };
+            rig.view.simulate_window_decorations_change(window, frame);
+            for width in [700., 1100.] {
+                rig.resize(width);
+                let areas = rig.settle();
+                assert!(areas.fits(), "{width} at {scale}: {:?}", areas.areas);
+            }
+        }
+    }
+    rig.finish();
+}

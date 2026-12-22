@@ -86,15 +86,22 @@ use std::borrow::Cow;
 pub type Root = gpui_component::Root;
 
 /// The window as the app sees it: Stable's `100vw` by `100vh`. A
-/// client-decorated Linux window is larger than this by the shadow margin the
-/// root draws around the frame, and `viewport_size` includes that margin.
+/// client-decorated Linux window is larger than this by the shadow margin and
+/// the 1 px border the root draws on every side that is not tiled, and
+/// `viewport_size` includes both.
 pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
     let margin = gpui_component::window_paddings(window);
     let viewport = window.viewport_size();
-    let snap = |margin| window.pixel_snap(margin);
+    let gpui::Decorations::Client { tiling } = window.window_decorations() else {
+        return viewport;
+    };
+    let snap = |margin, tiled: bool| {
+        let border = if tiled { px(0.) } else { px(1.) };
+        window.pixel_snap(margin) + window.pixel_snap(border)
+    };
     gpui::size(
-        viewport.width - snap(margin.left) - snap(margin.right),
-        viewport.height - snap(margin.top) - snap(margin.bottom),
+        viewport.width - snap(margin.left, tiling.left) - snap(margin.right, tiling.right),
+        viewport.height - snap(margin.top, tiling.top) - snap(margin.bottom, tiling.bottom),
     )
 }
 
