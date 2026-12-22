@@ -2613,6 +2613,7 @@ export default {
         rangePlaceholder: 'ex. 1-3, 7, 10-12',
         invalidRange: 'Saisissez une plage de pages valide.',
         selectionTooLarge: 'Cette sélection partielle est trop grande. Réduisez la plage de pages et réessayez.',
+        format: "Format d'image",
         exportImagesAction: 'Exporter des images',
         exportTiffAction: 'Exporter en TIFF',
         dialogDescription: 'Choisissez les pages à exporter et la portée à utiliser.',

@@ -3,11 +3,15 @@
 use super::{Action, Command, Dialog, Panel, Viewer};
 use crate::{
     field::{self, Field},
+    jobs::Stop,
     layout::ViewMode,
     ocr::chooser,
-    output::{Conversion, Export, Format, Orientation, Print},
+    output::{
+        Conversion, Export, Format, Orientation, Print,
+        djvu_convert::{self, DjvuConvertInfo, PageMetric, SizeEstimate, SourceEstimate},
+    },
     shell::{catalog::Strings, settings::Settings, theme::Theme},
-    ui::{self, tokens},
+    ui::{self, Select, SelectChanged, SelectOption, tokens},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton,
@@ -18,55 +22,57 @@ use std::collections::BTreeSet;
 /// Materialization cap matching Stable `PRINT_PAGE_RANGE_MATERIALIZATION_LIMIT`.
 const MAX_MATERIALIZED_PAGES: usize = 100_000;
 
-/// Effective-pixel cap for DjVu direct-raster PDF conversion, matching Stable
-/// `DJVU_PDF_DIRECT_CONVERSION_EFFECTIVE_PIXEL_LIMIT` (`djvuConversionPolicy.ts`, R08.4).
-const DJVU_DIRECT_EFFECTIVE_PIXEL_LIMIT: u128 = 8_000_000_000;
-const DJVU_FALLBACK_PAGE_AREA_SQ_IN: f64 = 8.5 * 11.0;
-const DJVU_DEFAULT_SOURCE_DPI: u32 = 300;
+#[cfg(test)]
+type InfoLoaderFn =
+    Box<dyn FnMut() -> Result<DjvuConvertInfo, crate::engine::Error> + Send + 'static>;
+#[cfg(test)]
+type EstimateLoaderFn = Box<
+    dyn FnMut(&DjvuConvertInfo) -> Result<Vec<SizeEstimate>, crate::engine::Error> + Send + 'static,
+>;
 
-fn djvu_source_pixels(
+#[cfg(test)]
+#[derive(Default)]
+struct TestDjvuHooks {
+    info_loader: Option<InfoLoaderFn>,
+    estimate_loader: Option<EstimateLoaderFn>,
+}
+
+#[cfg(test)]
+static TEST_DJVU_HOOKS: std::sync::Mutex<Option<TestDjvuHooks>> = std::sync::Mutex::new(None);
+
+fn image_format_options() -> Vec<SelectOption<Format>> {
+    vec![
+        SelectOption::new(Format::Png, "PNG"),
+        SelectOption::new(Format::Jpeg, "JPEG"),
+        SelectOption::new(Format::Tiff, "TIFF"),
+    ]
+}
+
+fn page_metrics_from_boxes(
     pages: &[crate::layout::PageBox],
-    page_count: u32,
-    source_dpi: Option<u32>,
-) -> u128 {
-    let sum: u128 = pages
+    fallback_dpi: u32,
+) -> Option<Vec<PageMetric>> {
+    let metrics: Vec<PageMetric> = pages
         .iter()
         .filter_map(|page| {
             let w = page.view_box[2];
             let h = page.view_box[3];
-            (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0)
-                .then_some((w.trunc() as u128).saturating_mul(h.trunc() as u128))
+            if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+                return None;
+            }
+            let dpi = if page.user_unit.is_finite() && page.user_unit > 0.0 {
+                (72.0 / page.user_unit).round() as u32
+            } else {
+                fallback_dpi
+            };
+            Some(PageMetric {
+                width: w.trunc() as u32,
+                height: h.trunc() as u32,
+                dpi: dpi.max(1),
+            })
         })
-        .sum();
-    if sum > 0 {
-        return sum;
-    }
-    let count = f64::from(page_count.max(1));
-    let dpi = f64::from(source_dpi.unwrap_or(DJVU_DEFAULT_SOURCE_DPI).max(1));
-    (count * dpi * dpi * DJVU_FALLBACK_PAGE_AREA_SQ_IN).round() as u128
-}
-
-fn djvu_effective_pixels(source_pixels: u128, subsample: u32) -> u128 {
-    let s = u128::from(subsample.max(1));
-    let denom = s * s;
-    source_pixels.div_ceil(denom)
-}
-
-fn djvu_recommended_direct_subsample(source_pixels: u128) -> u32 {
-    [1u32, 2, 4]
-        .into_iter()
-        .find(|&s| djvu_effective_pixels(source_pixels, s) <= DJVU_DIRECT_EFFECTIVE_PIXEL_LIMIT)
-        .unwrap_or(4)
-}
-
-fn djvu_direct_preset_allowed(source_pixels: u128, preset: Conversion) -> bool {
-    if preset.is_compact() {
-        return true;
-    }
-    let subsample = preset.subsample();
-    let recommended = djvu_recommended_direct_subsample(source_pixels);
-    subsample >= recommended
-        || djvu_effective_pixels(source_pixels, subsample) <= DJVU_DIRECT_EFFECTIVE_PIXEL_LIMIT
+        .collect();
+    (!metrics.is_empty()).then_some(metrics)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -113,15 +119,37 @@ pub(super) struct OutputDialog {
     /// The generation of the bytes the pages above were chosen on (T3).
     generation: u64,
     field: Entity<Field>,
+    format_select: Option<Entity<Select<Format>>>,
+    _format_sub: Option<gpui::Subscription>,
     conversion: Conversion,
     advanced_open: bool,
     bookmarks: bool,
     has_bookmarks: bool,
     file_name: String,
-    source_dpi: Option<u32>,
-    djvu_source_pixels: u128,
+    /// Fallback page metrics from the currently open DjVu view before async metadata finishes.
+    fallback_page_metrics: Option<Vec<PageMetric>>,
+    fallback_source_dpi: Option<u32>,
+    djvu_info: Option<DjvuConvertInfo>,
+    djvu_info_loading: bool,
+    djvu_info_error: Option<String>,
+    djvu_info_stop: Option<Stop>,
+    djvu_info_gen: u64,
+    djvu_estimates: Vec<SizeEstimate>,
+    djvu_estimates_loading: bool,
+    djvu_estimates_stop: Option<Stop>,
     _range_change: gpui::Subscription,
     _range_focus: gpui::Subscription,
+}
+
+impl Drop for OutputDialog {
+    fn drop(&mut self) {
+        if let Some(stop) = self.djvu_info_stop.take() {
+            stop.stop();
+        }
+        if let Some(stop) = self.djvu_estimates_stop.take() {
+            stop.stop();
+        }
+    }
 }
 
 /// Parses a typed physical page range matching Stable `parsePrintPageRangeInput`:
@@ -240,9 +268,9 @@ impl OutputDialog {
         match self.target {
             Target::Docx => "toolbar.exportDocx",
             Target::File(Format::Pdf) => "djvu.convertDialog.title",
-            Target::File(Format::MultipageTiff) => "menu.exportMultiPageTiff",
+            Target::File(Format::MultipageTiff) => "dialogs.exportMultiPageTiff",
             Target::Print(_) => "print.title",
-            Target::File(_) => "menu.exportImages",
+            Target::File(_) => "dialogs.exportImages",
         }
     }
 
@@ -305,7 +333,7 @@ impl OutputDialog {
                 .text(match self.target {
                     Target::Docx => "toolbar.exportDocx",
                     Target::File(Format::MultipageTiff) => "export.exportTiffAction",
-                    Target::File(Format::Pdf) => "djvu.convertToPdf",
+                    Target::File(Format::Pdf) => "common.convert",
                     Target::Print(_) => "print.action",
                     Target::File(_) => "export.exportImagesAction",
                 })
@@ -431,6 +459,51 @@ impl OutputDialog {
             ))
     }
 
+    fn djvu_source_dpi(&self) -> Option<u32> {
+        self.djvu_info
+            .as_ref()
+            .map(|info| info.source_dpi)
+            .or(self.fallback_source_dpi)
+    }
+
+    fn djvu_source_estimate(&self, cx: &App) -> SourceEstimate {
+        let selected = self.pages(cx);
+        let selected_slice = selected
+            .as_deref()
+            .filter(|p| p.len() < self.total as usize);
+        match &self.djvu_info {
+            Some(info) => djvu_convert::estimate_source(
+                info.page_count,
+                info.source_dpi,
+                info.page_sizes.as_deref(),
+                selected_slice,
+            ),
+            None => djvu_convert::estimate_source(
+                self.total,
+                self.fallback_source_dpi
+                    .unwrap_or(djvu_convert::DEFAULT_SOURCE_DPI),
+                self.fallback_page_metrics.as_deref(),
+                selected_slice,
+            ),
+        }
+    }
+
+    fn djvu_effective_page_count(&self, cx: &App) -> u32 {
+        let total = self
+            .djvu_info
+            .as_ref()
+            .map_or(self.total, |info| info.page_count);
+        self.pages(cx)
+            .map_or(total, |pages| (pages.len() as u32).max(1))
+    }
+
+    fn djvu_preset_allowed(&self, preset: Conversion, cx: &App) -> bool {
+        if !matches!(self.target, Target::File(Format::Pdf)) {
+            return true;
+        }
+        djvu_convert::preset_allowed(self.djvu_source_estimate(cx), preset)
+    }
+
     fn export_summary(&self, s: &Strings, cx: &App) -> String {
         match self.scope {
             Row::All => s
@@ -518,16 +591,30 @@ impl Viewer {
         } else {
             Row::Selected
         };
-        let (source_dpi, has_bookmarks, djvu_pixels) = match self.document.as_ref() {
-            Some(doc) => match &doc.source {
-                super::Source::Djvu(djvu) => (
-                    djvu.source_dpi,
-                    !djvu.outline.is_empty(),
-                    djvu_source_pixels(&doc.pages, total, djvu.source_dpi),
-                ),
-                _ => (None, false, 0),
-            },
-            None => (None, false, 0),
+        let (fallback_source_dpi, has_bookmarks, fallback_page_metrics) =
+            match self.document.as_ref() {
+                Some(doc) => match &doc.source {
+                    super::Source::Djvu(djvu) => (
+                        djvu.source_dpi,
+                        !djvu.outline.is_empty(),
+                        page_metrics_from_boxes(
+                            &doc.pages,
+                            djvu.source_dpi.unwrap_or(djvu_convert::DEFAULT_SOURCE_DPI),
+                        ),
+                    ),
+                    _ => (None, false, None),
+                },
+                None => (None, false, None),
+            };
+        let (format_select, format_sub) = match target {
+            Target::File(format @ (Format::Png | Format::Jpeg | Format::Tiff)) => {
+                let select = Select::new(image_format_options(), Some(format), cx);
+                let sub = cx.subscribe(&select, |viewer, _, event: &SelectChanged<Format>, cx| {
+                    viewer.set_image_format(event.0, cx);
+                });
+                (Some(select), Some(sub))
+            }
+            _ => (None, None),
         };
         let file_name = self
             .shared()
@@ -551,27 +638,283 @@ impl Viewer {
                 .replace("{page}", &current.to_string());
             format!("{printed} · {physical}")
         };
+        let is_djvu = matches!(target, Target::File(Format::Pdf));
         let dialog = OutputDialog {
             target,
             scope,
             selection,
             generation: self.shown_generation(),
             field,
+            format_select,
+            _format_sub: format_sub,
             total,
             current,
             current_caption,
             conversion: Conversion::default(),
             advanced_open: false,
-            bookmarks: has_bookmarks,
+            bookmarks: true,
             has_bookmarks,
             file_name,
-            source_dpi,
-            djvu_source_pixels: djvu_pixels,
+            fallback_page_metrics,
+            fallback_source_dpi,
+            djvu_info: None,
+            djvu_info_loading: is_djvu,
+            djvu_info_error: None,
+            djvu_info_stop: None,
+            djvu_info_gen: 0,
+            djvu_estimates: Vec::new(),
+            djvu_estimates_loading: false,
+            djvu_estimates_stop: None,
             _range_change: range_change,
             _range_focus: range_focus,
         };
         self.rested = false;
         self.show_panel(Panel::Output(Box::new(dialog)), window, cx);
+        if is_djvu {
+            self.start_djvu_info_load(cx);
+        }
+    }
+
+    fn set_image_format(&mut self, format: Format, cx: &mut Context<Self>) {
+        if let Some(Dialog {
+            panel: Panel::Output(dialog),
+            ..
+        }) = &mut self.controls.dialog
+            && matches!(
+                dialog.target,
+                Target::File(Format::Png | Format::Jpeg | Format::Tiff)
+            )
+            && matches!(format, Format::Png | Format::Jpeg | Format::Tiff)
+        {
+            dialog.target = Target::File(format);
+            cx.notify();
+        }
+    }
+
+    fn start_djvu_info_load(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog {
+            panel: Panel::Output(dialog),
+            ..
+        }) = &mut self.controls.dialog
+        else {
+            return;
+        };
+        if !matches!(dialog.target, Target::File(Format::Pdf)) {
+            return;
+        }
+        if let Some(stop) = dialog.djvu_info_stop.take() {
+            stop.stop();
+        }
+        if let Some(stop) = dialog.djvu_estimates_stop.take() {
+            stop.stop();
+        }
+        dialog.djvu_info_gen = dialog.djvu_info_gen.wrapping_add(1);
+        let load_gen = dialog.djvu_info_gen;
+        dialog.djvu_info = None;
+        dialog.djvu_info_error = None;
+        dialog.djvu_info_loading = true;
+        dialog.djvu_estimates.clear();
+        dialog.djvu_estimates_loading = false;
+        dialog.conversion = Conversion::default();
+        dialog.advanced_open = false;
+        dialog.bookmarks = true;
+        let stop = Stop::default();
+        dialog.djvu_info_stop = Some(stop.clone());
+        cx.notify();
+
+        #[cfg(test)]
+        let test_result = TEST_DJVU_HOOKS
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|hooks| hooks.info_loader.as_mut().map(|loader| loader()));
+        #[cfg(test)]
+        if let Some(result) = test_result {
+            cx.spawn(async move |viewer, cx| {
+                let _ = viewer.update(cx, |viewer, cx| {
+                    viewer.finish_djvu_info_load(load_gen, result, cx);
+                });
+            })
+            .detach();
+            return;
+        }
+
+        let Some(source) = self.output_source(cx) else {
+            let fallback = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("errors.djvu.open")
+                .to_owned();
+            self.finish_djvu_info_load(
+                load_gen,
+                Err(crate::engine::Error::new("djvu", fallback)),
+                cx,
+            );
+            return;
+        };
+        let bg = cx
+            .background_executor()
+            .spawn(async move { djvu_convert::load_info(&source, &stop) });
+        cx.spawn(async move |viewer, cx| {
+            let result = bg.await;
+            let _ = viewer.update(cx, |viewer, cx| {
+                viewer.finish_djvu_info_load(load_gen, result, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_djvu_info_load(
+        &mut self,
+        load_gen: u64,
+        result: Result<DjvuConvertInfo, crate::engine::Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let should_estimate = {
+            let Some(Dialog {
+                panel: Panel::Output(dialog),
+                ..
+            }) = &mut self.controls.dialog
+            else {
+                return;
+            };
+            if dialog.djvu_info_gen != load_gen {
+                return;
+            }
+            dialog.djvu_info_loading = false;
+            dialog.djvu_info_stop = None;
+            match result {
+                Ok(info) => {
+                    dialog.total = info.page_count.max(1);
+                    dialog.current = dialog.current.clamp(1, dialog.total);
+                    dialog.has_bookmarks = info.has_bookmarks;
+                    dialog.djvu_info = Some(info);
+                    dialog.djvu_info_error = None;
+                    dialog.advanced_open
+                }
+                Err(error) if error.code == "cancelled" => false,
+                Err(error) => {
+                    let msg = if error.message.trim().is_empty() {
+                        cx.global::<Settings>()
+                            .active
+                            .strings
+                            .text("errors.djvu.open")
+                            .to_owned()
+                    } else {
+                        error.message
+                    };
+                    dialog.djvu_info = None;
+                    dialog.djvu_info_error = Some(msg);
+                    false
+                }
+            }
+        };
+        cx.notify();
+        if should_estimate {
+            self.start_djvu_estimates_load(cx);
+        }
+    }
+
+    fn set_advanced_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        let should_load = {
+            let Some(Dialog {
+                panel: Panel::Output(dialog),
+                ..
+            }) = &mut self.controls.dialog
+            else {
+                return;
+            };
+            let was_open = dialog.advanced_open;
+            dialog.advanced_open = open;
+            open && !was_open
+        };
+        cx.notify();
+        if should_load {
+            self.start_djvu_estimates_load(cx);
+        }
+    }
+
+    fn start_djvu_estimates_load(&mut self, cx: &mut Context<Self>) {
+        let (load_gen, info, stop) = {
+            let Some(Dialog {
+                panel: Panel::Output(dialog),
+                ..
+            }) = &mut self.controls.dialog
+            else {
+                return;
+            };
+            if !matches!(dialog.target, Target::File(Format::Pdf))
+                || dialog.djvu_estimates_loading
+                || !dialog.djvu_estimates.is_empty()
+            {
+                return;
+            }
+            let Some(info) = dialog.djvu_info.clone() else {
+                return;
+            };
+            let stop = Stop::default();
+            dialog.djvu_estimates_loading = true;
+            dialog.djvu_estimates_stop = Some(stop.clone());
+            (dialog.djvu_info_gen, info, stop)
+        };
+        cx.notify();
+
+        #[cfg(test)]
+        let test_result = TEST_DJVU_HOOKS
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|hooks| hooks.estimate_loader.as_mut().map(|loader| loader(&info)));
+        #[cfg(test)]
+        if let Some(result) = test_result {
+            cx.spawn(async move |viewer, cx| {
+                let _ = viewer.update(cx, |viewer, cx| {
+                    viewer.finish_djvu_estimates_load(load_gen, result, cx);
+                });
+            })
+            .detach();
+            return;
+        }
+
+        let Some(source) = self.output_source(cx) else {
+            self.finish_djvu_estimates_load(load_gen, Ok(Vec::new()), cx);
+            return;
+        };
+        let bg = cx
+            .background_executor()
+            .spawn(async move { djvu_convert::estimate_sizes(&source, &info, &stop) });
+        cx.spawn(async move |viewer, cx| {
+            let result = bg.await;
+            let _ = viewer.update(cx, |viewer, cx| {
+                viewer.finish_djvu_estimates_load(load_gen, result, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_djvu_estimates_load(
+        &mut self,
+        load_gen: u64,
+        result: Result<Vec<SizeEstimate>, crate::engine::Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Dialog {
+            panel: Panel::Output(dialog),
+            ..
+        }) = &mut self.controls.dialog
+        else {
+            return;
+        };
+        if dialog.djvu_info_gen != load_gen {
+            return;
+        }
+        dialog.djvu_estimates_loading = false;
+        dialog.djvu_estimates_stop = None;
+        if let Ok(estimates) = result {
+            dialog.djvu_estimates = estimates;
+        }
+        cx.notify();
     }
 
     fn set_print_layout(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
@@ -599,142 +942,214 @@ impl Viewer {
     }
 
     fn set_conversion_preset(&mut self, preset: Conversion, cx: &mut Context<Self>) {
+        let should_load_estimates = {
+            let Some(Dialog {
+                panel: Panel::Output(dialog),
+                ..
+            }) = &self.controls.dialog
+            else {
+                return;
+            };
+            if matches!(dialog.target, Target::File(Format::Pdf)) {
+                if !dialog.djvu_preset_allowed(preset, cx) {
+                    return;
+                }
+                if !preset.is_compact() && dialog.djvu_estimates_loading {
+                    return;
+                }
+            }
+            let was_open = dialog.advanced_open;
+            !preset.is_compact() && !was_open
+        };
         if let Some(Dialog {
             panel: Panel::Output(dialog),
             ..
         }) = &mut self.controls.dialog
         {
-            if matches!(dialog.target, Target::File(Format::Pdf))
-                && !djvu_direct_preset_allowed(dialog.djvu_source_pixels, preset)
-            {
-                return;
-            }
             if !preset.is_compact() {
                 dialog.advanced_open = true;
             }
             dialog.conversion = preset;
             cx.notify();
         }
+        if should_load_estimates {
+            self.start_djvu_estimates_load(cx);
+        }
     }
 
     fn choose_row(&mut self, row: Row, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Dialog {
-            panel: Panel::Output(d),
-            focus,
-            selected,
-            ..
-        }) = &mut self.controls.dialog
-        else {
-            return;
-        };
-        let rows = d.rows();
-        let Some(index) = rows.iter().position(|r| *r == row) else {
-            return;
-        };
-        *selected = index;
-        window.focus(focus, cx);
-        match row {
-            Row::All | Row::Current | Row::Selected | Row::Range => {
-                d.scope = row;
-                if row == Row::Range {
-                    window.focus(&d.field.focus_handle(cx), cx);
-                }
-            }
-            Row::Format => {
-                let Target::File(format) = &mut d.target else {
-                    unreachable!()
-                };
-                *format = chooser::step(&[Format::Png, Format::Jpeg, Format::Tiff], *format, delta);
-            }
-            Row::Layout | Row::Orientation => {
-                let Target::Print(options) = &mut d.target else {
-                    unreachable!()
-                };
-                if row == Row::Layout {
-                    options.layout = chooser::step(
-                        &[
-                            ViewMode::Single,
-                            ViewMode::Facing,
-                            ViewMode::FacingFirstSingle,
-                        ],
-                        options.layout,
-                        delta,
-                    );
-                } else {
-                    options.orientation = chooser::step(
-                        &[
-                            Orientation::Auto,
-                            Orientation::Portrait,
-                            Orientation::Landscape,
-                        ],
-                        options.orientation,
-                        delta,
-                    );
-                }
-            }
-            Row::Conversion => {
-                let allowed: Vec<Conversion> = [
-                    Conversion::CompactSmall,
-                    Conversion::CompactBalanced,
-                    Conversion::CompactArchival,
-                    Conversion::Original,
-                    Conversion::Half,
-                    Conversion::Quarter,
-                ]
-                .into_iter()
-                .filter(|&preset| {
-                    !matches!(d.target, Target::File(Format::Pdf))
-                        || djvu_direct_preset_allowed(d.djvu_source_pixels, preset)
+        let mut sync_format: Option<(Entity<Select<Format>>, Format)> = None;
+        let mut toggle_advanced: Option<bool> = None;
+        let mut start_estimates = false;
+        {
+            let allowed_presets = self
+                .controls
+                .dialog
+                .as_ref()
+                .and_then(|d| match &d.panel {
+                    Panel::Output(out) => Some(
+                        [
+                            Conversion::CompactSmall,
+                            Conversion::CompactBalanced,
+                            Conversion::CompactArchival,
+                            Conversion::Original,
+                            Conversion::Half,
+                            Conversion::Quarter,
+                        ]
+                        .into_iter()
+                        .filter(|&preset| {
+                            out.djvu_preset_allowed(preset, cx)
+                                && (preset.is_compact() || !out.djvu_estimates_loading)
+                        })
+                        .collect::<Vec<_>>(),
+                    ),
+                    _ => None,
                 })
-                .collect();
-                d.conversion = chooser::step(&allowed, d.conversion, delta);
-                if !d.conversion.is_compact() {
-                    d.advanced_open = true;
-                }
-            }
-            Row::AdvancedRaster => {
-                d.advanced_open = !d.advanced_open;
-            }
-            Row::Bookmarks => {
-                if d.has_bookmarks {
-                    d.bookmarks = !d.bookmarks;
-                }
-            }
-            Row::Close | Row::Cancel => self.dismiss(window, cx),
-            Row::Apply => {
-                if matches!(d.target, Target::File(Format::Pdf))
-                    && !djvu_direct_preset_allowed(d.djvu_source_pixels, d.conversion)
-                {
-                    cx.notify();
-                    return;
-                }
-                let Some(pages) = d.pages(cx) else {
-                    if d.scope == Row::Range {
+                .unwrap_or_default();
+            let conversion_allowed = self
+                .controls
+                .dialog
+                .as_ref()
+                .and_then(|d| match &d.panel {
+                    Panel::Output(out) => Some(out.djvu_preset_allowed(out.conversion, cx)),
+                    _ => None,
+                })
+                .unwrap_or(true);
+            let chosen_pages = self.controls.dialog.as_ref().and_then(|d| match &d.panel {
+                Panel::Output(out) => out.pages(cx),
+                _ => None,
+            });
+
+            let Some(Dialog {
+                panel: Panel::Output(d),
+                focus,
+                selected,
+                ..
+            }) = &mut self.controls.dialog
+            else {
+                return;
+            };
+            let rows = d.rows();
+            let Some(index) = rows.iter().position(|r| *r == row) else {
+                return;
+            };
+            *selected = index;
+            window.focus(focus, cx);
+            match row {
+                Row::All | Row::Current | Row::Selected | Row::Range => {
+                    d.scope = row;
+                    if row == Row::Range {
                         window.focus(&d.field.focus_handle(cx), cx);
                     }
-                    cx.notify();
+                }
+                Row::Format => {
+                    let Target::File(format) = &mut d.target else {
+                        unreachable!()
+                    };
+                    *format =
+                        chooser::step(&[Format::Png, Format::Jpeg, Format::Tiff], *format, delta);
+                    if let Some(select) = &d.format_select {
+                        sync_format = Some((select.clone(), *format));
+                    }
+                }
+                Row::Layout | Row::Orientation => {
+                    let Target::Print(options) = &mut d.target else {
+                        unreachable!()
+                    };
+                    if row == Row::Layout {
+                        options.layout = chooser::step(
+                            &[
+                                ViewMode::Single,
+                                ViewMode::Facing,
+                                ViewMode::FacingFirstSingle,
+                            ],
+                            options.layout,
+                            delta,
+                        );
+                    } else {
+                        options.orientation = chooser::step(
+                            &[
+                                Orientation::Auto,
+                                Orientation::Portrait,
+                                Orientation::Landscape,
+                            ],
+                            options.orientation,
+                            delta,
+                        );
+                    }
+                }
+                Row::Conversion => {
+                    if !allowed_presets.is_empty() {
+                        d.conversion = chooser::step(&allowed_presets, d.conversion, delta);
+                        if !d.conversion.is_compact() && !d.advanced_open {
+                            d.advanced_open = true;
+                            start_estimates = true;
+                        }
+                    }
+                }
+                Row::AdvancedRaster => {
+                    toggle_advanced = Some(!d.advanced_open);
+                }
+                Row::Bookmarks => {
+                    if d.has_bookmarks {
+                        d.bookmarks = !d.bookmarks;
+                    }
+                }
+                Row::Close | Row::Cancel => {
+                    self.dismiss(window, cx);
                     return;
-                };
-                let (target, conversion, bookmarks) =
-                    (d.target, d.conversion, d.bookmarks && d.has_bookmarks);
-                let generation = d.generation;
-                self.dismiss(window, cx);
-                match target {
-                    Target::Docx => self.export_docx_pages(pages, generation, cx),
-                    Target::File(format) => self.choose_output(
-                        Export {
-                            format,
-                            pages,
-                            conversion,
-                            bookmarks,
-                        },
-                        generation,
-                        window,
-                        cx,
-                    ),
-                    Target::Print(print) => self.start_print(print, pages, generation, window, cx),
+                }
+                Row::Apply => {
+                    let is_djvu = matches!(d.target, Target::File(Format::Pdf));
+                    if is_djvu && (d.djvu_info_loading || d.djvu_info.is_none()) {
+                        cx.notify();
+                        return;
+                    }
+                    let Some(pages) = chosen_pages else {
+                        if d.scope == Row::Range {
+                            window.focus(&d.field.focus_handle(cx), cx);
+                        }
+                        cx.notify();
+                        return;
+                    };
+                    let conversion = if is_djvu && !conversion_allowed {
+                        Conversion::CompactArchival
+                    } else {
+                        d.conversion
+                    };
+                    let (target, bookmarks) = (d.target, d.bookmarks && d.has_bookmarks);
+                    let generation = d.generation;
+                    self.dismiss(window, cx);
+                    match target {
+                        Target::Docx => self.export_docx_pages(pages, generation, cx),
+                        Target::File(format) => self.choose_output(
+                            Export {
+                                format,
+                                pages,
+                                conversion,
+                                bookmarks,
+                            },
+                            generation,
+                            window,
+                            cx,
+                        ),
+                        Target::Print(print) => {
+                            self.start_print(print, pages, generation, window, cx)
+                        }
+                    }
+                    return;
                 }
             }
+        }
+        if let Some((select, format)) = sync_format {
+            select.update(cx, |s, cx| s.set_selected(Some(format), cx));
+        }
+        if let Some(open) = toggle_advanced {
+            self.set_advanced_open(open, cx);
+            return;
+        }
+        if start_estimates {
+            self.start_djvu_estimates_load(cx);
         }
         cx.notify();
     }
@@ -791,11 +1206,15 @@ impl Viewer {
         let print = matches!(d.target, Target::Print(_));
         let djvu = matches!(d.target, Target::File(Format::Pdf));
         let selected_pages = d.pages(cx);
+        let djvu_source = djvu.then(|| d.djvu_source_estimate(cx));
         let conversion_allowed =
-            !djvu || djvu_direct_preset_allowed(d.djvu_source_pixels, d.conversion);
-        let can_apply = selected_pages.is_some() && conversion_allowed;
+            djvu_source.is_none_or(|source| djvu_convert::preset_allowed(source, d.conversion));
+        let djvu_ready = !djvu || (!d.djvu_info_loading && d.djvu_info.is_some());
+        let can_apply = selected_pages.is_some() && conversion_allowed && djvu_ready;
         let show_range_error = d.range_has_syntax_error(cx);
 
+        let scale = settings.active.scale();
+        let pad = |value: f32| px(value * scale);
         let max_body_height = (f32::from(window.viewport_size().height) - 180.0).max(160.0);
         let mut body = div()
             .id("output-rows")
@@ -803,7 +1222,7 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_1()
-            .gap_2()
+            .gap(pad(tokens::SPACE_12XL))
             .min_h_0()
             .max_h(px(max_body_height))
             .overflow_y_scroll()
@@ -815,53 +1234,127 @@ impl Viewer {
                 viewer.dismiss(window, cx)
             }));
 
-        // DjVu conversion metadata header (file, page count, source resolution DPI).
+        // DjVu conversion metadata header (file, page count with loading state,
+        // source resolution DPI) + error alert with Retry button.
         if djvu {
-            let dpi_text = d
-                .source_dpi
-                .map(|dpi| format!("{dpi} {}", s.text("common.unitDpi")))
-                .unwrap_or_else(|| "—".to_owned());
-            let meta_row = |label_key: &'static str, value: String| {
+            let pages_text = if let Some(info) = &d.djvu_info {
+                info.page_count.to_string()
+            } else if d.djvu_info_loading {
+                s.text("common.loading").to_owned()
+            } else {
+                "-".to_owned()
+            };
+            let dpi_text = if let Some(info) = &d.djvu_info {
+                format!("{} {}", info.source_dpi, s.text("common.unitDpi"))
+            } else if d.djvu_info_loading {
+                s.text("common.loading").to_owned()
+            } else {
+                "-".to_owned()
+            };
+            let meta_row = |id: &'static str, label_key: &'static str, value: String| {
                 div()
+                    .id(id)
                     .flex()
-                    .items_center()
+                    .items_start()
                     .justify_between()
-                    .gap_2()
-                    .text_sm()
+                    .gap(pad(tokens::SPACE_3XL))
+                    .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                    .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
                     .child(
                         div()
+                            .flex_none()
                             .text_color(theme.muted)
                             .child(s.text(label_key).to_owned()),
                     )
                     .child(
                         div()
                             .min_w_0()
-                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text)
+                            .whitespace_normal()
                             .child(value),
                     )
             };
             body = body.child(
                 div()
                     .id("djvu-convert-meta")
+                    .debug_selector(|| "djvu-convert-meta".into())
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.chrome)
-                    .px_3()
-                    .py_2()
-                    .child(meta_row("djvu.convertDialog.file", d.file_name.clone()))
-                    .child(meta_row("djvu.convertDialog.pages", d.total.to_string()))
-                    .child(meta_row("djvu.convertDialog.sourceResolution", dpi_text)),
+                    .flex_none()
+                    .gap(pad(tokens::SPACE_SM))
+                    .child(meta_row(
+                        "djvu-meta-file",
+                        "djvu.convertDialog.file",
+                        d.file_name.clone(),
+                    ))
+                    .child(meta_row(
+                        "djvu-meta-pages",
+                        "djvu.convertDialog.pages",
+                        pages_text,
+                    ))
+                    .child(meta_row(
+                        "djvu-meta-dpi",
+                        "djvu.convertDialog.sourceResolution",
+                        dpi_text,
+                    )),
             );
+            if let Some(error_text) = &d.djvu_info_error {
+                let retry_label = s.text("common.retry").to_owned();
+                body = body.child(
+                    div()
+                        .id("djvu-convert-info-error")
+                        .debug_selector(|| "djvu-convert-info-error".into())
+                        .role(Role::Alert)
+                        .aria_label(SharedString::from(error_text.clone()))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(pad(tokens::SPACE_MD))
+                        .px(pad(tokens::SPACE_MD))
+                        .py(pad(tokens::SPACE_SM))
+                        .rounded(pad(tokens::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.error)
+                        .text_size(pad(tokens::FONT_SIZE_XS))
+                        .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
+                        .text_color(theme.error)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .whitespace_normal()
+                                .child(error_text.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("djvu-convert-info-retry")
+                                .debug_selector(|| "djvu-convert-info-retry".into())
+                                .role(Role::Button)
+                                .aria_label(SharedString::from(retry_label.clone()))
+                                .flex_none()
+                                .px(pad(tokens::SPACE_MD))
+                                .py(pad(tokens::SPACE_XS))
+                                .rounded(pad(tokens::CONTROL_RADIUS))
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.chrome)
+                                .text_color(theme.text)
+                                .cursor_pointer()
+                                .hover(move |el| el.bg(theme.selected))
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                    viewer.start_djvu_info_load(cx);
+                                }))
+                                .child(retry_label),
+                        ),
+                );
+            }
         }
 
         let rows = d.rows();
-        let scale = settings.active.scale();
-        let pad = |value: f32| px(value * scale);
         let active_row = dialog
             .focus
             .is_focused(window)
@@ -1110,6 +1603,7 @@ impl Viewer {
             if d.advanced_open {
                 let mut direct_group = div()
                     .id("djvu-direct-presets")
+                    .debug_selector(|| "djvu-direct-presets".into())
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -1121,31 +1615,47 @@ impl Viewer {
                             .whitespace_normal()
                             .child(s.text("djvu.convertDialog.advancedRasterHint").to_owned()),
                     );
-                let recommended_direct = djvu_recommended_direct_subsample(d.djvu_source_pixels);
+                let source = djvu_source.unwrap_or_else(|| d.djvu_source_estimate(cx));
+                let eff_pages = d.djvu_effective_page_count(cx);
+                let total_pages = d.djvu_info.as_ref().map_or(d.total, |info| info.page_count);
+                let recommended_direct =
+                    djvu_convert::recommended_direct_subsample(eff_pages, source);
+                let base_dpi = d.djvu_source_dpi();
                 for (idx, preset) in Conversion::DIRECT_ALL.into_iter().enumerate() {
-                    let allowed = djvu_direct_preset_allowed(d.djvu_source_pixels, preset);
+                    let sub = preset.subsample();
+                    let estimate = d
+                        .djvu_estimates
+                        .iter()
+                        .find(|e| e.subsample == sub)
+                        .copied();
+                    let allowed = djvu_convert::preset_allowed(source, preset);
+                    let estimate_loading = d.djvu_estimates_loading && estimate.is_none();
+                    let disabled = !allowed || d.djvu_estimates_loading;
                     let selected = d.conversion == preset && allowed;
-                    let is_recommended_direct = allowed && preset.subsample() == recommended_direct;
-                    let dpi_suffix = d.source_dpi.map(|dpi| {
-                        let out_dpi = (dpi / preset.subsample()).max(1);
-                        format!(" · {out_dpi} {}", s.text("common.unitDpi"))
-                    });
+                    let is_recommended_direct = allowed && sub == recommended_direct;
+                    let out_dpi = estimate
+                        .map(|e| e.resulting_dpi)
+                        .or_else(|| base_dpi.map(|dpi| djvu_convert::resulting_dpi(dpi, sub)));
+                    let dpi_suffix =
+                        out_dpi.map(|dpi| format!(" {dpi} {}", s.text("common.unitDpi")));
                     let title_line = format!(
                         "{}{}",
                         s.text(preset.label()),
                         dpi_suffix.unwrap_or_default()
                     );
-                    let desc = if allowed {
-                        s.text(preset.description()).to_owned()
+                    let secondary = if !allowed {
+                        Some(s.text("djvu.convertDialog.directDisabledReason").to_owned())
+                    } else if estimate_loading {
+                        Some(s.text("djvu.convertDialog.estimating").to_owned())
+                    } else if let Some(est) = estimate {
+                        let bytes = est.bytes_for_pages(eff_pages, total_pages);
+                        (bytes > 0).then(|| format!("~{}", s.format_bytes(bytes)))
                     } else {
-                        format!(
-                            "{} · {}",
-                            s.text(preset.description()),
-                            s.text("djvu.convertDialog.directDisabledReason")
-                        )
+                        None
                     };
                     let mut row = div()
                         .id(("djvu-direct-preset", idx))
+                        .debug_selector(move || format!("djvu-direct-preset-{idx}"))
                         .role(Role::Button)
                         .aria_label(SharedString::from(title_line.clone()))
                         .aria_selected(selected)
@@ -1162,7 +1672,7 @@ impl Viewer {
                         .when(selected, |el| el.bg(theme.selected))
                         .px_3()
                         .py_1p5();
-                    if allowed {
+                    if !disabled {
                         row = row
                             .cursor_pointer()
                             .hover(move |el| el.bg(theme.selected))
@@ -1173,13 +1683,14 @@ impl Viewer {
                                 viewer.set_conversion_preset(preset, cx);
                             }));
                     } else {
-                        row = row.opacity(0.5);
+                        row = row.opacity(tokens::OPACITY_DISABLED);
                     }
                     direct_group = direct_group.child(
                         row.child(
                             div()
                                 .flex()
                                 .flex_col()
+                                .gap_0p5()
                                 .child(
                                     div()
                                         .flex()
@@ -1192,8 +1703,8 @@ impl Viewer {
                                                     .px_1p5()
                                                     .py_0p5()
                                                     .rounded_sm()
-                                                    .bg(theme.primary)
-                                                    .text_color(theme.chrome)
+                                                    .bg(theme.selected)
+                                                    .text_color(theme.text)
                                                     .text_xs()
                                                     .child(recommended_word.clone()),
                                             )
@@ -1204,8 +1715,15 @@ impl Viewer {
                                         .text_xs()
                                         .text_color(theme.muted)
                                         .whitespace_normal()
-                                        .child(desc),
-                                ),
+                                        .child(s.text(preset.description()).to_owned()),
+                                )
+                                .children(secondary.map(|note| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted)
+                                        .whitespace_normal()
+                                        .child(note)
+                                })),
                         )
                         .child(
                             div().text_color(theme.primary).child(if selected {
@@ -1220,9 +1738,11 @@ impl Viewer {
             }
 
             let bm_label = s.text("djvu.convertDialog.preserveBookmarks").to_owned();
-            let bm_checked = d.bookmarks && d.has_bookmarks;
+            let bm_available = d.djvu_info.as_ref().is_some_and(|info| info.has_bookmarks);
+            let bm_checked = d.bookmarks && bm_available;
             let bm_row = div()
                 .id("djvu-preserve-bookmarks")
+                .debug_selector(|| "djvu-preserve-bookmarks".into())
                 .role(Role::CheckBox)
                 .aria_label(SharedString::from(bm_label.clone()))
                 .aria_selected(bm_checked)
@@ -1232,8 +1752,8 @@ impl Viewer {
                 .rounded_md()
                 .px_3()
                 .py_1p5()
-                .when(!d.has_bookmarks, |el| el.opacity(0.5))
-                .when(d.has_bookmarks, |el| {
+                .when(!bm_available, |el| el.invisible())
+                .when(bm_available, |el| {
                     el.cursor_pointer()
                         .hover(move |el| el.bg(theme.selected))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1250,37 +1770,43 @@ impl Viewer {
             body = body.child(presets).child(bm_row);
         }
 
-        // Format picker for raster image export + live export summary for DOCX / Images / TIFF.
-        if let Some(i) = rows.iter().position(|r| *r == Row::Format) {
-            let label = d.caption(Row::Format, &s);
+        // Format picker for raster image export (`ui::Select`) + live export summary for DOCX / Images / TIFF.
+        if let Some(select) = &d.format_select {
+            let format_label = s.text("export.format").to_owned();
             body = body.child(
                 div()
-                    .id(("output-row", i))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(label.clone()))
-                    .when(dialog.selected == i, |el| {
-                        el.bg(theme.selected).aria_active_descendant()
-                    })
+                    .id("output-format-row")
+                    .debug_selector(|| "output-format-row".into())
                     .flex()
                     .items_center()
                     .justify_between()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .px_3()
-                    .py_1p5()
-                    .cursor_pointer()
-                    .hover(move |el| el.bg(theme.selected))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.choose_row(Row::Format, 1, window, cx);
-                    }))
-                    .child(label)
-                    .child(div().text_color(theme.primary).child("›")),
+                    .gap(pad(tokens::SPACE_6XL))
+                    .flex_none()
+                    .child(
+                        div()
+                            .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                            .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(format_label.clone()),
+                    )
+                    .child(div().w(pad(140.0)).child(ui::select(
+                        select,
+                        "output-image-format",
+                        format_label,
+                        cx,
+                    ))),
             );
         }
         if !djvu {
-            body = body.children(summary.take());
+            body = body.children(summary.take().map(|summary_el| {
+                div()
+                    .flex_none()
+                    .pt(pad(tokens::SPACE_9XL))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(summary_el)
+            }));
         }
 
         // The footer cursor follows the existing output keyboard order.
@@ -1308,12 +1834,17 @@ impl Viewer {
                 viewer.choose_row(Row::Cancel, 1, window, cx)
             })
         };
+        let apply_disabled = if djvu {
+            !djvu_ready || (!can_apply && d.scope != Row::Range)
+        } else {
+            !can_apply && (print || d.scope != Row::Range)
+        };
         let apply = ui::DialogButton::primary(apply_label, move |window, cx| {
             apply.update(cx, |viewer, cx| {
                 viewer.choose_row(Row::Apply, 1, window, cx)
             })
         })
-        .disabled(!can_apply && (print || d.scope != Row::Range));
+        .disabled(apply_disabled);
         ui::Dialog::new(&dialog.focus, title)
             .width(target_width)
             .keyboard(false)
@@ -1322,11 +1853,7 @@ impl Viewer {
             .on_dismiss(s.text("common.close").to_owned(), move |window, cx| {
                 dismiss.update(cx, |viewer, cx| viewer.dismiss(window, cx))
             })
-            .button(if print {
-                ui::DialogButton::ghost(cancel_label, on_cancel)
-            } else {
-                ui::DialogButton::secondary(cancel_label, on_cancel)
-            })
+            .button(ui::DialogButton::ghost(cancel_label, on_cancel))
             .button(if print {
                 apply.icon("ph:printer")
             } else {
@@ -1773,24 +2300,227 @@ mod tests {
             rotation: 0,
             user_unit: 72.0 / 300.0,
         };
-        let pages_1000 = vec![page; 1000];
-        let px_1000 = djvu_source_pixels(&pages_1000, 1000, Some(300));
-        assert_eq!(px_1000, 8_000_000_000);
-        assert_eq!(djvu_recommended_direct_subsample(px_1000), 1);
-        assert!(djvu_direct_preset_allowed(px_1000, Conversion::Original));
-        assert!(djvu_direct_preset_allowed(px_1000, Conversion::Half));
-        assert!(djvu_direct_preset_allowed(px_1000, Conversion::Quarter));
+        let metrics_1000 = page_metrics_from_boxes(&vec![page; 1000], 300).unwrap();
+        let src_1000 = djvu_convert::estimate_source(1000, 300, Some(&metrics_1000), None);
+        assert_eq!(src_1000.source_pixels, 8_000_000_000);
+        assert_eq!(src_1000.recommended_subsample, 1);
+        assert!(djvu_convert::preset_allowed(src_1000, Conversion::Original));
+        assert!(djvu_convert::preset_allowed(src_1000, Conversion::Half));
+        assert!(djvu_convert::preset_allowed(src_1000, Conversion::Quarter));
 
-        let pages_1001 = vec![page; 1001];
-        let px_1001 = djvu_source_pixels(&pages_1001, 1001, Some(300));
-        assert_eq!(px_1001, 8_008_000_000);
-        assert_eq!(djvu_recommended_direct_subsample(px_1001), 2);
-        assert!(!djvu_direct_preset_allowed(px_1001, Conversion::Original));
-        assert!(djvu_direct_preset_allowed(px_1001, Conversion::Half));
-        assert!(djvu_direct_preset_allowed(px_1001, Conversion::Quarter));
-        assert!(djvu_direct_preset_allowed(
-            px_1001,
+        let metrics_1001 = page_metrics_from_boxes(&vec![page; 1001], 300).unwrap();
+        let src_1001 = djvu_convert::estimate_source(1001, 300, Some(&metrics_1001), None);
+        assert_eq!(src_1001.source_pixels, 8_008_000_000);
+        assert_eq!(src_1001.recommended_subsample, 2);
+        assert!(!djvu_convert::preset_allowed(
+            src_1001,
+            Conversion::Original
+        ));
+        assert!(djvu_convert::preset_allowed(src_1001, Conversion::Half));
+        assert!(djvu_convert::preset_allowed(src_1001, Conversion::Quarter));
+        assert!(djvu_convert::preset_allowed(
+            src_1001,
             Conversion::CompactArchival
         ));
+    }
+
+    #[gpui::test]
+    fn djvu_convert_loads_metadata_retries_on_error_and_lazily_estimates_when_advanced_opens(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Modifiers, size};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let info_calls = Arc::new(AtomicUsize::new(0));
+        let est_calls = Arc::new(AtomicUsize::new(0));
+        {
+            let info_calls = info_calls.clone();
+            let est_calls = est_calls.clone();
+            *TEST_DJVU_HOOKS.lock().unwrap() = Some(TestDjvuHooks {
+                info_loader: Some(Box::new(move || {
+                    let n = info_calls.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        Err(crate::engine::Error::new("djvu", "Simulated read error"))
+                    } else {
+                        Ok(DjvuConvertInfo {
+                            page_count: 1001,
+                            source_dpi: 300,
+                            has_bookmarks: true,
+                            page_sizes: Some(vec![
+                                PageMetric {
+                                    width: 2000,
+                                    height: 4000,
+                                    dpi: 300,
+                                };
+                                1001
+                            ]),
+                        })
+                    }
+                })),
+                estimate_loader: Some(Box::new(move |info| {
+                    est_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![
+                        SizeEstimate {
+                            subsample: 1,
+                            resulting_dpi: djvu_convert::resulting_dpi(info.source_dpi, 1),
+                            estimated_bytes: 50_000_000,
+                            bytes_per_page: 50_000_000.0 / f64::from(info.page_count),
+                        },
+                        SizeEstimate {
+                            subsample: 2,
+                            resulting_dpi: djvu_convert::resulting_dpi(info.source_dpi, 2),
+                            estimated_bytes: 12_500_000,
+                            bytes_per_page: 12_500_000.0 / f64::from(info.page_count),
+                        },
+                        SizeEstimate {
+                            subsample: 4,
+                            resulting_dpi: djvu_convert::resulting_dpi(info.source_dpi, 4),
+                            estimated_bytes: 3_125_000,
+                            bytes_per_page: 3_125_000.0 / f64::from(info.page_count),
+                        },
+                    ])
+                })),
+            });
+        }
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("djvu-convert-lazy", cx);
+        cx.simulate_resize(size(px(1024.), px(800.)));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_output(Action::ConvertDjvu, window, cx)
+            });
+        });
+        cx.run_until_parked();
+
+        // First metadata load failed: error alert + Retry button visible, estimator never started.
+        assert_eq!(info_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(est_calls.load(Ordering::SeqCst), 0);
+        assert!(cx.debug_bounds("djvu-convert-info-error").is_some());
+        let retry = cx
+            .debug_bounds("djvu-convert-info-retry")
+            .expect("Retry button on DjVu metadata error");
+        let bm_before = cx
+            .debug_bounds("djvu-preserve-bookmarks")
+            .expect("bookmarks row reserves height even before metadata loads");
+
+        // Click Retry -> succeeds with 1001 pages, bookmarks available, still zero estimator calls.
+        cx.simulate_click(retry.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(info_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(est_calls.load(Ordering::SeqCst), 0);
+        assert!(cx.debug_bounds("djvu-convert-info-error").is_none());
+        let bm_after = cx
+            .debug_bounds("djvu-preserve-bookmarks")
+            .expect("bookmarks row visible after metadata loads");
+        assert_eq!(
+            bm_before.size.height, bm_after.size.height,
+            "bookmarks row height must not change when metadata resolves"
+        );
+
+        // Expanding Advanced lazily runs the background estimator once.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.choose_row(Row::AdvancedRaster, 1, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(est_calls.load(Ordering::SeqCst), 1);
+        assert!(cx.debug_bounds("djvu-direct-presets").is_some());
+        cx.read(|cx| {
+            let Some(Dialog {
+                panel: Panel::Output(out),
+                ..
+            }) = &view.read(cx).controls.dialog
+            else {
+                panic!("djvu dialog open");
+            };
+            assert_eq!(out.djvu_estimates.len(), 3);
+            assert!(!out.djvu_preset_allowed(Conversion::Original, cx));
+            assert!(out.djvu_preset_allowed(Conversion::Half, cx));
+            assert!(out.djvu_preset_allowed(Conversion::Quarter, cx));
+            // Keep Next's page range in DjVu Convert:
+            assert!(out.rows().contains(&Row::Range));
+        });
+
+        *TEST_DJVU_HOOKS.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn export_images_format_select_updates_target_and_stays_in_sync_with_keyboard(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::size;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("export-format-select", cx);
+        cx.simulate_resize(size(px(1024.), px(684.)));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_output(Action::ExportImages, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("output-format-row").is_some(),
+            "Export Images must render the ui::Select format row"
+        );
+        cx.update(|_, cx| {
+            let select = {
+                let Some(Dialog {
+                    panel: Panel::Output(out),
+                    ..
+                }) = &view.read(cx).controls.dialog
+                else {
+                    panic!("export dialog open");
+                };
+                out.format_select.clone().expect("format select")
+            };
+            select.update(cx, |sel, cx| {
+                sel.set_selected(Some(Format::Jpeg), cx);
+                cx.emit(SelectChanged(Format::Jpeg));
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Some(Dialog {
+                panel: Panel::Output(out),
+                ..
+            }) = &view.read(cx).controls.dialog
+            else {
+                panic!("export dialog open");
+            };
+            assert!(matches!(out.target, Target::File(Format::Jpeg)));
+        });
+        // Keyboard cycling updates both Target and Select in lockstep.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.choose_row(Row::Format, 1, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Some(Dialog {
+                panel: Panel::Output(out),
+                ..
+            }) = &view.read(cx).controls.dialog
+            else {
+                panic!("export dialog open");
+            };
+            assert!(matches!(out.target, Target::File(Format::Tiff)));
+            assert_eq!(
+                out.format_select
+                    .as_ref()
+                    .and_then(|s| s.read(cx).selected().copied()),
+                Some(Format::Tiff)
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

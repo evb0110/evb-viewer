@@ -2595,6 +2595,7 @@ export default {
         rangePlaceholder: 'bijv. 1-3, 7, 10-12',
         invalidRange: 'Voer een geldig paginabereik in.',
         selectionTooLarge: 'Deze gedeeltelijke selectie is te groot. Verklein het paginabereik en probeer opnieuw.',
+        format: 'Afbeeldingsformaat',
         exportImagesAction: 'Afbeeldingen exporteren',
         exportTiffAction: 'TIFF exporteren',
         dialogDescription: "Kies welke pagina's u wilt exporteren en met welk bereik.",
