@@ -21,6 +21,7 @@ use gpui::{
     MouseDownEvent, Role, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use serde_json::json;
+use std::collections::BTreeSet;
 
 /// The styles in the predecessor's menu order; `None` is the prefix alone.
 const STYLES: [(Option<&str>, &str); 6] = [
@@ -39,9 +40,17 @@ enum Scope {
     Selection,
 }
 
+/// What the user last set in the form, for the selection it left behind. Any other selection drops
+/// it, and the selection decides the scope and the range again (`PdfSidebarPageNumbering.vue`).
+struct Typed {
+    selection: BTreeSet<usize>,
+    scope: Scope,
+    range: Option<String>,
+}
+
 /// Inline Number Pages state owned by the Pages sidebar (`Sidebar.numbering`).
 pub(in crate::viewport) struct SidebarNumbering {
-    scope: Scope,
+    typed: Option<Typed>,
     range: Entity<Field>,
     last_range_text: String,
     style: usize,
@@ -53,18 +62,35 @@ pub(in crate::viewport) struct SidebarNumbering {
 }
 
 impl SidebarNumbering {
-    fn new(selected: &[usize], cx: &mut Context<Viewer>) -> Self {
-        let selection = contiguous_selection(selected);
-        let scope = if selection.is_some() {
-            Scope::Selection
-        } else {
-            Scope::All
-        };
-        let initial_range = match selection {
-            Some((first, last)) if first == last => first.to_string(),
-            Some((first, last)) => format!("{first}-{last}"),
-            None => String::new(),
-        };
+    fn typed_for(&self, selected: &BTreeSet<usize>) -> Option<&Typed> {
+        self.typed
+            .as_ref()
+            .filter(|typed| typed.selection == *selected)
+    }
+
+    fn scope(&self, selected: &BTreeSet<usize>) -> Scope {
+        match self.typed_for(selected) {
+            Some(typed) => typed.scope,
+            None if selected.is_empty() => Scope::All,
+            None => Scope::Selection,
+        }
+    }
+
+    /// What the range field shows: the typed text, else the selection when it is one run.
+    fn range_text(&self, selected: &BTreeSet<usize>) -> String {
+        self.typed_for(selected)
+            .and_then(|typed| typed.range.clone())
+            .unwrap_or_else(|| {
+                contiguous_selection(selected)
+                    .map(format_range)
+                    .unwrap_or_default()
+            })
+    }
+
+    fn new(selected: &BTreeSet<usize>, cx: &mut Context<Viewer>) -> Self {
+        let initial_range = contiguous_selection(selected)
+            .map(format_range)
+            .unwrap_or_default();
         let range_label = text(cx, "pageNumbering.pageRange");
         let range = cx.new(|cx| Field::inline_search(&initial_range, range_label, cx));
         let prefix_label = text(cx, "pageNumbering.prefix");
@@ -81,8 +107,8 @@ impl SidebarNumbering {
                 .and_then(|s| s.numbering.as_mut())
                 && state.last_range_text != next
             {
-                state.last_range_text = next;
-                state.scope = Scope::Range;
+                state.last_range_text = next.clone();
+                viewer.type_page_range(next);
             }
             cx.notify();
         });
@@ -104,7 +130,7 @@ impl SidebarNumbering {
         );
 
         Self {
-            scope,
+            typed: None,
             range,
             last_range_text: initial_range,
             style: 0,
@@ -135,12 +161,20 @@ fn style_options(cx: &App) -> Vec<SelectOption<usize>> {
         .collect()
 }
 
-fn contiguous_selection(selected: &[usize]) -> Option<(u32, u32)> {
+fn contiguous_selection(selected: &BTreeSet<usize>) -> Option<(u32, u32)> {
     match (selected.first(), selected.last()) {
         (Some(&first), Some(&last)) if last + 1 - first == selected.len() => {
             Some((first as u32, last as u32))
         }
         _ => None,
+    }
+}
+
+fn format_range((first, last): (u32, u32)) -> String {
+    if first == last {
+        first.to_string()
+    } else {
+        format!("{first}-{last}")
     }
 }
 
@@ -167,31 +201,6 @@ pub(super) fn parse_range(text: &str, total: u32) -> Option<(u32, u32)> {
 }
 
 impl Numbering {
-    /// `selected` are the page list's one-based pages; `labels` the document's ranges.
-    #[cfg(test)]
-    fn new(selected: &[usize], current: usize, total: u32, labels: Vec<LabelRange>) -> Self {
-        let selection = contiguous_selection(selected);
-        let scope = if selected.is_empty() {
-            Scope::All
-        } else {
-            Scope::Selection
-        };
-        let range = match selection {
-            Some((first, last)) if first == last => first.to_string(),
-            Some((first, last)) => format!("{first}-{last}"),
-            None => current.to_string(),
-        };
-        Self {
-            scope,
-            selection,
-            range,
-            style: 0,
-            start: "1".into(),
-            total,
-            labels,
-        }
-    }
-
     /// The pages Apply numbers, one-based and inclusive.
     fn target(&self) -> Option<(u32, u32)> {
         match self.scope {
@@ -235,11 +244,7 @@ impl Numbering {
                 })
                 .to_owned();
         };
-        let range = if first == last {
-            first.to_string()
-        } else {
-            format!("{first}-{last}")
-        };
+        let range = format_range((first, last));
         let target = match self.scope {
             Scope::All => strings
                 .text("pageNumbering.targetAllPages")
@@ -267,14 +272,13 @@ fn text(cx: &App, key: &'static str) -> String {
 
 impl Viewer {
     fn ensure_sidebar_numbering(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
-        let selected: Vec<usize> = self.rail.selection.pages.iter().copied().collect();
         let has_state = self
             .tab
             .sidebar
             .as_ref()
             .is_some_and(|s| s.numbering.is_some());
         if !has_state {
-            let created = SidebarNumbering::new(&selected, cx);
+            let created = SidebarNumbering::new(&self.rail.selection.pages, cx);
             if let Some(sidebar) = self.tab.sidebar.as_mut() {
                 sidebar.numbering = Some(created);
             }
@@ -340,10 +344,10 @@ impl Viewer {
         let doc = self.document.as_ref()?;
         let labels = doc.edits.as_ref()?.metadata().labels.clone()?;
         let total = doc.pages.len() as u32;
-        let selected: Vec<usize> = self.rail.selection.pages.iter().copied().collect();
+        let selected = &self.rail.selection.pages;
         Some(Numbering {
-            scope: state.scope,
-            selection: contiguous_selection(&selected),
+            scope: state.scope(selected),
+            selection: contiguous_selection(selected),
             range: state.range.read(cx).text().to_owned(),
             style: state.style,
             start: state.start.to_string(),
@@ -411,23 +415,111 @@ impl Viewer {
         else {
             return;
         };
+        let scope = numbering.scope;
         self.apply_label_range(numbering.total, first, last, &replacement, cx);
+        // The pages just numbered stay the selection; numbering every page leaves none.
+        let range = (scope != Scope::All).then_some((first, last));
+        self.keep_numbering_target(scope, range.map(format_range), range);
         cx.notify();
     }
 
-    pub(in crate::viewport) fn clear_sidebar_numbering(&mut self, cx: &mut Context<Self>) {
+    /// Selects `pages` and keeps `scope` and the typed `range` for as long as they stay selected.
+    fn keep_numbering_target(
+        &mut self,
+        scope: Scope,
+        range: Option<String>,
+        pages: Option<(u32, u32)>,
+    ) {
+        self.rail.selection.set_range(pages);
+        self.rested = false;
+        let selection = self.rail.selection.pages.clone();
+        if let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) {
+            state.typed = Some(Typed {
+                selection,
+                scope,
+                range,
+            });
+        }
+    }
+
+    /// The range field's input: every valid range is selected as it is typed.
+    fn type_page_range(&mut self, text: String) {
         let total = self.pages().len() as u32;
-        if total == 0 {
+        let selected = &self.rail.selection.pages;
+        let Some(state) = self.tab.sidebar.as_ref().and_then(|s| s.numbering.as_ref()) else {
+            return;
+        };
+        let (scope, pages) = if text.trim().is_empty() {
+            let scope = match state.scope(selected) {
+                Scope::Range if contiguous_selection(selected).is_none() => Scope::All,
+                Scope::Range => Scope::Selection,
+                scope => scope,
+            };
+            (scope, None)
+        } else if let Some(range) = parse_range(&text, total) {
+            (Scope::Range, Some(range))
+        } else {
+            let selection = selected.clone();
+            if let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) {
+                state.typed = Some(Typed {
+                    selection,
+                    scope: Scope::Range,
+                    range: Some(text),
+                });
+            }
+            return;
+        };
+        self.keep_numbering_target(scope, Some(text), pages);
+    }
+
+    fn choose_numbering_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        let selected = &self.rail.selection.pages;
+        if let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) {
+            let range = state
+                .typed_for(selected)
+                .and_then(|typed| typed.range.clone());
+            state.typed = Some(Typed {
+                selection: selected.clone(),
+                scope,
+                range,
+            });
+            cx.notify();
+        }
+    }
+
+    /// Stable's Clear: it drops the page selection and the form's choices, and writes no labels.
+    pub(in crate::viewport) fn clear_sidebar_numbering(&mut self, cx: &mut Context<Self>) {
+        self.rail.selection.clear();
+        self.rested = false;
+        if let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) {
+            state.typed = None;
+        }
+        cx.notify();
+    }
+
+    pub(in crate::viewport) fn sync_sidebar_numbering(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tab.sidebar.as_ref().is_some_and(|s| s.numbering_open) {
             return;
         }
-        let labels = metadata::normalize(&[], total);
-        self.set_labels("clear", labels, cx);
-        cx.notify();
-    }
-
-    pub(in crate::viewport) fn sync_sidebar_numbering(&mut self, cx: &mut Context<Self>) {
-        if self.tab.sidebar.as_ref().is_some_and(|s| s.numbering_open) {
-            self.ensure_sidebar_numbering(cx);
+        self.ensure_sidebar_numbering(cx);
+        let selected = &self.rail.selection.pages;
+        let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) else {
+            return;
+        };
+        // Dropped for good: the same pages selected again later start fresh.
+        if state.typed_for(selected).is_none() {
+            state.typed = None;
+        }
+        let shown = state.range_text(selected);
+        if state.last_range_text != shown {
+            state.last_range_text = shown.clone();
+            state
+                .range
+                .update(cx, |field, cx| field.set_text(&shown, window, cx));
         }
     }
 
@@ -473,21 +565,11 @@ impl Viewer {
             "sidebar-numbering-scope",
             scope_label.clone(),
             scope_options,
-            state.scope,
+            numbering.scope,
         )
         .stacked()
         .on_change(move |scope, _, cx| {
-            entity.update(cx, |viewer, cx| {
-                if let Some(state) = viewer
-                    .tab
-                    .sidebar
-                    .as_mut()
-                    .and_then(|s| s.numbering.as_mut())
-                {
-                    state.scope = scope;
-                    cx.notify();
-                }
-            });
+            entity.update(cx, |viewer, cx| viewer.choose_numbering_scope(scope, cx));
         });
 
         let range_label = text(cx, "pageNumbering.pageRange");
@@ -745,31 +827,105 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_target_follows_the_scope_and_apply_keeps_the_numbering_after_it() {
-        let dialog = Numbering::new(&[2, 3, 4], 1, 10, metadata::normalize(&[], 10));
-        assert_eq!(dialog.scope, Scope::Selection);
-        assert_eq!(dialog.target(), Some((2, 4)));
-        let applied = dialog.applied("A-").unwrap();
-        let labels = PageLabels::from_ranges(&applied, 10);
-        assert_eq!(labels.label(2).as_deref(), Some("A-1"));
-        assert_eq!(labels.label(5).as_deref(), Some("5"));
-        // A broken selection names no target; a typed range does.
-        let mut broken = Numbering::new(&[2, 5], 1, 10, Vec::new());
-        assert_eq!(broken.target(), None);
-        broken.scope = Scope::Range;
-        broken.range = "7-9".into();
-        assert_eq!(
-            (broken.scope, broken.target()),
-            (Scope::Range, Some((7, 9)))
-        );
+    fn a_range_is_one_page_or_an_inclusive_run_within_the_document() {
+        assert_eq!(parse_range("7", 10), Some((7, 7)));
+        assert_eq!(parse_range(" 7 - 9 ", 10), Some((7, 9)));
         assert_eq!(parse_range("9-7", 10), None);
         assert_eq!(parse_range("11", 10), None);
-        // Roman from 2 on every page.
-        let mut all = Numbering::new(&[], 1, 3, Vec::new());
-        all.style = 1;
-        all.start = "2".into();
-        let labels = PageLabels::from_ranges(&all.applied("").unwrap(), 3);
-        assert_eq!(labels.label(1).as_deref(), Some("ii"));
+    }
+
+    /// The scope, the range field, the named target and what Apply writes, through the open form.
+    #[gpui::test]
+    fn the_named_pages_follow_the_selection_and_clear_writes_nothing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::commands::{Action, Origin};
+        use gpui::{EntityInputHandler, VisualTestContext};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("numbering-target", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.pages()[0];
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page; 8];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut meta = edits.metadata().clone();
+                meta.labels = Some(metadata::normalize(&[], 8));
+                edits.set_metadata(meta).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.rail.selection.toggle(2);
+                viewer.rail.selection.toggle(4);
+                viewer.run_action(Action::NumberPages, Origin::Toolbar, window, cx);
+            });
+        });
+        let settle = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                let _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+        };
+        // The pages Apply would number, and what the range field shows.
+        let target = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let viewer = view.read(cx);
+                let state = viewer.tab.sidebar.as_ref().unwrap().numbering.as_ref();
+                let state = state.unwrap();
+                let numbering = viewer.numbering_snapshot(state, cx).unwrap();
+                (numbering.target(), state.range.read(cx).text().to_owned())
+            })
+        };
+        let labels = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let doc = view.read(cx).document.as_ref().unwrap();
+                (1..=8)
+                    .map(|page| doc.labels.label(page))
+                    .collect::<Vec<_>>()
+            })
+        };
+        settle(cx);
+
+        // A selection with a gap names no pages, so Apply does nothing.
+        assert_eq!(target(cx), (None, String::new()));
+        let before = labels(cx);
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.apply_sidebar_numbering(cx)));
+        settle(cx);
+        assert_eq!(labels(cx), before);
+
+        // Typing a range selects it.
+        cx.update(|window, cx| {
+            let range = view.read(cx).tab.sidebar.as_ref().unwrap();
+            let range = range.numbering.as_ref().unwrap().range.clone();
+            range.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "2-3", window, cx);
+            });
+        });
+        settle(cx);
+        assert_eq!(target(cx), (Some((2, 3)), "2-3".to_owned()));
+        let selected = cx.update(|_, cx| view.read(cx).rail.selection.pages.clone());
+        assert_eq!(selected.into_iter().collect::<Vec<_>>(), [2, 3]);
+
+        // Selecting another page drops the typed range.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.rail.selection.clear();
+                viewer.rail.selection.toggle(6);
+                cx.notify();
+            });
+        });
+        settle(cx);
+        assert_eq!(target(cx), (Some((6, 6)), "6".to_owned()));
+
+        // Clear drops the selection, returns to every page and writes no labels.
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.apply_sidebar_numbering(cx)));
+        settle(cx);
+        let numbered = labels(cx);
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.clear_sidebar_numbering(cx)));
+        settle(cx);
+        assert_eq!(labels(cx), numbered);
+        assert_eq!(target(cx), (Some((1, 8)), String::new()));
+        assert!(cx.update(|_, cx| view.read(cx).rail.selection.pages.is_empty()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -822,16 +978,9 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
+                let state = viewer.tab.sidebar.as_ref().unwrap().numbering.as_ref();
                 assert_eq!(
-                    viewer
-                        .tab
-                        .sidebar
-                        .as_ref()
-                        .unwrap()
-                        .numbering
-                        .as_ref()
-                        .unwrap()
-                        .scope,
+                    state.unwrap().scope(&viewer.rail.selection.pages),
                     Scope::Range,
                     "typing a range must switch numbering scope to Range"
                 );
@@ -841,6 +990,7 @@ mod tests {
                 );
 
                 // Configure Roman lower starting at 2 with prefix "P-" and apply inline.
+                viewer.choose_numbering_scope(Scope::All, cx);
                 let state = viewer
                     .tab
                     .sidebar
@@ -849,7 +999,6 @@ mod tests {
                     .numbering
                     .as_mut()
                     .expect("inline numbering state initialized");
-                state.scope = Scope::All;
                 state.style = 1; // Roman lower
                 state.start = 2;
                 let prefix = state.prefix.clone();
@@ -861,14 +1010,6 @@ mod tests {
                     viewer.document.as_ref().unwrap().labels.label(1).as_deref(),
                     Some("P-ii"),
                     "inline Apply must update printed page labels"
-                );
-
-                // Inline Clear restores default ordinal numbering (no custom label override).
-                viewer.clear_sidebar_numbering(cx);
-                assert_eq!(
-                    viewer.document.as_ref().unwrap().labels.label(1),
-                    None,
-                    "inline Clear must reset page labels back to ordinals"
                 );
             });
         });
