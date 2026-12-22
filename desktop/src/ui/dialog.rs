@@ -15,10 +15,10 @@ use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId, FocusHandle, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement, Styled, Window, div, point,
+    Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, point,
     prelude::FluentBuilder, px, rgba, svg,
 };
-use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::{InteractiveElementExt as _, scroll::ScrollableElement as _};
 use std::rc::Rc;
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -135,6 +135,7 @@ pub struct Dialog {
     width: f32,
     fullscreen: bool,
     flush_body: bool,
+    body_scroll: Option<ScrollHandle>,
     height: Option<f32>,
     close_label: Option<SharedString>,
     on_back: Option<Handler>,
@@ -167,6 +168,7 @@ impl Dialog {
             width: tokens::MODAL_MAX_WIDTH,
             fullscreen: false,
             flush_body: false,
+            body_scroll: None,
             height: None,
             close_label: None,
             on_back: None,
@@ -276,6 +278,12 @@ impl Dialog {
     /// The height the dialog keeps whatever its body holds, when the window has room.
     pub fn height(mut self, height: f32) -> Self {
         self.height = Some(height);
+        self
+    }
+
+    /// Allow the caller to scroll the dialog body programmatically.
+    pub fn body_scroll(mut self, scroll: &ScrollHandle) -> Self {
+        self.body_scroll = Some(scroll.clone());
         self
     }
 
@@ -551,6 +559,13 @@ impl RenderOnce for Dialog {
             .children(self.body);
         let body = if self.flush_body {
             body.into_any_element()
+        } else if let Some(scroll) = self.body_scroll {
+            body.id("dialog-body")
+                .overflow_y_scroll()
+                .lock_scroll_axis()
+                .track_scroll(&scroll)
+                .vertical_scrollbar(&scroll)
+                .into_any_element()
         } else {
             body.overflow_y_scrollbar()
                 .id("dialog-body")

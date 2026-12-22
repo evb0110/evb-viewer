@@ -35,12 +35,14 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight, Hsla, KeyDownEvent,
-    MouseButton, MouseDownEvent, RenderImage, Role, SharedString, Subscription, Toggled, Window,
-    div, font, img, prelude::*, px, relative, rgba, svg,
+    MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, SharedString, Subscription,
+    Toggled, Window, div, font, img, prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
 use std::{
+    cell::Cell,
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -184,6 +186,8 @@ pub(in crate::viewport) struct OptimizeDialog {
     custom: Option<Values>,
     /// Whether the "Customize settings" disclosure is expanded.
     custom_open: bool,
+    body_scroll: ScrollHandle,
+    reveal_max_resolution: Rc<Cell<bool>>,
     /// Whether the "Custom" DPI segment is explicitly selected.
     custom_dpi_chosen: bool,
     /// The PDF/A level the copy would lose, and whether the reader accepted it.
@@ -317,6 +321,8 @@ impl OptimizeDialog {
             user_selected_preset: false,
             custom: None,
             custom_open: false,
+            body_scroll: ScrollHandle::new(),
+            reveal_max_resolution: Rc::new(Cell::new(false)),
             custom_dpi_chosen: false,
             pdfa: None,
             inspection: None,
@@ -964,6 +970,7 @@ impl Viewer {
             "preset" => self.optimize_select_preset(index, window, cx),
             "customize" => {
                 dialog.custom_open = !dialog.custom_open;
+                dialog.reveal_max_resolution.set(dialog.custom_open);
             }
             "pdfa" => {
                 if let Some((_, accepted)) = &mut dialog.pdfa {
@@ -2095,6 +2102,11 @@ impl Viewer {
             .close_ring(false)
             .keyboard(false)
             .child(body);
+        if matches!(dialog.state, State::Choosing | State::Notice(..)) {
+            modal = modal
+                .height(tokens::OPTIMIZE_DIALOG_HEIGHT)
+                .body_scroll(&dialog.body_scroll);
+        }
         if is_running {
             modal = modal.body_vertical_padding(tokens::SPACE_9XL, tokens::SPACE_9XL);
         }
@@ -2143,6 +2155,7 @@ impl Viewer {
                 toggle_entity.update(cx, |viewer, cx| {
                     if let Some((_, dialog)) = viewer.optimize_dialog() {
                         dialog.custom_open = next_open;
+                        dialog.reveal_max_resolution.set(next_open);
                         cx.notify();
                     }
                 });
@@ -2488,6 +2501,39 @@ impl Viewer {
                         }),
                 );
 
+            let reveal = dialog.reveal_max_resolution.clone();
+            let scroll = dialog.body_scroll.clone();
+            let max_resolution = inspector_row(
+                strings.text("optimizePdf.custom.maxDpi"),
+                dpi_col,
+                false,
+                theme,
+                scale,
+            )
+            .debug_selector(|| "optimize-max-resolution-row".into())
+            .relative()
+            .when(reveal.get(), |row| {
+                row.child(
+                    gpui::canvas(
+                        move |bounds, window, cx| {
+                            reveal.set(false);
+                            let overflow = bounds.bottom() - scroll.bounds().bottom();
+                            if overflow > px(0.) {
+                                window.defer(cx, move |window, _| {
+                                    let mut offset = scroll.offset();
+                                    offset.y -= overflow;
+                                    scroll.set_offset(offset);
+                                    window.refresh();
+                                });
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            });
+
             let custom_panel = div()
                 .id("optimize-custom-settings")
                 .flex()
@@ -2505,13 +2551,7 @@ impl Viewer {
                     theme,
                     scale,
                 ))
-                .child(inspector_row(
-                    strings.text("optimizePdf.custom.maxDpi"),
-                    dpi_col,
-                    false,
-                    theme,
-                    scale,
-                ))
+                .child(max_resolution)
                 .child(inspector_row(
                     strings.text("optimizePdf.custom.imageScale"),
                     scale_col,
@@ -3529,7 +3569,7 @@ fn inspector_row(
     centered: bool,
     theme: Theme,
     scale: f32,
-) -> AnyElement {
+) -> gpui::Div {
     let s = |v: f32| px(v * scale);
     div()
         .flex()
@@ -3550,7 +3590,6 @@ fn inspector_row(
                 .child(label.to_owned()),
         )
         .child(div().flex_1().min_w_0().child(control))
-        .into_any_element()
 }
 
 fn render_progress_section(
@@ -3919,6 +3958,50 @@ mod tests {
             });
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn customize_reveals_max_resolution_without_scrolling_when_it_fits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for (width, height) in [(1280., 800.), (1920., 1080.)] {
+            let (dir, view, cx) =
+                crate::viewport::tab::tests::editable_tab("optimize-reveal-dpi", cx);
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.optimize_open(window, cx);
+                    viewer.optimize_select_preset(3, window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            let preset = cx.debug_bounds("optimize-presets-0").unwrap();
+            let header = cx.debug_bounds("dialog-header").unwrap();
+            let body = cx.debug_bounds("dialog-body").unwrap();
+            let trigger = cx
+                .debug_bounds("optimize-custom-disclosure-trigger")
+                .unwrap();
+            cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let footer_button = cx.debug_bounds("dialog-button-0").unwrap();
+            let dpi = cx.debug_bounds("optimize-max-resolution-row").unwrap();
+            assert!(
+                dpi.bottom() <= footer_button.top(),
+                "{width}x{height}: {dpi:?}"
+            );
+            assert_eq!(cx.debug_bounds("dialog-header").unwrap(), header);
+            let body_after = cx.debug_bounds("dialog-body").unwrap();
+            let preset_after = cx.debug_bounds("optimize-presets-0").unwrap();
+            assert_eq!(body_after, body);
+            if height == 1080. {
+                assert_eq!(preset_after, preset);
+            } else {
+                assert!(preset_after.top() < preset.top());
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[gpui::test]
