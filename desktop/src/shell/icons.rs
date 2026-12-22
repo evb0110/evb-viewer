@@ -43,6 +43,7 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:wave-sine" => include_bytes!("../../assets/phosphor/wave-sine.svg"),
         "ph:text-t" => include_bytes!("../../assets/phosphor/text-t.svg"),
         "ph:scribble" => include_bytes!("../../assets/phosphor/scribble.svg"),
+        "ph:chat-circle-text" => include_bytes!("../../assets/phosphor/chat-circle-text.svg"),
         "ph:chat-circle-dots" => include_bytes!("../../assets/phosphor/chat-circle-dots.svg"),
         "ph:pencil-simple" => include_bytes!("../../assets/phosphor/pencil-simple.svg"),
         "ph:rows" => include_bytes!("../../assets/phosphor/rows.svg"),
