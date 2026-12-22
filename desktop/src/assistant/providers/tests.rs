@@ -197,6 +197,47 @@ fn pi_uses_the_account_folder_before_the_environment() {
 }
 
 #[test]
+fn imported_codex_accounts_launch_with_their_own_shadow_homes() {
+    let (stable, path) = profile();
+    let next = tempfile::tempdir().unwrap();
+    let binary = std::env::current_exe().unwrap();
+    let accounts = [
+        ("codex", "Codex", "personal"),
+        ("codex-work", "Work", "work"),
+    ];
+    let instances = accounts.map(|(id, name, home)| {
+        serde_json::json!({
+            "id": id, "driver": "codex", "displayName": name, "enabled": true,
+            "binaryPath": binary, "homePath": "~/base", "shadowHomePath": format!("~/{home}"),
+        })
+    });
+    std::fs::write(
+        path,
+        serde_json::json!({"version": 1, "instances": instances}).to_string(),
+    )
+    .unwrap();
+
+    crate::stable_import::run_sync(stable.path(), next.path());
+    let Load::Ok(instances) = load(next.path()) else {
+        panic!("imported providers must load");
+    };
+    let store = Store::open(next.path(), Box::new(Memory::new()));
+    let shell = ShellEnvironment::new(vec![
+        ("HOME".into(), next.path().into()),
+        ("TERM".into(), "xterm".into()),
+    ]);
+    for (id, _, home) in accounts {
+        let instance = instances.iter().find(|instance| instance.id == id).unwrap();
+        let launch = prepare(instance, &store, &shell).unwrap();
+        assert_eq!(
+            value(&launch.env, "CODEX_HOME"),
+            Some(next.path().join(home).as_os_str()),
+            "{id}",
+        );
+    }
+}
+
+#[test]
 fn codex_shadow_shares_configuration_but_keeps_its_own_login() {
     use std::fs;
     let (dir, path) = profile();

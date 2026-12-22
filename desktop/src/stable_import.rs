@@ -1256,7 +1256,7 @@ fn sanitize_provider_instance(raw: &Value) -> Option<(String, Value, bool)> {
         || !enabled
         || !display_name.eq_ignore_ascii_case(driver);
 
-    for key in ["binaryPath", "homePath"] {
+    for key in ["binaryPath", "homePath", "shadowHomePath"] {
         if let Some(path) = obj
             .get(key)
             .and_then(Value::as_str)
