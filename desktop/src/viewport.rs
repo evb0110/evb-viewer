@@ -223,6 +223,9 @@ struct Document {
     appearance: u64,
     edits: Option<PilotEdit>,
     changed_pages: std::collections::BTreeMap<u32, (Value, u64)>,
+    /// The FreeText previews `changed_pages` names.
+    previews: Vec<Arc<crate::pilot_edit::Appearance>>,
+    settling: annotations::Settling,
     _pump: Task<()>,
     /// Bounded on-disk profile preview cache keyed by file content hash (D44).
     preview_cache: Option<Arc<crate::preview_cache::DocCache>>,
@@ -287,6 +290,14 @@ impl Document {
     }
 
     fn refresh_slices(&mut self, hide: Option<&[String]>) {
+        if self.stale() {
+            return;
+        }
+        self.previews = self
+            .edits
+            .as_ref()
+            .map(PilotEdit::appearances)
+            .unwrap_or_default();
         self.changed_pages = self
             .edits
             .iter()
@@ -1402,6 +1413,8 @@ impl Viewer {
             appearance,
             edits,
             changed_pages: Default::default(),
+            previews: Vec::new(),
+            settling: Default::default(),
             _pump: pump,
             preview_cache: None,
             preview_cached_pages: std::collections::HashSet::new(),
@@ -3443,15 +3456,7 @@ impl Viewer {
                 };
                 document
                     .session
-                    .render(
-                        key,
-                        request,
-                        document
-                            .edits
-                            .as_ref()
-                            .map(PilotEdit::appearances)
-                            .unwrap_or_default(),
-                    )
+                    .render(key, request, document.previews.clone())
                     .map_err(|error| error.to_string())
             };
         let priority_previews = if fast_motion {
@@ -3831,6 +3836,7 @@ impl Viewer {
             })
             .collect();
         let fast_motion = self.fast_motion();
+        let generation = self.shown_generation();
         let Some(document) = self.document.as_mut() else {
             return frame;
         };
@@ -3909,6 +3915,11 @@ impl Viewer {
                     Resolved::Shell
                 }
             };
+            if let Resolved::Complete(images) | Resolved::StandIns(images) = &resolved
+                && images.iter().any(|(key, _)| key.revision == probe.revision)
+            {
+                document.page_settled(probe.page, generation);
+            }
             match resolved {
                 Resolved::Complete(sharp) => {
                     for (key, image) in sharp {

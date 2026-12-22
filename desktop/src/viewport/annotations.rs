@@ -24,7 +24,9 @@ use serde_json::{Value, json};
 
 mod eraser;
 mod placement;
+mod settling;
 pub(super) use eraser::Eraser;
+pub(super) use settling::Settling;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Grip {
@@ -840,7 +842,7 @@ impl Viewer {
             .eraser
             .as_ref()
             .map_or(&[][..], |s| s.ids.as_slice());
-        for entity in edits.note_icons().chain(edits.overlays()) {
+        for entity in doc.painted_annotations() {
             if self.editor.editing_label() == Some(entity.identity.id.as_str())
                 || erasing.contains(&entity.identity.id)
                 || (carry.is_some() && self.editor.selected.contains(&entity.identity.id))
