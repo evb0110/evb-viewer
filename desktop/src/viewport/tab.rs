@@ -1054,6 +1054,11 @@ impl Viewer {
         };
         let was_editable = self.editable();
         if let Some(document) = &mut self.document {
+            if generation != self.tab.generation
+                && let Some(edits) = &edits
+            {
+                document.settle(edits, generation);
+            }
             document.project(edits);
         }
         self.hide_edited_label();
@@ -1173,10 +1178,19 @@ impl Viewer {
                     // V-R07 / ED-14 / D33: carry painted tiles across reopen only when
                     // page identity is proven (`Ok(Some(map))` via `PageMap::map` or `Ok(None)`).
                     let was_open = matches!(viewer.status, Status::Open);
+                    let settling = viewer
+                        .document
+                        .as_mut()
+                        .map(|doc| std::mem::take(&mut doc.settling));
                     let old_tiles = viewer.close_session_for_reopen();
                     viewer.next_document += 1;
                     viewer.tab.pending_view = Some(view);
                     viewer.opened(viewer.next_document, Ok(opened), cx);
+                    if let (Ok(None), Some(settling), Some(doc)) =
+                        (&moved, settling, viewer.document.as_mut())
+                    {
+                        doc.keep_settling(settling);
+                    }
                     if let (Some(mut old_tiles), Some(doc)) = (old_tiles, viewer.document.as_mut()) {
                         match &moved {
                             Ok(map) => {
@@ -2123,6 +2137,7 @@ impl Document {
             Some(edits) => self.set_edits(edits),
             None => {
                 self.edits = None;
+                self.settling = Default::default();
                 self.refresh_slices(None);
             }
         }
@@ -2241,6 +2256,8 @@ pub(super) mod tests {
             appearance: 0,
             edits,
             changed_pages: Default::default(),
+            previews: Vec::new(),
+            settling: Default::default(),
             _pump: Task::ready(()),
             preview_cache: None,
             preview_cached_pages: std::collections::HashSet::new(),
@@ -2917,6 +2934,8 @@ pub(super) mod tests {
                     appearance: 0,
                     edits: None,
                     changed_pages: Default::default(),
+                    previews: Vec::new(),
+                    settling: Default::default(),
                     _pump: Task::ready(()),
                     preview_cache: None,
                     preview_cached_pages: std::collections::HashSet::new(),

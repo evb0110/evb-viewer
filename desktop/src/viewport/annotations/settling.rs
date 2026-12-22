@@ -1,0 +1,264 @@
+//! What a view painted over the bytes before a Save, until its pages show the saved bytes.
+
+use super::*;
+use crate::pilot_edit::PilotEdit;
+
+#[derive(Default)]
+pub(in crate::viewport) struct Settling {
+    /// The document's bytes are from before the last Save: its pictures and slices stay as they are
+    /// until the view has read the saved bytes.
+    stale: bool,
+    /// Each saved annotation with the generation whose bytes hold it.
+    kept: Vec<(Entity, u64)>,
+}
+
+impl Document {
+    /// A Save made `generation` with `edits`, and this view still shows the bytes before it.
+    pub(in crate::viewport) fn settle(&mut self, edits: &PilotEdit, generation: u64) {
+        self.settling.stale = true;
+        let painted = self.edits.iter().flat_map(PilotEdit::overlays);
+        self.settling.kept.extend(
+            painted
+                .filter(|entity| entity.kind != Kind::Note && unchanged(edits, entity))
+                .map(|entity| (entity.clone(), generation)),
+        );
+    }
+
+    pub(in crate::viewport) fn stale(&self) -> bool {
+        self.settling.stale
+    }
+
+    /// Carries the kept annotations from `previous`, the same pages before the Save, to the saved bytes.
+    pub(in crate::viewport) fn keep_settling(&mut self, previous: Settling) {
+        self.settling.kept = previous.kept;
+    }
+
+    /// One-based `page` shows the bytes of `generation`: its picture holds what they hold.
+    pub(in crate::viewport) fn page_settled(&mut self, page: u32, generation: u64) {
+        self.settling
+            .kept
+            .retain(|(entity, saved)| entity.page_index + 1 != page || *saved > generation);
+    }
+
+    /// The annotations the view draws itself, each once: the live history's, and those of a Save the
+    /// picture does not show yet.
+    pub(in crate::viewport) fn painted_annotations(&self) -> impl Iterator<Item = &Entity> {
+        self.edits.iter().flat_map(|edits| {
+            let kept = self.settling.kept.iter().map(|(entity, _)| entity);
+            edits
+                .note_icons()
+                .chain(kept.filter(|entity| unchanged(edits, entity)))
+                .chain(edits.overlays())
+        })
+    }
+}
+
+/// Whether the history holds `entity` as it was painted, and saved.
+fn unchanged(edits: &PilotEdit, entity: &Entity) -> bool {
+    edits
+        .get(&entity.identity.id)
+        .is_some_and(|live| live.revision == entity.revision && !live.is_dirty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        tiles::Delivery,
+        viewport::tab::tests::{PAGE, editable_tab},
+        workspace::session::Session,
+    };
+    use gpui::{RenderImage, VisualTestContext, size};
+    use std::sync::Arc;
+
+    /// The reader the reopen joins, and what lets it start.
+    type Gated = (
+        crate::viewport::Opened,
+        futures::channel::oneshot::Sender<Result<(), crate::engine::Error>>,
+    );
+
+    /// Delivers every visible tile the view asked for.
+    fn deliver(viewer: &mut Viewer) {
+        let doc = viewer.document.as_mut().unwrap();
+        let mut generation = 1u64 << 63;
+        loop {
+            generation += 1;
+            if generation > viewer.tile_request_id {
+                if doc
+                    .tiles
+                    .next_visible_request(generation, &viewer.ledger)
+                    .is_none()
+                {
+                    break;
+                }
+                viewer.tile_request_id = generation;
+            }
+            if let Delivery::Ready(key) = doc.tiles.delivered(generation, true, &mut viewer.ledger)
+            {
+                let pixels = image::RgbaImage::new(key.rect[2], key.rect[3]);
+                let image = Arc::new(RenderImage::new([image::Frame::new(pixels)]));
+                doc.tiles.uploaded(&key, image);
+            }
+        }
+    }
+
+    fn draw(view: &gpui::Entity<Viewer>, cx: &mut VisualTestContext) {
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// One frame of page 1: the revision its picture shows, and the kinds the view draws over it.
+    fn frame(view: &gpui::Entity<Viewer>, cx: &mut VisualTestContext) -> (String, Vec<Kind>) {
+        view.update(cx, |viewer, _| {
+            let geometry = viewer.geometry.clone().unwrap();
+            let placed = viewer.place(&geometry, viewer.scale_factor);
+            let bounds = gpui::Bounds::new(point(px(0.), px(0.)), size(px(900.), px(700.)));
+            let frame = viewer.frame(&placed, bounds, viewer.scale_factor);
+            let picture = frame
+                .images
+                .iter()
+                .filter_map(|(_, _, key)| key.as_ref())
+                .find(|key| key.page == 1)
+                .expect("page 1 has a picture");
+            let doc = viewer.document.as_ref().unwrap();
+            let kinds = doc.painted_annotations().map(|entity| entity.kind);
+            (picture.revision.to_string(), kinds.collect())
+        })
+    }
+
+    fn edit(
+        view: &gpui::Entity<Viewer>,
+        cx: &mut VisualTestContext,
+        change: impl FnOnce(&mut PilotEdit),
+    ) {
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            change(&mut edits);
+            viewer.commit_edits(edits, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Draws an ink line and a translucent highlight, saves, and stops before the saved bytes open.
+    fn save_two(view: &gpui::Entity<Viewer>, cx: &mut VisualTestContext) -> Gated {
+        edit(view, cx, |edits| {
+            edits.set_fake_publish_for_test();
+            edits
+                .ink(0, &[vec![[0.1, 0.1], [0.4, 0.2]]], "#ff0000", 3., 1.)
+                .unwrap();
+            edits
+                .highlight(0, PAGE, &[[72., 700., 200., 700., 72., 680., 200., 680.]])
+                .unwrap();
+        });
+        draw(view, cx);
+        view.update(cx, |viewer, _| deliver(viewer));
+        draw(view, cx);
+        assert_eq!(
+            frame(view, cx),
+            ("rev-1".into(), vec![Kind::Shape, Kind::TextMarkup])
+        );
+        save(view, cx)
+    }
+
+    /// Saves, and stops before the saved bytes open.
+    fn save(view: &gpui::Entity<Viewer>, cx: &mut VisualTestContext) -> Gated {
+        cx.update(|_, cx| {
+            let readers = cx.global::<Session>().readers.clone();
+            let shared = view.read(cx).shared().cloned().unwrap();
+            let opened = readers.inert_pdf_pages(shared.read(cx).view_path(), vec![PAGE; 4]);
+            let gate = readers.push_open_gate();
+            shared.update(cx, |shared, cx| {
+                let ticket = shared
+                    .begin_save(None, "rev-1", vec![PAGE; 4].into(), false, cx)
+                    .unwrap()
+                    .unwrap();
+                shared.finish_save(ticket.run(), cx).unwrap();
+                assert!(!shared.dirty());
+            });
+            (opened, gate)
+        })
+    }
+
+    #[gpui::test]
+    fn a_save_changes_picture_and_overlay_on_one_frame(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("settling-save", cx);
+        let (_reader, gate) = save_two(&view, cx);
+        let both = vec![Kind::Shape, Kind::TextMarkup];
+        draw(&view, cx);
+        assert_eq!(frame(&view, cx), ("rev-1".into(), both.clone()));
+
+        gate.send(Ok(())).unwrap();
+        draw(&view, cx);
+        view.read_with(cx, |viewer, _| {
+            assert!(!viewer.reopening());
+            assert_ne!(&*viewer.document.as_ref().unwrap().revision, "rev-1");
+        });
+        assert_eq!(frame(&view, cx), ("rev-1".into(), both));
+
+        view.update(cx, |viewer, _| deliver(viewer));
+        let (revision, painted) = frame(&view, cx);
+        assert_ne!(revision, "rev-1");
+        assert_eq!(painted, vec![]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn an_edit_while_settling_draws_the_live_annotation(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("settling-edit", cx);
+        let (_reader, gate) = save_two(&view, cx);
+        gate.send(Ok(())).unwrap();
+        draw(&view, cx);
+        let ids: Vec<String> = view.read_with(cx, |viewer, _| {
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            edits.live().map(|e| e.identity.id.clone()).collect()
+        });
+        edit(&view, cx, |edits| {
+            let patch = json!({"strokeColor": "#00ff00"});
+            let Value::Object(patch) = patch else {
+                unreachable!()
+            };
+            edits.update(&ids[0], patch).unwrap();
+            edits.remove(&ids[1]).unwrap();
+        });
+        view.read_with(cx, |viewer, _| {
+            let doc = viewer.document.as_ref().unwrap();
+            let painted: Vec<_> = doc.painted_annotations().collect();
+            assert_eq!(painted.len(), 1);
+            assert_eq!(painted[0].fields["strokeColor"], "#00ff00");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_saved_deletion_stays_hidden_until_the_saved_bytes_open(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("settling-delete", cx);
+        edit(&view, cx, |edits| {
+            edits.set_fake_publish_for_test();
+            let square = json!({
+                "kind": "shape", "identity": {"id": "square", "pdfRef": "15 0 R"}, "pageIndex": 0,
+                "revision": 1, "persistedRevision": 1, "deleted": false, "tool": "rectangle",
+                "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+                "strokeColor": "#ff0000", "strokeWidth": 2, "fill": null, "opacity": 1
+            });
+            edits
+                .import(vec![serde_json::from_value(square).unwrap()], "rev-1")
+                .unwrap();
+            edits.remove("square").unwrap();
+        });
+        let hides = |view: &gpui::Entity<Viewer>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |viewer, _| {
+                let doc = viewer.document.as_ref().unwrap();
+                doc.changed_pages.contains_key(&1)
+            })
+        };
+        assert!(hides(&view, cx));
+        let (_reader, gate) = save(&view, cx);
+        cx.run_until_parked();
+        assert!(hides(&view, cx));
+        gate.send(Ok(())).unwrap();
+        cx.run_until_parked();
+        assert!(!hides(&view, cx));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
