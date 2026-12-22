@@ -1920,6 +1920,19 @@ impl Viewer {
                 .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
                     viewer.cancel_search(window, cx)
                 }))
+                .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, cx| {
+                    if !event.keystroke.modifiers.modified()
+                        && event.keystroke.key.as_str() == "escape"
+                        && viewer
+                            .tab
+                            .sidebar
+                            .as_ref()
+                            .is_some_and(|s| s.open && s.panel == Panel::Search)
+                    {
+                        viewer.cancel_search(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 .child(tabs)
                 .child(header)
                 .when_some(pages, |d, (rail, footer)| {

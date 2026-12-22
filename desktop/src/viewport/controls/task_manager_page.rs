@@ -189,6 +189,14 @@ fn classify_job(job: &jobs::JobSummary) -> (ProcessKind, &'static str, bool) {
     }
 }
 
+fn all_workspaces(cx: &App) -> Vec<crate::workspace::window::WorkspaceHandle> {
+    if cx.has_global::<session::Session>() {
+        session::workspaces(cx)
+    } else {
+        Vec::new()
+    }
+}
+
 /// Collects lightweight descriptors + cache stats on the UI thread before dispatching
 /// OS process sampling to `background_executor()`.
 fn collect_sampling_inputs(
@@ -197,7 +205,7 @@ fn collect_sampling_inputs(
 ) -> (Vec<RowDescriptor>, CacheSummary, ReportContext) {
     let settings = &cx.global::<Settings>().active;
     let strings = &settings.strings;
-    let workspaces = session::workspaces(cx);
+    let workspaces = all_workspaces(cx);
     let window_count = workspaces.len().max(1);
 
     // Deduplicate open documents by `document_key` (linked views share one Reader process).
@@ -741,7 +749,7 @@ impl Viewer {
         match action {
             EndAction::RestartReader { document_key } => {
                 let mut restarted_process = false;
-                for ws_handle in session::workspaces(cx) {
+                for ws_handle in all_workspaces(cx) {
                     let Ok(ws) = ws_handle.read(cx) else { continue };
                     let viewers: Vec<_> = ws
                         .agent_tabs()
@@ -784,7 +792,7 @@ impl Viewer {
 
     fn free_all_rebuildable_memory(&mut self, cx: &mut Context<Self>) {
         let mut freed = 0u64;
-        for ws_handle in session::workspaces(cx) {
+        for ws_handle in all_workspaces(cx) {
             let Ok(ws) = ws_handle.read(cx) else { continue };
             let viewers: Vec<_> = ws
                 .agent_tabs()

@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
+import * as v from 'valibot';
 import { describe, expect, it, vi } from 'vitest';
 import { DOCUMENTS_DIR, MANIFEST_NAME } from '@document-store/manifest';
 import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
 import {
+    a11ySnapshotSchema,
     cancelFailedRestart,
     installStagedUpdate,
     installStagedUpdateWithDirtySave,
@@ -620,5 +622,25 @@ describe('installed-update rehearsal driver (R14.2)', () => {
         expect(upgradeSrc).not.toMatch(
             /if \(direct\) \{\s*reader\.start\(source\);\s*await opened\(reader, candidate\.version, source\);\s*await reader\.keys\('close'\);/u,
         );
+    });
+});
+
+describe('a11ySnapshotSchema', () => {
+    const base = {
+        pid: 1,
+        alive: true,
+        dialogs: [],
+        updaterTexts: [],
+        invoked: false,
+    };
+
+    it('reads the omitted keys of the macOS probe like the nulls of the Windows probe', () => {
+        const windows = {
+            ...base,
+            invokedButton: null,
+            error: null,
+        };
+        expect(v.parse(a11ySnapshotSchema, base)).toEqual(windows);
+        expect(v.parse(a11ySnapshotSchema, windows)).toEqual(windows);
     });
 });
