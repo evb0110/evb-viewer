@@ -116,6 +116,8 @@ impl From<serde_json::Error> for StoreError {
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
+    /// Documents the start's inspection found damaged or unfamiliar. Opening one could change its files.
+    refused: std::sync::Arc<std::collections::BTreeSet<String>>,
     // A background checkpoint or Save can outlive the last window.
     owner: Option<std::sync::Arc<Ownership>>,
 }
@@ -132,7 +134,11 @@ impl Store {
             return Err(StoreError::LiveProfile(live));
         }
         let root = std::path::absolute(root)?;
-        Ok(Self { root, owner: None })
+        Ok(Self {
+            root,
+            refused: Default::default(),
+            owner: None,
+        })
     }
 
     /// Only the application instance owns a live profile. Diagnostics have
@@ -146,8 +152,13 @@ impl Store {
                 if let Some(reason) = settings_error {
                     return Err(fsio::invalid(reason));
                 }
-                let (root, activation) = installed::prepare(profile)?;
-                (Self { root, owner: None }, activation)
+                let (root, refused, activation) = installed::prepare(profile)?;
+                let store = Self {
+                    root,
+                    refused: refused.into(),
+                    owner: None,
+                };
+                (store, activation)
             } else if crate::version::product_name() == crate::version::NEXT_NAME {
                 let packaged = crate::version::is_packaged();
                 if packaged && owner.is_none() {

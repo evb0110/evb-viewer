@@ -315,9 +315,10 @@ impl Recent {
     }
 
     /// A stale availability hint is never a reason to forget a document.
-    /// A protected file, an I/O error or a directory is not a missing file.
+    /// A protected file, an I/O error or a directory is not a missing file, nor is one whose disk is away.
     pub fn remove_missing(&mut self, path: &Path) -> io::Result<bool> {
-        if !fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) {
+        if !fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) || !volume_mounted(path)
+        {
             return Ok(false);
         }
         let before = self.entries.len();
@@ -402,6 +403,43 @@ pub fn current_time_ms() -> i64 {
     now_ms()
 }
 
+/// The root of the removable or network volume `path` lives on (`getVolumeRoot`): a Windows drive or
+/// share, or a macOS /Volumes, Linux /media, /run/media or /mnt mount point above it.
+fn volume_root(path: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return path.ancestors().last().map(Path::to_path_buf);
+    }
+    let depth = ["/run/media", "/media", "/Volumes", "/mnt"]
+        .iter()
+        .zip([5, 4, 3, 3])
+        .find_map(|(top, depth)| path.starts_with(top).then_some(depth))?;
+    let parts = path.components();
+    (parts.clone().count() > depth).then(|| parts.take(depth).collect())
+}
+
+/// `isVolumeMounted`: an empty mount point is on its parent's device, a mounted volume on its own.
+fn volume_mounted(path: &Path) -> bool {
+    let Some(root) = volume_root(path) else {
+        return true;
+    };
+    let Ok(mounted) = fs::metadata(&root) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        root.parent()
+            .and_then(|parent| fs::metadata(parent).ok())
+            .is_some_and(|parent| parent.dev() != mounted.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        // A Windows drive or share answers only while it is there.
+        let _ = mounted;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,6 +488,45 @@ mod tests {
             7
         );
         assert_eq!(fs::read(second).unwrap(), b"present");
+    }
+
+    #[test]
+    fn a_file_on_an_absent_volume_stays_in_the_list() {
+        #[cfg(windows)]
+        let root = PathBuf::from(
+            ('D'..='Z')
+                .map(|drive| format!(r"{drive}:\"))
+                .find(|root| fs::metadata(root).is_err())
+                .unwrap(),
+        );
+        #[cfg(not(windows))]
+        let root = PathBuf::from("/Volumes/evb-absent-disk");
+        let path = root.join("Books").join("book.pdf");
+        assert_eq!(volume_root(&path).as_ref(), Some(&root));
+        let dir = tempfile::tempdir().unwrap();
+        let stored = serde_json::json!({"version": 1, "files": [{
+            "originalPath": &path, "fileName": "book.pdf", "timestamp": 1, "fileSize": 9,
+        }]});
+        fs::write(dir.path().join(FILE), stored.to_string()).unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
+        assert!(!recent.remove_missing(&path).unwrap());
+        assert_eq!(recent.entries().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn volume_roots_are_the_mount_points_stable_checks() {
+        for (path, root) in [
+            ("/Volumes/Disk/a.pdf", Some("/Volumes/Disk")),
+            ("/mnt/disk/books/a.pdf", Some("/mnt/disk")),
+            ("/media/user/disk/a.pdf", Some("/media/user/disk")),
+            ("/run/media/user/disk/a.pdf", Some("/run/media/user/disk")),
+            ("/Volumes/a.pdf", None),
+            ("/media/user/a.pdf", None),
+            ("/home/user/a.pdf", None),
+        ] {
+            assert_eq!(volume_root(Path::new(path)).as_deref(), root.map(Path::new));
+        }
     }
 
     #[test]

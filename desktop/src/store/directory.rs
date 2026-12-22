@@ -359,6 +359,11 @@ impl DocumentDirectory {
                 "invalid document directory id: {id}"
             )));
         }
+        if store.refused.contains(id) {
+            return Err(StoreError::Refused(
+                "the working copy failed inspection and stays as it is".into(),
+            ));
+        }
         let dir = store.root.join(DOCUMENTS_DIR).join(id);
         let names = fsio::list(&dir)?;
         let manifest =
