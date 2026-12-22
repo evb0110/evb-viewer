@@ -4001,10 +4001,10 @@ fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::Te
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// Choosing "Save changes" in ConfirmClose when only an empty untouched note
-/// popup is open on a clean document cancels the empty draft and finishes closing.
+/// An empty untouched note popup on a clean document is no change to save, so
+/// the tab closes without a question.
 #[gpui::test]
-fn confirm_close_save_with_empty_note_on_clean_doc_closes_tab(cx: &mut gpui::TestAppContext) {
+fn empty_note_on_clean_doc_closes_tab_without_asking(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("confirm-close-empty-note");
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
@@ -4052,18 +4052,12 @@ fn confirm_close_save_with_empty_note_on_clean_doc_closes_tab(cx: &mut gpui::Tes
         })
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
-        Some("confirm-close")
-    );
-
-    cx.simulate_keystrokes(handle.window(), "down enter");
-    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| viewer.read(cx).dialog_kind()), None);
 
     let remaining = handle.update(cx, |w, _, _| w.agent_tabs().1.len()).unwrap();
     assert_eq!(
         remaining, 1,
-        "clean document with empty note draft must finish closing on Save changes"
+        "clean document with empty note draft must close"
     );
 
     std::fs::remove_dir_all(root).unwrap();
