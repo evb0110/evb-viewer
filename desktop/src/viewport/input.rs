@@ -407,6 +407,11 @@ impl Viewer {
                         }
                         cx.notify();
                     }
+                    // The button went up where no one could tell us.
+                    Some(Drag::Thumb(..) | Drag::Area(..)) if !event.dragging() => {
+                        viewer.drag = None;
+                        cx.notify();
+                    }
                     Some(Drag::Area(start, _)) => {
                         viewer.drag = Some(Drag::Area(start, event.position));
                         cx.notify();
@@ -485,7 +490,13 @@ impl Viewer {
             };
         };
         // The same order as a press: the frame first, then a note's marker.
-        if (self.editor.image.is_some() || !self.hand)
+        // A hovering pen draws over a frame.
+        let inks = self.editor.pen_hover.is_some()
+            && matches!(
+                self.editor.tool,
+                Some(editor::Tool::Draw | editor::Tool::Shape(_))
+            );
+        if (self.editor.image.is_some() || (!self.hand && !inks))
             && let Some(cursor) = self.frame_cursor(position)
         {
             return cursor;
@@ -505,16 +516,16 @@ impl Viewer {
                 doc.text.cursor(position)
             };
         }
-        if let Some(entity) = doc
-            .entity_at_with_selection(position, &self.editor.selected)
-            .filter(|entity| entity.kind != crate::history::annotations::Kind::TextMarkup)
-        {
+        if let Some(entity) = doc.entity_at_with_selection(position, &self.editor.selected) {
+            let markup = entity.kind == crate::history::annotations::Kind::TextMarkup;
             let selected = self.editor.selected.contains(&entity.identity.id);
-            return if selected && crate::pilot_edit::kinds::movable(entity) {
-                gpui::CursorStyle::OpenHand
-            } else {
-                gpui::CursorStyle::PointingHand
-            };
+            if selected && (markup || crate::pilot_edit::kinds::movable(entity)) {
+                return gpui::CursorStyle::OpenHand;
+            }
+            // A press on unselected markup starts a text selection.
+            if !markup {
+                return gpui::CursorStyle::PointingHand;
+            }
         }
         doc.text.cursor(position)
     }
