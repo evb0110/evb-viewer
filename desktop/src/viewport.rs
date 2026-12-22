@@ -4087,6 +4087,7 @@ impl Render for Viewer {
         self.edit_buttons.clear();
         self.style_buttons.clear();
         let (sidebar_docked, sidebar_overlay) = self.sidebar_elements(window, cx);
+        let review_stacked = self.review_stacked(cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);
         let djvu_banner = self.djvu_banner(cx);
@@ -4150,7 +4151,9 @@ impl Render for Viewer {
             .relative()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .min_h_0()
+            .when(!review_stacked, |el| el.h_full())
+            .when(review_stacked, |el| el.w_full())
             .overflow_hidden()
             .when(matches!(self.drag, Some(Drag::Pan(..))), |area| {
                 area.cursor(gpui::CursorStyle::ClosedHand)
@@ -4440,6 +4443,7 @@ impl Render for Viewer {
                 Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
                 None => {
                     let body_entity = cx.entity();
+                    let reading_entity = cx.entity();
                     div()
                         .relative()
                         .flex()
@@ -4452,7 +4456,6 @@ impl Render for Viewer {
                                     body_entity.update(cx, |viewer, cx| {
                                         let width = f32::from(bounds.size.width);
                                         viewer.record_sidebar_pane_width(width, cx);
-                                        viewer.sync_review_pane_width(width, cx);
                                     });
                                 },
                                 |_, _, _, _| {},
@@ -4461,8 +4464,35 @@ impl Render for Viewer {
                             .size_full(),
                         )
                         .children(sidebar_docked)
-                        .child(area)
-                        .children(review)
+                        .child(
+                            div()
+                                .id("reading-area")
+                                .relative()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .h_full()
+                                .when(review_stacked, |el| el.flex_col())
+                                .when(!review_stacked, |el| el.flex_row())
+                                .child(
+                                    canvas(
+                                        move |bounds: Bounds<Pixels>, _, cx| {
+                                            reading_entity.update(cx, |viewer, cx| {
+                                                viewer.sync_review_pane_width(
+                                                    f32::from(bounds.size.width),
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                )
+                                .child(area)
+                                .children(review),
+                        )
                         .children(sidebar_overlay)
                 }
             })

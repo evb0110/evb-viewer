@@ -27,6 +27,7 @@ use gpui::{
     Focusable, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
     Role, SharedString, Subscription, Task, Window, canvas, div, prelude::*, px, rgba, svg,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 pub(crate) const REVIEW_WIDTH_DEFAULT: f32 = 400.0;
@@ -34,12 +35,15 @@ pub(crate) const REVIEW_WIDTH_MIN: f32 = 280.0;
 pub(crate) const REVIEW_WIDTH_MAX: f32 = 720.0;
 const REVIEW_MIN_VIEWER_WIDTH: f32 = 200.0;
 const REVIEW_MIN_NARROW_WIDTH: f32 = 120.0;
+/// Stable's `DocumentWorkspace.vue` vertical-stack threshold:
+/// `reviewBounds.minWidth (320) + SIDEBAR.MIN_VIEWER_WIDTH (320) + SIDEBAR.RESIZER_WIDTH (8)`.
+const REVIEW_STACK_BREAKPOINT: f32 = 648.0;
 const REVIEW_SASH_WIDTH: f32 = tokens::EDITOR_SASH_WIDTH;
 const REVIEW_BREAKPOINT_MEDIUM: f32 = 640.0; // Stable's 40rem
 const REVIEW_BREAKPOINT_NARROW: f32 = 448.0; // Stable's 28rem
 const REVIEW_BODY_PADDING_X: f32 = tokens::SPACE_12XL;
-const REVIEW_PARAGRAPH_CHROME_X: f32 = 2.0 * tokens::SPACE_MD + 2.0 + 12.0;
-const REVIEW_CELL_CHROME_X: f32 = 2.0 * tokens::SPACE_SM + 2.0 * tokens::SPACE_MD + 2.0 + 12.0;
+const REVIEW_PARAGRAPH_CHROME_X: f32 = 2.0 * tokens::SPACE_MD + 2.0;
+const REVIEW_CELL_CHROME_X: f32 = 2.0 * tokens::SPACE_SM + 2.0 * tokens::SPACE_MD + 2.0;
 const REVIEW_REGION_COL_MIN_WIDTH: f32 = 192.0; // Stable's 12rem
 const REVIEW_TABLE_COL_MIN_WIDTH: f32 = 96.0; // Stable's 6rem
 const REVIEW_DIRECTION_WIDTH: f32 = 124.0;
@@ -390,6 +394,31 @@ fn copy_menu_entries(cx: &App, has_active: bool) -> Vec<ui::MenuEntry<CopyMode>>
     ]
 }
 
+fn review_paragraph_typography(draft: &Draft, paragraph_idx: usize, scale: f32) -> (f32, f32) {
+    let is_heading = draft
+        .paragraphs
+        .get(paragraph_idx)
+        .is_some_and(|p| p.kind == Some(Kind::Heading));
+    let is_muted = draft.regions.iter().any(|region| {
+        matches!(
+            region.kind,
+            Some(Kind::Note | Kind::Footer | Kind::Header | Kind::Caption)
+        ) && region
+            .groups
+            .iter()
+            .any(|g| g.paragraphs.contains(&paragraph_idx))
+    });
+    let font_size = if is_heading {
+        tokens::TEXT_SIZE_TITLE_MD * scale
+    } else if is_muted {
+        tokens::TEXT_SIZE_BODY_SM * scale
+    } else {
+        tokens::TEXT_SIZE_CONTROL * scale
+    };
+    let line_height = (font_size * 1.7).round();
+    (font_size, line_height)
+}
+
 fn keyboard_focus_ring(theme: Theme) -> Vec<BoxShadow> {
     vec![
         BoxShadow::new(px(0.), px(0.), theme.primary)
@@ -411,7 +440,18 @@ impl Viewer {
         self.review.dragging.is_some()
     }
 
-    pub(super) fn review_effective_width(&self) -> f32 {
+    pub(super) fn review_stacked(&self, cx: &App) -> bool {
+        if !self.review.open || self.review.pane_width <= 0.0 {
+            return false;
+        }
+        let scale = cx.global::<Settings>().active.scale();
+        self.review.pane_width < REVIEW_STACK_BREAKPOINT * scale
+    }
+
+    pub(super) fn review_effective_width(&self, cx: &App) -> f32 {
+        if self.review_stacked(cx) {
+            return self.review.pane_width.max(REVIEW_MIN_NARROW_WIDTH);
+        }
         clamp_review_width(self.review.width, self.review.pane_width)
     }
 
@@ -419,11 +459,13 @@ impl Viewer {
         if width <= 0.0 || (self.review.pane_width - width).abs() < 1.0 {
             return;
         }
-        let old_effective = self.review_effective_width();
+        let old_effective = self.review_effective_width(cx);
+        let old_stacked = self.review_stacked(cx);
         self.review.pane_width = width;
         if self.review.open {
-            let new_effective = self.review_effective_width();
-            if (old_effective - new_effective).abs() >= 0.5 {
+            let new_effective = self.review_effective_width(cx);
+            let new_stacked = self.review_stacked(cx);
+            if old_stacked != new_stacked || (old_effective - new_effective).abs() >= 0.5 {
                 let entity = cx.entity();
                 cx.defer(move |cx| {
                     entity.update(cx, |viewer, cx| {
@@ -454,7 +496,7 @@ impl Viewer {
 
     pub(super) fn finish_review_drag(&mut self, cx: &mut Context<Self>) {
         if self.review.dragging.take().is_some() {
-            self.review.width = self.review_effective_width().round();
+            self.review.width = self.review_effective_width(cx).round();
             self.sync_review_field_widths(cx);
             cx.notify();
         }
@@ -757,7 +799,8 @@ impl Viewer {
     }
 
     fn sync_review_field_widths(&mut self, cx: &mut Context<Self>) {
-        let effective = self.review_effective_width();
+        let effective = self.review_effective_width(cx);
+        let scale = cx.global::<Settings>().active.scale();
         if (self.review.laid_out_width - effective).abs() < 0.5 {
             return;
         }
@@ -769,9 +812,11 @@ impl Viewer {
         let draft = self.review_draft(&page, cx);
         let widths = paragraph_field_widths(&draft, effective);
         self.review.laid_out_width = effective;
-        for (field, width) in fields.iter().zip(widths) {
+        for (idx, (field, width)) in fields.iter().zip(widths).enumerate() {
+            let (font_size, line_height) = review_paragraph_typography(&draft, idx, scale);
             field.update(cx, |f, _cx| {
                 f.set_composer_width(width);
+                f.set_paragraph_typography(font_size, line_height);
             });
         }
     }
@@ -779,7 +824,8 @@ impl Viewer {
     /// One field per paragraph, holding the draft's text; each edit goes to the document's draft.
     fn review_fields(&mut self, page: &Rc<Page>, cx: &mut Context<Self>) -> Vec<Entity<Field>> {
         let draft = self.review_draft(page, cx);
-        let effective = self.review_effective_width();
+        let effective = self.review_effective_width(cx);
+        let scale = cx.global::<Settings>().active.scale();
         let widths = paragraph_field_widths(&draft, effective);
         self.review.laid_out_width = effective;
         let applying = self.review.applying;
@@ -796,8 +842,10 @@ impl Viewer {
                 );
                 let text = paragraph.text.clone();
                 let width = widths.get(idx).copied().unwrap_or(effective - 40.0);
+                let (font_size, line_height) = review_paragraph_typography(&draft, idx, scale);
                 let field = cx.new(|cx| {
                     let mut field = Field::paragraph(&text, label, width, cx);
+                    field.set_paragraph_typography(font_size, line_height);
                     field.direction = match review::direction_of(paragraph) {
                         Direction::Rtl => crate::text_layout::BaseDirection::Rtl,
                         Direction::Ltr => crate::text_layout::BaseDirection::Ltr,
@@ -1305,11 +1353,14 @@ impl Viewer {
             return None;
         }
         self.refresh_review(cx);
-        let pane_width = self.effective_pane_width(window);
-        if pane_width > 0.0 && (self.review.pane_width - pane_width).abs() >= 1.0 {
-            self.review.pane_width = pane_width;
+        if self.review.pane_width <= 0.0 {
+            let pane_width = self.effective_pane_width(window);
+            if pane_width > 0.0 {
+                self.review.pane_width = pane_width;
+            }
         }
-        let panel_width = self.review_effective_width();
+        let stacked = self.review_stacked(cx);
+        let panel_width = self.review_effective_width(cx);
         self.sync_review_field_widths(cx);
         if let State::Ready { fields, .. } = &self.review.state
             && let Some(focused_idx) = fields
@@ -1342,7 +1393,7 @@ impl Viewer {
             .then(|| {
                 tools
                     .get(self.review.tool.min(tools.len().saturating_sub(1)))
-                    .map(|(tool, _)| *tool)
+                    .and_then(|(tool, enabled)| enabled.then_some(*tool))
             })
             .flatten();
 
@@ -1918,8 +1969,7 @@ impl Viewer {
                     .gap(px(tokens::SPACE_3XL))
                     .flex_1()
                     .min_h_0()
-                    .p(px(REVIEW_BODY_PADDING_X))
-                    .overflow_y_scroll();
+                    .p(px(REVIEW_BODY_PADDING_X));
                 for (index, region) in draft.regions.iter().enumerate() {
                     let is_muted_region = matches!(
                         region.kind,
@@ -2022,7 +2072,7 @@ impl Viewer {
                         list = list.child(block);
                     }
                 }
-                list.into_any_element()
+                list.overflow_y_scrollbar().into_any_element()
             }
             (state, _) => {
                 let key = match state {
@@ -2062,7 +2112,7 @@ impl Viewer {
                 cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
-                    let current = viewer.review_effective_width();
+                    let current = viewer.review_effective_width(cx);
                     viewer.review.dragging = Some((event.position.x, current));
                     cx.notify();
                 }),
@@ -2073,7 +2123,7 @@ impl Viewer {
                 } else {
                     REVIEW_KEYBOARD_STEP
                 };
-                let current = viewer.review_effective_width();
+                let current = viewer.review_effective_width(cx);
                 let next = match event.keystroke.key.as_str() {
                     // Left widens the right-docked panel; Right narrows it.
                     "left" => Some(clamp_review_width(current + step, viewer.review.pane_width)),
@@ -2109,9 +2159,8 @@ impl Viewer {
             .aria_label(SharedString::from(text(cx, "textReview.title")))
             .flex()
             .flex_col()
-            .flex_none()
-            .w(px(panel_width))
-            .h_full()
+            .when(stacked, |el| el.flex_1().w_full().min_w_0().min_h_0())
+            .when(!stacked, |el| el.flex_none().w(px(panel_width)).h_full())
             .min_h_0()
             .bg(theme.overlay)
             .when_some(self.review.focus.clone(), |s, focus| s.track_focus(&focus))
@@ -2124,18 +2173,35 @@ impl Viewer {
             .child(header)
             .child(body);
 
-        Some(
-            div()
-                .id("text-review-host")
-                .flex()
-                .flex_row()
-                .flex_none()
-                .h_full()
-                .min_h_0()
-                .child(sash)
-                .child(panel)
-                .into_any_element(),
-        )
+        if stacked {
+            Some(
+                div()
+                    .id("text-review-host")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .w_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(panel)
+                    .into_any_element(),
+            )
+        } else {
+            Some(
+                div()
+                    .id("text-review-host")
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .h_full()
+                    .min_h_0()
+                    .child(sash)
+                    .child(panel)
+                    .into_any_element(),
+            )
+        }
     }
 
     fn review_paragraph_element(
@@ -2468,7 +2534,7 @@ mod tests {
                         panic!("expected ready review state");
                     };
                     (
-                        viewer.review_effective_width(),
+                        viewer.review_effective_width(cx),
                         fields[0].read(cx).layout_width(),
                         fields[1].read(cx).layout_width(),
                         fields[2].read(cx).layout_width(),
@@ -2486,7 +2552,7 @@ mod tests {
         // Dragging the left sash leftward widens the right-docked review panel and reflows Fields.
         let (wider_w, wider_prose_w, wider_span_w) = cx.update(|window, cx| {
             let res = view.update(cx, |viewer, cx| {
-                viewer.review.dragging = Some((px(500.0), viewer.review_effective_width()));
+                viewer.review.dragging = Some((px(500.0), viewer.review_effective_width(cx)));
                 let move_event = MouseMoveEvent {
                     position: point(px(340.0), px(120.0)),
                     pressed_button: Some(MouseButton::Left),
@@ -2498,7 +2564,7 @@ mod tests {
                     panic!("expected ready review state");
                 };
                 (
-                    viewer.review_effective_width(),
+                    viewer.review_effective_width(cx),
                     fields[0].read(cx).layout_width(),
                     fields[1].read(cx).layout_width(),
                 )
@@ -2510,25 +2576,38 @@ mod tests {
         assert!(wider_prose_w > initial_prose_w + 140.0);
         assert!(wider_span_w > initial_span_w + 140.0);
 
-        // Narrowing the host pane clamps the rendered width and reflows fields downward.
-        let (clamped_w, clamped_prose_w) = cx.update(|_, cx| {
+        // Narrowing above the vertical-stack breakpoint clamps side-by-side width and reflows fields.
+        let (clamped_w, clamped_prose_w, stacked_at_700) = cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.review.pane_width = 500.0;
+                viewer.review.pane_width = 700.0;
                 viewer.sync_review_field_widths(cx);
                 let State::Ready { fields, .. } = &viewer.review.state else {
                     panic!("expected ready review state");
                 };
                 (
-                    viewer.review_effective_width(),
+                    viewer.review_effective_width(cx),
                     fields[0].read(cx).layout_width(),
+                    viewer.review_stacked(cx),
                 )
             })
         });
+        assert!(!stacked_at_700);
         assert_eq!(
             clamped_w,
-            500.0 - REVIEW_MIN_VIEWER_WIDTH - REVIEW_SASH_WIDTH
+            700.0 - REVIEW_MIN_VIEWER_WIDTH - REVIEW_SASH_WIDTH
         );
-        assert!(clamped_prose_w < initial_prose_w);
+        assert!(clamped_prose_w < wider_prose_w);
+
+        // Narrowing below Stable's vertical-stack breakpoint stacks below the page at full width.
+        let (stacked_w, stacked_at_500) = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.review.pane_width = 500.0;
+                viewer.sync_review_field_widths(cx);
+                (viewer.review_effective_width(cx), viewer.review_stacked(cx))
+            })
+        });
+        assert!(stacked_at_500);
+        assert_eq!(stacked_w, 500.0);
 
         // Closing and reopening keeps the user's chosen width (560.0).
         cx.update(|window, cx| {
@@ -2538,10 +2617,55 @@ mod tests {
                 assert!(!viewer.review_open());
                 viewer.toggle_review(window, cx);
                 assert!(viewer.review_open());
-                assert_eq!(viewer.review_effective_width(), 560.0);
+                assert_eq!(viewer.review_effective_width(cx), 560.0);
             });
         });
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn review_paragraph_uses_frameless_body_typography_starts_at_top_and_stacks_when_narrow(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("review-long-text", cx);
+        let long_text = (1..=18)
+            .map(|i| format!("Line {i}: long paragraph content for scrolling and top alignment."))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let page = sample_page(&long_text, None);
+        let metrics = cx.update(|window, cx| {
+            let m = view.update(cx, |viewer, cx| {
+                viewer.review.pane_width = 1000.0;
+                ready_review_page(viewer, page, window, cx);
+                assert!(!viewer.review_stacked(cx));
+                let State::Ready { fields, .. } = &viewer.review.state else {
+                    panic!("expected ready review state");
+                };
+                fields[0].read(cx).paragraph_metrics()
+            });
+            window.draw(cx).clear(cx);
+            m
+        });
+        assert!(metrics.0, "paragraph field must be frameless (bare)");
+        assert_eq!(metrics.1, 0, "paragraph must start at offset 0 (top)");
+        assert!(
+            (metrics.2 - tokens::TEXT_SIZE_CONTROL).abs() < 0.01,
+            "paragraph must use body control font size, got {}",
+            metrics.2
+        );
+        assert!(
+            (metrics.3 - (tokens::TEXT_SIZE_CONTROL * 1.7).round()).abs() < 0.01,
+            "paragraph must use 1.7 line height, got {}",
+            metrics.3
+        );
+        // At narrow 680x760 125% (544 logical px < 648), Text Review stacks vertically.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.review.pane_width = 544.0;
+                assert!(viewer.review_stacked(cx));
+            });
+        });
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -3022,10 +3146,10 @@ mod tests {
         });
         cx.run_until_parked();
         view.read_with(cx, |viewer, cx| {
-            assert_eq!(field.read(cx).text(), "Hello World!");
+            assert_eq!(field.read(cx).text(), "!Hello World");
             assert_eq!(
                 viewer.review_draft(&page, cx).paragraphs[0].text,
-                "Hello World!"
+                "!Hello World"
             );
         });
 
