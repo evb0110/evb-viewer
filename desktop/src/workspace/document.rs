@@ -39,9 +39,8 @@ pub enum FailedSave {
 pub struct SharedDocument {
     /// Unique for the process; the key of each view's navigation history.
     pub key: u64,
+    /// The file as opened, until a save writes another one.
     grant: Option<Grant>,
-    /// The file as opened.
-    path: PathBuf,
     // UI projections of the store. Painting a tab, serializing a window
     // and switching views must not wait for a publication's directory lock.
     destination: PathBuf,
@@ -118,11 +117,8 @@ impl SharedDocument {
         Self {
             key: session::next_key(cx),
             grant: None,
-            destination: edits
-                .as_ref()
-                .map_or_else(|| path.clone(), PilotEdit::source),
+            destination: edits.as_ref().map_or(path, PilotEdit::source),
             directory: edits.as_ref().and_then(PilotEdit::directory_id),
-            path,
             revision,
             working: edits
                 .as_ref()
@@ -271,8 +267,8 @@ impl SharedDocument {
         .detach();
     }
 
-    /// Whether `grant` names this document: the same file, or its destination after a Save As or a
-    /// recovery that reads a working revision.
+    /// Whether `grant` names this document: the file it opened, even if renamed since, or the one it
+    /// saves to.
     pub fn shows(&self, grant: &Grant) -> bool {
         if self
             .grant
@@ -281,12 +277,12 @@ impl SharedDocument {
         {
             return true;
         }
-        let destination = self.destination();
-        fsio::same_file(&destination, &grant.path) || fsio::same_file(&self.path, &grant.path)
+        fsio::same_file(&self.destination, &grant.path)
     }
 
+    /// A view that attaches late can still hold the file a Save As left behind.
     pub fn adopt_grant(&mut self, grant: &Grant) {
-        if self.grant.is_none() {
+        if self.grant.is_none() && fsio::same_file(&self.destination, &grant.path) {
             self.grant = Some(grant.clone());
         }
     }
@@ -645,6 +641,7 @@ impl SharedDocument {
     ) -> Result<String, Error> {
         self.saving = false;
         let intent = self.saving_intent.take();
+        let save_as = matches!(intent, Some(FailedSave::SaveAs(_)));
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
@@ -664,6 +661,12 @@ impl SharedDocument {
         let changed_bytes = result.is_ok() || (working.is_some() && !same_working);
         self.working = working.map(std::sync::Arc::new);
         self.requires_save_as = edits.needs_save_as();
+        if result.is_ok() {
+            self.grant = None;
+            if save_as {
+                session::opened_file(&self.destination, cx);
+            }
+        }
         if changed_bytes {
             self.generation += 1;
         }

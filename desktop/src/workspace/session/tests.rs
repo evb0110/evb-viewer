@@ -4438,6 +4438,152 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Clean PDF `a.pdf` with a real store, saved as `b.pdf`. Returns its document, now `b.pdf`.
+fn saved_as(
+    root: &std::path::Path,
+    cx: &mut gpui::TestAppContext,
+) -> (WorkspaceHandle, Entity<SharedDocument>) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let (a, b) = (root.join("a.pdf"), root.join("b.pdf"));
+    std::fs::write(&a, b"%PDF-1.4\n").unwrap();
+    let revision = crate::engine::file_revision(&a).unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(a.clone(), page);
+        // Recent files are kept for a profile only; this one's list stays in memory.
+        cx.global_mut::<Session>().profile = Some(root.to_owned());
+        let store = Store::open(&root.join("store")).unwrap();
+        let mut edits = PilotEdit::new(a.clone(), Some(store));
+        edits.import(vec![], &revision).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(a, revision.clone(), Some(edits), cx));
+        register(&shared, cx);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let ticket = shared
+            .update(cx, |doc, cx| {
+                doc.begin_save(Some(&b), &revision, [page].into(), false, cx)
+            })
+            .unwrap()
+            .unwrap();
+        let done = ticket.run();
+        // The tab reopens this reader instead of starting the engine.
+        let _reader = cx.global::<Session>().readers.inert_pdf(b.clone(), page);
+        shared.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    (handle, shared)
+}
+
+fn present_path(
+    path: &std::path::Path,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut gpui::TestAppContext,
+) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(path.to_owned(), page);
+        present_in(opened, false, target, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// The active tab: its pane and its document.
+fn front_document(
+    handle: WorkspaceHandle,
+    cx: &mut gpui::TestAppContext,
+) -> (String, Entity<SharedDocument>) {
+    handle
+        .update(cx, |w, _, cx| {
+            let (active, tabs) = w.agent_tabs();
+            let tab = tabs
+                .into_iter()
+                .find(|(id, ..)| Some(*id) == active)
+                .unwrap();
+            (tab.1.clone(), tab.3.read(cx).shared().unwrap().clone())
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn after_save_as_the_original_opens_as_its_own_document(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("save-as-identity");
+    let (handle, saved) = saved_as(&root, cx);
+    present_path(&root.join("a.pdf"), None, cx);
+    let (_, original) = front_document(handle, cx);
+    assert_ne!(original, saved);
+    cx.read(|cx| {
+        assert_eq!(original.read(cx).name(), "a.pdf");
+        assert_eq!(saved.read(cx).name(), "b.pdf");
+        assert!(
+            recent_files(cx)
+                .iter()
+                .any(|(_, path)| path.ends_with("b.pdf"))
+        );
+    });
+    // Each file still comes back to the tab that holds it.
+    for (name, document) in [("b.pdf", &saved), ("a.pdf", &original)] {
+        present_path(&root.join(name), None, cx);
+        assert_eq!(&front_document(handle, cx).1, document);
+    }
+    assert_eq!(
+        handle.update(cx, |w, _, _| w.agent_tabs().1.len()).unwrap(),
+        2
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn after_save_as_the_original_in_a_second_pane_does_not_join_the_copy(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("save-as-identity-split");
+    let (handle, saved) = saved_as(&root, cx);
+    let (left, _) = front_document(handle, cx);
+    let original = root.join("a.pdf");
+    let right = handle
+        .update(cx, |w, window, cx| {
+            w.split_open_files_for_test(
+                &left,
+                super::super::layout::Direction::Right,
+                vec![original.clone()],
+                window,
+                cx,
+            )
+            .unwrap()
+        })
+        .unwrap();
+    let target = crate::application::OpenTarget {
+        window: handle,
+        pane: right.clone(),
+    };
+    present_path(&original, Some(target), cx);
+    let (pane, document) = front_document(handle, cx);
+    assert_eq!(pane, right);
+    assert_ne!(document, saved, "edits of a.pdf would be saved into b.pdf");
+    cx.read(|cx| {
+        assert_eq!(document.read(cx).name(), "a.pdf");
+        assert_eq!(saved.read(cx).views(), 1);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Helper: opens a dirty inert PDF with fake-publish enabled so `ConfirmClose -> Save changes`
 /// exercises the real `begin_save -> SaveTicket::run -> finish_save -> Viewer::reopen ->
 /// settle_close -> confirm_update_restart` pipeline without spawning `evb-engine`.

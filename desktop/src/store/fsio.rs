@@ -28,8 +28,15 @@ pub fn random_uuid() -> String {
     )
 }
 
+/// Nothing is there, or nothing can be: the volume takes no name that long.
 pub fn is_missing(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::NotFound
+    error.kind() == io::ErrorKind::NotFound || is_name_refused(error)
+}
+
+/// The volume takes no such name (`ENAMETOOLONG`, or `ERROR_INVALID_NAME` for a long one on Windows).
+pub fn is_name_refused(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::InvalidFilename
+        || (cfg!(windows) && error.raw_os_error() == Some(123))
 }
 
 /// A sharing violation, lock violation or access denial: what Windows reports while another program has a
