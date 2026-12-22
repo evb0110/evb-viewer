@@ -16,6 +16,10 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, MouseButton, Role, SharedString, Window, div, prelude::*,
     px, svg,
 };
+use std::time::Duration;
+
+/// Stable's status-bar tooltip delay (`PdfStatusBar.vue`: `:delay-duration="800"`).
+const STATUSBAR_TOOLTIP_DELAY: Duration = Duration::from_millis(800);
 
 /// Stable's status-bar save indicator state (`TSaveDotState`), evaluated in
 /// exact precedence order: `Saving` > `Failed` > `Dirty` > `Clean` > `Idle`.
@@ -68,6 +72,58 @@ pub(super) fn save_dot_tint(state: SaveDotState, theme: Theme) -> gpui::Hsla {
         SaveDotState::Failed => theme.error,
         SaveDotState::Dirty => theme.primary,
     }
+}
+
+/// Resolves the folder button's accessible name and tooltip matching Stable's
+/// `usePageStatusBar.ts::statusShowInFolderLabel`: `"Reveal in Folder"` when an
+/// on-disk file can be revealed, and `"No file open"` when disabled.
+pub(crate) fn status_folder_label(can_show_in_folder: bool, strings: &Strings) -> String {
+    if can_show_in_folder {
+        strings.text("status.showInFolder").to_owned()
+    } else {
+        strings.text("status.noFileOpen").to_owned()
+    }
+}
+
+/// Resolves the save indicator's `(icon, visible_label, aria_label, tooltip)`
+/// matching Stable's `usePageStatusBar.ts` and `PdfStatusBar.vue`.
+pub(crate) fn status_save_copy(
+    state: SaveDotState,
+    strings: &Strings,
+) -> (&'static str, String, String, String) {
+    let (icon_name, label_key, aria_key, tooltip_key) = match state {
+        SaveDotState::Saving => (
+            "ph:circle-notch",
+            "status.savingChanges",
+            "status.savingChanges",
+            "status.savingChanges",
+        ),
+        SaveDotState::Failed => (
+            "ph:warning-circle",
+            "status.saveFailed",
+            "status.saveFailed",
+            "status.saveFailed",
+        ),
+        SaveDotState::Dirty => (
+            "ph:floppy-disk",
+            "status.saveChanges",
+            "status.saveChanges",
+            "status.unsavedChanges",
+        ),
+        SaveDotState::Clean => (
+            "ph:check",
+            "status.saved",
+            "status.allSaved",
+            "status.allSaved",
+        ),
+        SaveDotState::Idle => unreachable!(),
+    };
+    (
+        icon_name,
+        strings.text(label_key).to_owned(),
+        strings.text(aria_key).to_owned(),
+        strings.text(tooltip_key).to_owned(),
+    )
 }
 
 /// Resolves the status bar's left-side file label matching Stable's
@@ -153,7 +209,7 @@ impl Viewer {
             .map(|p| p.to_string_lossy().into_owned())
             .filter(|s| !s.is_empty());
 
-        let show_in_folder_label = strings.text("status.showInFolder").to_owned();
+        let show_in_folder_label = status_folder_label(can_show_in_folder, &strings);
         let folder_icon_size = 13.5 * scale;
         let mut folder_btn = div()
             .id("status-show-in-folder")
@@ -193,7 +249,7 @@ impl Viewer {
                 folder_btn.a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
         }
         let folder_tip = show_in_folder_label;
-        let folder_btn = folder_btn.app_tooltip(folder_tip, "");
+        let folder_btn = folder_btn.app_tooltip_with(folder_tip, "", "", STATUSBAR_TOOLTIP_DELAY);
 
         let path_tip = full_path.unwrap_or_else(|| display_name.clone());
         let path_label = div()
@@ -204,7 +260,7 @@ impl Viewer {
             .truncate()
             .text_ellipsis_middle()
             .child(format!("\u{2068}{display_name}\u{2069}"))
-            .app_tooltip(path_tip, "");
+            .app_tooltip_with(path_tip, "", "", STATUSBAR_TOOLTIP_DELAY);
 
         let left = div()
             .flex_1()
@@ -259,32 +315,12 @@ impl Viewer {
             }
             let actionable = Action::Reader(Command::Save).state(focus).enabled;
             let tint = save_dot_tint(save_state, theme);
-            let (icon_name, label_key, tooltip_key) = match save_state {
-                SaveDotState::Saving => (
-                    "ph:circle-notch",
-                    "status.savingChanges",
-                    "status.savingChanges",
-                ),
-                SaveDotState::Failed => (
-                    "ph:warning-circle",
-                    "status.saveFailed",
-                    "status.saveFailed",
-                ),
-                SaveDotState::Dirty => (
-                    "ph:floppy-disk",
-                    "status.saveChanges",
-                    "status.unsavedChanges",
-                ),
-                SaveDotState::Clean => ("ph:check", "status.saved", "status.allSaved"),
-                SaveDotState::Idle => unreachable!(),
-            };
-            let label = strings.text(label_key).to_owned();
-            let tooltip = strings.text(tooltip_key).to_owned();
+            let (icon_name, label, aria_label, tooltip) = status_save_copy(save_state, &strings);
             let target = focus.document;
             let mut save_btn = div()
                 .id("status-save-state")
                 .role(Role::Button)
-                .aria_label(SharedString::from(label.clone()))
+                .aria_label(SharedString::from(aria_label))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -314,7 +350,8 @@ impl Viewer {
                 save_btn =
                     save_btn.a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
             }
-            metrics = metrics.child(save_btn.app_tooltip(tooltip, ""));
+            metrics =
+                metrics.child(save_btn.app_tooltip_with(tooltip, "", "", STATUSBAR_TOOLTIP_DELAY));
             has_metric = true;
         }
 
@@ -414,7 +451,7 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .justify_end()
-                .child(control.app_tooltip(tooltip, ""));
+                .child(control.app_tooltip_with(tooltip, "", "", STATUSBAR_TOOLTIP_DELAY));
             metrics = metrics.child(slot);
         }
 
@@ -557,6 +594,35 @@ mod tests {
             bottom >= 30.0,
             "Settings tab must keep the status bar visible"
         );
+        assert_eq!(
+            status_folder_label(true, &strings),
+            strings.text("status.showInFolder")
+        );
+        assert_eq!(
+            status_folder_label(false, &strings),
+            strings.text("status.noFileOpen")
+        );
+        let (_, clean_label, clean_aria, clean_tip) =
+            status_save_copy(SaveDotState::Clean, &strings);
+        assert_eq!(clean_label, strings.text("status.saved"));
+        assert_eq!(clean_aria, strings.text("status.allSaved"));
+        assert_eq!(clean_tip, strings.text("status.allSaved"));
+        let (_, dirty_label, dirty_aria, dirty_tip) =
+            status_save_copy(SaveDotState::Dirty, &strings);
+        assert_eq!(dirty_label, strings.text("status.saveChanges"));
+        assert_eq!(dirty_aria, strings.text("status.saveChanges"));
+        assert_eq!(dirty_tip, strings.text("status.unsavedChanges"));
+        let (_, failed_label, failed_aria, failed_tip) =
+            status_save_copy(SaveDotState::Failed, &strings);
+        assert_eq!(failed_label, strings.text("status.saveFailed"));
+        assert_eq!(failed_aria, strings.text("status.saveFailed"));
+        assert_eq!(failed_tip, strings.text("status.saveFailed"));
+        let (_, saving_label, saving_aria, saving_tip) =
+            status_save_copy(SaveDotState::Saving, &strings);
+        assert_eq!(saving_label, strings.text("status.savingChanges"));
+        assert_eq!(saving_aria, strings.text("status.savingChanges"));
+        assert_eq!(saving_tip, strings.text("status.savingChanges"));
+        assert_eq!(STATUSBAR_TOOLTIP_DELAY, Duration::from_millis(800));
         for dark in [false, true] {
             let theme = Theme::new(dark);
             assert_eq!(save_dot_tint(SaveDotState::Clean, theme), theme.muted);
