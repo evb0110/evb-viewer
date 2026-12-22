@@ -41,6 +41,9 @@ gesture and returns to its start. Run the command above with the filter `pinch_t
 `text/plain;charset=utf-8` targets it advertises from the stored `UTF8_STRING`. Run the command
 above with the filter `served_format_tests`.
 
+**X11 clipboard owner that does not answer (EVB Viewer).** `src/linux/x11/clipboard.rs` gives up
+after the first time-out (4 s) instead of asking for each of 15 formats in turn (up to a minute).
+
 **Wayland axis-only wheels (EVB Viewer).** Use the axis delta for wheel
 frames without discrete or value120 steps. Run the command above with
 the filter `wheel_axis_is_used_only_without_step_counts`.
