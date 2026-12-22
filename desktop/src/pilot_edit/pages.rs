@@ -268,7 +268,7 @@ impl PilotEdit {
             equalized,
         } = committed;
         let map = Arc::new(map);
-        self.history
+        Arc::make_mut(&mut self.history)
             .record_pages(
                 before,
                 after,

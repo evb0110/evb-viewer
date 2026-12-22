@@ -513,7 +513,7 @@ fn a_cancelled_draft_worker_does_not_reopen_a_retired_document() {
         "tab".to_owned(),
         NoteDraft::new(0, page(), [30., 90., 110., 100.], 14.).unwrap(),
     )]);
-    edits.store_drafts("", &notes, &pending).unwrap();
+    edits.clone().store_drafts("", &notes, &pending).unwrap();
     assert!(edits.directory_id().is_none());
 }
 
@@ -548,6 +548,7 @@ fn fresh_markup_keeps_the_same_checkpoint_across_the_first_read() {
     let permit = Arc::new(());
     let notes = NoteDrafts::new();
     edits
+        .clone()
         .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
         .unwrap();
     let directory = edits
@@ -555,6 +556,7 @@ fn fresh_markup_keeps_the_same_checkpoint_across_the_first_read() {
         .expect("a new edit is recoverable immediately");
     edits.import(Vec::new(), "1").unwrap();
     edits
+        .clone()
         .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
         .unwrap();
     assert_eq!(edits.directory_id(), Some(directory));
@@ -1100,6 +1102,7 @@ fn with_stored_note(root: &Path, copy: Copy) -> (PathBuf, Store, PilotEdit) {
     edits.accept_sticky(note).unwrap();
     let permit = Arc::new(());
     edits
+        .clone()
         .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
         .unwrap();
     if copy != Copy::Cloned {
@@ -1357,6 +1360,7 @@ fn edits_never_join_the_pages_of_a_file_another_program_put_there() {
         if checkpointed {
             let permit = Arc::new(());
             edits
+                .clone()
                 .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
                 .unwrap();
         }
@@ -1478,6 +1482,7 @@ fn a_save_after_recovery_keeps_a_file_replaced_meanwhile() {
     edits.accept_sticky(note).unwrap();
     let permit = Arc::new(());
     edits
+        .clone()
         .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
         .unwrap();
     let id = edits.directory_id().unwrap();

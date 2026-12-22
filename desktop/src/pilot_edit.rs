@@ -434,7 +434,8 @@ pub struct PilotEdit {
     source: PathBuf,
     /// One directory per document, behind a lock: every call on it takes `&mut`.
     document: Arc<Slot>,
-    history: DocumentHistory,
+    /// Shared, so that the many readers and the worker that stores the drafts copy nothing.
+    history: Arc<DocumentHistory>,
     /// An interrupted Save can leave the sole copy of the edits in the
     /// working bytes, with no annotation commands left to replay.
     unpublished: bool,
@@ -804,7 +805,7 @@ impl PilotEdit {
                 store,
                 directory: Mutex::new(None),
             }),
-            history: DocumentHistory::default(),
+            history: Arc::default(),
             unpublished: false,
             appearances: HashMap::new(),
             shaped: HashMap::new(),
@@ -846,7 +847,9 @@ impl PilotEdit {
     /// Keeps the opened bytes with the first stored edits: they tell a file another program only touched
     /// from one it changed, and after a crash the edits still have their pages. Copies or reads the whole
     /// file where the disk cannot share it: call it on a worker.
-    pub fn keep_copy(&self) {
+    pub fn keep_copy(mut self) {
+        // The copy can take long: the next edit need not copy the history for it.
+        self.history = Arc::default();
         self.keep_copy_with(store::leaves_room);
     }
 
@@ -908,7 +911,7 @@ impl PilotEdit {
     /// fields and bind to the object the read reports for their identity.
     pub fn import(&mut self, entities: Vec<Entity>, revision: &str) -> Result<(), Error> {
         self.remember_labels(&entities);
-        self.history
+        Arc::make_mut(&mut self.history)
             .read(entities, self.unpublished, Some(revision.to_owned()))
             .map_err(|error| Error::new("history", error))?;
         self.baseline = Baseline::Ready;
@@ -939,7 +942,7 @@ impl PilotEdit {
         // on when the store has it; a failure here must not lose them.
         let _ = slot.destination(&mut directory);
         let mut notes = NoteDrafts::new();
-        if let Some(drafts) = directory.state().drafts {
+        if let Some(drafts) = directory.drafts().map_err(|error| error.to_string())? {
             edits.baseline = Baseline::Recovering;
             let recovered = if crate::version::product_name() == crate::version::NEXT_NAME
                 && drafts["annotationRecovery"]["payload"]["native"] == 1
@@ -955,8 +958,8 @@ impl PilotEdit {
                 )?
             };
             edits.generation = recovered.generation;
-            edits.history.recover(recovered.entities);
-            edits.history.recover_metadata(recovered.metadata);
+            Arc::make_mut(&mut edits.history).recover(recovered.entities);
+            Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
             notes = recovered.notes;
         }
         *edits.document.directory.lock().unwrap() = Some(directory);
@@ -1181,7 +1184,7 @@ impl PilotEdit {
                 .iter()
                 .map(|entity| (entity.identity.id.clone(), serde_json::Map::new(), true)),
         );
-        self.history
+        Arc::make_mut(&mut self.history)
             .batch(edits, now())
             .map_err(|error| Error::new("history", error))?;
         self.generation += 1;
@@ -1207,7 +1210,7 @@ impl PilotEdit {
             .keys()
             .any(|key| entity.fields.get(key) != patch.get(key))
         {
-            self.history
+            Arc::make_mut(&mut self.history)
                 .update(id, patch, now())
                 .map_err(|error| Error::new("history", error))?;
             self.generation += 1;
@@ -1284,7 +1287,7 @@ impl PilotEdit {
         if batch.is_empty() {
             return Ok(false);
         }
-        self.history
+        Arc::make_mut(&mut self.history)
             .batch(batch, now())
             .map_err(|error| Error::new("history", error))?;
         self.generation += 1;
@@ -1294,7 +1297,7 @@ impl PilotEdit {
     /// Deletes a live annotation as one undoable command.
     pub fn remove(&mut self, id: &str) -> Result<(), Error> {
         self.editable_entity(id)?;
-        self.history
+        Arc::make_mut(&mut self.history)
             .delete(id, now())
             .map_err(|error| Error::new("history", error))?;
         self.generation += 1;
@@ -1548,7 +1551,7 @@ impl PilotEdit {
     }
 
     fn push(&mut self, entity: Entity) -> Result<(), Error> {
-        self.history
+        Arc::make_mut(&mut self.history)
             .create(entity)
             .map_err(|error| Error::new("history", error))?;
         self.generation += 1;
@@ -1762,29 +1765,33 @@ impl PilotEdit {
 
     /// Bind the snapshot to the directory and its byte revision under the Save
     /// lock, including the very first edit, when the directory does not exist yet.
+    /// Returns the directory's id.
+    ///
+    /// Takes its own handle: the next edit need not copy the history once this one is encoded.
     pub fn store_drafts(
-        &self,
+        self,
         revision: &str,
         notes: &NoteDrafts,
         permit: &std::sync::Weak<()>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<String>, Error> {
         let mut slot = self.document.directory.lock().unwrap();
         // Check under the same lock as Save and retire. A delayed snapshot
         // cannot put consumed edits back or recreate a discarded directory.
         // Before the bytes' read, a recovered change has no working baseline to
         // name its fields against: the drafts on disk stay until then.
+        let named = |slot: &Option<DocumentDirectory>| slot.as_ref().map(|it| it.id().to_owned());
         if permit.strong_count() == 0 || self.recovering_drafts() {
-            return Ok(());
+            return Ok(named(&slot));
         }
         // A real-app drill holds a draft write in flight while the system ends the session (W42).
         crate::store::drill::delay_at("drafts");
         let pending = self.history.dirty() || !notes.is_empty();
         if slot.is_none() && !pending {
-            return Ok(());
+            return Ok(None);
         }
         let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
         if document.snapshot().drafts.is_none() && !pending {
-            return Ok(());
+            return Ok(named(&slot));
         }
         let expected = document
             .snapshot()
@@ -1792,13 +1799,14 @@ impl PilotEdit {
             .as_ref()
             .map(|current| current.id);
         let drafts = pending
-            .then(|| recovery::encode(self, notes, document.id(), expected.unwrap_or(1)))
+            .then(|| recovery::encode(&self, notes, document.id(), expected.unwrap_or(1)))
             .transpose()?;
+        drop(self.history);
         match document
             .set_drafts(expected, drafts, DraftGuard::default())
             .map_err(store_error)?
         {
-            DraftResult::Stored(_) => Ok(()),
+            DraftResult::Stored(_) => Ok(named(&slot)),
             DraftResult::Stale { .. } => Err(Error::new("drafts", "the document changed")),
         }
     }
@@ -1859,7 +1867,7 @@ impl PilotEdit {
             }
             None => "0:0".to_owned(),
         };
-        let pending = self.history.begin_save(Some(token));
+        let pending = Arc::make_mut(&mut self.history).begin_save(Some(token));
         // The plan holds what the working bytes lack: deletions of saved objects and every live change.
         let (deleted, written): (Vec<Entity>, Vec<Entity>) = pending
             .plan
@@ -1905,7 +1913,7 @@ impl PilotEdit {
             Outcome::Working(bindings) => Settled::Working(bindings),
             Outcome::Unwritten => Settled::Unwritten,
         };
-        self.history
+        Arc::make_mut(&mut self.history)
             .settle(done.pending, settled)
             .map_err(|error| Error::new("history", error))?;
         match done.outcome {

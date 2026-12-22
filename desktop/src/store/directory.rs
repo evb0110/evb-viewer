@@ -176,7 +176,6 @@ pub struct State {
     pub destination: Option<String>,
     pub baseline: Option<String>,
     pub text_identity: Option<String>,
-    pub drafts: Option<Value>,
     pub dirty: bool,
     pub damaged: bool,
     pub protected_original: Option<Protected>,
@@ -220,7 +219,6 @@ pub struct DocumentDirectory {
     root: PathBuf,
     dir: PathBuf,
     manifest: Manifest,
-    drafts: Option<Value>,
     damaged: bool,
     /// Why every call is refused until the directory is opened again; see `commit`.
     refusal: Option<String>,
@@ -237,6 +235,10 @@ fn extension_of(name: &str) -> String {
         Some((_, ext)) if manifest::is_ext(ext) => ext.to_lowercase(),
         _ => "bin".into(),
     }
+}
+
+fn unreadable_drafts(error: serde_json::Error) -> StoreError {
+    StoreError::Invalid(format!("unreadable drafts: {error}"))
 }
 
 fn file_len(path: &Path) -> io::Result<u64> {
@@ -256,7 +258,6 @@ impl DocumentDirectory {
             root: store.root.clone(),
             dir,
             manifest,
-            drafts: None,
             damaged: false,
             refusal: None,
             byte_revision: 0,
@@ -315,7 +316,7 @@ impl DocumentDirectory {
                 if let Init::Prepared(_, kind) = init {
                     initial.mark_prepared_open(kind);
                 }
-                doc.commit_with(initial, None, true)
+                doc.commit_with(initial, true)
             }
             Init::Source {
                 source,
@@ -338,7 +339,6 @@ impl DocumentDirectory {
                         destination: destination.filter(|_| imported),
                         ..base
                     },
-                    None,
                     true,
                 )
             }
@@ -426,10 +426,8 @@ impl DocumentDirectory {
         }
         self.leases.retire(keep, Vec::new());
         if let Some(drafts) = &self.manifest.drafts {
-            self.drafts = Some(
-                serde_json::from_slice(&fs::read(self.dir.join(drafts))?)
-                    .map_err(|error| StoreError::Invalid(format!("unreadable drafts: {error}")))?,
-            );
+            serde_json::from_slice::<serde::de::IgnoredAny>(&fs::read(self.dir.join(drafts))?)
+                .map_err(unreadable_drafts)?;
         }
         // 3. Settle a publish that was under way.
         self.resolve_pending()
@@ -447,6 +445,16 @@ impl DocumentDirectory {
         &self.manifest
     }
 
+    /// The unsaved state on the disk. It can be large, and only a recovery needs it: nothing keeps it.
+    pub fn drafts(&self) -> Result<Option<Value>, StoreError> {
+        let Some(name) = &self.manifest.drafts else {
+            return Ok(None);
+        };
+        serde_json::from_slice(&fs::read(self.dir.join(name))?)
+            .map(Some)
+            .map_err(unreadable_drafts)
+    }
+
     pub fn state(&self) -> State {
         let manifest = &self.manifest;
         State {
@@ -461,7 +469,6 @@ impl DocumentDirectory {
             } else {
                 manifest.current_text_identity()
             },
-            drafts: self.drafts.clone(),
             dirty: self.damaged || manifest.is_dirty(),
             damaged: self.damaged,
             protected_original: self.protected.clone(),
@@ -554,7 +561,7 @@ impl DocumentDirectory {
             self.manifest.current.clone()
         };
         // Drafts first: a failure leaves no revision file, only a drafts file recovery deletes.
-        let (drafts_name, drafts_value) = self.write_drafts(mutation.drafts)?;
+        let drafts = self.write_drafts(mutation.drafts)?;
         drill::point("s2-drafts-written")?;
         let manifest = self.manifest.clone();
         let id = manifest.next;
@@ -627,10 +634,8 @@ impl DocumentDirectory {
                     }
                     Change::Extend { .. } => unreachable!("handled above"),
                 };
-                let can_mark_open_only = open_only
-                    && !is_imported
-                    && drafts_name.is_none()
-                    && manifest.has_no_user_edits();
+                let can_mark_open_only =
+                    open_only && !is_imported && drafts.is_none() && manifest.has_no_user_edits();
                 Revision {
                     witness: created.witness,
                     text_identity: Some(text_identity),
@@ -653,10 +658,9 @@ impl DocumentDirectory {
                 history,
                 destination: next_destination,
                 baseline,
-                drafts: drafts_name,
+                drafts,
                 ..manifest
             },
-            drafts_value,
             false,
         )?;
         Ok(MutationResult::Committed(revision))
@@ -737,7 +741,6 @@ impl DocumentDirectory {
                 drafts: None,
                 ..manifest
             },
-            None,
             false,
         )?;
         Ok(RestoreResult::Committed(restored))
@@ -820,15 +823,15 @@ impl DocumentDirectory {
                 return Ok(stale);
             }
         }
-        let (name, value) = self.write_drafts(match drafts {
+        let drafts = self.write_drafts(match drafts {
             Some(drafts) => DraftsAfter::Replace(drafts),
             None => DraftsAfter::Clear,
         })?;
         let next = Manifest {
-            drafts: name,
+            drafts,
             ..self.manifest.clone()
         };
-        self.commit_with(next, value, false)?;
+        self.commit_with(next, false)?;
         Ok(DraftResult::Stored(self.manifest.current.clone()))
     }
 
@@ -1672,8 +1675,7 @@ impl DocumentDirectory {
     }
 
     fn commit(&mut self, next: Manifest) -> Result<(), StoreError> {
-        let drafts = self.drafts.clone();
-        self.commit_with(next, drafts, false)
+        self.commit_with(next, false)
     }
 
     /// Replaces the manifest, the only commit point, then deletes the files the new manifest no longer names
@@ -1681,12 +1683,7 @@ impl DocumentDirectory {
     /// A replacement that fails may still have landed, so this continues from what the disk holds: the new
     /// manifest, kept without deleting what the old one named; or the old one. A disk that shows neither
     /// leaves the directory refusing everything until it is opened again.
-    fn commit_with(
-        &mut self,
-        next: Manifest,
-        drafts: Option<Value>,
-        initial: bool,
-    ) -> Result<(), StoreError> {
+    fn commit_with(&mut self, next: Manifest, initial: bool) -> Result<(), StoreError> {
         let before = self.manifest.clone();
         let text = manifest::encode_bytes(&next);
         let path = self.dir.join(MANIFEST_NAME);
@@ -1706,7 +1703,6 @@ impl DocumentDirectory {
             }
             failure = Some(error);
         }
-        self.drafts = next.drafts.as_ref().and(drafts);
         self.manifest = next;
         if !initial {
             self.record_revision_change(&before);
@@ -1755,17 +1751,14 @@ impl DocumentDirectory {
     }
 
     /// Writes the drafts a change leaves as a new file, for the change's manifest to name.
-    fn write_drafts(
-        &self,
-        after: DraftsAfter,
-    ) -> Result<(Option<String>, Option<Value>), StoreError> {
+    fn write_drafts(&self, after: DraftsAfter) -> Result<Option<String>, StoreError> {
         match after {
-            DraftsAfter::Keep => Ok((self.manifest.drafts.clone(), self.drafts.clone())),
-            DraftsAfter::Clear | DraftsAfter::Replace(Value::Null) => Ok((None, None)),
+            DraftsAfter::Keep => Ok(self.manifest.drafts.clone()),
+            DraftsAfter::Clear | DraftsAfter::Replace(Value::Null) => Ok(None),
             DraftsAfter::Replace(value) => {
                 let name = format!("drafts-{}.json", fsio::random_uuid());
                 fsio::write_atomic(&self.dir.join(&name), &serde_json::to_vec(&value)?)?;
-                Ok((Some(name), Some(value)))
+                Ok(Some(name))
             }
         }
     }
