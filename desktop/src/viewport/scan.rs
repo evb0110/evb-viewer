@@ -4227,13 +4227,15 @@ impl Viewer {
                                                 cx.stop_propagation();
                                             }),
                                         )
-                                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            if let Some(doc) = viewer.document.as_mut() {
-                                                doc.tiles.retry_failed_thumbnails();
-                                            }
-                                            cx.notify();
-                                        }))
+                                        .on_click(cx.listener(
+                                            move |viewer, _: &ClickEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(doc) = viewer.document.as_mut() {
+                                                    doc.tiles.retry_failed_thumbnail(page);
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))
                                         .child(retry_word.clone()),
                                 )
                             }),
