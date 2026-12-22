@@ -1497,6 +1497,136 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
+fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("split-divider-dblclick");
+    let (handle, tabs) = three_tabs(&root, cx);
+    let alpha = &tabs[0];
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+
+    let first_pane = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].1.clone())
+        .unwrap();
+    // Create a horizontal split, then a nested split so we can prove double-clicking
+    // one divider resets only that split to 0.5 without touching its sibling.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.open_split_menu(&first_pane, window, cx);
+            w.choose_split_another_view_for_test(window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.open_split_menu(&first_pane, window, cx);
+            w.choose_split_move_tab_for_test(alpha, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    let _ = view.update(|window, cx| {
+        window.refresh();
+        window.draw(cx)
+    });
+    view.run_until_parked();
+
+    let split_ids = handle
+        .update(&mut view, |w, _, _| w.split_ids_for_test())
+        .unwrap();
+    assert_eq!(split_ids.len(), 2, "expected 2 splits, got {split_ids:?}");
+    let outer = split_ids[0].clone();
+    let inner = split_ids[1].clone();
+
+    handle
+        .update(&mut view, |w, _, cx| {
+            w.set_split_ratio_for_test(&outer, 0.35);
+            w.set_split_ratio_for_test(&inner, 0.68);
+            cx.notify();
+        })
+        .unwrap();
+    view.run_until_parked();
+    let _ = view.update(|window, cx| {
+        window.refresh();
+        window.draw(cx)
+    });
+    view.run_until_parked();
+
+    let outer_center = handle
+        .update(&mut view, |w, _, _| w.split_divider_center_for_test(&outer))
+        .unwrap()
+        .expect("outer divider bounds");
+
+    // First single click starts a drag and releases without resetting the ratio.
+    view.simulate_mouse_down(
+        outer_center,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    assert!(
+        handle
+            .update(&mut view, |w, _, _| w.is_split_dragging_for_test())
+            .unwrap(),
+        "single click on divider should arm drag"
+    );
+    view.simulate_mouse_up(
+        outer_center,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    assert!(
+        (handle
+            .update(&mut view, |w, _, _| w.split_ratio_for_test(&outer))
+            .unwrap()
+            .unwrap()
+            - 0.35)
+            .abs()
+            < 1e-6,
+        "single click must preserve existing ratio"
+    );
+
+    // Second click in the double-click sequence resets ONLY `outer` to 0.5 and does not drag.
+    view.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: outer_center,
+        modifiers: gpui::Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    assert!(
+        !handle
+            .update(&mut view, |w, _, _| w.is_split_dragging_for_test())
+            .unwrap(),
+        "double-click reset must not leave drag active"
+    );
+    view.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position: outer_center,
+        modifiers: gpui::Modifiers::default(),
+        click_count: 2,
+    });
+    view.run_until_parked();
+
+    let outer_after = handle
+        .update(&mut view, |w, _, _| w.split_ratio_for_test(&outer))
+        .unwrap()
+        .unwrap();
+    let inner_after = handle
+        .update(&mut view, |w, _, _| w.split_ratio_for_test(&inner))
+        .unwrap()
+        .unwrap();
+    assert!(
+        (outer_after - 0.5).abs() < 1e-6,
+        "double-clicking outer divider should reset ratio to 0.5, got {outer_after}"
+    );
+    assert!(
+        (inner_after - 0.68).abs() < 1e-6,
+        "double-clicking outer divider must leave inner split untouched, got {inner_after}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -208,6 +208,48 @@ impl Node {
         }
     }
 
+    #[cfg(test)]
+    pub fn ratio(&self, split_id: &str) -> Option<f64> {
+        match self {
+            Self::Leaf { .. } => None,
+            Self::Split {
+                id,
+                ratio,
+                first,
+                second,
+                ..
+            } => {
+                if id == split_id {
+                    Some(*ratio)
+                } else {
+                    first.ratio(split_id).or_else(|| second.ratio(split_id))
+                }
+            }
+        }
+    }
+
+    /// Resets `split_id` to equal halves (`0.5`). Returns `true` when the ratio changed.
+    pub fn reset_ratio(&mut self, split_id: &str) -> bool {
+        if let Self::Split {
+            id,
+            ratio: current,
+            first,
+            second,
+            ..
+        } = self
+        {
+            if id == split_id {
+                let changed = (*current - 0.5).abs() > f64::EPSILON;
+                *current = 0.5;
+                changed
+            } else {
+                first.reset_ratio(split_id) || second.reset_ratio(split_id)
+            }
+        } else {
+            false
+        }
+    }
+
     /// Whether `pane` touches the layout's top, left and right edges: the top
     /// panes' strips make the title row, which keeps the window controls at its
     /// two ends.

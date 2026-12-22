@@ -2394,6 +2394,54 @@ impl WorkspaceWindow {
     }
 
     #[cfg(test)]
+    pub(super) fn split_ids_for_test(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.split_bounds.keys().cloned().collect();
+        ids.sort();
+        ids
+    }
+
+    #[cfg(test)]
+    pub(super) fn split_ratio_for_test(&self, split_id: &str) -> Option<f64> {
+        self.model.layout.ratio(split_id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_split_ratio_for_test(&mut self, split_id: &str, ratio: f64) {
+        self.model.layout.set_ratio(split_id, ratio);
+    }
+
+    #[cfg(test)]
+    pub(super) fn split_divider_center_for_test(&self, split_id: &str) -> Option<Point<Pixels>> {
+        let (orientation, bounds) = self.split_bounds.get(split_id)?;
+        let ratio = self.model.layout.ratio(split_id)?;
+        let horizontal = matches!(orientation, Orientation::Horizontal);
+        let axis = if horizontal {
+            f64::from(bounds.size.width)
+        } else {
+            f64::from(bounds.size.height)
+        };
+        let available = (axis - f64::from(SASH)).max(0.0);
+        let share = Node::clamp_ratio_for_size(ratio, available) as f32;
+        let center = if horizontal {
+            point(
+                bounds.origin.x + bounds.size.width * share + px(SASH * 0.5),
+                bounds.origin.y + bounds.size.height * 0.5,
+            )
+        } else {
+            point(
+                bounds.origin.x + bounds.size.width * 0.5,
+                bounds.origin.y + bounds.size.height * share + px(SASH * 0.5),
+            )
+        };
+        Some(center)
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_split_dragging_for_test(&self) -> bool {
+        self.dragging.is_some()
+    }
+
+    #[cfg(test)]
     pub(super) fn choose_split_move_tab_for_test(
         &mut self,
         tab: &str,
@@ -4009,8 +4057,16 @@ impl WorkspaceWindow {
                     .when(!horizontal, |d| d.h(px(SASH)).w_full().cursor_row_resize())
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |workspace, _: &MouseDownEvent, window, cx| {
+                        cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
                             window.prevent_default();
+                            if event.click_count >= 2 {
+                                workspace.dragging = None;
+                                if workspace.model.layout.reset_ratio(&drag) {
+                                    workspace.schedule_checkpoint(cx);
+                                }
+                                cx.notify();
+                                return;
+                            }
                             workspace.dragging = Some(drag.clone());
                             cx.notify();
                         }),
