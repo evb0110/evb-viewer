@@ -6197,6 +6197,15 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
         assert!(content_a.bottom() <= status.top() + gpui::px(1.));
     }
 
+    // The Fit group queries the window-wide reader content box even in a split.
+    for (width, fits_inline) in [(1280., false), (1282., true)] {
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(640.)));
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(view.debug_bounds("fit-width").is_some(), fits_inline);
+        assert_eq!(view.debug_bounds("fit-page").is_some(), fits_inline);
+    }
+
     // Fullscreen hides Row 0, Row 1, and Row 3; leaving restores all three.
     view.update(|window, _| window.toggle_fullscreen());
     view.run_until_parked();

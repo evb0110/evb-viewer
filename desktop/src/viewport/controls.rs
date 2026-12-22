@@ -160,8 +160,10 @@ struct PageEditor {
 
 struct ZoomPopover {
     field: Entity<Field>,
+    focus: FocusHandle,
     synced_percent: String,
     _focus: Subscription,
+    _blur: Subscription,
 }
 
 /// Where keyboard focus goes when an inline toolbar editor or popover closes.
@@ -1291,10 +1293,16 @@ impl Viewer {
         let on_focus = cx.on_focus(&focus, window, move |_, window, cx| {
             select_field.update(cx, |field, cx| field.select_all_text(window, cx));
         });
+        let popover_focus = cx.focus_handle();
+        let blur = cx.on_focus_out(&popover_focus, window, |viewer, _, window, cx| {
+            viewer.close_zoom_popover(FocusReturn::None, window, cx);
+        });
         self.controls.zoom_popover = Some(ZoomPopover {
             field,
+            focus: popover_focus,
             synced_percent: percent,
             _focus: on_focus,
+            _blur: blur,
         });
         window.focus(&focus, cx);
         cx.notify();
