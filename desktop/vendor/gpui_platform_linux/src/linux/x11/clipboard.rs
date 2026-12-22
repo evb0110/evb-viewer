@@ -305,6 +305,9 @@ impl Inner {
 
         let highest_precedence_format =
             match self.read_single(&reader, selection, self.atoms.TARGETS) {
+                // The owner does not answer. Asking it for each format in turn
+                // would hold the calling thread for a time-out per format.
+                Err(Error::ClipboardOccupied) => return Err(Error::ClipboardOccupied),
                 Err(err) => {
                     log::trace!("Clipboard TARGETS query failed with {err:?}");
                     None
@@ -464,7 +467,7 @@ impl Inner {
             }
         }
         log::info!("Time-out hit while reading the clipboard.");
-        Err(Error::ContentNotAvailable)
+        Err(Error::ClipboardOccupied)
     }
 
     fn atom_of(&self, selection: ClipboardKind) -> Atom {
