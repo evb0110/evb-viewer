@@ -432,11 +432,12 @@ impl Viewer {
             || self.combine_running()
             || matches!(self.capture, super::capture::Capture::Copying)
             || self.review_applying()
-            || self
+            || (self
                 .controls
                 .dialog
                 .as_ref()
                 .is_some_and(|dialog| !matches!(dialog.panel, Panel::Updates { .. }))
+                && !self.waiting_for_password())
             || self.owner().is_some_and(|shared| {
                 let doc = shared.read(cx);
                 doc.saving
@@ -833,8 +834,8 @@ impl Viewer {
         if blocked {
             return Decision::Blocked;
         }
-        if scope != Scope::UpdateRestart {
-            // An idle dialog goes away first, so the unsaved question or the close can follow.
+        if scope != Scope::UpdateRestart && (scope == Scope::Tab || !self.waiting_for_password()) {
+            // Keep a password prompt while another tab can still cancel the window close.
             self.dismiss(window, cx);
         }
         let changes = Changes {

@@ -2086,6 +2086,9 @@ impl WorkspaceWindow {
                 Scope::Tab => self.close_answered(tab, window, cx),
             },
             TabEvent::Ready { ok } => {
+                if !self.tabs.contains_key(tab) {
+                    return;
+                }
                 let ok = *ok;
                 if ok
                     && self.model.active_tab().is_some_and(|active| active == tab)
@@ -2096,15 +2099,7 @@ impl WorkspaceWindow {
                 if ok {
                     self.check_kept_notice(tab, cx);
                 }
-                let restoring = self.restoring.remove(tab);
-                if restoring {
-                    session::restored_tab(tab, ok, cx);
-                }
-                if restoring && self.restoring.is_empty() {
-                    session::log(json!({"event": "restored", "window": self.id}), cx);
-                    self.checkpoint_due = true;
-                    self.write_checkpoint_now(cx);
-                }
+                self.settle_restore(tab, ok, cx);
                 self.arrived(tab, ok, window, cx);
                 if self.model.active_tab().is_some_and(|active| active == tab) {
                     self.sync_menus(window, cx);
@@ -2931,7 +2926,7 @@ impl WorkspaceWindow {
             return Decision::Blocked;
         };
         // The only tab, empty: Close closes the window, as before tabs.
-        if self.tabs.len() == 1 && viewer.read(cx).vacant() {
+        if self.tabs.len() == 1 && viewer.read(cx).can_reuse_for_open() {
             if self.try_close(window, cx) {
                 window.remove_window();
                 return Decision::Ready;
@@ -2961,6 +2956,24 @@ impl WorkspaceWindow {
             Decision::Blocked => {}
         }
         decision
+    }
+
+    fn settle_restore(&mut self, tab: &str, ok: bool, cx: &mut Context<Self>) {
+        if self.restoring.remove(tab) {
+            session::restored_tab(tab, ok, cx);
+            if self.restoring.is_empty() {
+                session::log(json!({"event": "restored", "window": self.id}), cx);
+                self.write_checkpoint_now(cx);
+            }
+        }
+    }
+
+    fn restore_blocks_close(&self, cx: &App) -> bool {
+        self.restoring.iter().any(|tab| {
+            self.tabs
+                .get(tab)
+                .is_some_and(|viewer| !viewer.read(cx).waiting_for_password())
+        })
     }
 
     /// Takes a tab out; its view closes and lets its document go.
@@ -3007,12 +3020,13 @@ impl WorkspaceWindow {
         self.sync_context(cx);
         self.sync_menus(window, cx);
         self.reconcile_tab_lifecycle(cx);
+        self.settle_restore(tab, false, cx);
         self.schedule_checkpoint(cx);
         cx.notify();
     }
 
     pub(crate) fn restart_state(&self, cx: &App) -> crate::viewport::RestartState {
-        if !self.restoring.is_empty() || !self.incoming.is_empty() || !self.outgoing.is_empty() {
+        if self.restore_blocks_close(cx) || !self.incoming.is_empty() || !self.outgoing.is_empty() {
             return crate::viewport::RestartState::Busy;
         }
         self.tabs
@@ -3116,7 +3130,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Decision {
-        if !self.outgoing.is_empty() || !self.incoming.is_empty() || !self.restoring.is_empty() {
+        if !self.outgoing.is_empty() || !self.incoming.is_empty() || self.restore_blocks_close(cx) {
             return Decision::Blocked;
         }
         let mut here: HashMap<u64, usize> = HashMap::new();
@@ -4992,6 +5006,144 @@ impl Render for WorkspaceWindow {
 mod tests {
     use super::{MIN_WINDOW_SIZE, pane_title_row_reserve_end, window_title};
     use gpui::px;
+
+    #[gpui::test]
+    fn closing_an_opening_restored_tab_settles_the_checkpoint(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opening.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let options = crate::viewport::Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::assistant::runtime::install_with(None, true, vec![], cx);
+            session::install(
+                Some(dir.path().to_owned()),
+                Some(crate::store::Store::open(dir.path()).unwrap()),
+                super::super::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (900., 672.),
+                cx,
+            );
+        });
+        cx.add_window_view(|window, cx| {
+            let mut model = Model::new();
+            model.insert("opening".into(), None, true);
+            let seed = Seed::of(TabSeed {
+                tab_id: Some("opening".into()),
+                path: Some(path.clone()),
+                ..TabSeed::default()
+            });
+            let mut workspace = WorkspaceWindow::new(
+                options,
+                model,
+                vec![seed],
+                None,
+                Some(new_id("window")),
+                window,
+                cx,
+            );
+            workspace.write_checkpoint_now(cx);
+            assert!(
+                Stored::decode(workspace.last_written.as_ref().unwrap())
+                    .unwrap()
+                    .unwrap()
+                    .workspace
+                    .restoring
+            );
+            assert_eq!(
+                workspace.restart_state(cx),
+                crate::viewport::RestartState::Busy
+            );
+
+            workspace.close_tab("opening", window, cx);
+            assert_eq!(
+                workspace.restart_state(cx),
+                crate::viewport::RestartState::Ready
+            );
+            let checkpoint = workspace.last_written.clone().unwrap();
+            let stored = Stored::decode(&checkpoint).unwrap().unwrap();
+            assert!(!stored.workspace.restoring);
+            assert!(
+                stored
+                    .workspace
+                    .tabs
+                    .iter()
+                    .all(|tab| tab.tab_id != "opening")
+            );
+            workspace.on_tab_event("opening", &TabEvent::Ready { ok: true }, window, cx);
+            assert_eq!(workspace.last_written.as_ref(), Some(&checkpoint));
+            for scope in [Scope::Window, Scope::Quit, Scope::UpdateRestart] {
+                assert_eq!(
+                    workspace.prepare_close(scope, &Confirmations::default(), window, cx),
+                    Decision::Ready
+                );
+            }
+            let locked = workspace.add(Seed::blank(), false, window, cx);
+            workspace.restoring.insert(locked.clone());
+            let viewer = workspace.tabs[&locked].clone();
+            viewer.update(cx, |viewer, cx| {
+                viewer.show_password_for_test(path.clone(), true, window, cx)
+            });
+            assert_eq!(
+                workspace.restart_state(cx),
+                crate::viewport::RestartState::Busy
+            );
+            assert_eq!(
+                workspace.prepare_close(Scope::Window, &Confirmations::default(), window, cx),
+                Decision::Blocked
+            );
+
+            viewer.update(cx, |viewer, cx| {
+                viewer.show_password_for_test(path.clone(), false, window, cx)
+            });
+            assert_eq!(
+                workspace.restart_state(cx),
+                crate::viewport::RestartState::Ready
+            );
+            for scope in [Scope::Window, Scope::Quit, Scope::UpdateRestart] {
+                assert_eq!(
+                    workspace.prepare_close(scope, &Confirmations::default(), window, cx),
+                    Decision::Ready
+                );
+            }
+
+            let page = crate::layout::PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            let opened = cx
+                .global::<session::Session>()
+                .readers
+                .inert_pdf(path, page);
+            let dirty = workspace.add(Seed::opened(Ok(opened)), false, window, cx);
+            let mut draft =
+                crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            draft.text = "Recovered text".into();
+            workspace.tabs[&dirty].update(cx, |viewer, cx| viewer.restore_note_for_test(draft, cx));
+            assert_eq!(
+                workspace.prepare_close(Scope::Window, &Confirmations::default(), window, cx),
+                Decision::Prompted
+            );
+            assert!(viewer.read(cx).waiting_for_password());
+            assert!(workspace.capture(cx).workspace.restoring);
+            workspace
+        });
+    }
 
     /// `appWindowTitle.test.ts`: the file name alone, trimmed, cut at whole
     /// characters to 60 UTF-16 units with an ellipsis; the product without one.
