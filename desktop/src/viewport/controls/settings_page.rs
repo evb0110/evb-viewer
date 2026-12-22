@@ -253,6 +253,7 @@ pub(super) struct SettingsPage {
     /// One focus handle per annotation colour, for the radio group's arrow keys.
     swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
+    pub(super) shortcuts_open: bool,
     synced_language: usize,
     last_author: String,
     #[cfg(test)]
@@ -375,6 +376,7 @@ impl SettingsPage {
             performance_mode,
             swatches: std::array::from_fn(|_| cx.focus_handle()),
             scroll: ScrollHandle::new(),
+            shortcuts_open: false,
             synced_language: lang_idx,
             last_author: author_text,
             #[cfg(test)]
@@ -540,6 +542,7 @@ fn shortcuts_content(
             ));
     div()
         .id("settings-shortcuts-content")
+        .debug_selector(|| "settings-shortcuts-content".into())
         .flex()
         .flex_col()
         .gap(px(tokens::SPACE_6XL * scale))
@@ -1470,9 +1473,9 @@ impl Viewer {
             ));
         }
 
-        // Keyboard Shortcuts (Stable's `SettingsShortcutsPanel.vue`).
-        // Structured around `shortcuts_content` so Track H's `ui::Disclosure`
-        // can wrap the heading and body cleanly as a drop-in change.
+        // Keyboard Shortcuts (Stable's `SettingsShortcutsPanel.vue`): collapsed
+        // by default behind Track H's `ui::Disclosure`, auto-expanded when the
+        // user filters Settings by query.
         let keys_title = t("settings.shortcuts");
         let keys_desc = t("settings.shortcutsDescription");
         let matched_shortcuts: Vec<(&'static str, String, Vec<String>)> = shortcut_reference(cx)
@@ -1485,17 +1488,40 @@ impl Viewer {
             })
             .collect();
         if !matched_shortcuts.is_empty() {
-            sections.push(section_band(
-                "settings-section-shortcuts",
+            let expanded = page.shortcuts_open || !query.is_empty();
+            let viewer_handle = cx.entity();
+            let disclosure = ui::Disclosure::new(
+                "settings-shortcuts-disclosure",
                 keys_title,
-                vec![shortcuts_content(
-                    keys_desc,
-                    matched_shortcuts,
-                    theme,
-                    palette,
-                    scale,
-                )],
+                expanded,
+                move |next, _, cx| {
+                    viewer_handle.update(cx, |viewer, cx| {
+                        if let Some(page) = viewer.controls.settings_page.as_mut() {
+                            page.shortcuts_open = next;
+                            cx.notify();
+                        }
+                    });
+                },
+            )
+            .full_width(false)
+            .child(shortcuts_content(
+                keys_desc,
+                matched_shortcuts,
+                theme,
+                palette,
+                scale,
             ));
+            sections.push(
+                div()
+                    .id("settings-section-shortcuts")
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .max_w(px(tokens::CONTENT_WIDTH_LG * scale))
+                    .py(px(tokens::SPACE_15XL * scale))
+                    .child(disclosure)
+                    .into_any_element(),
+            );
         }
 
         // 6. Updates (direct distribution builds only; matches SettingsUpdatesPanel.vue)
@@ -1602,22 +1628,14 @@ impl Viewer {
                 .items_center()
                 .gap(px(tokens::SPACE_MD * scale));
             if downloading {
-                let fill = match update::progress(cx).flatten() {
-                    Some(p) => gpui::relative((f32::from(p) / 100.0).clamp(0.0, 1.0)),
-                    None => gpui::relative(0.35),
-                };
+                let fraction = update::progress(cx)
+                    .flatten()
+                    .map(|p| (f32::from(p) / 100.0).clamp(0.0, 1.0));
                 actions = actions.child(
-                    div()
-                        .id("settings-updates-progress")
-                        .role(Role::Status)
-                        .aria_label(updates_title.clone())
-                        .w_full()
-                        .max_w(px(320. * scale))
-                        .h(px(6. * scale))
-                        .rounded_full()
-                        .bg(theme.border)
-                        .overflow_hidden()
-                        .child(div().h_full().w(fill).bg(theme.primary)),
+                    div().w_full().max_w(px(320. * scale)).child(
+                        ui::ProgressBar::new("settings-updates-progress", updates_title.clone())
+                            .value(fraction),
+                    ),
                 );
                 if update::Command::Cancel.enabled(cx) {
                     actions = actions.child(action_btn(
@@ -1848,19 +1866,12 @@ impl Viewer {
                         div()
                             .id("settings-about-nightly-badge")
                             .debug_selector(|| "settings-about-nightly-badge".into())
-                            .flex()
-                            .items_center()
-                            .px(px(tokens::SPACE_LG * scale))
-                            .py(px(tokens::SPACE_3XS * scale))
-                            .rounded_full()
-                            .bg(theme.primary.opacity(0.10))
-                            .border_1()
-                            .border_color(theme.primary.opacity(0.25))
-                            .text_size(px(tokens::TEXT_SIZE_BADGE * scale))
-                            .line_height(px(tokens::CONTROL_LINE_HEIGHT_XS * scale))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.primary)
-                            .child(nightly_label),
+                            .child(
+                                ui::Badge::new(nightly_label)
+                                    .tone(ui::BadgeTone::Primary)
+                                    .variant(ui::BadgeVariant::Subtle)
+                                    .size(ui::BadgeSize::Xs),
+                            ),
                     )
                 });
             sections.push(section_band(
@@ -2344,6 +2355,75 @@ mod tests {
             "nightly builds must show the Nightly badge beside the version line"
         );
         assert!(cx.debug_bounds("settings-about-sentry").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn shortcuts_disclosure_starts_collapsed_toggles_and_expands_on_search(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("shortcuts-disclosure", cx);
+        cx.update(|_, cx| {
+            crate::field::install(cx);
+            crate::shell::commands::bind_keys(cx);
+        });
+        cx.simulate_resize(gpui::size(px(1024.), px(900.)));
+        open_on_empty_tab(&view, cx);
+
+        // Scroll near bottom so Keyboard Shortcuts is in view.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                if let Some(page) = viewer.controls.settings_page.as_ref() {
+                    page.scroll.scroll_to_bottom();
+                }
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        // Collapsed by default: trigger exists, body is hidden.
+        assert!(
+            cx.debug_bounds("settings-shortcuts-disclosure-trigger")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("settings-shortcuts-content").is_none());
+
+        // Clicking the disclosure trigger expands the shortcut list.
+        let trigger = cx
+            .debug_bounds("settings-shortcuts-disclosure-trigger")
+            .unwrap();
+        cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("settings-shortcuts-content").is_some(),
+            "clicking Keyboard Shortcuts disclosure must reveal the shortcut list"
+        );
+
+        // Clicking again collapses it.
+        let trigger = cx
+            .debug_bounds("settings-shortcuts-disclosure-trigger")
+            .unwrap();
+        cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-shortcuts-content").is_none());
+
+        // Filtering Settings by a shortcut label auto-expands the disclosure.
+        cx.update(|window, cx| {
+            let search = view
+                .read(cx)
+                .controls
+                .settings_page
+                .as_ref()
+                .unwrap()
+                .search
+                .clone();
+            search.update(cx, |s, cx| s.set_text("Zoom", window, cx));
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("settings-shortcuts-content").is_some(),
+            "searching Settings must expand matching keyboard shortcuts"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
