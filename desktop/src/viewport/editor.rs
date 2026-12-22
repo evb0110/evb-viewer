@@ -932,7 +932,7 @@ impl Viewer {
         let mut note = draft.note.clone();
         let (id, number) = (doc.id, note.page());
         let page = doc.pages[number - 1];
-        if let Some(rect) = draft.new_label_rect(window, cx) {
+        if let Some(rect) = draft.new_label_rect(window, doc.label_scale(&note).unwrap_or(1.), cx) {
             note.set_box_rect(rect);
         }
         let field = draft.field.clone();

@@ -92,18 +92,27 @@ impl Label {
         Some((self.number, Rect::from_pdf(self.page, pdf).ok()?))
     }
 
-    fn fit(self, field: &Field, window: &mut Window) -> Rect {
+    fn fit(self, field: &Field, window: &mut Window, scale: f32) -> Rect {
         // The PDF writer pads each side by 0.3 em.
-        let (width, lines) = field.measure_note(window, self.available() / self.em()[0] - 0.6);
+        let (width, lines) = field.measure_note(
+            window,
+            self.available() / self.em()[0] - 0.6,
+            self.size as f32 * scale,
+        );
         self.sized(width, lines)
     }
 }
 
 impl Draft {
-    pub(super) fn new_label_rect(&self, window: &mut Window, cx: &gpui::App) -> Option<Rect> {
+    pub(super) fn new_label_rect(
+        &self,
+        window: &mut Window,
+        scale: f32,
+        cx: &gpui::App,
+    ) -> Option<Rect> {
         let mut label = self.label?;
         label.size = self.note.label_field("fontSize")?.as_f64()?;
-        Some(label.layout(label.fit(self.field.read(cx), window)))
+        Some(label.layout(label.fit(self.field.read(cx), window, scale)))
     }
 }
 
@@ -175,7 +184,9 @@ impl Viewer {
         let pane = self.page_hitbox.as_ref()?.bounds;
         let fields = &draft.note.annotation().fields;
         let font_size = draft.note.label_field("fontSize")?.as_f64()?;
-        let rect = if let Some(rect) = draft.new_label_rect(window, cx) {
+        let scale = doc.label_scale(&draft.note)?;
+        let em = font_size as f32 * scale;
+        let rect = if let Some(rect) = draft.new_label_rect(window, scale, cx) {
             rect
         } else {
             // The reopened box retains its width. Preview growth in its
@@ -185,15 +196,15 @@ impl Viewer {
             let upright = label_page(page, rotation);
             let rect = draft.note.marker()?.label_in(page, upright);
             let (_, w, h) = crate::layout::page_transform(page.view_box, 1., 1., upright.rotation);
-            let (_, lines) = field
-                .read(cx)
-                .measure_note(window, rect.width * w / font_size - 0.6);
+            let (_, lines) =
+                field
+                    .read(cx)
+                    .measure_note(window, rect.width * w / font_size - 0.6, em);
             rect.fit_label_height(lines, font_size / h)
                 .label_in(upright, page)
         };
-        let (bounds, scale) = doc.label_bounds(&draft.note, rect)?;
+        let bounds = doc.label_bounds(&draft.note, rect)?;
         let offset = bounds.origin - pane.origin;
-        let em = font_size as f32 * scale;
         let ink = crate::viewport::annotations::color(draft.note.label_field("color"), 1.)
             .unwrap_or_else(|| gpui::rgb(0x111827).into());
         let content = size(
@@ -297,6 +308,105 @@ mod tests {
             rotation: 0,
         };
         Label::new(1, page, [100., 720.], point(px(50.), px(50.)), 22., 0)
+    }
+
+    #[test]
+    fn inline_label_keeps_the_first_line_visible_at_the_painted_size() {
+        use crate::viewport::{Zoom, editor::Tool, tab::tests::editable_tab};
+        use gpui::{EntityInputHandler, Modifiers, TestAppContext, TestDispatcher};
+
+        let mut app = TestAppContext::build_with_text_system(
+            TestDispatcher::new(0),
+            None,
+            crate::field::test_text_system(),
+        );
+        let (dir, view, cx) = editable_tab("inline-zoom", &mut app);
+        for (zoom, size, lines) in [
+            (0.5, 22, 1),
+            (1., 22, 1),
+            (1.18, 22, 1),
+            (1.75, 22, 1),
+            (1.18, 28, 1),
+            (1.18, 28, 2),
+        ] {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.zoom_to(Zoom::Manual(zoom), viewer.centre());
+                    viewer.jump(1);
+                    viewer.arm(Tool::Text, cx);
+                })
+            });
+            cx.run_until_parked();
+            let at = cx.read(|cx| {
+                let doc = view.read(cx).document.as_ref().unwrap();
+                let page = doc.text.placement(1).unwrap().bounds;
+                page.origin + point(page.size.width * 0.2, page.size.height * 0.15)
+            });
+            cx.simulate_click(at, Modifiers::none());
+            cx.simulate_input("Sample inline note");
+            if lines == 2 {
+                cx.simulate_keystrokes("enter");
+                cx.simulate_input("Second line");
+            }
+            if size != 22 {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.restyle_label("fontSize", serde_json::json!(size), cx);
+                    })
+                });
+            }
+            cx.run_until_parked();
+            let frame = cx.debug_bounds("label-editor").unwrap();
+            for reopened in [false, true] {
+                if reopened {
+                    // Reopen with the fixed PDF rectangle passed to the writer.
+                    cx.update(|window, cx| {
+                        view.update(cx, |viewer, cx| {
+                            let draft = viewer.editor.draft.as_ref().unwrap();
+                            let doc = viewer.document.as_ref().unwrap();
+                            let mut note = viewer.editor.note_draft(cx).unwrap();
+                            let scale = doc.label_scale(&note).unwrap();
+                            note.set_box_rect(draft.new_label_rect(window, scale, cx).unwrap());
+                            viewer.cancel_note(window, cx);
+                            viewer.edit_draft(note, window, cx);
+                        })
+                    });
+                    cx.run_until_parked();
+                    assert_eq!(cx.debug_bounds("label-editor").unwrap(), frame);
+                }
+                cx.update(|window, cx| {
+                    let viewer = view.read(cx);
+                    let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+                    let (_, content) = *viewer
+                        .edit_buttons
+                        .iter()
+                        .find(|(id, _)| *id == "note-field")
+                        .unwrap();
+                    field.update(cx, |field, cx| {
+                        let start = field.bounds_for_range(0..0, content, window, cx).unwrap();
+                        let end = field.text().len();
+                        let last = field
+                            .bounds_for_range(end..end, content, window, cx)
+                            .unwrap();
+                        assert!(
+                            start.top() >= content.top(),
+                            "first line scrolled away at {zoom}x, {size} pt"
+                        );
+                        assert!(
+                            (last.top() - start.top() - start.size.height * (lines - 1) as f32)
+                                .abs()
+                                < px(1.)
+                        );
+                        assert!(last.right() <= content.right());
+                        assert!(last.bottom() <= content.bottom() + px(1.));
+                    });
+                });
+            }
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        app.quit();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]

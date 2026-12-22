@@ -944,36 +944,32 @@ impl Field {
         self.offset_from_utf16(range.start)..self.offset_from_utf16(range.end)
     }
 
-    /// Width of the longest visual line in em and the wrapped line count,
-    /// using the same faces and bidi layout as the editor.
-    pub(crate) fn measure_note(&self, window: &mut Window, width_em: f64) -> (f64, usize) {
-        let layout = lay_out(
-            window.text_system(),
-            &self.text,
-            (width_em as f32 * FONT_SIZE).max(1.),
-            self.direction,
-            None,
-            self.ink,
-            FONT_SIZE,
-            None,
-        );
+    /// Measure at the painted size. A fixed-size shape scaled to the current
+    /// zoom can wrap the last word onto a line the label did not reserve.
+    pub(crate) fn measure_note(&self, window: &mut Window, width_em: f64, em: f32) -> (f64, usize) {
+        let layout = self.layout_at(window, (width_em as f32 * em).max(1.), em);
         let widest = layout
             .lines
             .iter()
             .filter_map(|line| Some(line.clusters.last()?.right - line.clusters.first()?.left))
             .fold(0., f32::max);
-        (f64::from(widest / FONT_SIZE), layout.lines.len())
+        // The two-pixel caret straddles the end of the last cluster.
+        (f64::from((widest + 1.) / em), layout.lines.len())
     }
 
     fn layout(&self, window: &mut Window) -> Layout<Piece> {
+        self.layout_at(window, self.width, self.font_size)
+    }
+
+    fn layout_at(&self, window: &mut Window, width: f32, font_size: f32) -> Layout<Piece> {
         lay_out(
             window.text_system(),
             &self.text,
-            self.width,
+            width,
             self.direction,
             self.marked(),
             self.ink,
-            self.font_size,
+            font_size,
             self.font_family,
         )
     }
@@ -1798,6 +1794,20 @@ impl Element for FieldElement {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn test_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+    // The macOS platform must be created on the main thread; its text
+    // system need not be.
+    #[cfg(target_os = "macos")]
+    let platform_text = std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
+    // A headless Windows platform has no real text system.
+    #[cfg(target_os = "windows")]
+    let platform_text = gpui_platform::current_platform(false).text_system();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let platform_text = gpui_platform::current_platform(true).text_system();
+    platform_text
+}
+
 /// The GPUI test harness stands in for a platform input method where a lane
 /// cannot drive one with real input (section 18): it makes the calls GPUI's
 /// platform adapters make for a Japanese composition.
@@ -1980,15 +1990,7 @@ mod tests {
     /// logical order. CI runs this on every desktop target.
     #[test]
     fn platform_shaping_agrees_with_the_layout() {
-        // The macOS platform must be created on the main thread; its text
-        // system need not be.
-        #[cfg(target_os = "macos")]
-        let platform_text = std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
-        // A headless Windows platform has no real text system.
-        #[cfg(target_os = "windows")]
-        let platform_text = gpui_platform::current_platform(false).text_system();
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let platform_text = gpui_platform::current_platform(true).text_system();
+        let platform_text = test_text_system();
         let text_system = std::sync::Arc::new(gpui::TextSystem::new(platform_text));
         text_system
             .add_fonts(freetext_fonts())
