@@ -371,8 +371,7 @@ pub(super) fn paint_original_overlays(
     window: &mut Window,
     stage: Bounds<Pixels>,
     fitted: Bounds<Pixels>,
-    boxes: &[BoxOverlay],
-    show_boxes: bool,
+    boxes: Option<&[BoxOverlay]>,
     cutter: Option<(f64, bool)>,
     zones: &[ZoneOverlay],
     colors: OverlayColors,
@@ -389,7 +388,7 @@ pub(super) fn paint_original_overlays(
         )
     };
 
-    if show_boxes {
+    if let Some(boxes) = boxes {
         // 1. Dimmed scrim outside each content box within its half region.
         let scrim: Hsla = rgba(0x17181638).into();
         for item in boxes {

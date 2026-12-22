@@ -3903,14 +3903,22 @@ mod tests {
                     file_revision: Some("rev-2".to_owned()),
                     ..basis_v1.clone()
                 };
-                let mut opts_color = Options::default();
-                opts_color.output_mode = OutputMode::Color;
-                let mut opts_gray = Options::default();
-                opts_gray.output_mode = OutputMode::Grayscale;
-                let mut opts_bw = Options::default();
-                opts_bw.output_mode = OutputMode::Bw;
-                let mut opts_auto = Options::default();
-                opts_auto.output_mode = OutputMode::Auto;
+                let opts_color = Options {
+                    output_mode: OutputMode::Color,
+                    ..Default::default()
+                };
+                let opts_gray = Options {
+                    output_mode: OutputMode::Grayscale,
+                    ..Default::default()
+                };
+                let opts_bw = Options {
+                    output_mode: OutputMode::Bw,
+                    ..Default::default()
+                };
+                let opts_auto = Options {
+                    output_mode: OutputMode::Auto,
+                    ..Default::default()
+                };
 
                 let k_color_v1 = preview::raw_cache_key(&basis_v1, &opts_color, None, 1);
                 let k_gray_v1 = preview::raw_cache_key(&basis_v1, &opts_gray, None, 1);

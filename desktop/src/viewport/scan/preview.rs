@@ -236,12 +236,15 @@ pub(super) fn resolve_detail_output_mode(
         .or_else(|| detected_mode.filter(|&m| m != OutputMode::Auto))
 }
 
+/// One eligible half's quantized `(x64, y64, w64, h64)` and normalized visible viewport.
+pub(super) type DetailViewport = (Half, (u16, u16, u16, u16), Area);
+
 /// Builds the engine `detail` request JSON with per-half viewports and known `outputMode`.
 pub(super) fn detail_request_payload(
     shown: &Rendered,
     options: &Options,
     detected_mode: Option<OutputMode>,
-    needed: &[(Half, (u16, u16, u16, u16), Area)],
+    needed: &[DetailViewport],
 ) -> Value {
     let mut viewports = serde_json::Map::new();
     for &(half, _, area) in needed {
@@ -271,7 +274,7 @@ pub(super) fn detail_viewports_needed(
     scale_factor: f32,
     outputs: &[Shown],
     output_bounds: &[(Half, Bounds<Pixels>)],
-) -> Vec<(Half, (u16, u16, u16, u16), Area)> {
+) -> Vec<DetailViewport> {
     if !scale_factor.is_finite() || scale_factor <= 0.0 {
         return Vec::new();
     }
@@ -1946,8 +1949,7 @@ impl Viewer {
                                     window,
                                     stage,
                                     fitted,
-                                    &boxes,
-                                    show_original_boxes,
+                                    show_original_boxes.then_some(&boxes[..]),
                                     cutter_paint,
                                     &zones_paint,
                                     overlay_colors,
