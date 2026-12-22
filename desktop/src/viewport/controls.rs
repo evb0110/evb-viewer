@@ -566,6 +566,7 @@ impl Viewer {
             can_maximize_pane: self.tab.context.can_maximize_pane,
             pane_maximized: self.tab.context.pane_maximized,
             assistant_enabled: crate::assistant::runtime::enabled(cx),
+            assistant_open: crate::assistant::panel::is_open(&self.tab.id, self, cx),
             pen_tablet_mode: cx.global::<Settings>().active.pen_tablet_mode,
             moving: self.tab.context.moving,
             back: self.can_navigate(crate::workspace::navigation::Step::Back, cx),

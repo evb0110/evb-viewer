@@ -1522,8 +1522,6 @@ impl WorkspaceWindow {
             ui::ToastLifetime::Failure
         };
         let item = ui::ToastItem::new(toast_id, tone, notice.text.clone())
-            .details(notice.text.clone())
-            .copy_text(notice.text.clone())
             .lifetime(lifetime)
             .on_dismiss(move |_, cx| {
                 let _ = weak.update(cx, |workspace, cx| {
@@ -4478,12 +4476,12 @@ mod tests {
 
     #[test]
     fn pane_title_row_reserve_end_accounts_for_assistant_column_width() {
-        // Without the assistant, the right-edge pane reserves the full end space.
+        // Without the assistant (disabled or closed), the right-edge pane reserves full end space.
         assert_eq!(pane_title_row_reserve_end(true, px(680.), px(0.)), px(680.));
-        // With the assistant collapsed to its 36 px rail, the pane still clears the menu bar.
+        // With the assistant open at its minimum width (324 px with sash), the pane still clears the menu bar.
         assert_eq!(
-            pane_title_row_reserve_end(true, px(680.), px(36.)),
-            px(644.)
+            pane_title_row_reserve_end(true, px(680.), px(324.)),
+            px(356.)
         );
         // With the assistant expanded (388 px) under a wide DE/FR/RU menu bar (680 px),
         // the pane reserves the remaining 292 px so split buttons never cover the bar.
