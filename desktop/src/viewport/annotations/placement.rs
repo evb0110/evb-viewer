@@ -10,6 +10,12 @@ use gpui::{
     Point, Role, Size, canvas, div, point, prelude::*, px, size,
 };
 
+// PdfImagePlacementOverlay uses 1.1 rem for the grip, its centre 2.4 rem
+// from the frame, and 0.6 rem of clearance around the actions.
+const GRIP_SIZE: f32 = 18.;
+const GRIP_DISTANCE: f32 = 38.4;
+const GAP: f32 = 9.6;
+
 pub(super) fn enclosing(points: [Point<Pixels>; 4]) -> Bounds<Pixels> {
     let [a, b, c, d] = points;
     [b, c, d]
@@ -22,8 +28,8 @@ pub(super) fn enclosing(points: [Point<Pixels>; 4]) -> Bounds<Pixels> {
 pub(super) fn rotate_handle(placed: &Placed, frame: Frame) -> Bounds<Pixels> {
     let center = placed.window(frame.at([0., 0.]));
     let top = placed.window(frame.at([0., -1.]));
-    let offset = (top - center) * (38.4 / distance(top, center));
-    Bounds::centered_at(top + offset, size(px(18.), px(18.)))
+    let offset = (top - center) * (GRIP_DISTANCE / distance(top, center));
+    Bounds::centered_at(top + offset, size(px(GRIP_SIZE), px(GRIP_SIZE)))
 }
 
 struct Controls {
@@ -63,9 +69,9 @@ impl Controls {
     }
 
     fn actions(&self, pane: Bounds<Pixels>, bar: Size<Pixels>) -> Point<Pixels> {
-        let inset = pane.dilate(-px(9.6));
-        let below = self.occupied.bottom() + px(9.6);
-        let above = self.occupied.top() - px(9.6) - bar.height;
+        let inset = pane.dilate(-px(GAP));
+        let below = self.occupied.bottom() + px(GAP);
+        let above = self.occupied.top() - px(GAP) - bar.height;
         let last = inset.bottom() - bar.height;
         let top = if below > last && above >= inset.top() {
             above
@@ -153,7 +159,7 @@ impl Viewer {
             .aria_label(strings.text("annotations.rotateImage").to_owned())
             .keyboard_control(theme)
             .cursor(CursorStyle::OpenHand)
-            .size(px(18.))
+            .size(px(GRIP_SIZE))
             .rounded_full()
             .border_1()
             .border_color(theme.overlay)
@@ -181,7 +187,9 @@ impl Viewer {
                     if !controls.occupied.intersects(&pane) {
                         return None;
                     }
-                    let mut bar = actions.max_w(pane.size.width - px(19.2)).into_any_element();
+                    let mut bar = actions
+                        .max_w(pane.size.width - px(2. * GAP))
+                        .into_any_element();
                     let max = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
                     let measured = bar.layout_as_root(max, window, cx);
                     bar.prepaint_at(controls.actions(pane, measured), window, cx);
