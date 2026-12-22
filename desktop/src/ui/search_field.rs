@@ -12,8 +12,9 @@
 //!   focus ring while keeping direct `Field` ownership.
 use super::{
     tokens::{
-        CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
-        FONT_SIZE_SM, FONT_SIZE_XS, OPACITY_DISABLED, SPACE_3XL, SPACE_3XS, SPACE_6XL, SPACE_SM,
+        COMPACT_TOUCH_TARGET, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM,
+        CONTROL_RADIUS, FOCUS_RING_WIDTH, FONT_SIZE_BASE, FONT_SIZE_SM, FONT_SIZE_XS,
+        OPACITY_DISABLED, SPACE_3XL, SPACE_3XS, SPACE_6XL, SPACE_SM,
     },
     tooltip::TooltipExt as _,
 };
@@ -141,6 +142,7 @@ pub fn search_field(
         disabled: false,
         invalid: false,
         height: CONTROL_HEIGHT_SM,
+        touch: false,
     }
 }
 
@@ -165,6 +167,7 @@ pub fn text_field(
         disabled: false,
         invalid: false,
         height: CONTROL_HEIGHT_SM,
+        touch: false,
     }
 }
 
@@ -184,9 +187,19 @@ pub struct FieldFrame {
     disabled: bool,
     invalid: bool,
     height: f32,
+    touch: bool,
 }
 
 impl FieldFrame {
+    /// Stable's compact search box: touch height and body text.
+    pub fn touch(mut self, touch: bool) -> Self {
+        self.touch = touch;
+        if touch {
+            self.height = COMPACT_TOUCH_TARGET;
+        }
+        self
+    }
+
     /// Stable's `size="xs"` input, for dense sidebar forms.
     pub fn compact(mut self) -> Self {
         self.height = CONTROL_HEIGHT_XS;
@@ -318,7 +331,9 @@ impl RenderOnce for FieldFrame {
                         .flex()
                         .items_center()
                         .overflow_hidden()
-                        .text_size(px(if self.height < CONTROL_HEIGHT_SM {
+                        .text_size(px(if self.touch {
+                            FONT_SIZE_BASE
+                        } else if self.height < CONTROL_HEIGHT_SM {
                             FONT_SIZE_XS
                         } else {
                             FONT_SIZE_SM

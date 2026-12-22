@@ -1585,6 +1585,33 @@ impl Viewer {
         json!({"panel": kind, "rows": rows, "selected": dialog.selected})
     }
 
+    /// The row of one command: its availability, checked state, shortcut and icon.
+    fn command_item(
+        &self,
+        action: Action,
+        key: &'static str,
+        state: crate::shell::commands::State,
+        pages: Targets,
+        cx: &App,
+    ) -> ui::MenuItem<Choice> {
+        let item = ui::MenuItem::new(
+            Choice::Command {
+                action,
+                target: state.target,
+                pages: Some(pages),
+            },
+            text(cx, key),
+        )
+        .disabled(!state.enabled)
+        .shortcut(action.hint())
+        .icon(shell::menu_icons::icon(action));
+        if state.selected {
+            item.checked(true)
+        } else {
+            item
+        }
+    }
+
     fn command_entries(
         &self,
         candidates: &[Action],
@@ -1608,21 +1635,10 @@ impl Viewer {
                     Action::Reader(Command::ToggleTextReview) => "toolbar.reviewText",
                     _ => action.descriptor().1,
                 };
-                let mut item = ui::MenuItem::new(
-                    Choice::Command {
-                        action,
-                        target: state.target,
-                        pages: Some(pages.clone()),
-                    },
-                    text(cx, key),
+                Some(
+                    self.command_item(action, key, state, pages.clone(), cx)
+                        .into(),
                 )
-                .disabled(!state.enabled)
-                .shortcut(action.hint())
-                .icon(shell::menu_icons::icon(action));
-                if state.selected {
-                    item = item.checked(true);
-                }
-                Some(item.into())
             })
             .collect()
     }
