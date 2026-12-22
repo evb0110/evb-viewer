@@ -1016,13 +1016,17 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         let label = label.clone();
         let entries = entries.clone();
         let owner = self.owner.clone();
+        let max_height = menu_max_height(window);
         let popup = PopupMenu::build(window, cx, move |sub, window, cx| {
             fill(
                 sub.accessibility_label(label)
                     .min_w(px(tokens::MENU_MIN_WIDTH))
+                    .max_h(max_height)
                     .check_side(Side::Right),
                 entries,
                 &owner,
+                "rich-sub",
+                max_height,
                 window,
                 cx,
             )
@@ -1893,6 +1897,12 @@ impl<T: Clone + 'static> Menu<T> {
             OpenContent::Panel { panel, .. } => {
                 panel.update(cx, |panel, cx| {
                     panel.highlighted = panel.first_enabled_item();
+                    cx.notify();
+                });
+            }
+            OpenContent::Rich { panel, .. } => {
+                panel.update(cx, |panel, cx| {
+                    panel.highlighted = panel.first_focus();
                     cx.notify();
                 });
             }
