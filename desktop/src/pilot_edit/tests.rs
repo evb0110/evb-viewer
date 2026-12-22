@@ -1033,3 +1033,231 @@ fn placed_image_exif_orientations_preserve_plain_turns_bake_mirrored_and_fit_rot
         }
     }
 }
+
+/// The fixture as another program could rewrite it: the same two pages in form, other words on them.
+fn other_program_pdf() -> Vec<u8> {
+    let mut bytes = std::fs::read("tests/fixtures/print/marked-two-page.pdf").unwrap();
+    for start in 0..bytes.len() {
+        if bytes[start..].starts_with(b"(PAGE ") {
+            bytes[start + 1..start + 5].copy_from_slice(b"EVIL");
+        }
+    }
+    bytes.extend(b"% rewritten\n");
+    bytes
+}
+
+/// How many of the PDF's page contents have the words of the opened file and of the other one.
+fn words(path: &Path) -> (usize, usize) {
+    let bytes = std::fs::read(path).unwrap();
+    let count = |word: &[u8]| {
+        bytes
+            .windows(word.len())
+            .filter(|found| *found == word)
+            .count()
+    };
+    (count(b"(PAGE "), count(b"(EVIL "))
+}
+
+fn has_note(path: &Path) -> bool {
+    let entities = PilotEdit::read_annotations(path).unwrap();
+    entities
+        .iter()
+        .any(|entity| entity.fields.get("contents") == Some(&json!("Mine")))
+}
+
+/// Another program replaces, rewrites or only touches the open PDF. Save never overwrites other bytes.
+/// Save As, Save, a page command and OCR apply to the pages that were opened, or say why they cannot. For
+/// a file with the same bytes nothing has changed.
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn edits_never_join_the_pages_of_a_file_another_program_put_there() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Command {
+        SaveAs,
+        CleanSaveAs,
+        SaveThenSaveAs,
+        PageThenSaveAs,
+        Ocr,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Other {
+        Replaced,
+        Rewritten,
+        Touched,
+        SameBytes,
+    }
+    let root = crate::store::testing::scratch("replaced-source");
+    let mut cases = Vec::new();
+    for command in [
+        Command::SaveAs,
+        Command::CleanSaveAs,
+        Command::SaveThenSaveAs,
+        Command::PageThenSaveAs,
+        Command::Ocr,
+    ] {
+        for other in [
+            Other::Replaced,
+            Other::Rewritten,
+            Other::Touched,
+            Other::SameBytes,
+        ] {
+            cases.extend([true, false].map(|checkpointed| (command, other, checkpointed)));
+        }
+    }
+    for (index, (command, other, checkpointed)) in cases.into_iter().enumerate() {
+        let case = format!("{command:?}, {other:?}, checkpointed {checkpointed}");
+        let dir = root.join(index.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let source = dir.join("open.pdf");
+        std::fs::copy("tests/fixtures/print/marked-two-page.pdf", &source).unwrap();
+        let revision = engine::file_revision(&source).unwrap();
+        let boxes = recovery::pages(&source);
+        let pages = [boxes(0).unwrap(), boxes(1).unwrap()];
+        let store = Store::open(&dir.join("store")).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store));
+        edits
+            .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+            .unwrap();
+        edits.remember_content(u64::MAX);
+        let mut note = NoteDraft::sticky(1, pages[1], [80., 700.], "#ffd400").unwrap();
+        note.text = "Mine".into();
+        edits.accept_sticky(note).unwrap();
+        if checkpointed {
+            let permit = Arc::new(());
+            edits
+                .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+                .unwrap();
+        }
+        if command == Command::CleanSaveAs {
+            assert!(edits.undo());
+        }
+        let opened = std::fs::read(&source).unwrap();
+        let bytes = match other {
+            Other::Replaced | Other::Rewritten => other_program_pdf(),
+            Other::Touched | Other::SameBytes => opened,
+        };
+        match other {
+            Other::Rewritten => std::fs::write(&source, &bytes).unwrap(),
+            Other::Touched => {
+                let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+                let file = File::options().write(true).open(&source).unwrap();
+                file.set_modified(later).unwrap();
+            }
+            Other::Replaced | Other::SameBytes => {
+                let replacement = dir.join("replacement.pdf");
+                std::fs::write(&replacement, &bytes).unwrap();
+                std::fs::rename(&replacement, &source).unwrap();
+            }
+        }
+        assert_ne!(engine::file_revision(&source).unwrap(), revision, "{case}");
+        let same = matches!(other, Other::Touched | Other::SameBytes);
+
+        match command {
+            Command::SaveAs | Command::CleanSaveAs => {}
+            Command::Ocr => {
+                let basis = edits.ocr_basis().unwrap();
+                let candidate = dir.join("candidate.pdf");
+                std::fs::copy(&basis.input, &candidate).unwrap();
+                let adopted =
+                    edits.adopt_ocr(&basis, &revision, &candidate, &Default::default(), &|| {
+                        false
+                    });
+                assert_eq!(adopted.is_ok(), same, "{case}: {:?}", adopted.err());
+                continue;
+            }
+            Command::SaveThenSaveAs => {
+                let saved = edits.save(None, &revision, &pages);
+                if same {
+                    saved.unwrap_or_else(|error| panic!("{case}: {error:?}"));
+                    assert_eq!(words(&source), (2, 0), "{case}");
+                    assert!(has_note(&source) && !edits.dirty(), "{case}");
+                    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "{case}");
+                    continue;
+                }
+                let code = saved.unwrap_err().code;
+                assert!(
+                    matches!(code.as_str(), "conflict" | "revision"),
+                    "{case}: {code}"
+                );
+                assert!(edits.dirty(), "{case}");
+            }
+            Command::PageThenSaveAs => {
+                let op = PageOp::Rotate {
+                    pages: vec![0],
+                    angle: 90,
+                };
+                let done = edits
+                    .begin_pages(op, &revision, pages.into())
+                    .unwrap()
+                    .run();
+                let turned = edits.finish_pages(done);
+                assert_eq!(
+                    turned.is_ok(),
+                    same || (other == Other::Replaced && checkpointed),
+                    "{case}"
+                );
+                if same {
+                    // The next plain Save still knows the file.
+                    edits
+                        .save(None, &revision, &pages)
+                        .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+                    assert_eq!(words(&source), (2, 0), "{case}");
+                    assert!(has_note(&source), "{case}");
+                    continue;
+                }
+            }
+        }
+        let target = dir.join("copy.pdf");
+        let saved = edits.save(Some(&target), &revision, &pages);
+        assert_eq!(std::fs::read(&source).unwrap(), bytes, "{case}");
+        if other == Other::Rewritten {
+            assert_eq!(saved.unwrap_err().code, "revision", "{case}");
+            assert!(!target.exists(), "{case}");
+            continue;
+        }
+        saved.unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        assert_eq!(words(&target), (2, 0), "{case}");
+        assert_eq!(has_note(&target), command != Command::CleanSaveAs, "{case}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The file was replaced after a crash. The start shows what is there now, and Save must not replace it.
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn a_save_after_recovery_keeps_a_file_replaced_meanwhile() {
+    let root = crate::store::testing::scratch("replaced-after-crash");
+    let source = root.join("open.pdf");
+    std::fs::copy("tests/fixtures/print/marked-two-page.pdf", &source).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let boxes = recovery::pages(&source);
+    let pages = [boxes(0).unwrap(), boxes(1).unwrap()];
+    let store = Store::open(&root.join("store")).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let mut note = NoteDraft::sticky(1, pages[1], [80., 700.], "#ffd400").unwrap();
+    note.text = "Mine".into();
+    edits.accept_sticky(note).unwrap();
+    let permit = Arc::new(());
+    edits
+        .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+        .unwrap();
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let replacement = root.join("replacement.pdf");
+    std::fs::write(&replacement, other_program_pdf()).unwrap();
+    std::fs::rename(&replacement, &source).unwrap();
+
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (mut edits, _) =
+        PilotEdit::recover(source.clone(), &store, directory, "tab", |_| Some(pages[1])).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    edits
+        .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+        .unwrap();
+    edits.remember_content(u64::MAX);
+    let error = edits.save(None, &revision, &pages).unwrap_err();
+    assert_eq!(error.code, "conflict");
+    assert_eq!(std::fs::read(&source).unwrap(), other_program_pdf());
+    std::fs::remove_dir_all(root).unwrap();
+}

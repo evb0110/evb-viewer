@@ -7,12 +7,11 @@ use std::{collections::HashMap, fs::File, path::PathBuf};
 
 pub(super) struct Originals {
     labels: HashMap<String, (String, String)>,
-    revision: String,
     working: Option<store::lease::ReadLease>,
 }
 
 impl PilotEdit {
-    pub(super) fn remember_labels(&self, entities: &[Entity], revision: &str) {
+    pub(super) fn remember_labels(&self, entities: &[Entity]) {
         let labels = entities
             .iter()
             .filter(|e| {
@@ -30,7 +29,6 @@ impl PilotEdit {
         if !labels.is_empty() {
             self.document.originals.get_or_init(|| Originals {
                 labels,
-                revision: revision.to_owned(),
                 working: self.working(),
             });
         }
@@ -72,7 +70,7 @@ impl Slot {
         }
         // Save may have replaced the original path. The handle still refers
         // to the file we opened. Only materialize it for this restoration.
-        let mut file = self.opened_at(&originals.revision)?;
+        let mut file = self.opened_bytes()?;
         let path = scratch.path().join("original-labels.pdf");
         std::io::copy(&mut *file, &mut File::create_new(&path)?)?;
         Ok(Some(path))
