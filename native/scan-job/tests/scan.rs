@@ -2020,3 +2020,172 @@ fn excluded_sheet_with_incomplete_inventory_does_not_refuse_whole_auto_job(
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn page_resolution_stays_independent_and_preserves_vector_text_without_enlarging_scans(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let color_settings = |overrides: serde_json::Value| {
+        serde_json::json!({
+            "layoutMode": "force-single",
+            "outputMode": "color",
+            "crop": false,
+            "matchPageSize": false,
+            "normalizeIllumination": false,
+            "despeckle": false,
+            "skipBlankPages": false,
+            "marginsMm": { "leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0 },
+            "pageOverrides": overrides
+        })
+    };
+
+    let output_image_dims = |pdf: &[u8]| -> Result<Vec<(u64, u64)>, Box<dyn std::error::Error>> {
+        let mut src = evb_pdf_page_ops::ScanSource::open(pdf)?;
+        let count = src.page_count();
+        let info: serde_json::Value = serde_json::from_slice(&src.inspect(1, count)?)?;
+        Ok(info["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                let u = &p["rasterUses"][0];
+                (
+                    u["widthPx"].as_u64().unwrap(),
+                    u["heightPx"].as_u64().unwrap(),
+                )
+            })
+            .collect())
+    };
+
+    let gray_img_obj = |w: u32, h: u32| -> Vec<u8> {
+        let data = vec![180u8; (w * h) as usize];
+        let mut obj = format!(
+            "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
+            data.len()
+        )
+        .into_bytes();
+        obj.extend_from_slice(&data);
+        obj.extend_from_slice(b"\nendstream");
+        obj
+    };
+
+    let run_color = |label: &str,
+                     pdf: &[u8],
+                     overrides: serde_json::Value|
+     -> Result<Vec<(u64, u64)>, Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("scan-res-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir)?;
+        let src = dir.join("in.pdf");
+        fs::write(&src, pdf)?;
+        let host = Files {
+            dir: dir.clone(),
+            src,
+        };
+        let settings = color_settings(overrides);
+        let _ = convert(
+            &host,
+            &ConvertOptions {
+                settings,
+                ..Default::default()
+            },
+        )?;
+        let out = host.scratch("output")?.unwrap();
+        let dims = output_image_dims(&out)?;
+        fs::remove_dir_all(dir)?;
+        Ok(dims)
+    };
+
+    let font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec();
+
+    // 1. Partial 24-dpi illustration (2x2 in) + visible vector text on 4x5 in page -> 300 dpi (1200x1500).
+    let partial_stream = "q 144 0 0 144 72 200 cm /Im0 Do Q\nBT /F1 8 Tf 0 0 0 rg 36 120 Td (Sharp vector text 247) Tj ET";
+    let partial_pdf = write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 360] /Resources << /XObject << /Im0 4 0 R >> /Font << /F1 5 0 R >> >> /Contents 6 0 R >>".to_vec()),
+            (4, gray_img_obj(48, 48)),
+            (5, font.clone()),
+            (6, format!("<< /Length {} >>\nstream\n{partial_stream}\nendstream", partial_stream.len()).into_bytes()),
+        ],
+        1,
+    );
+    assert_eq!(
+        run_color("partial", &partial_pdf, serde_json::json!({}))?,
+        vec![(1200, 1500)],
+        "partial low-res illustration must not pull vector text below 300 dpi"
+    );
+
+    // 2. Large 92%-area 72-dpi image + visible vector text outside it in margin -> 300 dpi (1200x1500).
+    let margin_text_stream =
+        "q 288 0 0 332 0 28 cm /Im0 Do Q\nBT /F1 8 Tf 0 0 0 rg 36 10 Td (Margin caption 247) Tj ET";
+    let margin_text_pdf = write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 360] /Resources << /XObject << /Im0 4 0 R >> /Font << /F1 5 0 R >> >> /Contents 6 0 R >>".to_vec()),
+            (4, gray_img_obj(288, 332)),
+            (5, font.clone()),
+            (6, format!("<< /Length {} >>\nstream\n{margin_text_stream}\nendstream", margin_text_stream.len()).into_bytes()),
+        ],
+        1,
+    );
+    assert_eq!(
+        run_color("margin-text", &margin_text_pdf, serde_json::json!({}))?,
+        vec![(1200, 1500)],
+        "visible vector text outside a covering low-res image must keep 300 dpi"
+    );
+
+    // 3. Vector-only page 1 + full-page 24-dpi scan on page 2 (both excluded and included).
+    let vec_stream = "BT /F1 8 Tf 0 0 0 rg 36 120 Td (Vector only page 247) Tj ET";
+    let full_scan_stream = "q 288 0 0 360 0 0 cm /Im0 Do Q";
+    let two_page_pdf = write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec()),
+            (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 360] /Resources << /Font << /F1 8 0 R >> >> /Contents 4 0 R >>".to_vec()),
+            (4, format!("<< /Length {} >>\nstream\n{vec_stream}\nendstream", vec_stream.len()).into_bytes()),
+            (5, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 360] /Resources << /XObject << /Im0 7 0 R >> >> /Contents 6 0 R >>".to_vec()),
+            (6, format!("<< /Length {} >>\nstream\n{full_scan_stream}\nendstream", full_scan_stream.len()).into_bytes()),
+            (7, gray_img_obj(96, 120)),
+            (8, font.clone()),
+        ],
+        1,
+    );
+    assert_eq!(
+        run_color(
+            "sibling-excluded",
+            &two_page_pdf,
+            serde_json::json!({ "2": { "excluded": true } })
+        )?,
+        vec![(1200, 1500)],
+        "excluded low-res sibling must not lower vector page 1 below 300 dpi"
+    );
+    assert_eq!(
+        run_color("sibling-included", &two_page_pdf, serde_json::json!({}))?,
+        vec![(1200, 1500), (96, 120)],
+        "vector page 1 stays 300 dpi while real full-page 24-dpi scan on page 2 is not enlarged"
+    );
+
+    // 4. Real full-page 72-dpi scan with invisible OCR text (3 Tr) keeps exact 72 dpi (288x360).
+    let ocr_scan_stream =
+        "q 288 0 0 360 0 0 cm /Im0 Do Q\nBT /F1 10 Tf 3 Tr 36 120 Td (Invisible OCR) Tj ET";
+    let ocr_scan_pdf = write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 360] /Resources << /XObject << /Im0 4 0 R >> /Font << /F1 5 0 R >> >> /Contents 6 0 R >>".to_vec()),
+            (4, gray_img_obj(288, 360)),
+            (5, font),
+            (6, format!("<< /Length {} >>\nstream\n{ocr_scan_stream}\nendstream", ocr_scan_stream.len()).into_bytes()),
+        ],
+        1,
+    );
+    assert_eq!(
+        run_color("ocr-scan", &ocr_scan_pdf, serde_json::json!({}))?,
+        vec![(288, 360)],
+        "real scan with invisible OCR layer must keep its native 72 dpi"
+    );
+
+    Ok(())
+}

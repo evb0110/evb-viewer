@@ -84,6 +84,114 @@ fn typescript_raster_inventory() {
         );
     }
 }
+/// Whether painted images on `page` cover the page without visible vector text
+/// outside them, so a below-300-dpi raster may determine the page's resolution.
+fn images_carry_page(page: &V) -> bool {
+    if page["hasVisibleTextOutsideImages"] == true {
+        return false;
+    }
+    if dominant(page).is_some() {
+        return true;
+    }
+    let (vx1, vy1) = (num(&page["xPoints"]), num(&page["yPoints"]));
+    let (vw, vh) = (num(&page["widthPoints"]), num(&page["heightPoints"]));
+    let page_area = vw * vh;
+    if !(page_area.is_finite() && page_area > 0.) {
+        return false;
+    }
+    let (vx2, vy2) = (vx1 + vw, vy1 + vh);
+    let mut rects: Vec<[f64; 4]> = Vec::new();
+    for row in page["rasterUses"].as_array().into_iter().flatten() {
+        if row["kind"].as_str() != Some("image") || row["inSoftMaskGroup"] == true {
+            continue;
+        }
+        let Some(p) = row["placement"].as_array().filter(|a| a.len() == 6) else {
+            continue;
+        };
+        let (a, b, c, d, e, f) = (
+            num(&p[0]),
+            num(&p[1]),
+            num(&p[2]),
+            num(&p[3]),
+            num(&p[4]),
+            num(&p[5]),
+        );
+        let corners = [
+            (e, f),
+            (a + e, b + f),
+            (c + e, d + f),
+            (a + c + e, b + d + f),
+        ];
+        if !corners.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+            continue;
+        }
+        let x1 = corners
+            .iter()
+            .map(|p| p.0)
+            .fold(f64::INFINITY, f64::min)
+            .max(vx1);
+        let x2 = corners
+            .iter()
+            .map(|p| p.0)
+            .fold(f64::NEG_INFINITY, f64::max)
+            .min(vx2);
+        let y1 = corners
+            .iter()
+            .map(|p| p.1)
+            .fold(f64::INFINITY, f64::min)
+            .max(vy1);
+        let y2 = corners
+            .iter()
+            .map(|p| p.1)
+            .fold(f64::NEG_INFINITY, f64::max)
+            .min(vy2);
+        if x2 > x1 && y2 > y1 {
+            rects.push([x1, y1, x2, y2]);
+        }
+    }
+    if rects.is_empty() {
+        return false;
+    }
+    let mut xs: Vec<f64> = Vec::with_capacity(rects.len() * 2);
+    for r in &rects {
+        xs.push(r[0]);
+        xs.push(r[2]);
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    let mut covered = 0.0;
+    let mut intervals: Vec<(f64, f64)> = Vec::new();
+    for pair in xs.windows(2) {
+        let dx = pair[1] - pair[0];
+        if dx <= 0.0 {
+            continue;
+        }
+        intervals.clear();
+        for r in &rects {
+            if r[0] <= pair[0] && r[2] >= pair[1] {
+                intervals.push((r[1], r[3]));
+            }
+        }
+        if intervals.is_empty() {
+            continue;
+        }
+        intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut cur = intervals[0];
+        let mut span = 0.0;
+        for &(y1, y2) in &intervals[1..] {
+            if y1 <= cur.1 {
+                cur.1 = cur.1.max(y2);
+            } else {
+                span += cur.1 - cur.0;
+                cur = (y1, y2);
+            }
+        }
+        span += cur.1 - cur.0;
+        covered += dx * span;
+    }
+    covered >= page_area * 0.90
+}
+
 pub fn inspect(source: &mut ScanSource<'_>) -> Result<Vec<Sheet>> {
     let mut sheets = vec![];
     for first in (1..=source.page_count()).step_by(128) {
@@ -95,6 +203,7 @@ pub fn inspect(source: &mut ScanSource<'_>) -> Result<Vec<Sheet>> {
             for k in [
                 "rasterUses",
                 "hasAnnotations",
+                "hasVisibleTextOutsideImages",
                 "rasterInventoryComplete",
                 "rasterInventoryIncompleteReason",
                 "popplerRotation",
@@ -102,7 +211,13 @@ pub fn inspect(source: &mut ScanSource<'_>) -> Result<Vec<Sheet>> {
                 map.remove(k);
             }
             let (detected, binary, background) = raster_facts(p);
-            let dpi = detected.or_else(|| dominant(p)).unwrap_or_default();
+            let raw_dpi = detected.or_else(|| dominant(p)).unwrap_or_default();
+            let carries_page = raw_dpi > 0. && (raw_dpi >= 300. || images_carry_page(p));
+            let (detected, dpi) = if carries_page {
+                (true, raw_dpi)
+            } else {
+                (false, 300.)
+            };
             let media = if num(&p["mediaWidthPoints"]) > num(&p["widthPoints"]) + 0.01
                 || num(&p["mediaHeightPoints"]) > num(&p["heightPoints"]) + 0.01
             {
@@ -127,12 +242,11 @@ pub fn inspect(source: &mut ScanSource<'_>) -> Result<Vec<Sheet>> {
                 binary,
                 facing: false,
                 background,
-                detected: dpi > 0.,
+                detected,
                 dpi,
             });
         }
     }
-    let default = sheets.iter().map(|s| s.dpi).fold(0., f64::max);
     let mut sizes = std::collections::BTreeSet::new();
     for sheet in &sheets {
         let (x, y) = physical(&sheet.view);
@@ -148,9 +262,6 @@ pub fn inspect(source: &mut ScanSource<'_>) -> Result<Vec<Sheet>> {
                     sizes.contains(&((x / 2.).round() as i64 + dx, y.round() as i64 + dy))
                 })
             });
-        if !s.detected {
-            s.dpi = if default > 0. { default } else { 300. }
-        }
     }
     Ok(sheets)
 }
