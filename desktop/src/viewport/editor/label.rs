@@ -207,7 +207,7 @@ impl Viewer {
             && !draft.note.sticky_note()
             && !draft.field.read(cx).is_composing()
             && self.accepts_input()
-            && self.editor.style_entry.is_none()
+            && !self.is_style_editing(window, cx)
             && !self.controls.menu_open(cx)
         {
             self.finish_note(super::FinishNote::Leave, window, cx);

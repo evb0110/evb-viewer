@@ -102,7 +102,12 @@ fn collect_leaf_items<'a>(
         match entry {
             ui::MenuEntry::Item(item) => out.push(item),
             ui::MenuEntry::Submenu { entries, .. } => collect_leaf_items(entries, out),
-            ui::MenuEntry::Separator | ui::MenuEntry::Label(_) | ui::MenuEntry::IconBar { .. } => {}
+            ui::MenuEntry::Separator
+            | ui::MenuEntry::Label(_)
+            | ui::MenuEntry::LabelWithDot { .. }
+            | ui::MenuEntry::ColorSwatches { .. }
+            | ui::MenuEntry::BookmarkStyle { .. }
+            | ui::MenuEntry::IconBar { .. } => {}
         }
     }
 }
@@ -188,6 +193,9 @@ impl MoreToolsDialog {
                     }
                     ui::MenuEntry::Separator
                     | ui::MenuEntry::Label(_)
+                    | ui::MenuEntry::LabelWithDot { .. }
+                    | ui::MenuEntry::ColorSwatches { .. }
+                    | ui::MenuEntry::BookmarkStyle { .. }
                     | ui::MenuEntry::IconBar { .. } => {}
                 }
             }
@@ -210,7 +218,7 @@ impl MoreToolsDialog {
                         out.push(DisplayRow::Separator);
                     }
                 }
-                ui::MenuEntry::Label(label) => {
+                ui::MenuEntry::Label(label) | ui::MenuEntry::LabelWithDot { label, .. } => {
                     out.push(DisplayRow::Heading(label.to_string()));
                 }
                 ui::MenuEntry::Item(item) => {
@@ -236,7 +244,9 @@ impl MoreToolsDialog {
                         target: RowTarget::Submenu(index),
                     });
                 }
-                ui::MenuEntry::IconBar { .. } => {}
+                ui::MenuEntry::IconBar { .. }
+                | ui::MenuEntry::ColorSwatches { .. }
+                | ui::MenuEntry::BookmarkStyle { .. } => {}
             }
         }
         if matches!(out.last(), Some(DisplayRow::Separator)) {
