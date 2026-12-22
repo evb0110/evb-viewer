@@ -2351,7 +2351,7 @@ mod tests {
 
         super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
             viewer.toggle_sidebar(window, cx);
-            viewer.record_sidebar_pane_width(900.0, cx);
+            viewer.set_pane(size(px(900.), px(700.)));
             assert!(!super::super::tab::sidebar_is_overlay(900.0));
 
             let bounds_for = |w: f32| Bounds::new(point(px(0.), px(100.)), size(px(w), px(600.)));
@@ -2436,7 +2436,7 @@ mod tests {
             );
 
             // Below the 548 px dock threshold, sidebar enters overlay mode and thumbnails fit cleanly.
-            viewer.record_sidebar_pane_width(500.0, cx);
+            viewer.set_pane(size(px(500.), px(700.)));
             assert!(super::super::tab::sidebar_is_overlay(500.0));
             viewer.prepare_rail(bounds_for(392.0), 2.0, cx);
             let expected_overlay_w = inline_preview_width(392.0, 600.0, aspect) as f32;

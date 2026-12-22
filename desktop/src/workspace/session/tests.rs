@@ -2,7 +2,7 @@ use super::*;
 use crate::{field, shell::settings::Settings};
 use gpui::AppContext;
 
-fn test_session(cx: &mut App) -> Options {
+pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
     crate::field::install(cx);
     cx.set_global(Settings::load(None));
     crate::ui::install(cx);

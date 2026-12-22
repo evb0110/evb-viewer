@@ -246,9 +246,6 @@ pub(super) struct Controls {
     update_status_focus: FocusHandle,
     /// The document whose XFA notice the reader closed: it is told once per open.
     pub(super) xfa_dismissed: Option<PathBuf>,
-    /// Last measured width of this viewer pane (used by Start/Settings/Combine
-    /// responsive breakpoints so split panes respond to pane width, not window width).
-    pub(super) pane_width: f32,
     #[cfg(test)]
     pub(super) submitted_print_queue: Option<Option<String>>,
 }
@@ -282,7 +279,6 @@ impl Controls {
             recent_scroll: gpui::ScrollHandle::new(),
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
-            pane_width: 0.0,
             #[cfg(test)]
             submitted_print_queue: None,
         }

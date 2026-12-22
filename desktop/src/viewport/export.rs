@@ -48,7 +48,6 @@ pub(super) struct Export {
     /// Per-open-document dismiss state for the floating DjVu banner.
     djvu_banner_dismissed: bool,
     /// Last measured narrow-layout state for the floating DjVu banner (`area` width <= threshold).
-    djvu_banner_narrow: bool,
     _task: Option<Task<()>>,
 }
 
@@ -551,28 +550,9 @@ impl Viewer {
         self.export.djvu_banner_dismissed = false;
     }
 
-    pub(super) fn sync_djvu_banner_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        if width <= 0.0 || !self.djvu_banner_visible() {
-            return;
-        }
-        let scale = cx.global::<Settings>().active.scale();
-        let narrow = width <= DJVU_BANNER_NARROW_WIDTH * scale;
-        if self.export.djvu_banner_narrow != narrow {
-            self.export.djvu_banner_narrow = narrow;
-            let entity = cx.entity();
-            cx.defer(move |cx| {
-                entity.update(cx, |_, cx| cx.notify());
-            });
-        }
-    }
-
     /// Floating view-only pill banner anchored near top-center of the DjVu document viewport
     /// matching Stable's `DjvuBanner.vue` (B5 / Track K).
-    pub(super) fn djvu_banner(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub(super) fn djvu_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.djvu_banner_visible() {
             return None;
         }
@@ -595,12 +575,8 @@ impl Viewer {
                 inset: false,
             })
             .collect();
-        let narrow = if self.viewport.0 > 0.0 {
-            self.export.djvu_banner_narrow
-        } else {
-            let pane_width = self.effective_pane_width(window);
-            pane_width > 0.0 && pane_width <= DJVU_BANNER_NARROW_WIDTH * scale
-        };
+        let page_width = self.page_width(cx);
+        let narrow = page_width > 0.0 && page_width <= DJVU_BANNER_NARROW_WIDTH * scale;
 
         let hint = active.strings.text("djvu.bannerHint").to_owned();
         let action_label = active.strings.text("djvu.convertToPdf").to_owned();

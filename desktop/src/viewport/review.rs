@@ -114,8 +114,6 @@ pub(super) struct Review {
     open: bool,
     /// User-chosen panel width before pane-width clamping; preserved across toggle/reopen.
     width: Option<f32>,
-    /// Last measured width of the parent viewer body, for pane-bounded clamping.
-    pane_width: f32,
     /// Active drag state: `(pointer_start_x, width_at_drag_start)`.
     dragging: Option<(Pixels, f32)>,
     /// Effective panel width last applied to `Field`s so resize reflow runs only on change.
@@ -149,7 +147,6 @@ impl Default for Review {
         Self {
             open: false,
             width: None,
-            pane_width: 0.0,
             dragging: None,
             laid_out_width: 0.0,
             key: None,
@@ -440,18 +437,27 @@ impl Viewer {
     }
 
     pub(super) fn review_stacked(&self, cx: &App) -> bool {
-        if !self.review.open || self.review.pane_width <= 0.0 {
-            return false;
+        let width = self.reading_width(cx);
+        self.review.open
+            && width > 0.0
+            && width < REVIEW_STACK_BREAKPOINT * cx.global::<Settings>().active.scale()
+    }
+
+    /// The width of the pages beside a docked sidebar and text review.
+    pub(super) fn page_width(&self, cx: &App) -> f32 {
+        let reading = self.reading_width(cx);
+        if !self.review.open || self.review_stacked(cx) {
+            reading
+        } else {
+            reading - self.review_effective_width(cx) - REVIEW_SASH_WIDTH
         }
-        let scale = cx.global::<Settings>().active.scale();
-        self.review.pane_width < REVIEW_STACK_BREAKPOINT * scale
     }
 
     pub(super) fn review_effective_width(&self, cx: &App) -> f32 {
+        let pane_width = self.reading_width(cx);
         if self.review_stacked(cx) {
-            return self.review.pane_width.max(REVIEW_MIN_NARROW_WIDTH);
+            return pane_width.max(REVIEW_MIN_NARROW_WIDTH);
         }
-        let pane_width = self.review.pane_width;
         let width = self.review.width.unwrap_or_else(|| {
             if pane_width > 0.0 {
                 ((pane_width - REVIEW_SASH_WIDTH) * 0.5).round()
@@ -460,28 +466,6 @@ impl Viewer {
             }
         });
         clamp_review_width(width, pane_width)
-    }
-
-    pub(super) fn sync_review_pane_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        if width <= 0.0 || (self.review.pane_width - width).abs() < 1.0 {
-            return;
-        }
-        let old_effective = self.review_effective_width(cx);
-        let old_stacked = self.review_stacked(cx);
-        self.review.pane_width = width;
-        if self.review.open {
-            let new_effective = self.review_effective_width(cx);
-            let new_stacked = self.review_stacked(cx);
-            if old_stacked != new_stacked || (old_effective - new_effective).abs() >= 0.5 {
-                let entity = cx.entity();
-                cx.defer(move |cx| {
-                    entity.update(cx, |viewer, cx| {
-                        viewer.sync_review_field_widths(cx);
-                        cx.notify();
-                    });
-                });
-            }
-        }
     }
 
     pub(super) fn move_review_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -493,7 +477,7 @@ impl Viewer {
             return;
         }
         let delta = f32::from(start_x - event.position.x);
-        let next = clamp_review_width(start_width + delta, self.review.pane_width);
+        let next = clamp_review_width(start_width + delta, self.reading_width(cx));
         if (self.review_effective_width(cx) - next).abs() >= 0.5 {
             self.review.width = Some(next);
             self.sync_review_field_widths(cx);
@@ -592,12 +576,10 @@ impl Viewer {
                 menu.update(cx, |menu, cx| menu.close(window, cx));
             }
             let width = self.review.width;
-            let pane_width = self.review.pane_width;
             let toast = self.review.toast;
             let toast_seq = self.review.toast_seq;
             self.review = Review {
                 width,
-                pane_width,
                 toast,
                 toast_seq,
                 ..Review::default()
@@ -1360,12 +1342,6 @@ impl Viewer {
             return None;
         }
         self.refresh_review(cx);
-        if self.review.pane_width <= 0.0 {
-            let pane_width = self.effective_pane_width(window);
-            if pane_width > 0.0 {
-                self.review.pane_width = pane_width;
-            }
-        }
         let stacked = self.review_stacked(cx);
         let panel_width = self.review_effective_width(cx);
         self.sync_review_field_widths(cx);
@@ -2143,18 +2119,13 @@ impl Viewer {
                     REVIEW_KEYBOARD_STEP
                 };
                 let current = viewer.review_effective_width(cx);
+                let pane_width = viewer.reading_width(cx);
                 let next = match event.keystroke.key.as_str() {
                     // Left widens the right-docked panel; Right narrows it.
-                    "left" => Some(clamp_review_width(current + step, viewer.review.pane_width)),
-                    "right" => Some(clamp_review_width(current - step, viewer.review.pane_width)),
-                    "home" => Some(clamp_review_width(
-                        REVIEW_WIDTH_MIN,
-                        viewer.review.pane_width,
-                    )),
-                    "end" => Some(clamp_review_width(
-                        REVIEW_WIDTH_MAX,
-                        viewer.review.pane_width,
-                    )),
+                    "left" => Some(clamp_review_width(current + step, pane_width)),
+                    "right" => Some(clamp_review_width(current - step, pane_width)),
+                    "home" => Some(clamp_review_width(REVIEW_WIDTH_MIN, pane_width)),
+                    "end" => Some(clamp_review_width(REVIEW_WIDTH_MAX, pane_width)),
                     _ => None,
                 };
                 if let Some(width) = next {
@@ -2547,7 +2518,7 @@ pub(super) mod tests {
         let (initial_w, initial_prose_w, initial_span_w, initial_single_w) =
             cx.update(|window, cx| {
                 let res = view.update(cx, |viewer, cx| {
-                    viewer.review.pane_width = 1280.0;
+                    viewer.set_pane(gpui::size(px(1280.0), px(800.)));
                     ready_review_page(viewer, page, window, cx);
                     let State::Ready { fields, .. } = &viewer.review.state else {
                         panic!("expected ready review state");
@@ -2570,7 +2541,7 @@ pub(super) mod tests {
 
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.sync_review_pane_width(900.0, cx);
+                viewer.set_pane(gpui::size(px(900.0), px(800.)));
                 assert_eq!(viewer.review_effective_width(cx), 447.0);
             });
         });
@@ -2578,7 +2549,7 @@ pub(super) mod tests {
         // Dragging the left sash leftward widens the right-docked review panel and reflows Fields.
         let (wider_w, wider_prose_w, wider_span_w) = cx.update(|window, cx| {
             let res = view.update(cx, |viewer, cx| {
-                viewer.sync_review_pane_width(1280.0, cx);
+                viewer.set_pane(gpui::size(px(1280.0), px(800.)));
                 viewer.review.dragging = Some((px(500.0), viewer.review_effective_width(cx)));
                 let move_event = MouseMoveEvent {
                     position: point(px(440.0), px(120.0)),
@@ -2606,7 +2577,7 @@ pub(super) mod tests {
         // Narrowing above the vertical-stack breakpoint clamps side-by-side width and reflows fields.
         let (clamped_w, clamped_prose_w, stacked_at_700) = cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.review.pane_width = 700.0;
+                viewer.set_pane(gpui::size(px(700.0), px(800.)));
                 viewer.sync_review_field_widths(cx);
                 let State::Ready { fields, .. } = &viewer.review.state else {
                     panic!("expected ready review state");
@@ -2628,7 +2599,7 @@ pub(super) mod tests {
         // Narrowing below Stable's vertical-stack breakpoint stacks below the page at full width.
         let (stacked_w, stacked_at_500) = cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.review.pane_width = 500.0;
+                viewer.set_pane(gpui::size(px(500.0), px(800.)));
                 viewer.sync_review_field_widths(cx);
                 (viewer.review_effective_width(cx), viewer.review_stacked(cx))
             })
@@ -2639,7 +2610,7 @@ pub(super) mod tests {
         // Closing and reopening keeps the user's chosen width (697.0).
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.review.pane_width = 1280.0;
+                viewer.set_pane(gpui::size(px(1280.0), px(800.)));
                 viewer.toggle_review(window, cx);
                 assert!(!viewer.review_open());
                 viewer.toggle_review(window, cx);
@@ -2663,7 +2634,7 @@ pub(super) mod tests {
         let page = sample_page(&long_text, None);
         let metrics = cx.update(|window, cx| {
             let m = view.update(cx, |viewer, cx| {
-                viewer.review.pane_width = 1000.0;
+                viewer.set_pane(gpui::size(px(1000.0), px(800.)));
                 ready_review_page(viewer, page, window, cx);
                 assert!(!viewer.review_stacked(cx));
                 let State::Ready { fields, .. } = &viewer.review.state else {
@@ -2689,7 +2660,7 @@ pub(super) mod tests {
         // At narrow 680x760 125% (544 logical px < 648), Text Review stacks vertically.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.review.pane_width = 544.0;
+                viewer.set_pane(gpui::size(px(544.0), px(800.)));
                 assert!(viewer.review_stacked(cx));
             });
         });
@@ -2705,7 +2676,7 @@ pub(super) mod tests {
                     s.active.set_scale_override_for_test(Some(1.25))
                 });
                 view.update(cx, |viewer, cx| {
-                    viewer.review.pane_width = 1280.0;
+                    viewer.set_pane(gpui::size(px(1280.0), px(800.)));
                     viewer.review.width = Some(width);
                     ready_review_page(viewer, sample_page("Review text", None), window, cx);
                 });
@@ -2972,7 +2943,7 @@ pub(super) mod tests {
                 cx.update(|window, cx| {
                     cx.update_global::<Settings, _>(|s, _| s.active.dark = dark);
                     view.update(cx, |viewer, cx| {
-                        viewer.review.pane_width = 1280.0;
+                        viewer.set_pane(gpui::size(px(1280.0), px(800.)));
                         viewer.review.width = Some(width);
                         ready_review_page(viewer, page.clone(), window, cx);
                     });
