@@ -117,6 +117,7 @@ pub struct Dialog {
     close_ring: bool,
     width: f32,
     fullscreen: bool,
+    flush_body: bool,
     close_label: Option<SharedString>,
     close_icon: &'static str,
     on_dismiss: Option<Handler>,
@@ -140,6 +141,7 @@ impl Dialog {
             close_ring: true,
             width: tokens::MODAL_MAX_WIDTH,
             fullscreen: false,
+            flush_body: false,
             close_label: None,
             close_icon: "ph:x",
             on_dismiss: None,
@@ -189,7 +191,14 @@ impl Dialog {
         self
     }
 
-    /// Fill the covered view, as Stable's modals do in its compact shell.
+    /// The body runs edge to edge and its rows own their insets.
+    pub fn flush_body(mut self) -> Self {
+        self.flush_body = true;
+        self
+    }
+
+    /// Fill the covered view, as Stable's modals do in its compact shell: no margin, and the
+    /// close button before the title.
     pub fn fullscreen(mut self, fullscreen: bool) -> Self {
         self.fullscreen = fullscreen;
         self
@@ -324,6 +333,14 @@ impl RenderOnce for Dialog {
             .py(pad(chrome))
             .border_b_1()
             .border_color(theme.border)
+            .when(self.fullscreen, |header| {
+                header
+                    .flex_row_reverse()
+                    .items_center()
+                    .min_h(pad(tokens::COMPACT_TOPBAR_HEIGHT))
+                    .py_0()
+                    .px(pad(tokens::COMPACT_PAGE_INSET + tokens::SPACE_XS))
+            })
             .child(
                 div()
                     .flex()
@@ -336,7 +353,11 @@ impl RenderOnce for Dialog {
                             .id("dialog-title")
                             .role(Role::Heading)
                             .font_family(super::display_font(cx))
-                            .text_size(pad(tokens::TEXT_SIZE_DISPLAY))
+                            .text_size(pad(if self.fullscreen {
+                                tokens::COMPACT_TITLE_SIZE
+                            } else {
+                                tokens::TEXT_SIZE_DISPLAY
+                            }))
                             .line_height(gpui::relative(tokens::LINE_HEIGHT_SNUG))
                             .text_color(theme.strong)
                             .whitespace_normal()
@@ -365,7 +386,9 @@ impl RenderOnce for Dialog {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(pad(if self.panel_layout {
+                    .size(pad(if self.fullscreen {
+                        tokens::COMPACT_TOUCH_TARGET
+                    } else if self.panel_layout {
                         tokens::SPACE_17XL
                     } else {
                         tokens::CONTROL_HEIGHT_SM
@@ -410,6 +433,7 @@ impl RenderOnce for Dialog {
             .px(pad(inline))
             .py(pad(body_padding))
             .text_size(pad(tokens::FONT_SIZE_SM))
+            .when(self.flush_body, |body| body.p_0().gap_0())
             .children(self.body)
             .overflow_y_scrollbar()
             .id("dialog-body");
@@ -582,6 +606,11 @@ impl RenderOnce for Dialog {
         let dismiss = self.on_dismiss;
         let on_bounds = self.on_bounds;
         let v_gutter = if wide { gutter } else { gutter * 0.5 };
+        let (gutter, v_gutter) = if self.fullscreen {
+            (0.0, 0.0)
+        } else {
+            (gutter, v_gutter)
+        };
         div()
             .absolute()
             .inset_0()

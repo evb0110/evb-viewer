@@ -26,10 +26,9 @@ use icu_normalizer::DecomposingNormalizerBorrowed;
 const SHEET_WIDTH: f32 = 464.0;
 const SHEET_HEIGHT: f32 = 720.0;
 /// What the dialog frame takes of its height around the body.
-const SHEET_CHROME: f32 = 100.0;
-/// Stable's compact shell (`COMPACT_SHELL_MEDIA_QUERY`) and its touch row height.
+const SHEET_CHROME: f32 = 66.0;
+/// Stable's compact shell (`COMPACT_SHELL_MEDIA_QUERY`).
 const COMPACT_WIDTH: f32 = 640.0;
-const COMPACT_ROW_HEIGHT: f32 = 56.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -58,6 +57,11 @@ enum Node {
         icon: &'static str,
         rows: Vec<Node>,
     },
+    /// The narrow sheet's Annotate row: it opens the tools themselves.
+    Annotate {
+        label: String,
+        disabled: bool,
+    },
 }
 
 struct SearchGroup {
@@ -75,6 +79,7 @@ struct SectionFrame {
 enum RowTarget {
     Choice(Choice),
     Submenu(usize),
+    Annotate,
 }
 
 enum DisplayRow {
@@ -228,6 +233,16 @@ impl MoreToolsDialog {
                 Node::Separator => DisplayRow::Separator,
                 Node::Heading(label) => DisplayRow::Heading(label.clone()),
                 Node::Tool(tool) => action_row(tool),
+                Node::Annotate { label, disabled } => DisplayRow::Action {
+                    id: "annotate".into(),
+                    label: label.clone(),
+                    icon: Some("ph:pen-nib"),
+                    checked: false,
+                    kind: Kind::Plain,
+                    primary: false,
+                    disabled: *disabled,
+                    target: RowTarget::Annotate,
+                },
                 Node::Section { label, icon, .. } => DisplayRow::Action {
                     id: format!("section:{index}"),
                     label: label.clone(),
@@ -542,7 +557,15 @@ impl Viewer {
         ];
 
         let mut primary: Vec<Node> = sidebar.iter().cloned().map(Node::Tool).collect();
-        primary.extend(annotate_section);
+        primary.extend(annotate_section.map(|section| {
+            if !compact {
+                return section;
+            }
+            Node::Annotate {
+                label: text(cx, "mobile.annotate"),
+                disabled: annotate.iter().all(|tool| tool.item.disabled),
+            }
+        }));
         let mut scan_rows: Vec<Node> = scan.iter().cloned().map(Node::Tool).collect();
         if !scan_rows.is_empty() {
             scan_rows.insert(0, Node::Heading(text(cx, "toolbar.scanAndOcr")));
@@ -714,6 +737,19 @@ impl Viewer {
             return;
         };
         match target {
+            RowTarget::Annotate => {
+                self.controls.dialog = None;
+                window.focus(&self.focus, cx);
+                self.open_command_menu(
+                    super::ANNOTATE_MENU,
+                    "toolbar-annotate",
+                    "mobile.annotate",
+                    window,
+                    cx,
+                );
+                self.select_first_menu_row(window, cx);
+                cx.notify();
+            }
             RowTarget::Submenu(submenu_index) => {
                 let focus = {
                     let Some(dialog) = &mut self.controls.dialog else {
@@ -910,6 +946,7 @@ impl Viewer {
         let modal = ui::Dialog::new(&dialog.focus, title)
             .width(SHEET_WIDTH)
             .fullscreen(sheet.compact)
+            .flush_body()
             .keyboard(false)
             .close_ring(false)
             .close_icon(if in_section { "ph:arrow-left" } else { "ph:x" })
@@ -926,17 +963,40 @@ impl Viewer {
         // A fixed body: the sheet keeps its size and place while the search narrows the list.
         let height = (SHEET_HEIGHT * scale).min(f32::from(window.viewport_size().height) - 64.0)
             - SHEET_CHROME * scale;
-        let mut body = div().flex().flex_col().min_h_0().map(|body| {
+        let compact = sheet.compact;
+        // Stable's inset of rows from their list, and of the list from the dialog's edges
+        // (its scrollbar gutter, which the narrow sheet has none of).
+        let inset = px(if compact {
+            tokens::COMPACT_PAGE_INSET
+        } else {
+            tokens::SPACE_16XL
+        } * scale);
+        let edge = px(if compact {
+            0.0
+        } else {
+            (tokens::SCROLLBAR_SIZE + tokens::SPACE_XS) * scale
+        });
+        let mut body = div().flex().flex_col().min_h_0().px(edge).map(|body| {
             if sheet.compact {
                 body.flex_1()
             } else {
                 body.h(px(height.max(160.0)))
             }
         });
-        let row_height = if sheet.compact {
-            COMPACT_ROW_HEIGHT
+        let (row_height, text_size, icon_size, gap) = if compact {
+            (
+                tokens::COMPACT_LIST_ROW_HEIGHT,
+                tokens::FONT_SIZE_BASE,
+                tokens::COMPACT_TOPBAR_ICON_SIZE,
+                tokens::COMPACT_PAGE_INSET,
+            )
         } else {
-            tokens::CONTROL_HEIGHT_SM
+            (
+                tokens::CONTROL_HEIGHT_SM,
+                tokens::TEXT_SIZE_BODY,
+                tokens::TOOLBAR_ICON_SIZE,
+                tokens::SPACE_9XL,
+            )
         };
 
         if !in_section {
@@ -948,6 +1008,8 @@ impl Viewer {
                 div()
                     .flex_none()
                     .w_full()
+                    .px(inset)
+                    .pt(px(tokens::SPACE_3XL * scale))
                     .capture_action(cx.listener(move |viewer, _: &Down, window, cx| {
                         if !down_field.read(cx).is_composing() {
                             cx.stop_propagation();
@@ -968,13 +1030,16 @@ impl Viewer {
                         cx.stop_propagation();
                         viewer.more_tools_cancel_search(window, cx);
                     }))
-                    .child(ui::search_field(
-                        &sheet.search,
-                        "more-tools-search",
-                        placeholder,
-                        clear_label,
-                        cx,
-                    )),
+                    .child(
+                        ui::search_field(
+                            &sheet.search,
+                            "more-tools-search",
+                            placeholder,
+                            clear_label,
+                            cx,
+                        )
+                        .touch(compact),
+                    ),
             );
         }
 
@@ -985,6 +1050,7 @@ impl Viewer {
                     .id("more-tools-empty")
                     .role(Role::Status)
                     .aria_label(empty_text.clone())
+                    .px(inset)
                     .py(px(tokens::SPACE_9XL * scale))
                     .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                     .text_color(theme.muted)
@@ -1007,23 +1073,41 @@ impl Viewer {
             );
         }
 
+        // Name and details share a line when wide and stack when narrow.
         let summary = (!in_section && !filtering)
             .then_some(sheet.document_title.as_ref())
             .flatten()
             .map(|doc_title| {
+                let (title_size, details_size) = if compact {
+                    (tokens::FONT_SIZE_BASE, tokens::FONT_SIZE_BASE)
+                } else {
+                    (tokens::TEXT_SIZE_BODY_SM, tokens::TEXT_SIZE_META)
+                };
                 div()
                     .flex_none()
                     .flex()
-                    .flex_wrap()
-                    .items_baseline()
-                    .justify_between()
-                    .gap(px(tokens::SPACE_3XL * scale))
-                    .px(px(tokens::SPACE_3XL * scale))
-                    .py(px(tokens::SPACE_3XL * scale))
+                    .map(|summary| {
+                        if compact {
+                            summary
+                                .flex_col()
+                                .gap(px(tokens::SPACE_XS * scale))
+                                .pt(px(tokens::SPACE_12XL * scale))
+                                .pb(px(tokens::SPACE_12XL * scale))
+                        } else {
+                            summary
+                                .flex_wrap()
+                                .items_baseline()
+                                .justify_between()
+                                .gap(px(tokens::SPACE_3XL * scale))
+                                .pt(px(tokens::SPACE_12XL * scale))
+                                .pb(px(tokens::SPACE_3XL * scale))
+                        }
+                    })
+                    .px(inset)
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .text_size(px(title_size * scale))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .truncate()
@@ -1033,7 +1117,7 @@ impl Viewer {
                         row.child(
                             div()
                                 .flex_none()
-                                .text_size(px(tokens::TEXT_SIZE_META * scale))
+                                .text_size(px(details_size * scale))
                                 .text_color(theme.muted)
                                 .child(details),
                         )
@@ -1059,7 +1143,11 @@ impl Viewer {
                 DisplayRow::Separator => {
                     list = list.child(
                         div()
-                            .my(px(tokens::SPACE_SM * scale))
+                            .my(px(if compact {
+                                tokens::SPACE_3XL
+                            } else {
+                                tokens::SPACE_SM
+                            } * scale))
                             .flex_none()
                             .h(px(1.0))
                             .w_full()
@@ -1069,7 +1157,7 @@ impl Viewer {
                 DisplayRow::Heading(heading) => {
                     list = list.child(
                         div()
-                            .px(px(tokens::SPACE_3XL * scale))
+                            .px(inset)
                             .pt(px(tokens::SPACE_3XL * scale))
                             .pb(px(tokens::SPACE_SM * scale))
                             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
@@ -1115,12 +1203,12 @@ impl Viewer {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(px(tokens::SPACE_6XL * scale))
+                        .gap(px(gap * scale))
                         .min_h(px(row_height * scale))
-                        .px(px(tokens::SPACE_3XL * scale))
+                        .px(inset)
                         .py(px(tokens::SPACE_SM * scale))
                         .rounded(px(tokens::CONTROL_RADIUS))
-                        .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                        .text_size(px(text_size * scale))
                         .text_color(text_color)
                         .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
                         .when(disabled, |s| {
@@ -1145,16 +1233,12 @@ impl Viewer {
                         el = el.child(
                             svg()
                                 .path(icon_name)
-                                .size(px(tokens::TOOLBAR_ICON_SIZE * scale))
+                                .size(px(icon_size * scale))
                                 .flex_none()
                                 .text_color(icon_color),
                         );
                     } else if has_icons {
-                        el = el.child(
-                            div()
-                                .size(px(tokens::TOOLBAR_ICON_SIZE * scale))
-                                .flex_none(),
-                        );
+                        el = el.child(div().size(px(icon_size * scale)).flex_none());
                     }
                     el = el.child(div().flex_1().min_w_0().whitespace_normal().child(label));
                     if checked {
