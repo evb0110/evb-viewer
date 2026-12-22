@@ -42,7 +42,15 @@ proximity. A mouse click still carries no tablet information. Next's
 `appkit_tablet_tool_follows_its_own_proximity` test covers a pen and an
 eraser in range together and a tablet cursor.
 
+**Save panel names (EVB Viewer).** GPUI 0.3.0 gives the panel no allowed type and then drops
+the last extension of a name such as `a.sql.s` on macOS 15, which also turned a confirmed
+`scan.pdf.pdf` into `scan.pdf` and replaced that file unasked
+([zed #16969](https://github.com/zed-industries/zed/issues/16969)). The path is now returned
+exactly as the panel confirmed it. The panel's allowed content type comes from the suggested
+name's extension, so AppKit adds a missing extension before its own replace question. A
+suggested name without an extension sets no type. `save_panel_tests` covers the type choice.
+
 Run the vendored tests from `desktop/` with
-`cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests menu_action_tests`.
+`cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests menu_action_tests save_panel_tests`.
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.

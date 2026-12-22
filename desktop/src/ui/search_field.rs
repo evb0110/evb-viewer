@@ -140,6 +140,7 @@ pub fn search_field(
         width: None,
         disabled: false,
         invalid: false,
+        height: CONTROL_HEIGHT_SM,
     }
 }
 
@@ -163,6 +164,7 @@ pub fn text_field(
         width: None,
         disabled: false,
         invalid: false,
+        height: CONTROL_HEIGHT_SM,
     }
 }
 
@@ -181,9 +183,16 @@ pub struct FieldFrame {
     width: Option<Pixels>,
     disabled: bool,
     invalid: bool,
+    height: f32,
 }
 
 impl FieldFrame {
+    /// Stable's `size="xs"` input, for dense sidebar forms.
+    pub fn compact(mut self) -> Self {
+        self.height = CONTROL_HEIGHT_XS;
+        self
+    }
+
     /// Sets or removes the leading Phosphor icon (e.g. `Some("ph:user")` or `None`).
     pub fn icon(mut self, icon: Option<&'static str>) -> Self {
         self.icon = icon;
@@ -249,7 +258,7 @@ impl RenderOnce for FieldFrame {
             .flex()
             .items_center()
             .gap(px(SPACE_3XL * scale))
-            .h(px(CONTROL_HEIGHT_SM * scale))
+            .h(px(self.height * scale))
             .px(px(SPACE_6XL * scale))
             .rounded(px(CONTROL_RADIUS))
             .bg(theme.chrome)
