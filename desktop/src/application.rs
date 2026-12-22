@@ -611,6 +611,12 @@ pub fn run(
             session::set_stable_import(import_outcome, cx);
         }
         shutdown::install(cx);
+        // The first use sweeps what a session that crashed left in job scratch.
+        if !diagnostic {
+            cx.background_executor()
+                .spawn(async { drop(crate::jobs::app()) })
+                .detach();
+        }
         update::observe_session(cx);
         crate::shell::install(cx);
         crate::assistant::runtime::install(

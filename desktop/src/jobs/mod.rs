@@ -140,11 +140,16 @@ impl Config {
     pub fn for_app() -> io::Result<Self> {
         Ok(Self {
             engine: engine_path()?,
-            root: env::temp_dir().join("evb-viewer-next-jobs"),
+            root: root(),
             max_running: native_process_capacity(),
             inactivity_timeout: DEFAULT_INACTIVITY_TIMEOUT,
         })
     }
+}
+
+/// Where job scratch lives.
+pub fn root() -> PathBuf {
+    env::temp_dir().join("evb-viewer-next-jobs")
 }
 
 static APP: std::sync::OnceLock<Supervisor> = std::sync::OnceLock::new();

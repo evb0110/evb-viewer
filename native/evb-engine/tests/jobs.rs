@@ -41,6 +41,44 @@ fn images_to_pdf() {
     assert_eq!(progress.into_inner(), [(1, 2), (2, 2)]);
 }
 
+// PDF, DjVu and image runs together: the parts wait in scratch and the PDF is the one that
+// assembling them in memory made, but for the random `/ID` every merge gets.
+#[test]
+fn a_mixed_combine_writes_the_same_pdf_from_parts_on_disk() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch = std::env::temp_dir().join(format!("evb-mixed-combine-{}", std::process::id()));
+    let names = [
+        "tests/fixtures/release/packaged-core-smoke.pdf",
+        "tests/fixtures/browser/image-combine-w01/gif-static.gif",
+        "tests/fixtures/djvu/sources/bitonal-faint-pencil.djvu",
+        "tests/fixtures/browser/image-combine-w01/bmp-24-300dpi.bmp",
+    ];
+    let request = json!({
+        "inputs": names.map(|name| root.join(name)), "scratch": scratch,
+        "job": { "kind": "images-to-pdf", "options": { "names": names } }
+    });
+    let event = serde_json::to_value(run(
+        &serde_json::to_vec(&request).unwrap(),
+        &Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    assert_eq!(event["type"], "result", "{event}");
+    let mut pdf = fs::read(scratch.join(event["result"]["output"].as_str().unwrap())).unwrap();
+    fs::remove_dir_all(scratch).unwrap();
+    let id = pdf.windows(4).rposition(|bytes| bytes == b"/ID[").unwrap() + 4;
+    let end = id + pdf[id..].iter().position(|&byte| byte == b']').unwrap();
+    pdf.drain(id..end);
+    let mut digest = String::new();
+    for byte in Sha256::digest(&pdf) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    assert_eq!(
+        digest,
+        "c4ed9f1117925816feb8c389a3e20d587d45028a3ab4acf76e23fb9bddd4e075"
+    );
+}
+
 #[test]
 fn fingerprint() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

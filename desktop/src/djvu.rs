@@ -268,6 +268,43 @@ pub fn open(path: PathBuf, revision: String, timeout: Duration) -> Result<Opened
     })
 }
 
+/// The siblings `path`'s index names, none for a document of one file. A large index takes the
+/// engine as long as it takes: only `stopped` ends the wait, with `None`.
+pub fn components(
+    path: &Path,
+    revision: String,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<ComponentGrant>, Option<Error>> {
+    let mut session = Session::open(path.to_owned(), revision)?;
+    let wait = |session: &mut Session| loop {
+        if stopped() {
+            return Err(None);
+        }
+        match session.next(Duration::from_millis(50)) {
+            None => {}
+            Some(Ok(Reply::Failed { error, .. }) | Err(error)) => return Err(Some(error)),
+            Some(Ok(reply)) => return Ok(reply),
+        }
+    };
+    let Reply::DjvuOpened(document) = wait(&mut session)? else {
+        return Err(Some(Error::new(
+            "protocol",
+            "expected an opened DjVu document",
+        )));
+    };
+    if document.doc_type != "indirect" {
+        return Ok(Vec::new());
+    }
+    session.read_djvu(0, json!({"op": "doc-info"}))?;
+    let Reply::Data {
+        data: Some(data), ..
+    } = wait(&mut session)?
+    else {
+        return Err(Some(Error::new("protocol", "expected DjVu doc-info")));
+    };
+    Ok(grants(path, component_names(&data)?)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
