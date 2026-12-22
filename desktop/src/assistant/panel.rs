@@ -610,7 +610,7 @@ fn option(
             d.bg(theme.selected).font_weight(gpui::FontWeight::SEMIBOLD)
         })
         .hover(move |s| s.bg(theme.selected))
-        .focus(move |s| s.border_1().border_color(theme.primary))
+        .keyboard_control(theme)
         .child(if selected {
             format!("✓ {body}")
         } else {
@@ -729,7 +729,7 @@ fn control(
         .cursor_pointer()
         .text_color(theme.primary)
         .hover(move |s| s.bg(theme.selected))
-        .focus(move |s| s.border_1().border_color(theme.primary))
+        .keyboard_control(theme)
         .child(body)
         .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -824,7 +824,7 @@ fn secret_control(
         .cursor_pointer()
         .text_color(theme.primary)
         .hover(move |s| s.bg(theme.selected))
-        .focus(move |s| s.border_1().border_color(theme.primary))
+        .keyboard_control(theme)
         .child(body)
         .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -999,7 +999,7 @@ fn guide(window_id: u64, theme: Theme, viewer: Option<Entity<Viewer>>, cx: &App)
                                 .cursor_pointer()
                                 .text_color(theme.primary)
                                 .hover(move |s| s.bg(theme.selected))
-                                .focus(move |s| s.border_1().border_color(theme.primary))
+                                .keyboard_control(theme)
                                 .child(label)
                                 .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
                                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -2232,5 +2232,84 @@ mod tests {
                 composer_field_width(ASSISTANT_WIDTH_MAX as f32)
             );
         });
+    }
+
+    #[gpui::test]
+    fn control_focus_ring_does_not_shift_bounds(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct FocusHost {
+            first: FocusHandle,
+            second: FocusHandle,
+            bounds: Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
+        }
+        impl Render for FocusHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let theme = Theme::new(cx.global::<Settings>().active.dark);
+                let bounds = self.bounds.clone();
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(control(
+                        "preset-a",
+                        "Preset A".into(),
+                        &self.first,
+                        theme,
+                        div().child("Preset A").into_any_element(),
+                        |_, _| {},
+                    ))
+                    .child(control(
+                        "preset-b",
+                        "Preset B".into(),
+                        &self.second,
+                        theme,
+                        div().child("Preset B").into_any_element(),
+                        |_, _| {},
+                    ))
+                    .on_children_prepainted(move |children, _, _| {
+                        *bounds.borrow_mut() = children;
+                    })
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let bounds = Rc::new(RefCell::new(Vec::new()));
+        let bounds_ref = bounds.clone();
+        let (host, visual) = cx.add_window_view(move |_, cx| FocusHost {
+            first: cx.focus_handle(),
+            second: cx.focus_handle(),
+            bounds: bounds_ref,
+        });
+
+        let before = visual.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            bounds.borrow().clone()
+        });
+        assert_eq!(before.len(), 2);
+
+        let after = visual.update(|window, cx| {
+            let first = host.read(cx).first.clone();
+            window.focus(&first, cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            bounds.borrow().clone()
+        });
+        assert_eq!(after.len(), 2);
+        for (idx, (a, b)) in before.iter().zip(after.iter()).enumerate() {
+            assert!(
+                (f32::from(a.origin.x) - f32::from(b.origin.x)).abs() <= 0.5
+                    && (f32::from(a.origin.y) - f32::from(b.origin.y)).abs() <= 0.5
+                    && (f32::from(a.size.width) - f32::from(b.size.width)).abs() <= 0.5
+                    && (f32::from(a.size.height) - f32::from(b.size.height)).abs() <= 0.5,
+                "focusing preset button shifted control {idx}: before={a:?} after={b:?}"
+            );
+        }
     }
 }
