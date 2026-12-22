@@ -563,6 +563,22 @@ pub(crate) enum PendingActivation {
     Window(ObjectId),
 }
 
+fn scroll_frame_delta(
+    source: AxisSource,
+    continuous: Option<Point<Pixels>>,
+    discrete: Option<Point<f32>>,
+) -> Option<ScrollDelta> {
+    match (source, continuous, discrete) {
+        (AxisSource::Wheel, _, Some(delta)) => Some(ScrollDelta::Lines(delta)),
+        (AxisSource::Wheel, Some(delta), None) => {
+            // Axis values of 10–15 typically represent one wheel step.
+            Some(ScrollDelta::Lines(delta.map(|value| value.as_f32() / 12.0)))
+        }
+        (_, Some(delta), _) => Some(ScrollDelta::Pixels(delta)),
+        (_, None, discrete) => discrete.map(ScrollDelta::Lines),
+    }
+}
+
 impl WaylandClientState {
     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
         let Some(startup_activation_token) = self.startup_activation_token.take() else {
@@ -2640,9 +2656,6 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 value,
                 ..
             } => {
-                if state.axis_source == AxisSource::Wheel {
-                    return;
-                }
                 let axis = if state.modifiers.shift {
                     wl_pointer::Axis::HorizontalScroll
                 } else {
@@ -2724,28 +2737,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 }
             }
             wl_pointer::Event::Frame => {
+                let source = std::mem::replace(&mut state.axis_source, AxisSource::Wheel);
                 if state.scroll_event_received {
                     state.scroll_event_received = false;
                     let continuous = state.continuous_scroll_delta.take();
                     let discrete = state.discrete_scroll_delta.take();
-                    if let Some(continuous) = continuous {
-                        if let Some(window) = state.mouse_focused_window.clone() {
-                            let input = PlatformInput::Scroll(ScrollEvent {
-                                position: state.mouse_location.unwrap(),
-                                delta: ScrollDelta::Pixels(continuous),
-                                modifiers: state.modifiers,
-                                touch_phase: TouchPhase::Moved,
-                                source: ScrollSource::Pointer,
-                            });
-                            drop(state);
-                            window.handle_input(input);
-                        }
-                    } else if let Some(discrete) = discrete
+                    if let Some(delta) = scroll_frame_delta(source, continuous, discrete)
                         && let Some(window) = state.mouse_focused_window.clone()
                     {
                         let input = PlatformInput::Scroll(ScrollEvent {
                             position: state.mouse_location.unwrap(),
-                            delta: ScrollDelta::Lines(discrete),
+                            delta,
                             modifiers: state.modifiers,
                             touch_phase: TouchPhase::Moved,
                             source: ScrollSource::Pointer,
@@ -3232,6 +3234,24 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    #[test]
+    fn wheel_axis_is_used_only_without_step_counts() {
+        let axis = Some(point(px(0.0), px(45.0)));
+        let steps = point(0.0, SCROLL_LINES);
+        assert!(matches!(
+            scroll_frame_delta(AxisSource::Wheel, axis, None),
+            Some(ScrollDelta::Lines(delta)) if delta == point(0.0, 3.75)
+        ));
+        assert!(matches!(
+            scroll_frame_delta(AxisSource::Wheel, axis, Some(steps)),
+            Some(ScrollDelta::Lines(delta)) if delta == steps
+        ));
+        assert!(matches!(
+            scroll_frame_delta(AxisSource::Finger, axis, None),
+            Some(ScrollDelta::Pixels(delta)) if Some(delta) == axis
+        ));
+    }
 
     #[test]
     fn ascii_ranges_map_one_to_one() {

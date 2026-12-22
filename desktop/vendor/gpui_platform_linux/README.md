@@ -41,5 +41,9 @@ gesture and returns to its start. Run the command above with the filter `pinch_t
 `text/plain;charset=utf-8` targets it advertises from the stored `UTF8_STRING`. Run the command
 above with the filter `served_format_tests`.
 
+**Wayland axis-only wheels (EVB Viewer).** Use the axis delta for wheel
+frames without discrete or value120 steps. Run the command above with
+the filter `wheel_axis_is_used_only_without_step_counts`.
+
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.
