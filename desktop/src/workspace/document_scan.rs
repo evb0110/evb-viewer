@@ -58,6 +58,7 @@ impl SharedDocument {
         pages: Option<Vec<u32>>,
         page_boxes: std::sync::Arc<[crate::layout::PageBox]>,
         source: gpui::WeakEntity<crate::viewport::Viewer>,
+        shown_revision: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         if self.scan.run.is_some() || self.scan.has_queued_run() {
@@ -65,10 +66,8 @@ impl SharedDocument {
         }
         let total_pages = page_boxes.len() as u32;
         let (basis, lease) = self.scan_basis().ok_or("scanCleanup.noDocument")?;
-        if basis
-            .file_revision
-            .as_ref()
-            .is_some_and(|revision| revision != &self.revision)
+        if let (Some(shown), Some(current)) = (shown_revision, basis.file_revision.as_deref())
+            && shown != current
         {
             return Err("scanCleanup.documentChangedBeforeRun");
         }
@@ -326,6 +325,7 @@ impl SharedDocument {
                                                 queued.pages,
                                                 queued.page_boxes,
                                                 queued.source,
+                                                None,
                                                 cx,
                                             ) {
                                                 document.scan.ran = Some(RunEnd::Failed(key));
@@ -1000,15 +1000,58 @@ mod tests {
             install_test_session(dir.path().into(), cx);
             cx.new(|cx| {
                 let edits = PilotEdit::new(pdf.clone(), None);
-                SharedDocument::new(pdf.clone(), revision, Some(edits), cx)
+                SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx)
             })
         });
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
         document.update(cx, |doc, cx| {
             assert_eq!(
-                doc.start_scan_run(None, [].into(), gpui::WeakEntity::new_invalid(), cx),
+                doc.start_scan_run(
+                    None,
+                    [].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    Some(&revision),
+                    cx
+                ),
                 Err("scanCleanup.documentChangedBeforeRun")
             );
+        });
+    }
+
+    #[gpui::test]
+    fn a_recovered_note_does_not_block_scan_cleanup(cx: &mut gpui::TestAppContext) {
+        use crate::{layout::PageBox, pilot_edit::NoteDraft};
+
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("recover.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let page = PageBox {
+            view_box: [0., 0., 595., 842.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let document = cx.update(|cx| {
+            install_test_session(dir.path().into(), cx);
+            let mut edits = PilotEdit::new(pdf.clone(), None);
+            let mut note = NoteDraft::sticky(0, page, [100., 100.], "#ffc400").unwrap();
+            note.text = "Recovered note".into();
+            edits.accept_sticky(note).unwrap();
+            crate::workspace::document::recovered(pdf, edits, Default::default(), cx)
+        });
+
+        document.update(cx, |doc, cx| {
+            let (basis, _) = doc.scan_basis().unwrap();
+            doc.scan.begin(basis, 1);
+            doc.start_scan_run(
+                None,
+                [page].into(),
+                gpui::WeakEntity::new_invalid(),
+                Some(&revision),
+                cx,
+            )
+            .unwrap();
+            assert!(doc.scan.has_queued_run());
         });
     }
 
@@ -1039,7 +1082,7 @@ mod tests {
                 assert!(doc.scan.has_queued_run());
                 // A second start while queued must be refused as already running.
                 assert_eq!(
-                    doc.start_scan_run(None, [].into(), weak.clone(), cx),
+                    doc.start_scan_run(None, [].into(), weak.clone(), None, cx),
                     Err("scanCleanup.errors.alreadyRunning")
                 );
                 // Stopping cancels the queued run cleanly and records RunEnd::Stopped.
