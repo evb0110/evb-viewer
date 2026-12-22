@@ -6202,6 +6202,7 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
         view.simulate_resize(gpui::size(gpui::px(width), gpui::px(640.)));
         view.run_until_parked();
         view.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(view.debug_bounds("fit-width").is_some(), fits_inline);
         assert_eq!(view.debug_bounds("fit-page").is_some(), fits_inline);
     }

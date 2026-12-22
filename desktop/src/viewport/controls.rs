@@ -2364,9 +2364,12 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
         let note = control("annotations.createNotes");
         assert_eq!(note["description"], text(cx, "annotations.placeHint"));
         assert_eq!(note["selected"], true);
-        for button in ["zoom.handTool", "zoom.textSelect", "mobile.annotate"] {
+        for button in ["zoom.handTool", "zoom.textSelect"] {
             assert_eq!(control(button)["selected"], false);
         }
+        let annotate = control("mobile.annotate");
+        assert_eq!(annotate["toggled"], "False");
+        assert!(annotate["selected"].is_null());
     });
     let _ = std::fs::remove_dir_all(dir);
 }

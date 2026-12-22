@@ -12,8 +12,8 @@ use crate::{
     ui::tokens,
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Pixels, Render,
+    Styled, Subscription, Window, div, prelude::*, px,
 };
 #[cfg(test)]
 use std::{cell::Cell, rc::Rc};
@@ -86,6 +86,7 @@ impl SharedChrome {
 
 pub(crate) struct SharedToolbar {
     viewer: Option<Entity<Viewer>>,
+    width: Option<Pixels>,
     _viewer_sub: Option<Subscription>,
     _settings_sub: Subscription,
     #[cfg(test)]
@@ -97,6 +98,7 @@ impl SharedToolbar {
         let _settings_sub = cx.observe_global::<Settings>(|_, cx| cx.notify());
         Self {
             viewer: None,
+            width: None,
             _viewer_sub: None,
             _settings_sub,
             #[cfg(test)]
@@ -123,8 +125,11 @@ impl Render for SharedToolbar {
         let Some(viewer) = self.viewer.clone() else {
             return empty_toolbar(cx);
         };
-        let (bar, zoom_popover, menu_layer) =
-            viewer.update(cx, |viewer, cx| viewer.render_shared_toolbar(window, cx));
+        let toolbar_width = self.width.unwrap_or_else(|| window.viewport_size().width);
+        let (bar, zoom_popover, menu_layer) = viewer.update(cx, |viewer, cx| {
+            viewer.render_shared_toolbar(toolbar_width, window, cx)
+        });
+        let toolbar_entity = cx.entity();
         let commit_page = viewer.clone();
         let cancel_page = viewer.clone();
         let commit_zoom = viewer.clone();
@@ -162,7 +167,25 @@ impl Render for SharedToolbar {
                     v.close_zoom_popover(super::controls::FocusReturn::Button, window, cx)
                 });
             })
-            .child(bar)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w_full()
+                    .on_children_prepainted(move |bounds, _, cx: &mut App| {
+                        if let Some(bar) = bounds.first() {
+                            let measured = bar.size.width;
+                            if toolbar_entity.read(cx).width != Some(measured) {
+                                toolbar_entity.update(cx, |toolbar, cx| {
+                                    toolbar.width = Some(measured);
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    })
+                    .child(bar),
+            )
             .children(zoom_popover)
             .children(menu_layer)
             .into_any_element()

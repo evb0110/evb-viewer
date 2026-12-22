@@ -277,10 +277,10 @@ impl ToolbarLayout {
     }
 }
 
-// The shared row spans the window. Stable queries the content box between its
-// start padding and the separate More tools cell (including that cell's end padding).
-fn reader_toolbar_inner_width(window_width: f32, scale: f32) -> f32 {
-    window_width - (2.0 * tokens::SPACE_7XL + tokens::TOOLBAR_CONTROL_SIZE) * scale
+// Stable's reader content box excludes its start padding and the More tools
+// cell at the other edge, including that cell's end padding.
+fn reader_toolbar_inner_width(row_width: f32, scale: f32) -> f32 {
+    row_width - (2.0 * tokens::SPACE_7XL + tokens::TOOLBAR_CONTROL_SIZE) * scale
 }
 
 fn toolbar_button_focus(
@@ -375,6 +375,7 @@ impl Viewer {
             crate::ui::IconButton::custom(id, label.clone(), label.clone())
         }
         .shortcut(shortcut)
+        .selected(selected)
         .focus_handle(toolbar_button_focus(id, state.enabled, window, cx))
         .disabled(!state.enabled)
         .width(px(control_w))
@@ -395,11 +396,6 @@ impl Viewer {
         }));
         if action == Action::Reader(Command::ContinuousScroll) {
             button = button.pressed(selected);
-        } else if selected {
-            button = button
-                .bg(theme.selected)
-                .hover_bg(theme.selected)
-                .hover_fg(theme.primary);
         }
         if action == Action::Reader(Command::QuickNote) {
             let hint = if state.selected {
@@ -1289,6 +1285,7 @@ impl Viewer {
 
     pub(in crate::viewport) fn header(
         &self,
+        toolbar_width: gpui::Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1301,7 +1298,7 @@ impl Viewer {
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let width = reader_toolbar_inner_width(f32::from(window.viewport_size().width), scale);
+        let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
         let layout = ToolbarLayout::for_width(width, scale);
         let has_document = focus.document.is_some();
 
@@ -3122,6 +3119,8 @@ mod tests {
             }
             for (width, inline) in [(1280., false), (1282., true)] {
                 cx.simulate_window_resize(handle, gpui::size(px(width), px(820.)));
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 for id in ["fit-width", "fit-page"] {
                     assert_eq!(
@@ -4790,6 +4789,8 @@ mod tests {
     ) {
         use gpui::EntityInputHandler as _;
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("toolbar-focus-return", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_resize(handle, gpui::size(px(1440.), px(820.)));
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);

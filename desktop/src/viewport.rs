@@ -4522,6 +4522,7 @@ impl Viewer {
     /// layer directly against this `Viewer`'s own `Context<Viewer>` (R17.1).
     pub(super) fn render_shared_toolbar(
         &mut self,
+        toolbar_width: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (
@@ -4540,7 +4541,7 @@ impl Viewer {
             let menu = self.controls.menu_layer(cx);
             return (bar, None, menu);
         }
-        let bar = self.header(window, cx);
+        let bar = self.header(toolbar_width, window, cx);
         let zoom_popover = self.zoom_popover_layer(window, cx);
         let menu = self.controls.menu_layer(cx);
         (bar, zoom_popover, menu)
