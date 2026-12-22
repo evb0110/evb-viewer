@@ -124,7 +124,7 @@ impl Render for SharedToolbar {
             return empty_toolbar(cx);
         };
         let (bar, zoom_popover, menu_layer) = viewer.update(cx, |viewer, cx| {
-            viewer.render_shared_toolbar(window.viewport_size().width, window, cx)
+            viewer.render_shared_toolbar(crate::ui::content_size(window).width, window, cx)
         });
         let commit_page = viewer.clone();
         let cancel_page = viewer.clone();
