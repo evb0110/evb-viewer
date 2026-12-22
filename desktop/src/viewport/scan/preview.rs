@@ -154,6 +154,60 @@ pub(super) fn zoomed_bounds(fitted: Bounds<Pixels>, zoom: f32, pan: (f32, f32)) 
     Bounds::new(point(px(ox), px(oy)), size(px(zw), px(zh)))
 }
 
+/// Resolves the known output mode to send with a detail tile request, matching Stable's
+/// `resolveDetailOutputMode` so Mixed pages receive whole-page high-DPI detail renders.
+pub(super) fn resolve_detail_output_mode(
+    options: &Options,
+    page: u32,
+    shown: &Rendered,
+    detected_mode: Option<OutputMode>,
+) -> Option<OutputMode> {
+    let explicit = options
+        .page(page)
+        .output_mode_override
+        .filter(|&m| m != OutputMode::Auto)
+        .or_else(|| (options.output_mode != OutputMode::Auto).then_some(options.output_mode));
+    if explicit.is_some() {
+        return explicit;
+    }
+    if shown.outputs.iter().any(|o| o.mode == OutputMode::Mixed) {
+        return Some(OutputMode::Mixed);
+    }
+    shown
+        .outputs
+        .first()
+        .map(|o| o.mode)
+        .filter(|&m| m != OutputMode::Auto)
+        .or_else(|| detected_mode.filter(|&m| m != OutputMode::Auto))
+}
+
+/// Builds the engine `detail` request JSON with per-half viewports and known `outputMode`.
+pub(super) fn detail_request_payload(
+    shown: &Rendered,
+    options: &Options,
+    detected_mode: Option<OutputMode>,
+    needed: &[(Half, (u16, u16, u16, u16), Area)],
+) -> Value {
+    let mut viewports = serde_json::Map::new();
+    for &(half, _, area) in needed {
+        viewports.insert(
+            half.id().to_owned(),
+            json!({
+                "xNormalized": area.x,
+                "yNormalized": area.y,
+                "widthNormalized": area.w,
+                "heightNormalized": area.h,
+                "rotationDegrees": shown.rotation,
+            }),
+        );
+    }
+    let mut req = json!({"viewports": viewports});
+    if let Some(mode) = resolve_detail_output_mode(options, shown.key.page, shown, detected_mode) {
+        req["outputMode"] = json!(mode);
+    }
+    req
+}
+
 /// Determines which cleaned outputs currently display at more device pixels than their base
 /// raster holds (`displayed_logical * scale_factor > intrinsic_px * 1.001`), returning each
 /// eligible half's visible normalized viewport quantized outward to 1/64ths.
@@ -818,24 +872,15 @@ impl Viewer {
         {
             return;
         }
-        let mut viewports = serde_json::Map::new();
-        for &(half, _, area) in &needed {
-            viewports.insert(
-                half.id().to_owned(),
-                json!({
-                    "xNormalized": area.x,
-                    "yNormalized": area.y,
-                    "widthNormalized": area.w,
-                    "heightNormalized": area.h,
-                    "rotationDegrees": shown.rotation,
-                }),
-            );
-        }
-        let detail_req = json!({"viewports": viewports});
         let records = {
             let doc = shared.read(cx);
             doc.scan.current(doc.generation).cloned()
         };
+        let detected_mode = records
+            .as_deref()
+            .and_then(|r| r.page(shown.key.page))
+            .and_then(|p| p.recommended);
+        let detail_req = detail_request_payload(shown, &options, detected_mode, &needed);
         let owner = shared.read(cx).key;
         let page = shown.key.page;
         self.scan.retire_detail();

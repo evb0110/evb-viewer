@@ -1878,8 +1878,8 @@ mod tests {
         overlays::{MIN_BOX, alignment_from_normalized, clamp_split_x, zone_bounds_from_drag},
         preview::{
             PREVIEW_ZOOM_FIT, PREVIEW_ZOOM_MAX, PREVIEW_ZOOM_MIN, clamp_preview_pan,
-            clamp_preview_zoom, detail_area, detail_tile_geometry, detail_viewports_needed,
-            fit_with_shared_scale, image_of, placed, zoomed_bounds,
+            clamp_preview_zoom, detail_area, detail_request_payload, detail_tile_geometry,
+            detail_viewports_needed, fit_with_shared_scale, image_of, placed, zoomed_bounds,
         },
         rail::{
             SCAN_RAIL_GAP, scan_rail_count_badge, scan_rail_displayed_pages,
@@ -3288,6 +3288,80 @@ mod tests {
         cx.run_until_parked();
         assert!((view.read_with(cx, |v, _| v.scan.zoom) - PREVIEW_ZOOM_FIT).abs() < 0.001);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn detail_request_payload_includes_known_output_mode_for_mixed_pages() {
+        let make_rendered = |mode: OutputMode| Rendered {
+            key: Key {
+                page: 1,
+                settings: String::new(),
+                records: 0,
+                generation: 0,
+            },
+            original: image_of(image::RgbaImage::new(600, 600), 0),
+            turned: (600, 600),
+            rotation: 0,
+            outputs: vec![Shown {
+                half: Half::Full,
+                image: image_of(image::RgbaImage::new(300, 300), 0),
+                canvas_size: (300.0, 300.0),
+                mode,
+                region: Area {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                },
+                content: None,
+                canvas_content: Area {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                },
+                fold_clip: (0.0, 0.0),
+            }],
+            detected: true,
+        };
+        let needed = [(
+            Half::Full,
+            (24, 24, 16, 16),
+            Area {
+                x: 0.375,
+                y: 0.375,
+                w: 0.25,
+                h: 0.25,
+            },
+        )];
+        let mut mixed_opts = Options::default();
+        mixed_opts.edit_page(1, |p| p.output_mode_override = Some(OutputMode::Mixed));
+        let req_override = detail_request_payload(
+            &make_rendered(OutputMode::Mixed),
+            &mixed_opts,
+            None,
+            &needed,
+        );
+        assert_eq!(req_override["outputMode"], "mixed");
+        assert!(req_override["viewports"]["full"].is_object());
+
+        // Auto mode with a Mixed rendered output also sends outputMode = "mixed".
+        let req_auto = detail_request_payload(
+            &make_rendered(OutputMode::Mixed),
+            &Options::default(),
+            Some(OutputMode::Bw),
+            &needed,
+        );
+        assert_eq!(req_auto["outputMode"], "mixed");
+
+        // Regular B&W sends "bw".
+        let req_bw = detail_request_payload(
+            &make_rendered(OutputMode::Bw),
+            &Options::default(),
+            Some(OutputMode::Bw),
+            &needed,
+        );
+        assert_eq!(req_bw["outputMode"], "bw");
     }
 
     #[gpui::test]
