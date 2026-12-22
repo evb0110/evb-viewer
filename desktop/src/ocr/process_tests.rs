@@ -686,3 +686,243 @@ fn a05_exports_columns_and_right_to_left_and_a_stop_publishes_nothing() {
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
+
+fn minimal_blank_pdf(width: u32, height: u32) -> Vec<u8> {
+    let objects = [
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_owned(),
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_owned(),
+        format!(
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Contents 4 0 R >>\nendobj\n"
+        ),
+        "4 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\n".to_owned(),
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = vec![0usize];
+    for object in &objects {
+        offsets.push(pdf.len());
+        pdf.push_str(object);
+    }
+    let xref = pdf.len();
+    pdf.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()));
+    for offset in &offsets[1..] {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        offsets.len()
+    ));
+    pdf.into_bytes()
+}
+
+fn pdftotext_word_positions(pdf: &Path) -> Vec<(f64, String)> {
+    let out = Command::new("pdftotext")
+        .args(["-bbox"])
+        .arg(pdf)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "pdftotext -bbox failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let html = String::from_utf8_lossy(&out.stdout);
+    let mut words = Vec::new();
+    let mut rest: &str = &html;
+    while let Some(start) = rest.find("<word ") {
+        rest = &rest[start + 6..];
+        let Some(tag_end) = rest.find('>') else {
+            break;
+        };
+        let attrs = &rest[..tag_end];
+        rest = &rest[tag_end + 1..];
+        let Some(close) = rest.find("</word>") else {
+            break;
+        };
+        let text = rest[..close].to_owned();
+        rest = &rest[close + 7..];
+        let x_min = attrs
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix("xMin=\"")?.strip_suffix('"'))
+            .unwrap()
+            .parse::<f64>()
+            .unwrap();
+        words.push((x_min, text));
+    }
+    words
+}
+
+fn apply_review_correction(pdf: &Path, correction: &serde_json::Value, out: &Path) {
+    let scratch = crate::engine::Scratch::create().unwrap();
+    let result = crate::engine::run(
+        &[pdf],
+        &scratch,
+        serde_json::json!({
+            "kind": "pdf-operation",
+            "options": {
+                "operation": "saveMutations",
+                "payload": {"ocrCorrection": correction}
+            }
+        }),
+    )
+    .unwrap();
+    fs::copy(result.output.unwrap(), out).unwrap();
+}
+
+/// R3.1: editing the second of two identical words after a line-end hyphen must rewrite the
+/// physical word at x=259 and leave the first word at x=176 untouched.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and pdftotext"]
+fn text_review_correction_after_hyphen_updates_exact_word_position() {
+    use super::{
+        catalog::{Read, read_page},
+        review::{Choice, Draft, correction},
+    };
+    let dir = env::temp_dir().join(format!("evb-r31-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let blank = dir.join("blank.pdf");
+    fs::write(&blank, minimal_blank_pdf(400, 250)).unwrap();
+
+    let spaced = |text: &str, bbox: [f64; 4], space_after: bool| {
+        let mut w = word(text, bbox, "ltr");
+        w["spaceAfter"] = serde_json::json!(space_after);
+        w
+    };
+    let build_layer = |first_end: &str, left_num: &str, right_num: &str| {
+        serde_json::json!({
+            "rasterWidthPx": 400.0,
+            "rasterHeightPx": 250.0,
+            "blocks": [{
+                "lines": [
+                    line_of(vec![
+                        spaced("Two", [20.0, 50.0, 75.0, 70.0], true),
+                        spaced("years", [85.0, 50.0, 155.0, 70.0], true),
+                        spaced("of", [165.0, 50.0, 200.0, 70.0], true),
+                        spaced(first_end, [210.0, 50.0, 285.0, 70.0], true),
+                    ], [20.0, 50.0, 285.0, 70.0], "ltr"),
+                    line_of(vec![
+                        spaced("known", [20.0, 90.0, 75.0, 110.0], true),
+                        spaced("amounts", [85.0, 90.0, 160.0, 110.0], true),
+                        spaced(left_num, [176.0, 90.0, 206.0, 110.0], true),
+                        spaced(right_num, [259.0, 90.0, 289.0, 110.0], false),
+                    ], [20.0, 90.0, 289.0, 110.0], "ltr"),
+                ]
+            }]
+        })
+    };
+
+    // Equal neighbours after a line-end hyphen: edit ONLY the second `12` -> `13`.
+    let equal_in = dir.join("equal-in.pdf");
+    let equal_out = dir.join("equal-out.pdf");
+    with_layer(&blank, &build_layer("well-", "12", "12"), &equal_in);
+    let Read::Page(page) = read_page(&equal_in, 1).unwrap() else {
+        panic!("expected readable OCR page");
+    };
+    let mut draft = Draft::new(&page);
+    assert_eq!(
+        draft.paragraphs[0].source,
+        "Two years of wellknown amounts 12 12"
+    );
+    draft.edit(
+        0,
+        "Two years of wellknown amounts 12 13".into(),
+        Choice::Auto,
+    );
+    let payload = correction(&page, &draft.paragraphs).expect("word correction must be allowed");
+    apply_review_correction(&equal_in, &payload, &equal_out);
+    let positions = pdftotext_word_positions(&equal_out);
+    let at_176 = positions
+        .iter()
+        .find(|(x, _)| (*x - 176.0).abs() < 4.0)
+        .expect("word near x=176");
+    let at_259 = positions
+        .iter()
+        .find(|(x, _)| (*x - 259.0).abs() < 4.0)
+        .expect("word near x=259");
+    assert_eq!(
+        at_176.1, "12",
+        "first 12 at x=176 must stay 12; got {positions:?}"
+    );
+    assert_eq!(
+        at_259.1, "13",
+        "second 12 at x=259 must become 13; got {positions:?}"
+    );
+
+    // Unequal neighbours (`11 12`): edit `12` -> `13` must succeed and update x=259.
+    let unequal_in = dir.join("unequal-in.pdf");
+    let unequal_out = dir.join("unequal-out.pdf");
+    with_layer(&blank, &build_layer("well-", "11", "12"), &unequal_in);
+    let Read::Page(page) = read_page(&unequal_in, 1).unwrap() else {
+        panic!("expected readable OCR page");
+    };
+    let mut draft = Draft::new(&page);
+    draft.edit(
+        0,
+        "Two years of wellknown amounts 11 13".into(),
+        Choice::Auto,
+    );
+    let payload = correction(&page, &draft.paragraphs).expect("word correction must be allowed");
+    apply_review_correction(&unequal_in, &payload, &unequal_out);
+    let positions = pdftotext_word_positions(&unequal_out);
+    assert_eq!(
+        positions
+            .iter()
+            .find(|(x, _)| (*x - 176.0).abs() < 4.0)
+            .map(|(_, t)| t.as_str()),
+        Some("11"),
+        "{positions:?}"
+    );
+    assert_eq!(
+        positions
+            .iter()
+            .find(|(x, _)| (*x - 259.0).abs() < 4.0)
+            .map(|(_, t)| t.as_str()),
+        Some("13"),
+        "{positions:?}"
+    );
+
+    // Joined word itself edited: must be refused (`None`).
+    let mut draft = Draft::new(&page);
+    draft.edit(
+        0,
+        "Two years of well-known amounts 11 12".into(),
+        Choice::Auto,
+    );
+    assert_eq!(correction(&page, &draft.paragraphs), None);
+
+    // No-hyphen control: edit second `12` -> `13` updates x=259 and keeps x=176.
+    let plain_in = dir.join("plain-in.pdf");
+    let plain_out = dir.join("plain-out.pdf");
+    with_layer(&blank, &build_layer("well", "12", "12"), &plain_in);
+    let Read::Page(page) = read_page(&plain_in, 1).unwrap() else {
+        panic!("expected readable OCR page");
+    };
+    let mut draft = Draft::new(&page);
+    draft.edit(
+        0,
+        "Two years of well known amounts 12 13".into(),
+        Choice::Auto,
+    );
+    let payload = correction(&page, &draft.paragraphs).expect("no-hyphen correction");
+    apply_review_correction(&plain_in, &payload, &plain_out);
+    let positions = pdftotext_word_positions(&plain_out);
+    assert_eq!(
+        positions
+            .iter()
+            .find(|(x, _)| (*x - 176.0).abs() < 4.0)
+            .map(|(_, t)| t.as_str()),
+        Some("12"),
+        "{positions:?}"
+    );
+    assert_eq!(
+        positions
+            .iter()
+            .find(|(x, _)| (*x - 259.0).abs() < 4.0)
+            .map(|(_, t)| t.as_str()),
+        Some("13"),
+        "{positions:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

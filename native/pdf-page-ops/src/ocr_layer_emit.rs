@@ -99,8 +99,9 @@ pub(crate) fn replace_page_ocr_text(
     scale: (f64, f64),
     layer: &OcrStructuredPageLayer,
     font_cache: &mut OcrFontCache,
+    strip_mode: StripHiddenText,
 ) -> Result<bool> {
-    let stripped = strip_previous_ocr_text(incremental, structural, page_id)?;
+    let stripped = strip_previous_ocr_text(incremental, structural, page_id, strip_mode)?;
     let fonts = name_ocr_fonts(
         incremental,
         structural,

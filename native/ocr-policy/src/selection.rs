@@ -95,13 +95,10 @@ fn usable(text: &str, languages: &[String]) -> bool {
         short += usize::from(len <= 1);
         long += usize::from(len >= 3);
     }
-    let digits = text.chars().any(number);
     if !letters {
-        return digits;
+        return text.chars().any(number);
     }
-    short * 5 < count * 3
-        && !(count == 1 && digits)
-        && (long >= 2 || count == 1 || count == 2 && long > 0)
+    short * 5 < count * 3 && (long >= 2 || count == 1 || count == 2 && long > 0)
 }
 
 pub fn classify(text: &str, v: &Visibility, languages: &[String]) -> Classification {

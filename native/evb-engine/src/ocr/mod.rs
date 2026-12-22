@@ -836,15 +836,17 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
     let recognized_pages = u32::try_from(accepted_pages.len())
         .map_err(|_| invalid_request("Recognized page count exceeds u32 range"))?;
 
-    let (written_page_count, sha256) = write_searchable_pdf(host, &accepted_pages, |index| {
-        let page_number = accepted_pages[index];
-        let checkpoint = restore_checkpoint(host, page_number)?
-            .ok_or_else(|| format!("Missing OCR checkpoint for page {page_number}"))?;
-        let layer = checkpoint
-            .layer
-            .ok_or_else(|| format!("Empty OCR checkpoint layer for page {page_number}"))?;
-        Ok(serde_json::to_vec(&layer)?)
-    })?;
+    let preserve_foreign_hidden = supersession_policy == PolicySupersession::ReplaceEvb;
+    let (written_page_count, sha256) =
+        write_searchable_pdf(host, &accepted_pages, preserve_foreign_hidden, |index| {
+            let page_number = accepted_pages[index];
+            let checkpoint = restore_checkpoint(host, page_number)?
+                .ok_or_else(|| format!("Missing OCR checkpoint for page {page_number}"))?;
+            let layer = checkpoint
+                .layer
+                .ok_or_else(|| format!("Empty OCR checkpoint layer for page {page_number}"))?;
+            Ok(serde_json::to_vec(&layer)?)
+        })?;
 
     host.progress(requested_pages, requested_pages)?;
 
@@ -1112,7 +1114,9 @@ fn run_existing_text_selection(
     };
 
     if !repeat_hybrid.is_empty() {
-        if let Ok(increment) = pdf.strip_evb_ocr_increment(&repeat_hybrid) {
+        let preserve_foreign_hidden = supersession_policy == PolicySupersession::ReplaceEvb;
+        if let Ok(increment) = pdf.strip_evb_ocr_increment(&repeat_hybrid, preserve_foreign_hidden)
+        {
             if !increment.is_empty() {
                 if let Ok(repeat_boxes) =
                     pdf.probe_painted_text_boxes(Some(&increment), &repeat_hybrid)

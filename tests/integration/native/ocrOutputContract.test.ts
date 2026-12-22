@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
-import { PDFArray, PDFDocument, PDFName } from 'pdf-lib';
+import { PDFArray, PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_OCR_RECOGNITION_OPTIONS } from '@contracts/electronApiOcr';
 import { buildEngineOcrOptions } from '@contracts/ocrJob';
@@ -376,5 +376,109 @@ describe('hybrid OCR assembly', () => {
             [2, 'OCR_EXISTING_TEXT_SKIPPED'],
             [3, 'OCR_EXISTING_TEXT_SKIPPED'],
         ]);
+    });
+});
+
+describe('OCR existing-text preservation policies (R6.1 and R6.2)', () => {
+    async function addUnmarkedHiddenLine(pdfPath: string, text: string, position: 'before' | 'after', outPath: string) {
+        const doc = await PDFDocument.load(await readFile(pdfPath));
+        const page = doc.getPage(0);
+        const font = await doc.embedFont(StandardFonts.Helvetica);
+        const fontKey = page.node.newFontDictionary(font.name, font.ref);
+        const escaped = text.replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)');
+        const foreignStream = doc.context.register(
+            doc.context.stream(`q BT 3 Tr ${String(fontKey)} 12 Tf 1 0 0 1 36 36 Tm (${escaped}) Tj ET Q\n`),
+        );
+        const contentsObj = page.node.Contents();
+        const streamRefs = contentsObj instanceof PDFArray ? contentsObj.asArray() : contentsObj ? [contentsObj] : [];
+        const updated = position === 'before' ? [foreignStream, ...streamRefs] : [...streamRefs, foreignStream];
+        page.node.set(PDFName.of('Contents'), doc.context.obj(updated));
+        await writeFile(outPath, await doc.save());
+        return outPath;
+    }
+
+    function readRawPdfText(pdfPath: string) {
+        return execFileSync(resolveExternalPdfOracle('pdftotext'), ['-raw', pdfPath, '-'], { encoding: 'utf8' });
+    }
+
+    it('replace-evb preserves another producer hidden text stream in both stream orders while replace-all strips it', async () => {
+        // Start from a scanned PDF that already has an EVB OCR layer (`output` has Harbor lantern signal).
+        const baseScan = await writeScannedTextFixturePdf(join(root, 'r61-scan.pdf'), SCANNED_TEXT, SCANNED_FONT);
+        const firstOcr = await runOcrEnginePdf(baseScan, [1], 'r61-initial', { supersessionPolicy: 'missing-only' });
+        expect(firstOcr.report.outcome).toBe('written');
+        expect(firstOcr.output).not.toBeNull();
+
+        const foreignMarker = 'FOREIGN_CORRECTED_LINE';
+
+        // Order 1: EVB OCR stream first, foreign hidden text stream after.
+        const oursFirst = await addUnmarkedHiddenLine(firstOcr.output!, foreignMarker, 'after', join(root, 'r61-ours-first.pdf'));
+        expect(readRawPdfText(oursFirst)).toContain(foreignMarker);
+        const oursFirstAfter = await runOcrEnginePdf(oursFirst, [1], 'r61-ours-first-replace-evb', {
+            supersessionPolicy: 'replace-evb',
+        });
+        expect(oursFirstAfter.report.outcome).toBe('written');
+        expect(oursFirstAfter.output).not.toBeNull();
+        const oursFirstText = readRawPdfText(oursFirstAfter.output!);
+        expect(oursFirstText).toContain('Harbor');
+        expect(oursFirstText).toContain(foreignMarker);
+
+        // Order 2: foreign hidden text stream first, EVB OCR stream after.
+        const theirsFirst = await addUnmarkedHiddenLine(firstOcr.output!, foreignMarker, 'before', join(root, 'r61-theirs-first.pdf'));
+        expect(readRawPdfText(theirsFirst)).toContain(foreignMarker);
+        const theirsFirstAfter = await runOcrEnginePdf(theirsFirst, [1], 'r61-theirs-first-replace-evb', {
+            supersessionPolicy: 'replace-evb',
+        });
+        expect(theirsFirstAfter.report.outcome).toBe('written');
+        expect(theirsFirstAfter.output).not.toBeNull();
+        const theirsFirstText = readRawPdfText(theirsFirstAfter.output!);
+        expect(theirsFirstText).toContain('Harbor');
+        expect(theirsFirstText).toContain(foreignMarker);
+
+        // Replace All still removes both EVB and foreign hidden text.
+        const replaceAllAfter = await runOcrEnginePdf(oursFirst, [1], 'r61-replace-all', {
+            supersessionPolicy: 'replace-all',
+            replaceAllAcknowledged: true,
+        });
+        expect(replaceAllAfter.report.outcome).toBe('written');
+        expect(replaceAllAfter.output).not.toBeNull();
+        const replaceAllText = readRawPdfText(replaceAllAfter.output!);
+        expect(replaceAllText).toContain('Harbor');
+        expect(replaceAllText).not.toContain(foreignMarker);
+    });
+
+    it('missing-only keeps correct foreign and EVB alphanumeric identifiers, digits-only, and ordinary prose', async () => {
+        const idScan = await writeScannedTextFixturePdf(join(root, 'r62-id-scan.pdf'), 'B0I15S8', SCANNED_FONT);
+
+        // Correct foreign alphanumeric identifier stays untouched under missing-only.
+        const foreignIdPdf = await addUnmarkedHiddenLine(idScan, 'B0I15S8', 'after', join(root, 'r62-foreign-id.pdf'));
+        const foreignSkip = await runOcrEnginePdf(foreignIdPdf, [1], 'r62-foreign-id-missing-only', {
+            supersessionPolicy: 'missing-only',
+        });
+        expect(foreignSkip.output).toBeNull();
+        expect(foreignSkip.report.outcome).toBe('no-pages-to-process');
+        expect(readRawPdfText(foreignIdPdf).trim()).toBe('B0I15S8');
+
+        // Digits-only and ordinary prose foreign hidden text also stay under missing-only.
+        for (const [slug, text] of [
+            ['digits', '123456'],
+            ['prose', 'Archive'],
+        ] as const) {
+            const pdf = await addUnmarkedHiddenLine(idScan, text, 'after', join(root, `r62-${slug}.pdf`));
+            const skipped = await runOcrEnginePdf(pdf, [1], `r62-${slug}-missing-only`, {
+                supersessionPolicy: 'missing-only',
+            });
+            expect(skipped.output, slug).toBeNull();
+            expect(skipped.report.outcome, slug).toBe('no-pages-to-process');
+        }
+
+        // Running missing-only twice on a single-identifier scan writes once, then skips on the second run.
+        const firstEvb = await runOcrEnginePdf(idScan, [1], 'r62-evb-first', { supersessionPolicy: 'missing-only' });
+        expect(firstEvb.report.outcome).toBe('written');
+        expect(firstEvb.output).not.toBeNull();
+        const secondEvb = await runOcrEnginePdf(firstEvb.output!, [1], 'r62-evb-second', {
+            supersessionPolicy: 'missing-only',
+        });
+        expect(secondEvb.output).toBeNull();
+        expect(secondEvb.report.outcome).toBe('no-pages-to-process');
     });
 });

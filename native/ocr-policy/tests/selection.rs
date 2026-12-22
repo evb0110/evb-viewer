@@ -76,3 +76,106 @@ fn existing_text_selection_by_policy() {
         }
     }
 }
+
+#[test]
+fn missing_only_preserves_alphanumeric_identifiers_and_replaces_unreadable_text() {
+    let cases = [
+        // Correct foreign alphanumeric identifiers stay under missing-only and replace-evb.
+        (
+            "foreign identifier B0I15S8",
+            Some("B0I15S8"),
+            json!({"hiddenText": true}),
+            [false, false, true],
+        ),
+        (
+            "foreign identifier R0I18",
+            Some("R0I18"),
+            json!({"hiddenText": true}),
+            [false, false, true],
+        ),
+        (
+            "foreign identifier AB12345",
+            Some("AB12345"),
+            json!({"hiddenText": true}),
+            [false, false, true],
+        ),
+        // Correct EVB alphanumeric identifiers stay under missing-only (running twice writes nothing).
+        (
+            "EVB identifier B0I15S8",
+            Some("B0I15S8"),
+            json!({"evbOcrLayer": true}),
+            [false, true, true],
+        ),
+        (
+            "EVB identifier BOI15S8",
+            Some("BOI15S8"),
+            json!({"evbOcrLayer": true}),
+            [false, true, true],
+        ),
+        (
+            "EVB identifier AB12",
+            Some("AB12"),
+            json!({"evbOcrLayer": true}),
+            [false, true, true],
+        ),
+        // Digits-only and ordinary prose stay under missing-only.
+        (
+            "foreign digits only",
+            Some("123456"),
+            json!({"hiddenText": true}),
+            [false, false, true],
+        ),
+        (
+            "EVB digits only",
+            Some("123456"),
+            json!({"evbOcrLayer": true}),
+            [false, true, true],
+        ),
+        (
+            "foreign ordinary prose",
+            Some("Archive"),
+            json!({"hiddenText": true}),
+            [false, false, true],
+        ),
+        // Undecodable, empty, or fragmented text is still replaced under missing-only.
+        (
+            "undecodable foreign hidden text",
+            None,
+            json!({"hiddenText": true}),
+            [true, false, true],
+        ),
+        (
+            "single stray letter",
+            Some("A"),
+            json!({"hiddenText": true}),
+            [true, false, true],
+        ),
+        (
+            "fragmented broken OCR",
+            Some("a b c"),
+            json!({"hiddenText": true}),
+            [true, false, true],
+        ),
+    ];
+    let policies = [Policy::MissingOnly, Policy::ReplaceEvb, Policy::ReplaceAll];
+
+    for (case, text, visibility, expected) in cases {
+        for (policy, should_schedule) in policies.into_iter().zip(expected) {
+            let mut input: SelectionInput = serde_json::from_value(json!({
+                "pages": [{"pageNumber": 1, "languages": ["eng"]}],
+                "supersessionPolicy": policy,
+                "visibility": {"1": visibility},
+                "texts": {},
+            }))
+            .unwrap();
+            if let Some(text) = text {
+                input.texts.insert(1, text.to_owned());
+            }
+            assert_eq!(
+                !select(input).pages.is_empty(),
+                should_schedule,
+                "{case}, {policy:?}"
+            );
+        }
+    }
+}

@@ -376,14 +376,25 @@ pub(crate) struct StrippedOcrText {
     pub(crate) kept_fonts: Option<HashSet<Vec<u8>>>,
 }
 
+/// Which existing hidden text streams `strip_previous_ocr_text` removes before writing a new EVB layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StripHiddenText {
+    /// Remove EVB OCR layer streams and unmarked foreign hidden text (`replace-all`, `missing-only`).
+    #[default]
+    All,
+    /// Remove only EVB-marked OCR layer streams; leave other producers' hidden text untouched (`replace-evb`).
+    EvbOnly,
+}
+
 /// Remove previous OCR text from a page whose dictionary is already in the
-/// incremental revision. EVB layers go by their marker. Hidden text from
-/// other producers goes by rendering mode; a stream that holds it is rewritten
-/// without those show operators and otherwise unchanged.
+/// incremental revision. EVB layers go by their marker. Under `StripHiddenText::All`,
+/// hidden text from other producers goes by rendering mode; under `StripHiddenText::EvbOnly`,
+/// non-EVB streams stay untouched.
 pub(crate) fn strip_previous_ocr_text(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     page_id: ObjectId,
+    mode: StripHiddenText,
 ) -> Result<StrippedOcrText> {
     let content_ids = incremental.new_document.get_page_contents(page_id);
     let mut kept = Vec::with_capacity(content_ids.len());
@@ -424,6 +435,10 @@ pub(crate) fn strip_previous_ocr_text(
         }
         if let Some(fonts) = stripped.kept_fonts.as_mut() {
             fonts.extend(selected_fonts(&content.operations).map(<[u8]>::to_vec));
+        }
+        if mode == StripHiddenText::EvbOnly {
+            kept.push(content_id);
+            continue;
         }
         let hidden = scan.scan_stream(&content.operations, |name, _, ctm, _, can_cover| {
             match (can_cover, name, ctm, cover.as_ref()) {

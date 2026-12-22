@@ -159,3 +159,119 @@ fn scan_stream_validates_tr_operands_earlier_stream_cover_inline_images_and_quot
         .unwrap();
     assert!(complete_space_pixel);
 }
+
+#[test]
+fn strip_evb_only_preserves_foreign_hidden_text_in_both_stream_orders() {
+    let build_mixed_pdf = |evb_first: bool| {
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let evb_bytes = [
+            EVB_OCR_LAYER_BEGIN,
+            b"q BT 3 Tr /EVBOcr_f0 12 Tf (OLD_EVB) Tj ET Q",
+            EVB_OCR_LAYER_END,
+        ]
+        .concat();
+        let evb_stream = doc.add_object(Stream::new(Dictionary::new(), evb_bytes));
+        let foreign_stream = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q BT 3 Tr /F1 12 Tf (FOREIGN_KEPT) Tj ET Q".to_vec(),
+        ));
+        let order = if evb_first {
+            vec![
+                Object::Reference(evb_stream),
+                Object::Reference(foreign_stream),
+            ]
+        } else {
+            vec![
+                Object::Reference(foreign_stream),
+                Object::Reference(evb_stream),
+            ]
+        };
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 400.into(), 250.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F1" => font_id },
+            },
+            "Contents" => Object::Array(order),
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    };
+
+    let run_strip = |pdf: &[u8], mode: StripHiddenText| -> (String, StrippedOcrText) {
+        let mut source = SourcePdf::open_append_base(pdf, pdf.len() as u64).unwrap();
+        let mut incremental = source.take_append_base().unwrap();
+        let page_id = PageTreeResolver::new(&incremental.previous_document)
+            .unwrap()
+            .page_id(&incremental.previous_document, 1)
+            .unwrap();
+        prepare_incremental_overlay_page(&mut incremental, page_id).unwrap();
+        let structural = Some(&source as StructuralSource);
+        let stripped =
+            strip_previous_ocr_text(&mut incremental, structural, page_id, mode).unwrap();
+        let combined = incremental
+            .new_document
+            .get_page_contents(page_id)
+            .into_iter()
+            .map(|id| {
+                let bytes = read_content_stream(&incremental, structural, id)
+                    .unwrap()
+                    .unwrap();
+                String::from_utf8_lossy(&bytes).into_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        (combined, stripped)
+    };
+
+    for evb_first in [true, false] {
+        let pdf = build_mixed_pdf(evb_first);
+
+        // Replace only EVB OCR: EVB stream removed, foreign hidden stream and its font kept.
+        let (after_evb_only, stripped_evb_only) = run_strip(&pdf, StripHiddenText::EvbOnly);
+        assert!(
+            !after_evb_only.contains("OLD_EVB"),
+            "evb_first={evb_first}: {after_evb_only}"
+        );
+        assert!(
+            after_evb_only.contains("FOREIGN_KEPT"),
+            "evb_first={evb_first}: {after_evb_only}"
+        );
+        assert!(stripped_evb_only
+            .kept_fonts
+            .as_ref()
+            .is_some_and(|fonts| fonts.contains(b"F1".as_slice())));
+
+        // Replace All: both EVB and foreign hidden show operators removed.
+        let (after_all, _) = run_strip(&pdf, StripHiddenText::All);
+        assert!(
+            !after_all.contains("OLD_EVB"),
+            "evb_first={evb_first}: {after_all}"
+        );
+        assert!(
+            !after_all.contains("FOREIGN_KEPT"),
+            "evb_first={evb_first}: {after_all}"
+        );
+    }
+}
