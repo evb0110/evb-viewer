@@ -155,7 +155,8 @@ impl IconButton {
         self
     }
 
-    /// Active/selected toggle state (`aria_selected` + active styling).
+    /// Active/selected toggle state (active styling; a `Button` reports it as pressed,
+    /// another role as selected).
     #[allow(dead_code)]
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = Some(selected);
@@ -324,14 +325,23 @@ impl RenderOnce for IconButton {
             .when(!shortcut.is_empty(), |el| {
                 el.aria_keyshortcuts(shortcut.clone())
             })
-            .when_some(self.selected, |el, sel| el.aria_selected(sel))
-            .when_some(self.pressed, |el, pressed| {
-                el.aria_toggled(if pressed {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-            })
+            // A button with a selected state offers Windows accessibility tools no press,
+            // so a selected button is a pressed one.
+            .when_some(
+                self.selected.filter(|_| self.role != Role::Button),
+                |el, sel| el.aria_selected(sel),
+            )
+            .when_some(
+                self.pressed
+                    .or(self.selected.filter(|_| self.role == Role::Button)),
+                |el, pressed| {
+                    el.aria_toggled(if pressed {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
+                },
+            )
             .when_some(self.focus.as_ref(), |el, handle| el.track_focus(handle))
             .flex_none()
             .flex()
@@ -512,7 +522,7 @@ mod tests {
             "viewport/bookmarks.rs",
             "viewport/thumbnails.rs",
             "viewport/controls/view.rs",
-            "assistant/panel.rs",
+            "assistant/panel/header.rs",
         ] {
             let source = std::fs::read_to_string(root.join(rel)).unwrap();
             assert!(

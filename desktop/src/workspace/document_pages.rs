@@ -12,7 +12,10 @@ use crate::{
 };
 use gpui::{Context, Task};
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 /// How many page maps the document keeps for views that read its bytes later.
 const KEPT_MOVES: usize = 32;
@@ -93,6 +96,20 @@ impl SharedDocument {
         generation: u64,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Paged, Error>>, Error> {
+        let never = Arc::new(AtomicBool::new(false));
+        self.run_pages_cancellable(op, pages, generation, never, |_, _| {}, cx)
+    }
+
+    /// Starts `op` with live progress notifications and cooperative cancellation.
+    pub fn run_pages_cancellable(
+        &mut self,
+        op: PageOp,
+        pages: Arc<[PageBox]>,
+        generation: u64,
+        cancelled: Arc<AtomicBool>,
+        on_progress: impl FnMut(u32, u32) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Result<Task<Result<Paged, Error>>, Error> {
         self.current(generation)?;
         if let Some(key) = self.pages_blocked() {
             return Err(Error::new("busy", key));
@@ -115,7 +132,9 @@ impl SharedDocument {
             cx,
         );
         cx.notify();
-        let task = cx.background_executor().spawn(async move { ticket.run() });
+        let task = cx
+            .background_executor()
+            .spawn(async move { ticket.run_cancellable(&cancelled, on_progress) });
         Ok(cx.spawn(async move |this, cx| {
             let done = task.await;
             this.update(cx, |document, cx| document.finish_pages(name, done, cx))
@@ -137,7 +156,10 @@ impl SharedDocument {
         self.directory = edits.directory_id();
         self.destination = edits.source();
         self.requires_save_as = edits.needs_save_as();
-        if result == Ok(Paged::Done) {
+        if matches!(
+            result,
+            Ok(Paged::Done | Paged::Equalized { changed: true, .. })
+        ) {
             self.working = edits.working().map(Arc::new);
             self.generation += 1;
             let moved = edits.moved();
@@ -146,8 +168,8 @@ impl SharedDocument {
         session::log(
             json!({"event": "page-operation", "operation": name,
             "outcome": match &result {
-                Ok(Paged::Done) => "done".to_owned(),
-                Ok(Paged::Unchanged) => "unchanged".to_owned(),
+                Ok(Paged::Done | Paged::Equalized { changed: true, .. }) => "done".to_owned(),
+                Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => "unchanged".to_owned(),
                 Err(error) => error.code.clone(),
             }}),
             cx,

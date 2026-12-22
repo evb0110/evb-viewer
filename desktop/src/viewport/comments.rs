@@ -996,7 +996,7 @@ impl Viewer {
                         .id((gpui::ElementId::from("note-row"), id.clone()))
                         .group(row_group)
                         .track_focus(&row_focus)
-                        .role(Role::Button)
+                        .role(Role::ListBoxOption)
                         .aria_label(row.accessible_name(&heading, &time_label))
                         .aria_selected(selected)
                         .keyboard_control(theme)

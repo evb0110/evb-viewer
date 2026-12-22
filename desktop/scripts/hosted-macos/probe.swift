@@ -96,7 +96,9 @@ func pilot() async throws {
     case "--reader": try await driver.reader()
     case "--edit": try await driver.edit()
     case "--menus": try await driver.menus()
-    case "--terminate": try await driver.terminate()
+    case "--terminate":
+      try await driver.terminate()
+      try await driver.savePanel()
     case "--visual": try await driver.visual()
     default: try driver.printCheck()
     }
