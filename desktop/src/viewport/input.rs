@@ -304,7 +304,13 @@ impl Viewer {
                     cx.notify();
                 }
                 if viewer.capture.active() {
-                    if event.dragging() && viewer.capture.drag_to(event.position).is_some() {
+                    let pane = viewer.page_area();
+                    if event.dragging()
+                        && viewer
+                            .capture
+                            .drag_to(event.position.clamp(&pane.origin, &pane.bottom_right()))
+                            .is_some()
+                    {
                         cx.notify();
                     }
                     return;

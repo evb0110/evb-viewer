@@ -35,6 +35,10 @@ pub use color_picker::{
 pub use dialog::{Dialog, DialogButton};
 #[allow(unused_imports)]
 pub use disclosure::{CaretSide, Disclosure};
+pub use gpui_component::{
+    Sizable, Size as ButtonSize,
+    button::{Button, ButtonVariants},
+};
 #[allow(unused_imports)]
 pub use icon_button::IconButton;
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};

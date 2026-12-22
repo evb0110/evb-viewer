@@ -2335,9 +2335,8 @@ impl Viewer {
             return;
         }
         if self.capture.active() {
-            if let Some(area) = self.capture.drag_to(event.position) {
-                self.capture_area(area, window, cx);
-            }
+            self.capture.release(event.position, self.page_area());
+            cx.notify();
             return;
         }
         if self.release_annotation(event.position, event.modifiers.shift, window, cx) {
@@ -3663,7 +3662,7 @@ impl Viewer {
                     point(start.x.min(end.x), start.y.min(end.y)),
                     point(start.x.max(end.x), start.y.max(end.y)),
                 )),
-                _ => self.capture.area(),
+                _ => None,
             },
             ..Frame::default()
         };
@@ -4257,7 +4256,8 @@ impl Render for Viewer {
         self.resume_if_cold(cx);
         let entity = cx.entity();
         let settings = &cx.global::<Settings>().active;
-        let theme = Theme::new(settings.dark);
+        let dark = settings.dark;
+        let theme = Theme::new(dark);
         let pages = settings.strings.text("sidebar.pages").to_owned();
         let hint_text = self.capture.hint(&settings.strings).or_else(|| {
             self.area_armed
@@ -4467,8 +4467,11 @@ impl Render for Viewer {
                             notice.paint(window, cx);
                         }
                         let viewer = entity.read(cx);
-                        if viewer.document.is_some() && !viewer.capture.active() {
+                        if viewer.document.is_some() {
                             viewer.paint_scrollbar(_area, theme, window);
+                        }
+                        if viewer.capture.active() {
+                            viewer.paint_capture(_area, theme, dark, window);
                         }
                         // Focus and activation address the same link in this pane.
                         for (node, key) in links.take() {
@@ -4526,7 +4529,8 @@ impl Render for Viewer {
             .children(self.scrollbar_page_bubble(theme, cx))
             .children(self.image_controls(cx))
             .children(self.note_window(cx))
-            .children(self.note_marker_tooltip(window, cx));
+            .children(self.note_marker_tooltip(window, cx))
+            .children(self.capture_controls(theme, cx));
         div()
             .id("viewer")
             .when(!reading && conversion.is_none(), |view| {
