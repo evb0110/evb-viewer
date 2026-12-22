@@ -1507,8 +1507,7 @@ impl Viewer {
                             .text_size(pad(tokens::TEXT_SIZE_KICKER))
                             .text_color(theme.muted)
                             .child(
-                                svg()
-                                    .path("ph:circle-notch")
+                                crate::ui::motion::icon("ph:circle-notch")
                                     .flex_none()
                                     .size(pad(tokens::ICON_SIZE_SM))
                                     .text_color(theme.muted),

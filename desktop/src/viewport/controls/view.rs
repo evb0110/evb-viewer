@@ -1928,13 +1928,10 @@ impl Viewer {
         }
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let spinner = icons::svg("ph:circle-notch").map(|data| {
-            svg()
-                .data(data)
-                .size(px(16. * scale))
-                .flex_none()
-                .text_color(theme.muted)
-        });
+        let spinner = crate::ui::motion::icon("ph:circle-notch")
+            .size(px(16. * scale))
+            .flex_none()
+            .text_color(theme.muted);
         let mut status = div()
             .id("opening-document")
             .role(Role::Status)
@@ -1945,7 +1942,7 @@ impl Viewer {
             .gap_2()
             .text_sm()
             .text_color(theme.muted)
-            .children(spinner)
+            .child(spinner)
             .child(
                 div()
                     .min_w_0()

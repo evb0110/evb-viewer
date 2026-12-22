@@ -1252,8 +1252,7 @@ impl Viewer {
                         .items_start()
                         .gap(s(tokens::SPACE_3XL))
                         .child(
-                            svg()
-                                .path(icon)
+                            crate::ui::motion::icon(icon)
                                 .size(s(tokens::CONTROL_ICON_SM))
                                 .flex_none()
                                 .text_color(icon_color),

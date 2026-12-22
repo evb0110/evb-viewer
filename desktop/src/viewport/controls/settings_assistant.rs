@@ -766,8 +766,7 @@ fn compact_button(
         .font_weight(FontWeight::MEDIUM)
         .text_color(ink)
         .children(icon.map(|icon| {
-            svg()
-                .path(icon)
+            crate::ui::motion::icon(icon)
                 .size(px(tokens::ICON_SIZE_XS * scale))
                 .flex_none()
                 .text_color(ink)
@@ -2976,8 +2975,7 @@ fn render_mcp_band(
                         .gap(px(tokens::SPACE_XL * scale))
                         .min_w_0()
                         .child(
-                            svg()
-                                .path(mcp.icon)
+                            crate::ui::motion::icon(mcp.icon)
                                 .size(px(tokens::ICON_SIZE_MD * scale))
                                 .flex_none()
                                 .text_color(mcp.icon_color),
