@@ -18,6 +18,12 @@ pub struct Grant {
 
 impl Grant {
     pub fn acquire(path: PathBuf) -> Result<Self, Error> {
+        if path.to_str().is_none() {
+            return Err(Error::new(
+                "invalid-source",
+                "The file path is not valid UTF-8",
+            ));
+        }
         if !fs::metadata(&path).map_err(acquire_error)?.is_file() {
             return Err(Error::new("invalid-source", "Choose a document file"));
         }

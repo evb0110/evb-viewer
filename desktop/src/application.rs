@@ -731,6 +731,43 @@ pub fn run(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn q85_open_refuses_non_utf8_pdf_and_image() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        for name in [b"bad\xff.pdf", b"bad\xff.png"] {
+            let path = dir.path().join(OsStr::from_bytes(name));
+            assert_eq!(probe(path).err().unwrap().code, "invalid-source");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn q85_forwarded_non_utf8_file_is_refused_by_the_owner() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().canonicalize().unwrap().join("profile");
+        let bad = dir.path().join(OsStr::from_bytes(b"bad\xff.pdf"));
+        let (tx, mut rx) = futures::channel::mpsc::channel(1);
+        let owner = instance::Instance::claim(&profile, &[], tx).unwrap();
+        let (tx, _) = futures::channel::mpsc::channel(1);
+        assert!(
+            instance::Instance::claim(&profile, std::slice::from_ref(&bad), tx)
+                .unwrap()
+                .is_none()
+        );
+        let Activation::Urls(urls) = rx.try_recv().unwrap() else {
+            panic!("missing forwarded files");
+        };
+        let received = file_url(&urls[0]).unwrap();
+        assert_eq!(received, bad);
+        assert_eq!(probe(received).err().unwrap().code, "invalid-source");
+        drop(owner);
+    }
+
     #[test]
     fn a_missing_image_is_refused_before_conversion() {
         let dir = tempfile::tempdir().unwrap();

@@ -225,7 +225,7 @@ fn run_typed<R: DeserializeOwned>(
     scratch: &Scratch,
     job: Value,
 ) -> Result<TypedOutcome<R>, Error> {
-    let request = build_run_request(inputs, &scratch.0, &job, job_budget(1));
+    let request = build_run_request(inputs, &scratch.0, &job, job_budget(1))?;
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
     let mut engine = Engine::spawn(&engine_path()?, "run")?;
@@ -309,14 +309,14 @@ pub(crate) fn build_run_request(
     scratch: &Path,
     job: &Value,
     budget: JobBudget,
-) -> Value {
-    json!({
-        "inputs": inputs,
-        "scratch": scratch,
+) -> Result<Value, Error> {
+    Ok(json!({
+        "inputs": serde_json::to_value(inputs).map_err(|error| Error::new("request", error))?,
+        "scratch": serde_json::to_value(scratch).map_err(|error| Error::new("request", error))?,
         "job": job,
         "cores": budget.cores,
         "memoryMb": budget.memory_mb,
-    })
+    }))
 }
 
 /// One `evb-engine run` process for one durable job. A thread forwards its
@@ -347,7 +347,7 @@ impl RunProcess {
         budget: JobBudget,
         mut events: impl FnMut(RunEvent) + Send + 'static,
     ) -> Result<Self, Error> {
-        let request = build_run_request(inputs, scratch, job, budget);
+        let request = build_run_request(inputs, scratch, job, budget)?;
         let mut line =
             serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
         line.push(b'\n');
@@ -1071,6 +1071,19 @@ mod tests {
         assert_eq!(mode & 0o777, 0o700);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn q85_run_refuses_non_utf8_input() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let path = Path::new(OsStr::from_bytes(b"bad\xff.png"));
+        let scratch = Scratch::create().unwrap();
+        let error = run_typed::<Value>(&[path], &scratch, json!({"kind": "combine"}))
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "request");
+    }
+
     #[test]
     fn concurrent_jobs_get_distinct_scratch_directories() {
         const JOBS: usize = 16;
@@ -1479,7 +1492,8 @@ mod tests {
             Path::new("/tmp/scratch"),
             &json!({"kind": "ocr", "options": {}}),
             shared,
-        );
+        )
+        .unwrap();
         assert_eq!(payload["cores"], 4);
         assert_eq!(payload["memoryMb"], 4096);
     }
