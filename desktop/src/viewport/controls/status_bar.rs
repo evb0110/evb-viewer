@@ -321,7 +321,12 @@ impl Viewer {
                 .rounded(px(tokens::RADIUS_SM))
                 .text_color(tint)
                 .children(icon_svg(icon_name, 13.5 * scale, tint))
-                .child(div().whitespace_nowrap().child(label));
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .whitespace_nowrap()
+                        .child(label),
+                );
             if actionable {
                 save_btn = save_btn
                     .keyboard_control(theme)
