@@ -17,9 +17,9 @@ use crate::ui::tokens::{
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement as _, Rgba, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, hsla, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px,
+    MouseMoveEvent, ParentElement as _, Pixels, Point, Rgba, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, hsla,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{ActiveTheme as _, Colorize as _};
 
@@ -115,6 +115,9 @@ pub struct ColorPicker {
     invalid: bool,
     cancelled: bool,
     syncing_field: bool,
+    initial_pointer: Point<Pixels>,
+    pointer_moved: bool,
+    hex_editing: bool,
     /// Currently highlighted `(col, row)` in the swatch grid for keyboard navigation.
     swatch_cursor: Option<(usize, usize)>,
     _subscriptions: Vec<Subscription>,
@@ -151,6 +154,7 @@ impl ColorPicker {
                     if this.syncing_field {
                         return;
                     }
+                    this.hex_editing = true;
                     let text = field.read(cx).text().to_owned();
                     if let Some(hex) = normalize_rrggbb(&text) {
                         this.invalid = false;
@@ -168,6 +172,7 @@ impl ColorPicker {
                     }
                 }),
                 cx.on_blur(&hex_focus, window, |this: &mut Self, window, cx| {
+                    this.hex_editing = false;
                     if this.cancelled {
                         return;
                     }
@@ -223,6 +228,9 @@ impl ColorPicker {
                 invalid: false,
                 cancelled: false,
                 syncing_field: false,
+                initial_pointer: window.mouse_position(),
+                pointer_moved: false,
+                hex_editing: false,
                 swatch_cursor: None,
                 _subscriptions: subscriptions,
             }
@@ -238,6 +246,7 @@ impl ColorPicker {
     /// replaces it immediately.
     pub fn focus_hex_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancelled = false;
+        self.hex_editing = false;
         let focus = self.hex_field.focus_handle(cx);
         window.focus(&focus, cx);
         self.hex_field.update(cx, |field, cx| {
@@ -263,6 +272,7 @@ impl ColorPicker {
     /// Dismisses without committing, restoring preview state to the baseline value.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.cancelled = true;
+        self.hex_editing = false;
         self.invalid = false;
         self.preview = self.value.clone();
         cx.emit(ColorCancelled);
@@ -296,6 +306,7 @@ impl ColorPicker {
         cx: &mut Context<Self>,
     ) {
         self.cancelled = false;
+        self.hex_editing = false;
         self.invalid = false;
         self.value = Some(hex.clone());
         self.preview = Some(hex.clone());
@@ -303,6 +314,31 @@ impl ColorPicker {
         self.sync_hex_field(&hex, window, cx);
         cx.emit(ColorChanged(hex.clone()));
         cx.emit(ColorCommitted(hex));
+        cx.notify();
+    }
+
+    fn hover_swatch(&mut self, color: Hsla, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pointer_moved {
+            if window.mouse_position() == self.initial_pointer {
+                return;
+            }
+            self.pointer_moved = true;
+        }
+        if self.hex_editing {
+            return;
+        }
+        let hex_focused = self.hex_field.focus_handle(cx).is_focused(window);
+        let hex = format_rrggbb(color);
+        if self.preview.as_deref() == Some(hex.as_str()) {
+            return;
+        }
+        self.invalid = false;
+        self.preview = Some(hex.clone());
+        self.sync_sliders(color, window, cx);
+        if !hex_focused {
+            self.sync_hex_field(&hex, window, cx);
+        }
+        cx.emit(ColorChanged(hex));
         cx.notify();
     }
 
@@ -503,6 +539,7 @@ pub fn color_picker(
                     .id(SharedString::from(format!(
                         "color-picker-swatch-{col_ix}-{row_ix}"
                     )))
+                    .debug_selector(move || format!("color-picker-swatch-{col_ix}-{row_ix}"))
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!("{} {hex}", labels.label)))
                     .aria_selected(is_selected)
@@ -514,7 +551,7 @@ pub fn color_picker(
                     .cursor_pointer()
                     .on_hover(move |entered, window, cx| {
                         if *entered {
-                            picker_hover.update(cx, |p, cx| p.preview_swatch(color, window, cx));
+                            picker_hover.update(cx, |p, cx| p.hover_swatch(color, window, cx));
                         }
                     })
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
@@ -531,11 +568,19 @@ pub fn color_picker(
         grid = grid.child(line);
     }
 
+    let picker_move = picker.clone();
     div()
         .id("ui-color-picker")
         .role(Role::Group)
         .aria_label(labels.label.clone())
         .track_focus(&focus)
+        .on_mouse_move(move |event: &MouseMoveEvent, _, cx| {
+            picker_move.update(cx, |p, _| {
+                if !p.pointer_moved && event.position != p.initial_pointer {
+                    p.pointer_moved = true;
+                }
+            });
+        })
         .on_action(move |_: &CommitSearch, window, cx| {
             picker_commit.update(cx, |p, cx| {
                 p.commit_hex_input(window, cx);
@@ -667,6 +712,7 @@ mod tests {
     struct Host {
         picker: Entity<ColorPicker>,
         other_focus: FocusHandle,
+        show: bool,
     }
 
     impl gpui::Render for Host {
@@ -677,15 +723,17 @@ mod tests {
                         .id("other-focus-target")
                         .track_focus(&self.other_focus),
                 )
-                .child(color_picker(
-                    &self.picker,
-                    ColorPickerLabels {
-                        label: "Fill color".into(),
-                        apply: "Done".into(),
-                        cancel: "Cancel".into(),
-                    },
-                    cx,
-                ))
+                .when(self.show, |el| {
+                    el.child(color_picker(
+                        &self.picker,
+                        ColorPickerLabels {
+                            label: "Fill color".into(),
+                            apply: "Done".into(),
+                            cancel: "Cancel".into(),
+                        },
+                        cx,
+                    ))
+                })
         }
     }
 
@@ -724,6 +772,7 @@ mod tests {
             Host {
                 picker,
                 other_focus: cx.focus_handle(),
+                show: true,
             }
         });
         cx.update(|window, _| window.activate_window());
@@ -894,6 +943,107 @@ mod tests {
         assert!(
             events.iter().filter(|e| e.starts_with("changed:")).count() >= 2,
             "expected live previews on arrow moves: {events:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn swatch_hover_ignores_stationary_pointer_on_mount_and_never_overwrites_edited_hex(
+        cx: &mut TestAppContext,
+    ) {
+        let (host, cx, seen) = setup(Some("#3b82f6"), cx);
+        redraw(cx);
+        let swatch_a = cx
+            .debug_bounds("color-picker-swatch-0-0")
+            .expect("swatch 0-0 bounds")
+            .center();
+        let swatch_b = cx
+            .debug_bounds("color-picker-swatch-4-2")
+            .expect("swatch 4-2 bounds")
+            .center();
+
+        // Unmount the picker, place the pointer over swatch_a, then mount a fresh
+        // picker right underneath it (matching clicking a custom colour button that
+        // opens the picker in place).
+        cx.update(|_, cx| {
+            host.update(cx, |h, cx| {
+                h.show = false;
+                cx.notify();
+            });
+        });
+        redraw(cx);
+        cx.simulate_mouse_move(swatch_a, None, gpui::Modifiers::none());
+        seen.borrow_mut().clear();
+        cx.update(|window, cx| {
+            let fresh = ColorPicker::new(Some("#3b82f6"), window, cx);
+            let s1 = seen.clone();
+            cx.subscribe(&fresh, move |_, ColorChanged(hex), _| {
+                s1.borrow_mut().push(format!("changed:{hex}"));
+            })
+            .detach();
+            let s2 = seen.clone();
+            cx.subscribe(&fresh, move |_, ColorCommitted(hex), _| {
+                s2.borrow_mut().push(format!("committed:{hex}"));
+            })
+            .detach();
+            fresh.update(cx, |p, cx| p.focus_hex_input(window, cx));
+            host.update(cx, |h, cx| {
+                h.picker = fresh;
+                h.show = true;
+                cx.notify();
+            });
+        });
+        redraw(cx);
+        cx.run_until_parked();
+        assert!(
+            seen.borrow().is_empty(),
+            "stationary pointer under newly mounted picker must not preview swatch: {:?}",
+            *seen.borrow()
+        );
+        assert_eq!(
+            cx.read(|cx| host
+                .read(cx)
+                .picker
+                .read(cx)
+                .hex_field
+                .read(cx)
+                .text()
+                .to_owned()),
+            "#3b82f6"
+        );
+
+        // User starts typing in the hex field; moving pointer across swatches must NOT overwrite it.
+        cx.simulate_input("#12");
+        redraw(cx);
+        cx.simulate_mouse_move(swatch_b, None, gpui::Modifiers::none());
+        redraw(cx);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| host
+                .read(cx)
+                .picker
+                .read(cx)
+                .hex_field
+                .read(cx)
+                .text()
+                .to_owned()),
+            "#12",
+            "hovering a swatch while editing hex must not overwrite hex input"
+        );
+
+        // Once focus leaves the hex field (and invalid text did not commit), moving over a swatch previews.
+        cx.update(|window, cx| {
+            let other = host.read(cx).other_focus.clone();
+            window.focus(&other, cx);
+        });
+        redraw(cx);
+        seen.borrow_mut().clear();
+        cx.simulate_mouse_move(swatch_a, None, gpui::Modifiers::none());
+        redraw(cx);
+        cx.run_until_parked();
+        assert!(
+            seen.borrow().iter().any(|e| e.starts_with("changed:")),
+            "expected swatch hover preview after real pointer move when not editing hex: {:?}",
+            *seen.borrow()
         );
     }
 }
