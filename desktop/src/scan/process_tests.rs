@@ -14,6 +14,7 @@ fn fixture(name: &str) -> Basis {
     Basis {
         input,
         generation: 0,
+        file_revision: None,
     }
 }
 
@@ -62,6 +63,7 @@ fn converting_a_blank_scan_reports_no_output_pages() {
     let basis = Basis {
         input: dir.path().join("blank.pdf"),
         generation: 0,
+        file_revision: None,
     };
     std::fs::write(&basis.input, crate::whiteboard::build_blank_pdf(1)).unwrap();
     let options = Options {
@@ -130,6 +132,7 @@ fn detection_reads_every_page_and_the_preview_uses_its_records() {
     // A new generation of the same file is other bytes.
     let next = Basis {
         generation: 1,
+        file_revision: None,
         ..basis.clone()
     };
     assert!(!records.fits(&next, &options));
@@ -430,6 +433,7 @@ fn hex_fixture(name: &str, out: &str) -> Basis {
     Basis {
         input: path,
         generation: 0,
+        file_revision: None,
     }
 }
 
@@ -703,6 +707,7 @@ fn auto_keeps_the_midtones_of_a_tonal_plate() {
     let basis = Basis {
         input,
         generation: 0,
+        file_revision: None,
     };
     let options = Options::default();
     let records = detect(&basis, &options);
@@ -1177,6 +1182,7 @@ fn matched_canvas_preview_matches_written_pdf_pages() {
     let basis = Basis {
         input: source,
         generation: 0,
+        file_revision: None,
     };
     let options = Options {
         output_mode: OutputMode::Bw,
@@ -1192,6 +1198,7 @@ fn matched_canvas_preview_matches_written_pdf_pages() {
     let written_basis = Basis {
         input: cleaned.output.path.clone(),
         generation: 0,
+        file_revision: None,
     };
     let supervisor = jobs::app().unwrap();
     let raw_opts = Options::default();
@@ -1249,6 +1256,7 @@ fn original_quality_cleanup_includes_unsaved_annotations() {
     let basis = Basis {
         input: dir.path().join("scan.pdf"),
         generation: 0,
+        file_revision: None,
     };
     let original = crate::whiteboard::build_blank_pdf(1);
     std::fs::write(&basis.input, &original).unwrap();

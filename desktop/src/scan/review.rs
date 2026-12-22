@@ -560,6 +560,7 @@ mod tests {
         Basis {
             input: PathBuf::from("/home/example/scan.pdf"),
             generation,
+            file_revision: None,
         }
     }
 

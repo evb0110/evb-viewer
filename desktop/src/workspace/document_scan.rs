@@ -65,6 +65,13 @@ impl SharedDocument {
         }
         let total_pages = page_boxes.len() as u32;
         let (basis, lease) = self.scan_basis().ok_or("scanCleanup.noDocument")?;
+        if basis
+            .file_revision
+            .as_ref()
+            .is_some_and(|revision| revision != &self.revision)
+        {
+            return Err("scanCleanup.documentChangedBeforeRun");
+        }
         let edits = self.edits.clone().ok_or("scanCleanup.noDocument")?;
         let supervisor = jobs::app().map_err(|_| "scanCleanup.errors.toolsUnavailable")?;
         let Some(records) = self.scan.current(self.generation).cloned() else {
@@ -236,6 +243,7 @@ impl SharedDocument {
         Some((
             Basis {
                 input: read.input.clone(),
+                file_revision: read.file_revision.clone(),
                 generation: self.generation,
             },
             read,
@@ -973,6 +981,25 @@ mod tests {
             });
         });
         assert!(file.is_dir(), "failed load must not overwrite preferences");
+    }
+
+    #[gpui::test]
+    fn scan_refuses_a_replaced_source(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let document = cx.new(|cx| {
+            let edits = PilotEdit::new(pdf.clone(), None);
+            SharedDocument::new(pdf.clone(), revision, Some(edits), cx)
+        });
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        document.update(cx, |doc, cx| {
+            assert_eq!(
+                doc.start_scan_run(None, [].into(), gpui::WeakEntity::new_invalid(), cx),
+                Err("scanCleanup.documentChangedBeforeRun")
+            );
+        });
     }
 
     #[gpui::test]

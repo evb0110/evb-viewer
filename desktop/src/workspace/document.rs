@@ -683,6 +683,9 @@ impl SharedDocument {
         self.requires_save_as = edits.needs_save_as();
         if result.is_ok() {
             self.grant = None;
+            if let Ok(revision) = crate::engine::file_revision(&self.destination) {
+                self.revision = revision;
+            }
             self.publish_scan_preferences(cx);
             if save_as {
                 session::opened_file(&self.destination, cx);

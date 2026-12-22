@@ -304,6 +304,7 @@ impl PageRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Basis {
     pub input: PathBuf,
+    pub file_revision: Option<String>,
     /// The document's generation of bytes when they were read.
     pub generation: u64,
 }
@@ -988,7 +989,11 @@ pub fn convert(
             format!("scan cleanup: {what}"),
         ))
     };
-    if !records.fits(basis, options) {
+    if !records.fits(basis, options)
+        || basis.file_revision.as_ref().is_some_and(|revision| {
+            engine::file_revision(&basis.input).as_ref().ok() != Some(revision)
+        })
+    {
         return Err(Some(engine::Error::new(
             "stale",
             "the detection no longer fits",
@@ -1312,6 +1317,7 @@ mod tests {
             Basis {
                 input: dir.join("scan.pdf"),
                 generation: 1,
+                file_revision: None,
             },
             options.detection_signature(),
             Vec::new(),
