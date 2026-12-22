@@ -2,7 +2,7 @@
 //! desktop UI (D09 in `docs/gpui-migration.md`). Requests are JSON lines and
 //! run one at a time. Each reply is a JSON header line whose `bytes` field
 //! counts the payload bytes that follow it. The UI cancels stuck work by
-//! killing the process, which also frees the prepared page and every interned
+//! killing the process, which also frees the prepared pages and every interned
 //! appearance document. A DjVu document is served by [`djvu`] instead.
 mod djvu;
 
