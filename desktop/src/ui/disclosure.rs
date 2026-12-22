@@ -39,7 +39,7 @@ type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 pub struct Disclosure {
     id: ElementId,
     label: SharedString,
-    label_font: Option<SharedString>,
+    heading_font: Option<SharedString>,
     open: bool,
     disabled: bool,
     caret_side: CaretSide,
@@ -59,7 +59,7 @@ impl Disclosure {
         Self {
             id: id.into(),
             label: label.into(),
-            label_font: None,
+            heading_font: None,
             open,
             disabled: false,
             caret_side: CaretSide::Leading,
@@ -90,8 +90,8 @@ impl Disclosure {
         self
     }
 
-    pub fn label_font(mut self, font: impl Into<SharedString>) -> Self {
-        self.label_font = Some(font.into());
+    pub fn heading_font(mut self, font: impl Into<SharedString>) -> Self {
+        self.heading_font = Some(font.into());
         self
     }
 
@@ -150,7 +150,6 @@ impl RenderOnce for Disclosure {
                 div()
                     .min_w_0()
                     .whitespace_normal()
-                    .when_some(self.label_font, |el, font| el.font_family(font))
                     .child(self.label.clone()),
             );
         if let Some(badge) = self.badge {
@@ -181,6 +180,12 @@ impl RenderOnce for Disclosure {
             .text_size(s(TEXT_SIZE_BODY_SM))
             .line_height(relative(LINE_HEIGHT_TEXT))
             .font_weight(FontWeight::MEDIUM)
+            .when_some(self.heading_font, |el, font| {
+                el.font_family(font)
+                    .text_size(s(super::tokens::TEXT_SIZE_TITLE_LG))
+                    .line_height(relative(super::tokens::LINE_HEIGHT_SNUG))
+                    .font_weight(FontWeight::NORMAL)
+            })
             .text_color(if disabled { theme.muted } else { theme.text })
             .when(disabled, |el| {
                 el.opacity(OPACITY_DISABLED)

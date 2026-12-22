@@ -104,6 +104,22 @@ pub fn display_font(cx: &App) -> &'static str {
     })
 }
 
+pub fn mono_font(cx: &App) -> &'static str {
+    static MONO: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    MONO.get_or_init(|| {
+        let installed = cx.text_system().all_font_names();
+        tokens::FONT_MONO
+            .iter()
+            .copied()
+            .find(|candidate| {
+                installed
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(candidate))
+            })
+            .unwrap_or("monospace")
+    })
+}
+
 fn fonts() -> Vec<Cow<'static, [u8]>> {
     vec![
         Cow::Borrowed(include_bytes!("../../assets/fonts/EVBNotoSans-Regular.ttf")),
