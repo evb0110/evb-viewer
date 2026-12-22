@@ -149,6 +149,8 @@ pub(super) struct Detail {
     pub(super) secret_args: bool,
     pub(super) args_error: Option<Notice>,
     pub(super) rows: Vec<EnvRow>,
+    /// The saved variables the rows were last brought in line with.
+    environment: Vec<EnvEntry>,
     _blur: Vec<Subscription>,
 }
 
@@ -418,6 +420,7 @@ impl AssistantSettingsState {
             secret_args: instance.launch_args_secret,
             args_error: None,
             rows: Vec::new(),
+            environment: Vec::new(),
             seen: instance.clone(),
             _blur: blur,
         });
@@ -706,6 +709,7 @@ impl AssistantSettingsState {
         }
         if let Some(detail) = &mut self.detail {
             detail.rows = rows;
+            detail.environment = instance.environment.clone();
         }
     }
 
@@ -740,7 +744,7 @@ impl AssistantSettingsState {
         let (entries, values) = self.draft_environment(cx);
         !values.is_empty()
             || entries.len() != detail.rows.len()
-            || !same_environment(&entries, &detail.seen.environment)
+            || !same_environment(&entries, &detail.environment)
     }
 
     pub(super) fn add_variable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -795,12 +799,17 @@ impl AssistantSettingsState {
             .map(|refused| refused.render(&cx.global::<Settings>().active.strings));
         cx.notify();
         if self.environment_error.is_some()
-            || (values.is_empty() && same_environment(&entries, &detail.seen.environment))
+            || (values.is_empty() && same_environment(&entries, &detail.environment))
         {
             return;
         }
         let id = detail.seen.id.clone();
-        if self.edit(values, |i| i.environment = entries, cx)
+        let shown = detail.environment.clone();
+        let entered: Vec<String> = values.iter().map(|(field, _)| field.clone()).collect();
+        let change = |i: &mut Instance| {
+            i.environment = own_changes(&shown, entries, &entered, &i.environment);
+        };
+        if self.edit(values, change, cx)
             && let Some(saved) = instances(cx).into_iter().find(|i| i.id == id)
         {
             self.follow_rows(&saved, window, cx);
@@ -1053,12 +1062,42 @@ impl AssistantSettingsState {
 }
 
 /// An absent plain value and an empty one are the same on the page.
+fn same_variable(left: &EnvEntry, right: &EnvEntry) -> bool {
+    left.name == right.name
+        && left.secret == right.secret
+        && left.value.as_deref().unwrap_or_default() == right.value.as_deref().unwrap_or_default()
+}
+
 fn same_environment(left: &[EnvEntry], right: &[EnvEntry]) -> bool {
-    left.len() == right.len()
-        && left.iter().zip(right).all(|(left, right)| {
-            left.name == right.name
-                && left.secret == right.secret
-                && left.value.as_deref().unwrap_or_default()
-                    == right.value.as_deref().unwrap_or_default()
+    left.len() == right.len() && left.iter().zip(right).all(|(l, r)| same_variable(l, r))
+}
+
+/// The `saved` variables with what this page changed since it showed `shown`:
+/// another page may have saved its own changes meanwhile. `entered`: the
+/// credential fields that get a new value.
+fn own_changes(
+    shown: &[EnvEntry],
+    drafts: Vec<EnvEntry>,
+    entered: &[String],
+    saved: &[EnvEntry],
+) -> Vec<EnvEntry> {
+    let named = |list: &[EnvEntry], name: &str| list.iter().any(|e| e.name == name);
+    let others: Vec<EnvEntry> = saved
+        .iter()
+        .filter(|e| !named(shown, &e.name) && !named(&drafts, &e.name))
+        .cloned()
+        .collect();
+    drafts
+        .into_iter()
+        .filter_map(|draft| {
+            let kept = shown.iter().any(|e| same_variable(e, &draft))
+                && !entered.contains(&store::env_field(&draft.name));
+            if kept {
+                saved.iter().find(|e| e.name == draft.name).cloned()
+            } else {
+                Some(draft)
+            }
         })
+        .chain(others)
+        .collect()
 }

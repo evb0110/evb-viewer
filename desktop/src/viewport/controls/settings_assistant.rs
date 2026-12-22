@@ -3944,6 +3944,104 @@ mod tests {
         assert_eq!(rig.record("codex")["environment"][0]["name"], "SECOND");
     }
 
+    /// Two open Settings pages: each saves its own changes to the variables and
+    /// keeps what the other saved meanwhile.
+    #[gpui::test]
+    fn two_settings_pages_keep_each_others_variables(cx: &mut TestAppContext) {
+        use crate::assistant::{
+            providers::store,
+            secrets::{Store, double::Memory},
+        };
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let first = rig.state(cx);
+        let second =
+            cx.update(|window, cx| AssistantSettingsState::new(ScrollHandle::new(), window, cx));
+        // Edits the variable of that name, or the new row.
+        let write = |page: &Entity<AssistantSettingsState>,
+                     name: &str,
+                     value: &str,
+                     cx: &mut VisualTestContext| {
+            page.update(cx, |s, cx| {
+                let rows = &s.detail.as_ref().unwrap().rows;
+                let known = rows.iter().find(|r| r.name.read(cx).text() == name);
+                let row = known.or(rows.last()).unwrap();
+                for (field, text) in [(&row.name, name), (&row.value, value)] {
+                    field.update(cx, |f, cx| f.sync_text(text, false, None, cx));
+                }
+            });
+        };
+        let commit = |page: &Entity<AssistantSettingsState>, cx: &mut VisualTestContext| {
+            page.update_in(cx, |s, window, cx| s.commit_environment(window, cx));
+            draw(cx);
+        };
+        let value = |rig: &Rig, name: &str| -> Option<String> {
+            let record = rig.record("codex");
+            let list = record["environment"].as_array().unwrap();
+            let entry = list.iter().find(|e| e["name"] == name)?;
+            Some(entry["value"].as_str().unwrap_or("(secret)").to_owned())
+        };
+
+        // The second page has an empty new row when the first one saves a secret.
+        second.update_in(cx, |s, window, cx| s.add_variable(window, cx));
+        let secrets = Store::open(rig.profile.path(), Box::new(Memory::new()));
+        let secret = vec![(store::env_field("KEY"), "synthetic".to_owned())];
+        store::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
+            i.environment.push(EnvEntry {
+                name: "KEY".into(),
+                secret: true,
+                value: None,
+                legacy_blob: false,
+            });
+        })
+        .unwrap();
+        cx.update(|_, cx| runtime::load_instances(cx));
+        draw(cx);
+        let kept = |rig: &Rig| {
+            assert_eq!(value(rig, "KEY").as_deref(), Some("(secret)"));
+            let secret = secrets.get("codex", &store::env_field("KEY"), false);
+            assert!(matches!(secret, Secret::Value(_)), "the secret is gone");
+        };
+        commit(&second, cx);
+        kept(&rig);
+        // Its own row is then saved beside the secret.
+        write(&second, "SECOND", "2", cx);
+        commit(&second, cx);
+        kept(&rig);
+        assert_eq!(value(&rig, "SECOND").as_deref(), Some("2"));
+
+        // Different variables: both changes stay. The same one: the last wins.
+        second.update_in(cx, |s, window, cx| s.add_variable(window, cx));
+        write(&second, "OPENAI_BASE_URL", "from second", cx);
+        write(&first, "SECOND", "from first", cx);
+        commit(&first, cx);
+        commit(&second, cx);
+        kept(&rig);
+        assert_eq!(
+            value(&rig, "OPENAI_BASE_URL").as_deref(),
+            Some("from second")
+        );
+        assert_eq!(value(&rig, "SECOND").as_deref(), Some("from first"));
+        write(&second, "SECOND", "last", cx);
+        commit(&second, cx);
+        assert_eq!(value(&rig, "SECOND").as_deref(), Some("last"));
+
+        // A variable removed on one page does not come back from the other.
+        second.update_in(cx, |s, window, cx| s.add_variable(window, cx));
+        first.update_in(cx, |s, window, cx| {
+            let rows = &s.detail.as_ref().unwrap().rows;
+            let row = rows.iter().find(|r| r.name.read(cx).text() == "SECOND");
+            let id = row.unwrap().id;
+            s.remove_variable(id, window, cx);
+        });
+        draw(cx);
+        write(&second, "THIRD", "3", cx);
+        commit(&second, cx);
+        kept(&rig);
+        assert_eq!(value(&rig, "SECOND"), None);
+        assert_eq!(value(&rig, "THIRD").as_deref(), Some("3"));
+    }
+
     #[gpui::test]
     fn refused_secret_launch_arguments_show_an_error_at_the_field(cx: &mut TestAppContext) {
         let (rig, mut cx) = setup_host(cx);
