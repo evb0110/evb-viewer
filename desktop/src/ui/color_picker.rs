@@ -627,12 +627,18 @@ pub fn color_picker(
                 .child(
                     div()
                         .rounded(px(CONTROL_RADIUS))
-                        .when(invalid, |s| s.border_1().border_color(danger))
+                        .border_1()
+                        .border_color(if invalid {
+                            danger
+                        } else {
+                            gpui::transparent_black()
+                        })
                         .child(hex_field),
                 )
                 .child(
                     div()
                         .id("color-picker-cancel")
+                        .debug_selector(|| "color-picker-cancel".into())
                         .role(Role::Button)
                         .aria_label(labels.cancel.clone())
                         .cursor_pointer()
@@ -946,6 +952,31 @@ mod tests {
         assert!(
             events.iter().filter(|e| e.starts_with("changed:")).count() >= 2,
             "expected live previews on arrow moves: {events:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn invalid_hex_does_not_move_its_neighbours(cx: &mut TestAppContext) {
+        let (host, cx, _) = setup(Some("#3b82f6"), cx);
+        cx.update(|window, cx| {
+            let picker = host.read(cx).picker.clone();
+            picker.update(cx, |p, cx| p.focus_hex_input(window, cx));
+        });
+        redraw(cx);
+        let valid = cx.debug_bounds("color-picker-cancel").unwrap();
+        cx.simulate_input("#zz");
+        redraw(cx);
+        cx.simulate_keystrokes("enter");
+        redraw(cx);
+        assert!(cx.read(|cx| host.read(cx).picker.read(cx).invalid));
+        let invalid = cx.debug_bounds("color-picker-cancel").unwrap();
+        assert!(
+            (valid.left() - invalid.left()).abs() <= px(0.5),
+            "{valid:?} {invalid:?}"
+        );
+        assert!(
+            (valid.top() - invalid.top()).abs() <= px(0.5),
+            "{valid:?} {invalid:?}"
         );
     }
 
