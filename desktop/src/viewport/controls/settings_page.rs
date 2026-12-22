@@ -622,13 +622,17 @@ impl Viewer {
                 StartRailSection::Settings => false,
             };
         let stacked = !layout.side_rail && viewport_width <= 448.0 * scale;
-        let pane_vertical_padding =
+        let max_vertical_padding = START_PANE_PADDING.0 + tokens::SPACE_12XL;
+        let vertical_padding =
             if active == StartRailSection::Combine && !layout.side_rail && !page_scrolls {
-                ((f32::from(window.viewport_size().height) / scale - 512.0) / 2.0)
-                    .clamp(0.0, START_PANE_PADDING.0)
+                let height = window.inner_window_bounds().get_bounds().size.height;
+                ((f32::from(height) / scale - 512.0) / 2.0 + tokens::SPACE_SM)
+                    .clamp(tokens::SPACE_SM, max_vertical_padding)
             } else {
-                START_PANE_PADDING.0
+                max_vertical_padding
             };
+        let pane_vertical_padding = (vertical_padding - tokens::SPACE_12XL).max(0.0);
+        let shell_padding_limit = vertical_padding - pane_vertical_padding;
         let pane_py = if page_scrolls {
             0.0
         } else {
@@ -835,12 +839,12 @@ impl Viewer {
             .h_full()
             .min_h_0()
             .mx_auto()
-            .pt(px(
-                (pane_vertical_padding - pane_py + tokens::SPACE_10XL) * scale
-            ))
-            .pb(px(
-                (pane_vertical_padding - pane_py + tokens::SPACE_12XL) * scale
-            ))
+            .pt(px((pane_vertical_padding - pane_py
+                + tokens::SPACE_10XL.min(shell_padding_limit))
+                * scale))
+            .pb(px((pane_vertical_padding - pane_py
+                + tokens::SPACE_12XL.min(shell_padding_limit))
+                * scale))
             .child(rail)
             .child(
                 div()
