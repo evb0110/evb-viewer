@@ -483,6 +483,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     .role(Role::ListBoxOption)
                     .aria_label(opt.label.clone())
                     .aria_selected(is_selected)
+                    .when(is_highlighted && !opt_disabled, |el| {
+                        el.aria_active_descendant()
+                    })
                     .flex()
                     .items_center()
                     .gap(px(SPACE_3XL))
@@ -875,7 +878,57 @@ mod tests {
         assert!(select_entity.read_with(&cx, |s, _| s.is_open()));
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.simulate_keystrokes("down enter");
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        // R12.5: stepping highlights the pending option as active_descendant
+        // before Enter commits it, while committed selection stays on "en".
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                *select_entity.read(cx).selected().unwrap(),
+                "en",
+                "Down alone must not commit selection before Enter"
+            );
+            if let Some(tree) = window.debug_a11y_tree_json() {
+                let parsed: serde_json::Value = serde_json::from_str(&tree).unwrap();
+                fn find_role<'a>(
+                    node: &'a serde_json::Value,
+                    role: &str,
+                ) -> Option<&'a serde_json::Value> {
+                    if node.get("role").and_then(|v| v.as_str()) == Some(role) {
+                        return Some(node);
+                    }
+                    node.get("children")
+                        .and_then(|v| v.as_array())?
+                        .iter()
+                        .find_map(|c| find_role(c, role))
+                }
+                fn find_by_id<'a>(
+                    node: &'a serde_json::Value,
+                    target: &serde_json::Value,
+                ) -> Option<&'a serde_json::Value> {
+                    if node.get("id") == Some(target) {
+                        return Some(node);
+                    }
+                    node.get("children")
+                        .and_then(|v| v.as_array())?
+                        .iter()
+                        .find_map(|c| find_by_id(c, target))
+                }
+                let listbox = find_role(&parsed, "ListBox").expect("open ListBox in a11y tree");
+                let active_id = listbox
+                    .get("active_descendant")
+                    .expect("ListBox must expose active_descendant for the highlighted option");
+                let active_node = find_by_id(&parsed, active_id)
+                    .expect("active_descendant node must exist in a11y tree");
+                assert_eq!(
+                    active_node.get("name").and_then(|v| v.as_str()),
+                    Some("Deutsch"),
+                    "Down must move active_descendant to Deutsch before Enter"
+                );
+            }
+        });
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(!select_entity.read_with(&cx, |s, _| s.is_open()));
         assert_eq!(
