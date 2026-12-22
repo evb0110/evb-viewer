@@ -312,6 +312,28 @@ impl Viewer {
         self.open_failed(cx);
     }
 
+    pub(crate) fn waiting_for_password(&self) -> bool {
+        matches!(&self.controls.dialog, Some(Dialog { panel: Panel::Password(password), .. }) if !password.checking)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn show_password_for_test(
+        &mut self,
+        path: PathBuf,
+        checking: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.unlocked(
+            self.next_document,
+            path,
+            Ok(Unlock::NeedsPassword),
+            window,
+            cx,
+        );
+        self.password_dialog().unwrap().checking = checking;
+    }
+
     fn password_dialog(&mut self) -> Option<&mut PasswordDialog> {
         match &mut self.controls.dialog {
             Some(Dialog {

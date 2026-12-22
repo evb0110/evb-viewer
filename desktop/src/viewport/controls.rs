@@ -432,11 +432,12 @@ impl Viewer {
             || self.combine_running()
             || matches!(self.capture, super::capture::Capture::Copying)
             || self.review_applying()
-            || self
+            || (self
                 .controls
                 .dialog
                 .as_ref()
                 .is_some_and(|dialog| !matches!(dialog.panel, Panel::Updates { .. }))
+                && !self.waiting_for_password())
             || self.owner().is_some_and(|shared| {
                 let doc = shared.read(cx);
                 doc.saving
@@ -491,6 +492,7 @@ impl Viewer {
 
     pub(crate) fn vacant(&self) -> bool {
         self.document.is_none()
+            && !self.is_cold()
             && self.shared().is_none()
             && !self.controls.picker
             && self.controls.dialog.is_none()
@@ -575,7 +577,8 @@ impl Viewer {
                     cx.notify();
                     return;
                 };
-                let generation = self.generation;
+                let document_id = document.id;
+                let generation = self.shown_generation();
                 self.controls.copy_task = Some(cx.spawn(async move |this, cx| {
                     let result = cx
                         .background_executor()
@@ -585,7 +588,9 @@ impl Viewer {
                         .await;
                     let _ = this.update(cx, |viewer, cx| {
                         viewer.controls.copy_task = None;
-                        if viewer.generation != generation {
+                        if viewer.document.as_ref().map(|document| document.id) != Some(document_id)
+                            || viewer.shared().is_none_or(|shared| shared.read(cx).generation != generation)
+                        {
                             return;
                         }
                         match result {
@@ -833,8 +838,8 @@ impl Viewer {
         if blocked {
             return Decision::Blocked;
         }
-        if scope != Scope::UpdateRestart {
-            // An idle dialog goes away first, so the unsaved question or the close can follow.
+        if scope != Scope::UpdateRestart && (scope == Scope::Tab || !self.waiting_for_password()) {
+            // Keep a password prompt while another tab can still cancel the window close.
             self.dismiss(window, cx);
         }
         let changes = Changes {
@@ -2794,6 +2799,22 @@ fn os_action_hint(action: gpui::OsAction) -> String {
         gpui::OsAction::Redo if is_mac => "⇧⌘Z".into(),
         gpui::OsAction::Redo => primary("Y"),
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn portioned_copy_reports_failure_even_if_tiles_change(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = super::tab::tests::editable_tab("copy-after-scroll", cx);
+    view.update_in(cx, |viewer, _, cx| {
+        let doc = viewer.document.as_mut().unwrap();
+        assert!(doc.text.select_all_document(doc.pages.len()));
+        viewer.copy_selection(false, cx);
+        assert!(viewer.controls.copy_task.is_some());
+        viewer.generation += 1;
+    });
+    cx.run_until_parked();
+    cx.read(|cx| assert!(view.read(cx).controls.copy_notice.is_some()));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(test)]

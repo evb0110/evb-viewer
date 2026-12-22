@@ -444,6 +444,10 @@ impl SharedDocument {
         }
     }
 
+    pub fn has_open_note(&self) -> bool {
+        !self.notes.is_empty()
+    }
+
     pub fn note(&self, tab: &str) -> Option<&NoteDraft> {
         self.notes.get(tab)
     }

@@ -1223,6 +1223,7 @@ fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::Tes
     cx.read(|cx| {
         let viewer = hidden.read(cx);
         assert!(viewer.is_cold() && viewer.owner().is_none());
+        assert!(!viewer.vacant() && !viewer.can_reuse_for_open());
         assert!(viewer.shows(&grant, cx));
     });
 
