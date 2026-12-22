@@ -4659,7 +4659,12 @@ impl Viewer {
         {
             return "–".into();
         }
-        format!("{:.0}%", self.scale(self.viewport) * 100.0)
+        format!("{}%", self.zoom_percent())
+    }
+
+    /// The zoom in whole percent, a half rounded up, as every surface shows it.
+    fn zoom_percent(&self) -> i64 {
+        (self.scale(self.viewport) * 100.0).round() as i64
     }
 }
 

@@ -4183,7 +4183,7 @@ mod tests {
                 .zoom_popover_field()
                 .expect("zoom popover should be open")
                 .clone();
-            let expected = viewer.zoom_percent_text();
+            let expected = viewer.zoom_percent().to_string();
             assert_eq!(field.read(cx).text(), expected);
             let selected = field.update(cx, |f, cx| f.selected_text_range(false, window, cx));
             assert_eq!(selected.map(|s| s.range), Some(0..expected.len()));
