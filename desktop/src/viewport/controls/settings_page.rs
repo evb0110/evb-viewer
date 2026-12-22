@@ -1634,18 +1634,7 @@ impl Viewer {
         let pen_title = t("settings.penTablet");
         let pen_mode_label = t("annotations.penTabletMode");
         let pen_mode_desc = t("annotations.penTabletModeDescription");
-        if matches_query(
-            &query,
-            &[
-                &pen_title,
-                &pen_mode_label,
-                &pen_mode_desc,
-                &t("settings.penPressure"),
-                &t("settings.penPressureOff"),
-                &t("settings.penPressureNormal"),
-                &t("settings.penPressureStrong"),
-            ],
-        ) {
+        if matches_query(&query, &[&pen_title, &pen_mode_label, &pen_mode_desc]) {
             let mode_row = switch_with_help(
                 ui::Switch::new("settings-pen-tablet-mode", active.pen_tablet_mode)
                     .size(SwitchSize::Sm)
