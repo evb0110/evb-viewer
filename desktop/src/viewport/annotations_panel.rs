@@ -225,7 +225,7 @@ impl Viewer {
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
-            .py(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
+            .pt(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
             .child(tools)
             .child(
                 div()
