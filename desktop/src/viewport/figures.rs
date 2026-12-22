@@ -208,7 +208,7 @@ impl Viewer {
     /// A paste or file choice opens a placement draft. The document
     /// and its linked views see only the final geometry, on Apply.
     pub(super) fn place_image(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        if self.editor.blocked() || !self.editable() {
+        if self.editor.blocked() || !self.can_annotate() {
             return;
         }
         let Some(doc) = &mut self.document else {
@@ -256,7 +256,7 @@ impl Viewer {
 
     /// The image command: a PNG or JPEG file from the system picker.
     pub(super) fn pick_image(&mut self, cx: &mut Context<Self>) {
-        if self.editor.blocked() || !self.editable() {
+        if self.editor.blocked() || !self.can_annotate() {
             return;
         }
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -295,7 +295,7 @@ impl Viewer {
 
     /// Paste with nothing to paste into: an image on the clipboard is placed on the page in view.
     pub(super) fn paste_image(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.editor.blocked() || !self.editable() {
+        if self.editor.blocked() || !self.can_annotate() {
             return false;
         }
         let Some(item) = cx.read_from_clipboard() else {

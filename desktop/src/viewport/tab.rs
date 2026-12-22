@@ -302,7 +302,7 @@ pub(super) struct Sidebar {
     pub open: bool,
     pub panel: Panel,
     /// The Annotations tab's filter and prepared list.
-    pub notes_query: Option<Entity<Field>>,
+    pub notes_query: Option<Entity<crate::ui::SearchField>>,
     pub notes: Option<super::comments::NoteList>,
     /// Scroll state for the outer Annotations panel container when short windows overflow.
     pub annotations_scroll: gpui::ScrollHandle,
@@ -1315,10 +1315,7 @@ impl Viewer {
             match sidebar.panel {
                 Panel::Pages => window.focus(&sidebar.focuses.rail, cx),
                 Panel::Annotations => {
-                    let notes = sidebar
-                        .notes_query
-                        .get_or_insert_with(|| cx.new(|cx| Field::sidebar("", cx)))
-                        .clone();
+                    let notes = sidebar.notes_filter(cx);
                     window.focus(&notes.focus_handle(cx), cx);
                 }
                 Panel::Bookmarks => window.focus(&sidebar.focuses.outline, cx),
@@ -1507,10 +1504,7 @@ impl Viewer {
                 }
                 Some(strings.count("export.pageCount", total))
             }
-            Panel::Annotations => self
-                .live_annotation_count()
-                .filter(|&n| n > 0)
-                .map(|n| n.to_string()),
+            Panel::Annotations => None,
             Panel::Bookmarks => self
                 .document
                 .as_ref()
@@ -2451,6 +2445,56 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn quit_cannot_acknowledge_a_changed_recovered_note_when_import_is_cancelled(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::store::{Store, directory::DocumentDirectory};
+        let dir = crate::store::testing::scratch("recovered-note-quit");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let store = Store::open(&dir.join("store")).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        note.text = "stored".into();
+        let edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        let permit = Arc::new(());
+        edits
+            .store_drafts(
+                &revision,
+                &[("tab".into(), note.clone())].into(),
+                &Arc::downgrade(&permit),
+            )
+            .unwrap();
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let original = directory.state().drafts.unwrap();
+        let (edits, notes) =
+            PilotEdit::recover(path.clone(), &store, directory, "tab", |_| Some(PAGE)).unwrap();
+        install(cx, Some(dir.clone()), Some(store.clone()));
+        let shared = cx.update(|cx| document::recovered(path, edits, notes, cx));
+        shared.update(cx, |doc, cx| {
+            doc.import(cx);
+            assert_eq!(doc.flush_drafts(cx).try_recv().unwrap(), Some(true));
+            note.text.push_str(" and changed");
+            doc.set_note("tab", Some(note), cx);
+            let mut pending = doc.flush_drafts(cx);
+            assert_eq!(pending.try_recv().unwrap(), None);
+            doc.cancel_import(cx);
+            assert_eq!(pending.try_recv().unwrap(), Some(false));
+            assert!(matches!(
+                doc.begin_save(None, &revision, Arc::from([PAGE]), false, cx),
+                Some(Err(error)) if error.code == "busy"
+            ));
+        });
+        cx.run_until_parked();
+        drop(shared);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        assert_eq!(directory.state().drafts, Some(original));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn linked_note_warns_until_a_rejected_recovery_write_succeeds(cx: &mut TestAppContext) {
         let dir = crate::store::testing::scratch("linked-note-warning");
         let path = dir.join("sample.pdf");
@@ -3338,6 +3382,69 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_import_accepts_ink_and_notes_and_undo_keeps_the_saved_page(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{pilot_edit::NoteDraft, viewport::editor::Tool};
+        let (dir, view, cx) = editable_tab("while-reading", cx);
+        let shared = cx.update(|_, cx| view.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.edits = Some(PilotEdit::new(dir.join("sample.pdf"), None));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let bounds = page_bounds(&view, cx).unwrap();
+        let at = bounds.origin + gpui::point(px(40.), px(50.));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let focus = viewer.focus_state(window, cx);
+                assert!(Action::Draw.state(focus).enabled);
+                assert!(!Action::DeletePages.state(focus).enabled);
+                viewer.arm(Tool::Draw, cx);
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
+                viewer.stroke_end(cx);
+                viewer.arm(Tool::Note, cx);
+                assert!(viewer.note_pointer(at, window, cx));
+            })
+        });
+        cx.simulate_input("Made during import");
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.commit_note(window, cx)));
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                let edits = doc.edits.as_mut().unwrap();
+                assert_eq!(edits.live().count(), 2);
+                assert!(edits.needs_import_for_save());
+                let mut saved = NoteDraft::sticky(3, PAGE, [62., 188.], "#00ffff")
+                    .unwrap()
+                    .annotation()
+                    .clone();
+                saved.fields["contents"] = json!("From the PDF");
+                saved.identity.pdf_ref = Some("17 0 R".into());
+                edits.import(vec![saved], "rev-1").unwrap();
+                assert!(!edits.needs_import_for_save());
+                assert!(
+                    edits
+                        .live()
+                        .any(|note| note.fields.get("contents")
+                            == Some(&json!("Made during import")))
+                );
+                assert_eq!(edits.live().count(), 3);
+                assert!(edits.undo() && edits.undo());
+                assert_eq!(edits.live().count(), 1);
+                assert_eq!(edits.live().next().unwrap().page_index, 3);
+                assert!(!edits.dirty());
+                assert!(edits.redo() && edits.redo());
+                assert_eq!(edits.live().count(), 3);
+                cx.notify();
+            })
+        });
         let _ = fs::remove_dir_all(dir);
     }
 

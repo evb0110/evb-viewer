@@ -671,7 +671,7 @@ fn labels_bookmarks_and_the_opening_page_save_and_follow_a_page_operation() {
     let mut check = check("metadata", 4);
     check
         .edits
-        .import_metadata(PilotEdit::read_metadata(&check.source).unwrap());
+        .import_metadata(super::metadata::read(&check.source, 4).unwrap());
     let read = check.edits.metadata().clone();
     assert_eq!(read.bookmarks.as_deref(), Some(&[][..]));
     assert_eq!(read.opening, Some(Opening(None)));
@@ -901,4 +901,102 @@ fn label_write_keeps_the_width_and_direction_of_a_quarter_turned_drag() {
         assert!((frame.width * 200. - 180.).abs() < 0.01);
         assert!((frame.left - 0.05).abs() < 1e-5 && (frame.top - 0.05).abs() < 1e-5);
     }
+}
+
+/// ED-36: editing a partial inventory must never turn an omission into a deletion.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn unscanned_annotations_survive_edits_save_delete_and_undo() {
+    const COUNT: usize = 2280;
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("partial.pdf");
+    numbered_with_notes(&source, COUNT, None, &[0, COUNT - 1]);
+    let store =
+        Store::open(&PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("partial"))
+            .unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    let (entities, inventory, _) =
+        super::kinds::read_inventory(&source, COUNT, 1, &crate::jobs::Stop::default(), 1).unwrap();
+    assert!(!inventory.complete);
+    assert_eq!(entities.len(), 1);
+    assert_eq!(entities[0].page_index, 0);
+    edits.import(entities, &revision).unwrap();
+    let mut check = Check {
+        original: fs::read(&source).unwrap(),
+        source,
+        revision,
+        edits,
+    };
+    let verify = |pdf: &Path, last: usize| {
+        let saved = PilotEdit::read_annotations(pdf).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0].fields["contents"], "Edited");
+        assert_eq!(saved[1].identity.id, "marker-2279");
+        assert_eq!(saved[1].fields["contents"], "Preserve 2279");
+        assert_eq!(saved[1].page_index as usize, last - 1);
+        let output = Command::new("pdftotext")
+            .args(["-f", &last.to_string(), "-l", &last.to_string()])
+            .arg(pdf)
+            .arg("-")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "Page number 2280"
+        );
+    };
+    check
+        .edits
+        .update(
+            "marker-0",
+            [("contents".into(), "Edited".into())].into_iter().collect(),
+        )
+        .unwrap();
+    check
+        .edits
+        .save(None, &check.revision, &boxes(&check))
+        .unwrap();
+    verify(&check.source, COUNT);
+    fs::copy(&check.source, root.join("saved.pdf")).unwrap();
+    run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
+    verify(&current(&check), COUNT - 1);
+    check
+        .edits
+        .save(None, &check.revision, &boxes(&check))
+        .unwrap();
+    verify(&check.source, COUNT - 1);
+    fs::copy(&check.source, root.join("deleted.pdf")).unwrap();
+    assert!(check.edits.undo());
+    verify(&current(&check), COUNT);
+    check
+        .edits
+        .save(None, &check.revision, &boxes(&check))
+        .unwrap();
+    verify(&check.source, COUNT);
+}
+
+/// ED-36: a large book with few notes still has a complete editable inventory.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn large_book_includes_notes_after_page_two_thousand() {
+    const COUNT: usize = 2280;
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("large.pdf");
+    numbered_with_notes(&source, COUNT, None, &[0, COUNT - 1]);
+    let (entities, inventory, _) = super::kinds::read_inventory(
+        &source,
+        COUNT,
+        1,
+        &crate::jobs::Stop::default(),
+        super::MAX_ANNOTATION_RECORDS,
+    )
+    .unwrap();
+    assert!(inventory.complete, "{inventory:?}");
+    assert_eq!(inventory.scanned_page_count, COUNT);
+    assert_eq!(entities.len(), 2);
+    assert_eq!(entities[1].identity.id, "marker-2279");
+    assert_eq!(entities[1].page_index as usize, COUNT - 1);
+    assert_eq!(entities[1].fields["contents"], "Preserve 2279");
 }

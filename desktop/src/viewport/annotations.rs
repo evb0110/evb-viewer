@@ -142,7 +142,7 @@ impl Viewer {
         let entity = if let Some(draft) = &self.editor.image {
             draft
         } else {
-            if self.editor.selected.len() != 1 || self.editor.blocked() || !self.editable() {
+            if self.editor.selected.len() != 1 || self.editor.blocked() || !self.can_annotate() {
                 return false;
             }
             let Some(selected) = doc
@@ -186,7 +186,7 @@ impl Viewer {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.editable() || self.editor.blocked() || self.editor.tool.is_some() {
+        if !self.can_annotate() || self.editor.blocked() || self.editor.tool.is_some() {
             return false;
         }
         let Some(id) = self.point_hit(position).and_then(|hit| hit.annotation) else {
@@ -233,13 +233,13 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.editable() || self.editor.blocked() {
+        if !self.can_annotate() || self.editor.blocked() {
             return false;
         }
         let Some(doc) = &self.document else {
             return false;
         };
-        let Some(edits) = doc.edits.as_ref().filter(|edits| edits.ready()) else {
+        let Some(edits) = doc.edits.as_ref() else {
             return false;
         };
         let Some((page_index, at)) = doc.marker_at(position) else {

@@ -282,24 +282,47 @@ impl Viewer {
             .map_or(Value::Null, summary)
     }
 
-    fn agent_inventory(&self, uri: Value, key: &str, items: Vec<Value>) -> Value {
+    fn agent_inventory(&self, uri: Value, key: &str, items: Vec<Value>, cx: &gpui::App) -> Value {
         let total = self.pages().len();
         let ready = self.agent_edits().is_ok_and(PilotEdit::ready);
+        let inventory = self.shared().and_then(|doc| doc.read(cx).inventory());
         let mut out = Map::new();
         out.insert("uri".into(), uri);
         out.insert("tabId".into(), self.tab.id.clone().into());
         out.insert(
             "status".into(),
-            if ready { "ready" } else { "loading" }.into(),
+            if ready {
+                "ready"
+            } else if inventory.is_some() {
+                "error"
+            } else {
+                "loading"
+            }
+            .into(),
         );
         out.insert("count".into(), items.len().into());
-        out.insert("inventoryComplete".into(), ready.into());
-        out.insert("inventoryOmissions".into(), json!([]));
+        out.insert(
+            "inventoryComplete".into(),
+            inventory.map_or(ready, |i| i.complete).into(),
+        );
+        out.insert(
+            "inventoryOmissions".into(),
+            inventory
+                .into_iter()
+                .flat_map(|i| &i.omissions)
+                .map(|o| Value::from(o.as_str()))
+                .collect(),
+        );
         out.insert(
             "inventoryScannedPageCount".into(),
-            (if ready { total } else { 0 }).into(),
+            inventory
+                .map_or(if ready { total } else { 0 }, |i| i.scanned_page_count)
+                .into(),
         );
-        out.insert("inventoryTotalPageCount".into(), total.into());
+        out.insert(
+            "inventoryTotalPageCount".into(),
+            inventory.map_or(total, |i| i.total_page_count).into(),
+        );
         out.insert("inventoryFailedPageCount".into(), 0.into());
         out.insert(key.into(), items.into());
         Value::Object(out)
@@ -322,7 +345,7 @@ impl Viewer {
         match id {
             "annotation.list" => {
                 let items = self.agent_edits()?.live().map(summary).collect();
-                done(self.agent_inventory(uri("annotations"), "annotations", items))
+                done(self.agent_inventory(uri("annotations"), "annotations", items, cx))
             }
             "annotation.list_notes" => {
                 let open = self.editor.note_draft(cx);
@@ -349,7 +372,7 @@ impl Viewer {
                         note
                     })
                     .collect();
-                done(self.agent_inventory(uri("notes"), "notes", notes))
+                done(self.agent_inventory(uri("notes"), "notes", notes, cx))
             }
             "annotation.focus" => {
                 let entity = self.agent_find(input)?;
