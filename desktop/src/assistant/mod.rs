@@ -14,6 +14,7 @@ pub mod runtime;
 pub mod scope;
 pub mod secrets;
 pub mod server;
+mod shell_environment;
 pub mod token;
 pub mod usage;
 pub mod workspace;
