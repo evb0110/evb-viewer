@@ -728,12 +728,18 @@ impl Viewer {
             .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
             .py(px(tokens::SPACE_2XL * scale))
             .rounded(px(tokens::CONTROL_RADIUS))
-            // The border is always there, so selection moves nothing.
             .border_1()
-            .border_l_2()
             .border_color(gpui::transparent_black())
             .when(current, |row| {
-                row.bg(theme.selected).border_color(theme.primary)
+                row.bg(theme.selected).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(px(3. * scale))
+                        .bg(theme.primary),
+                )
             })
             .when(!current, |row| row.hover(move |row| row.bg(theme.hover)))
             .when(cursor && ring, |row| row.border_color(focus_ring(cx)))

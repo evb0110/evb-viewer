@@ -2056,6 +2056,7 @@ impl Viewer {
                         cx,
                     )
                     .icon(Some("ph:magnifying-glass"))
+                    .icon_size(tokens::TOOLBAR_ICON_SIZE)
                     .clear_button(
                         strings.text("search.clearSearchLabel").to_owned(),
                         move |window, cx| {

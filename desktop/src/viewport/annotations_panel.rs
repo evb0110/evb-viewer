@@ -653,7 +653,9 @@ impl Viewer {
             .debug_selector(|| "annotation-inspector".into())
             .role(Role::Region)
             .aria_label(heading.clone())
-            .flex_none()
+            .flex_basis(px(244. * scale))
+            .flex_shrink_1()
+            .min_h(px(68. * scale))
             .flex()
             .flex_col()
             .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
@@ -668,12 +670,20 @@ impl Viewer {
             }))
             .child(
                 div()
+                    .flex_none()
                     .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .child(heading),
             )
-            .child(body)
+            .child(
+                div()
+                    .id("annotation-inspector-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .into_any_element()
     }
 
@@ -1474,6 +1484,30 @@ mod tests {
             max_scroll_y > px(0.0),
             "320 px window must scroll the annotations panel so tools, list, and inspector remain reachable"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn tool_defaults_keeps_its_height_and_divider_when_switching_tools(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-defaults-layout", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let idle = cx.debug_bounds("annotation-inspector").unwrap();
+        assert_eq!(idle.size.height, px(244.));
+        for tool in [Tool::Draw, Tool::Note] {
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(tool, cx)));
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("annotation-inspector"), Some(idle));
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
