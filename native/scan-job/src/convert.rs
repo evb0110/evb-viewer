@@ -754,16 +754,18 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     Some(fallback),
                 );
             }
-            if options.preview.is_none()
-                && total == count
-                && options.settings["outputMode"] == "auto"
-                && !s.complete
-                && options.settings["preserveOriginalQuality"] != true
-            {
-                return Err(format!("Page {n} has incomplete source raster inventory").into());
-            }
         }
         let page = s.page(index, &options.settings, &record, false)?;
+        if keep
+            && !page.options.excluded
+            && options.preview.is_none()
+            && total == count
+            && options.settings["outputMode"] == "auto"
+            && !s.complete
+            && options.settings["preserveOriginalQuality"] != true
+        {
+            return Err(format!("Page {n} has incomplete source raster inventory").into());
+        }
         canvas_acc.add(&page, &record);
         if keep {
             records[index] = record;

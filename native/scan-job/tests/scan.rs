@@ -1912,3 +1912,111 @@ fn open_detection_preview_does_not_size_canvas_from_unclassified_spreads(
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn excluded_sheet_with_incomplete_inventory_does_not_refuse_whole_auto_job(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Page 1: plain vector page (complete inventory).
+    // Page 2: valid OCMD with /VE visibility expression (incomplete inventory).
+    let p1_stream = b"BT /F1 12 Tf 20 80 Td (Page one) Tj ET";
+    let p2_stream = b"/OC /MC0 BDC 0 0 0 rg 10 10 40 40 re f EMC";
+    let pdf = write_pdf_objects(
+        &[
+            (
+                1,
+                b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [7 0 R] /D << /BaseState /ON >> >> >>".to_vec(),
+            ),
+            (2, b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 140] /Resources << /Font << /F1 9 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            ),
+            (
+                4,
+                format!(
+                    "<< /Length {} >>\nstream\n{}\nendstream",
+                    p1_stream.len(),
+                    std::str::from_utf8(p1_stream)?
+                )
+                .into_bytes(),
+            ),
+            (
+                5,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 140] /Resources << /Properties << /MC0 8 0 R >> >> /Contents 6 0 R >>".to_vec(),
+            ),
+            (
+                6,
+                format!(
+                    "<< /Length {} >>\nstream\n{}\nendstream",
+                    p2_stream.len(),
+                    std::str::from_utf8(p2_stream)?
+                )
+                .into_bytes(),
+            ),
+            (7, b"<< /Type /OCG /Name (LayerA) >>".to_vec()),
+            (8, b"<< /Type /OCMD /VE [/And 7 0 R] >>".to_vec()),
+            (
+                9,
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            ),
+        ],
+        1,
+    );
+
+    let dir = std::env::temp_dir().join(format!("scan-r42-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("ocmd.pdf");
+    fs::write(&src, pdf)?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+
+    // Included page 2 still fails the whole-document Auto inventory check.
+    let included_err = convert(
+        &host,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": "force-single",
+                "outputMode": "auto",
+                "crop": false,
+                "matchPageSize": false,
+                "pageOverrides": {}
+            }),
+            ..Default::default()
+        },
+    )
+    .expect_err("included page with incomplete inventory must fail whole-document auto");
+    assert!(
+        included_err
+            .to_string()
+            .contains("Page 2 has incomplete source raster inventory"),
+        "unexpected error: {included_err}"
+    );
+
+    // Excluding page 2 lets the whole-document Auto run publish page 1.
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": "force-single",
+                "outputMode": "auto",
+                "crop": false,
+                "matchPageSize": false,
+                "pageOverrides": { "2": { "excluded": true } }
+            }),
+            ..Default::default()
+        },
+    )?;
+    let summary = report.summary.unwrap();
+    assert_eq!(summary.input_pages, 2);
+    assert_eq!(summary.output_pages, 1);
+    assert_eq!(summary.excluded_pages, 1);
+    assert_eq!(report.output_mappings.len(), 2);
+    assert_eq!(report.output_mappings[1]["sourcePage"], 2);
+    assert_eq!(report.output_mappings[1]["excluded"], true);
+
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
