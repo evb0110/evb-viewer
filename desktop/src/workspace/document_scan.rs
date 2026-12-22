@@ -346,6 +346,7 @@ impl SharedDocument {
             Err(Ended::Stopped) => ("stopped".to_owned(), DetectionOutcome::Stopped),
             Err(Ended::Failed(code)) => (format!("failed:{code}"), DetectionOutcome::Failed),
         };
+        let measured = result.as_ref().map_or(0, |records| records.pages.len());
         let settled = self.scan.settle(serial, result);
         session::log(
             json!({"event": "scan-detect-finished", "outcome": outcome_label,
@@ -358,7 +359,6 @@ impl SharedDocument {
             } else {
                 match outcome_kind {
                     DetectionOutcome::Ready => {
-                        let page_count = queued.page_boxes.len() as u32;
                         let launched = (|| -> Result<(), &'static str> {
                             let (basis, lease) =
                                 self.scan_basis().ok_or("scanCleanup.noDocument")?;
@@ -390,9 +390,6 @@ impl SharedDocument {
                         if let Err(key) = launched {
                             self.scan.ran = Some(RunEnd::Failed(key));
                         }
-                        if page_count > 0 {
-                            self.ensure_scan_detection(page_count, cx);
-                        }
                     }
                     DetectionOutcome::Stopped => {
                         self.scan.ran = Some(RunEnd::Stopped);
@@ -402,6 +399,10 @@ impl SharedDocument {
                     }
                 }
             }
+        }
+        // It may have measured the settings of a queued run; the review's own may differ by now.
+        if settled && measured > 0 {
+            self.ensure_scan_detection(measured as u32, cx);
         }
         settled
     }
@@ -1137,13 +1138,15 @@ mod tests {
                 );
 
                 // Settling detection starts the queued run with the frozen settings and page list.
-                let records = Records::for_test(
-                    dir.path(),
-                    basis,
-                    frozen_options.detection_signature(),
-                    vec![sample_record(1), sample_record(2)],
-                );
-                assert!(doc.finish_scan_detection(detect_serial, Ok(records), cx));
+                let frozen_records = || {
+                    Records::for_test(
+                        dir.path(),
+                        basis.clone(),
+                        frozen_options.detection_signature(),
+                        vec![sample_record(1), sample_record(2)],
+                    )
+                };
+                assert!(doc.finish_scan_detection(detect_serial, Ok(frozen_records()), cx));
                 let run = doc.scan.run.as_ref().expect("queued run launched");
                 assert_eq!(run.options, frozen_options);
                 assert_eq!(run.pages, vec![1, 2]);
@@ -1151,6 +1154,12 @@ mod tests {
                 assert_eq!(doc.scan.options.margins_mm, Margins::all(15.0));
                 assert!(doc.scan.options.page(2).excluded);
                 doc.stop_scan_run(cx);
+                doc.stop_scan_detection(cx);
+
+                // Detection that measured a cancelled run's settings is followed by the review's own.
+                let serial = doc.scan.begin(basis.clone(), 2).serial;
+                assert!(doc.finish_scan_detection(serial, Ok(frozen_records()), cx));
+                assert!(doc.scan.detecting.is_some());
                 doc.stop_scan_detection(cx);
             });
         });
