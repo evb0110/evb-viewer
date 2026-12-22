@@ -2400,6 +2400,7 @@ export default {
             passwordPromptLabel: 'Palavra-passe',
             passwordPromptOpen: 'Abrir',
             passwordPromptIncorrect: 'A palavra-passe está incorreta. Tente novamente.',
+            passwordPromptTooLong: 'A palavra-passe excede o limite de {limit} bytes.',
             unsupportedEncryption: 'Este PDF usa uma encriptação que o EVB Viewer não consegue abrir.',
             djvuRasterLimit: 'Esta página DjVu é demasiado grande para ser apresentada em resolução total.',
             djvuComponentsRequired:

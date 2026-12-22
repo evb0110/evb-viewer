@@ -522,7 +522,7 @@ impl Viewer {
             Some(doc) => match &doc.source {
                 super::Source::Djvu(djvu) => (
                     djvu.source_dpi,
-                    !djvu.outline.is_empty(),
+                    djvu.outline.as_ref().is_some_and(|o| !o.is_empty()),
                     djvu_source_pixels(&doc.pages, total, djvu.source_dpi),
                 ),
                 _ => (None, false, 0),

@@ -324,13 +324,13 @@ fn page_count(path: &Path) -> Result<u32, Error> {
     Ok(engine::read_page_sizes(path)?.page_count)
 }
 
-/// The engine job of `op` on a `count`-page document, its inputs after the edited one, and its map.
+/// The engine jobs of `op` on a `count`-page document, its inputs after the edited one, and its map.
 /// `insert`: the PDF an insertion takes its pages from.
-fn job(
+fn jobs(
     op: &PageOp,
     count: u32,
     insert: Option<&Path>,
-) -> Result<(Value, Vec<PathBuf>, PageMap), Error> {
+) -> Result<(Vec<Value>, Vec<PathBuf>, PageMap), Error> {
     let structure = |operation: &str, pages: Vec<u32>| json!({"kind": "pdf-operation", "options": {"operation": operation, "pages": pages}});
     let mutation = |payload: Value| {
         let mut payload = payload;
@@ -339,47 +339,60 @@ fn job(
             "operation": "saveMutationsReported", "afterPage": 0, "payload": payload}})
     };
     let map_error = |error| failed(op, error);
+    let batch_size = super::kinds::limits::PAGE_GEOMETRY_MUTATIONS.max(1);
     Ok(match op {
         PageOp::Rotate { pages, angle } => {
             if ![90, 180, 270].contains(angle) {
                 return Err(failed(op, "Invalid rotation"));
             }
             let map = PageMap::touch(count, pages).map_err(map_error)?;
-            let rotations: Vec<Value> = pages
-                .iter()
-                .map(|page| json!({"pageIndex": page, "angle": angle}))
+            let batched: Vec<Value> = pages
+                .chunks(batch_size)
+                .map(|chunk| {
+                    let rotations: Vec<Value> = chunk
+                        .iter()
+                        .map(|page| json!({"pageIndex": page, "angle": angle}))
+                        .collect();
+                    mutation(json!({"pageRotations": rotations}))
+                })
                 .collect();
-            (
-                mutation(json!({"pageRotations": rotations})),
-                Vec::new(),
-                map,
-            )
+            (batched, Vec::new(), map)
         }
         PageOp::Crop { pages, margins } => {
             if !margins.valid() {
                 return Err(failed(op, "Invalid crop margins"));
             }
             let map = PageMap::touch(count, pages).map_err(map_error)?;
-            let crops: Vec<Value> = pages
-                .iter()
-                .map(|page| {
-                    json!({"pageIndex": page, "top": margins.top, "bottom": margins.bottom,
-                        "left": margins.left, "right": margins.right, "physical": true})
+            let batched: Vec<Value> = pages
+                .chunks(batch_size)
+                .map(|chunk| {
+                    let crops: Vec<Value> = chunk
+                        .iter()
+                        .map(|page| {
+                            json!({"pageIndex": page, "top": margins.top, "bottom": margins.bottom,
+                                "left": margins.left, "right": margins.right, "physical": true})
+                        })
+                        .collect();
+                    mutation(json!({"pageCrops": crops}))
                 })
                 .collect();
-            (mutation(json!({"pageCrops": crops})), Vec::new(), map)
+            (batched, Vec::new(), map)
         }
         PageOp::RemoveCrop { pages } => {
             let map = PageMap::touch(count, pages).map_err(map_error)?;
-            (
-                mutation(json!({"pageCropRemovals": pages})),
-                Vec::new(),
-                map,
-            )
+            let batched: Vec<Value> = pages
+                .chunks(batch_size)
+                .map(|chunk| mutation(json!({"pageCropRemovals": chunk})))
+                .collect();
+            (batched, Vec::new(), map)
         }
         PageOp::Delete { pages } => {
             let map = PageMap::delete(count, pages).map_err(map_error)?;
-            (structure("deletePages", one_based(pages)), Vec::new(), map)
+            (
+                vec![structure("deletePages", one_based(pages))],
+                Vec::new(),
+                map,
+            )
         }
         PageOp::Move { pages, insert_at } => {
             let map = PageMap::move_pages(count, pages, *insert_at).map_err(map_error)?;
@@ -391,7 +404,7 @@ fn job(
                     PageSlot::Inserted => unreachable!("a move inserts nothing"),
                 })
                 .collect();
-            (structure("reorderPages", order), Vec::new(), map)
+            (vec![structure("reorderPages", order)], Vec::new(), map)
         }
         PageOp::Insert { after, .. } => {
             let source = insert.expect("an insertion has its source PDF");
@@ -399,7 +412,7 @@ fn job(
             let map = PageMap::insert(count, *after, inserted).map_err(map_error)?;
             let job = json!({"kind": "pdf-operation",
                 "options": {"operation": "insertPages", "afterPage": after}});
-            (job, vec![source.to_owned()], map)
+            (vec![job], vec![source.to_owned()], map)
         }
     })
 }
@@ -455,22 +468,38 @@ impl PageTicket {
             }
             _ => None,
         };
-        let (job, extra, map) = job(
+        let (batched_jobs, extra, map) = jobs(
             &op,
             count,
             insertion.as_ref().map(|(_, path)| path.as_path()),
         )?;
-        let inputs: Vec<&Path> = std::iter::once(base.as_path())
-            .chain(extra.iter().map(PathBuf::as_path))
-            .collect();
-        let scratch = Scratch::create()?;
-        let result = engine::run(&inputs, &scratch, job).map_err(|error| failed(&op, error))?;
-        let Some(output) = result.output else {
+        let mut current = base.clone();
+        let mut step_scratch: Option<Scratch> = None;
+        let mut last_report = Value::Null;
+        let mut produced = false;
+        for step in batched_jobs {
+            let inputs: Vec<&Path> = std::iter::once(current.as_path())
+                .chain(extra.iter().map(PathBuf::as_path))
+                .collect();
+            let scratch = Scratch::create()?;
+            let result =
+                engine::run(&inputs, &scratch, step).map_err(|error| failed(&op, error))?;
+            let Some(next_output) = result.output else {
+                continue;
+            };
+            current = next_output;
+            step_scratch = Some(scratch);
+            last_report = result.report;
+            produced = true;
+        }
+        if !produced {
             return Ok(None);
-        };
+        }
+        let output = current;
+        let _keep_scratch = step_scratch;
         // The result must reopen with the pages the operation predicts.
         let predicted = map.next_count();
-        if result.report["pageCount"].as_u64() != Some(u64::from(predicted))
+        if last_report["pageCount"].as_u64() != Some(u64::from(predicted))
             || page_count(&output)? != predicted
         {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
@@ -610,7 +639,46 @@ pub fn extract_name(document: &Path, pages: &[u32]) -> String {
         });
         index += 1;
     }
-    format!("{stem} ({}).pdf", runs.join(","))
+    let ranges = runs.join(",");
+    let candidate = format!("{stem} ({ranges}).pdf");
+    let max_bytes = crate::store::publication::MAX_PATH_COMPONENT_BYTES;
+    if candidate.len() <= max_bytes {
+        return candidate;
+    }
+    // Keep the `.pdf` extension and stay within the 255-byte filesystem component limit.
+    let summary = if sorted.len() > 1 {
+        format!(
+            "{}-{} ({} pages)",
+            sorted[0],
+            sorted[sorted.len() - 1],
+            sorted.len()
+        )
+    } else {
+        ranges
+    };
+    let suffix = format!(" ({summary}).pdf");
+    if suffix.len() >= max_bytes {
+        let fallback = format!("extract ({} pages).pdf", sorted.len());
+        return format!("{}.pdf", truncate_utf8(&fallback, max_bytes - 4));
+    }
+    let stem_budget = max_bytes - suffix.len();
+    let trimmed_stem = truncate_utf8(&stem, stem_budget).trim_end();
+    if trimmed_stem.is_empty() {
+        format!("document{suffix}")
+    } else {
+        format!("{trimmed_stem}{suffix}")
+    }
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 #[cfg(test)]
@@ -623,10 +691,96 @@ mod tests {
             extract_name(Path::new("/home/example/book.pdf"), &[4, 0, 1, 2, 6]),
             "book (1-3,5,7).pdf"
         );
+        let many_odd: Vec<u32> = (0..200).map(|i| i * 2).collect();
+        let long_stem = "Документ_".repeat(30);
+        let clamped = extract_name(Path::new(&format!("/tmp/{long_stem}.pdf")), &many_odd);
+        assert!(
+            clamped.len() <= crate::store::publication::MAX_PATH_COMPONENT_BYTES,
+            "extract_name exceeded 255 bytes: {}",
+            clamped.len()
+        );
+        assert!(clamped.ends_with(".pdf"), "{clamped}");
         let date = modified_at();
         assert!(
             date.starts_with("D:") && date.ends_with('Z') && date.len() == 17,
             "{date}"
+        );
+    }
+
+    #[test]
+    fn rotate_crop_and_remove_crop_split_into_10k_page_batches() {
+        let pages: Vec<u32> = (0..10_001).collect();
+        let (rotate_jobs, _, _) = jobs(
+            &PageOp::Rotate {
+                pages: pages.clone(),
+                angle: 90,
+            },
+            10_001,
+            None,
+        )
+        .unwrap();
+        assert_eq!(rotate_jobs.len(), 2);
+        assert_eq!(
+            rotate_jobs[0]["options"]["payload"]["pageRotations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            10_000
+        );
+        assert_eq!(
+            rotate_jobs[1]["options"]["payload"]["pageRotations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let margins = Margins {
+            top: 0.1,
+            bottom: 0.1,
+            left: 0.1,
+            right: 0.1,
+        };
+        let (crop_jobs, _, _) = jobs(
+            &PageOp::Crop {
+                pages: pages.clone(),
+                margins,
+            },
+            10_001,
+            None,
+        )
+        .unwrap();
+        assert_eq!(crop_jobs.len(), 2);
+        assert_eq!(
+            crop_jobs[0]["options"]["payload"]["pageCrops"]
+                .as_array()
+                .unwrap()
+                .len(),
+            10_000
+        );
+        assert_eq!(
+            crop_jobs[1]["options"]["payload"]["pageCrops"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let (remove_jobs, _, _) = jobs(&PageOp::RemoveCrop { pages }, 10_001, None).unwrap();
+        assert_eq!(remove_jobs.len(), 2);
+        assert_eq!(
+            remove_jobs[0]["options"]["payload"]["pageCropRemovals"]
+                .as_array()
+                .unwrap()
+                .len(),
+            10_000
+        );
+        assert_eq!(
+            remove_jobs[1]["options"]["payload"]["pageCropRemovals"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
         );
     }
 

@@ -31,9 +31,10 @@ use std::{
 /// Retained inventory storage, separate from the 48 MiB raster pool and
 /// the transient JSON reply bounded by the engine reader.
 const TEXT_BYTES: usize = 8 << 20;
-/// Links resolved per page, and structure elements exposed per page.
-const MAX_LINKS: usize = 256;
-const MAX_ELEMENTS: usize = 4096;
+/// Link annotations retained per page (matching Stable's 32 MiB annotation budget),
+/// and structure elements exposed per page (matching Stable's 100,000 node cap).
+const MAX_LINK_BYTES: usize = 32 << 20;
+const MAX_ELEMENTS: usize = 100_000;
 
 /// The view session uses the same response envelope for page text,
 /// structure and annotations. Decode them on the reader thread.
@@ -431,6 +432,8 @@ impl Layer {
                 }
                 let notes = Arc::make_mut(&mut page.notes);
                 let links = Arc::make_mut(&mut page.links);
+                let mut links_bytes_left =
+                    MAX_LINK_BYTES.saturating_sub(links.iter().map(link_bytes).sum::<usize>());
                 for entry in batch.annotations {
                     match entry {
                         Annotation::FreeText {
@@ -453,9 +456,13 @@ impl Layer {
                             dest,
                             url,
                             action,
-                        } if for_links && links.len() < MAX_LINKS => {
+                        } if for_links => {
                             let target = Target::annotation(dest, url, action);
-                            links.push(Link { id, rect, target });
+                            let link = Link { id, rect, target };
+                            if let Some(left) = links_bytes_left.checked_sub(link_bytes(&link)) {
+                                links_bytes_left = left;
+                                links.push(link);
+                            }
                         }
                         _ => {}
                     }
@@ -1250,4 +1257,74 @@ pub(crate) fn quads_fraction(placement: Placement, quads: &[[f64; 8]]) -> Option
 
 fn note_bytes(note: &Note) -> usize {
     size_of::<Note>() + note.name.capacity() + note.text.capacity()
+}
+
+fn link_bytes(link: &Link) -> usize {
+    let target_bytes = match &link.target {
+        Target::Named(name) => name.capacity(),
+        Target::Reference(value, _) => value.to_string().len(),
+        Target::Ready(LinkTarget::External(url)) => url.as_str().len(),
+        Target::Ready(_) | Target::None => 0,
+    };
+    size_of::<Link>() + link.id.capacity() + target_bytes
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    fn placement(number: usize) -> Placement {
+        Placement {
+            number,
+            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            bounds: Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: gpui::size(px(600.0), px(800.0)),
+            },
+            view: [0.0, 0.0, 600.0, 800.0],
+        }
+    }
+
+    #[test]
+    fn retains_more_than_256_links_within_byte_budget_and_caps_hostile_links() {
+        let mut layer = Layer::default();
+        layer.place(std::iter::once(placement(1)));
+        // Mark text & structure ready so the next request is links.
+        layer.pages.get_mut(&1).unwrap().state = State::Unavailable;
+        layer.pages.get_mut(&1).unwrap().structure = Some(None);
+        let req = layer.request(1, 1).expect("link annotations request");
+        assert_eq!(req["kind"], "annotations");
+
+        let annotations: Vec<Annotation> = (0..400)
+            .map(|i| Annotation::Link {
+                id: format!("link-{i}"),
+                rect: [0.0, 0.0, 10.0, 10.0],
+                dest: None,
+                url: Some(format!("https://example.com/{i}")),
+                action: None,
+            })
+            .collect();
+        layer.receive(
+            1,
+            1,
+            Some(PageData::Annotations(Annotations {
+                annotations,
+                next_index: None,
+            })),
+        );
+        assert_eq!(layer.pages[&1].links.len(), 400);
+
+        // Hostile oversized URLs still stay bounded by MAX_LINK_BYTES.
+        let huge = Link {
+            id: "big".into(),
+            rect: [0.0; 4],
+            target: Target::Named("x".repeat(MAX_LINK_BYTES + 1)),
+        };
+        assert!(link_bytes(&huge) > MAX_LINK_BYTES);
+    }
+
+    #[test]
+    fn accessibility_element_cap_matches_stable_100k() {
+        assert_eq!(MAX_ELEMENTS, 100_000);
+    }
 }

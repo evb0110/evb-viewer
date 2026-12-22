@@ -224,6 +224,7 @@ const mutationLimits = [
     ['NOTE_GEOMETRY_UPDATES', 'usize', PDF_NATIVE_MUTATION_LIMITS.noteGeometryUpdates],
     ['NOTE_CHANGES', 'usize', PDF_NATIVE_MUTATION_LIMITS.noteChanges],
     ['TEXT_BOXES', 'usize', PDF_NATIVE_MUTATION_LIMITS.textBoxes],
+    ['PAGE_GEOMETRY_MUTATIONS', 'usize', PDF_NATIVE_MUTATION_LIMITS.pageGeometryMutations],
     ['PAGE_LABEL_RANGES', 'usize', PDF_NATIVE_MUTATION_LIMITS.pageLabelRanges],
     ['BOOKMARK_ITEMS', 'usize', PDF_NATIVE_MUTATION_LIMITS.bookmarkItems],
     ['SHAPES', 'usize', PDF_NATIVE_MUTATION_LIMITS.shapes],
