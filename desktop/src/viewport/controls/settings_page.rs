@@ -1701,6 +1701,7 @@ impl Viewer {
                 },
             )
             .full_width(false)
+            .label_font(display_font)
             .child(shortcuts_content(
                 keys_desc,
                 matched_shortcuts,
@@ -1993,8 +1994,9 @@ impl Viewer {
         }
 
         // 8. About (Stable `SettingsContent.vue`: version + Nightly badge +
-        // "Open About and Acknowledgements →" button; Next omits Sentry copy).
+        // description and "Open About and Acknowledgements →" button).
         let about_title = t("settings.aboutTitle");
+        let about_desc = t("settings.aboutDescription");
         let open_about_label = t("settings.openAbout");
         let nightly_label = t("updates.nightly");
         let legal_title = t("about.legalHeading");
@@ -2002,6 +2004,7 @@ impl Viewer {
         let notices_label = t("about.thirdPartyNoticesLinkLabel");
         let mut about_haystacks = vec![
             about_title.as_str(),
+            &about_desc,
             &open_about_label,
             evb_updater::APP_VERSION,
             &legal_title,
@@ -2084,6 +2087,12 @@ impl Viewer {
                         .flex_col()
                         .gap(px(tokens::SPACE_9XL * scale))
                         .child(version_row)
+                        .child(
+                            div()
+                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                .text_color(theme.muted)
+                                .child(about_desc),
+                        )
                         .child(div().flex().child(open_about_btn))
                         .into_any_element(),
                 ],
@@ -2720,6 +2729,7 @@ mod tests {
             "updates.nightly",
             "settings.aboutTitle",
             "settings.openAbout",
+            "settings.aboutDescription",
             "settings.shortcuts",
             "settings.shortcutsDescription",
             "about.eyebrow",
