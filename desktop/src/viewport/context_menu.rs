@@ -183,16 +183,18 @@ fn annotation_copy_text(entity: &Entity) -> String {
 }
 
 fn annotation_color(entity: &Entity) -> Option<String> {
-    let key = if entity.kind == Kind::Shape {
-        "strokeColor"
+    let raw = if entity.kind == Kind::Shape {
+        entity
+            .fields
+            .get("strokeColor")
+            .or_else(|| entity.fields.get("color"))
     } else {
-        "color"
+        entity.fields.get("color")
     };
-    entity
-        .fields
-        .get(key)
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_lowercase())
+    match crate::history::semantic::color(raw) {
+        Value::String(s) if !s.is_empty() => Some(s),
+        _ => None,
+    }
 }
 
 fn annotation_supports_color(entity: &Entity) -> bool {
@@ -303,6 +305,14 @@ impl Viewer {
                 .and_then(|edits| edits.get(&annot_id))
                 .cloned()
         {
+            // Match Stable: right-clicking an unselected annotation selects it
+            // so the Annotations sidebar and Style Inspector reflect it at once.
+            if !self.editor.selected.contains(&annot_id) {
+                self.editor.select(Some(annot_id.clone()));
+                if let Some(doc) = &mut self.document {
+                    doc.text.clear();
+                }
+            }
             push_separator(&mut entries);
             entries.push(ui::MenuEntry::LabelWithDot {
                 label: strings.text(annotation_kind_key(&entity)).to_owned().into(),

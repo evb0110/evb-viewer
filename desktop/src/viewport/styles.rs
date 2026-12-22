@@ -104,7 +104,7 @@ const SELECTED_TEXT_SIZE: Stepper = Stepper {
 
 const OPACITY: Stepper = Stepper {
     field: "opacity",
-    label: "annotationProperties.opacity",
+    label: "annotations.opacity",
     hint: None,
     less: ("style-opacity-less", "annotations.decreaseOpacity"),
     more: ("style-opacity-more", "annotations.increaseOpacity"),
