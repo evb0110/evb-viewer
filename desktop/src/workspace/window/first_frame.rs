@@ -23,15 +23,22 @@ struct Frame {
     outlines: Outlines,
     place: String,
     areas: [(f64, f64); 2],
+    /// Controls that overlap in a bar or leave it.
+    crowded: Vec<[[f32; 4]; 2]>,
 }
 
 impl Frame {
-    fn new(outlines: Outlines, workspace: &WorkspaceWindow, cx: &App) -> Self {
+    fn new(
+        (outlines, crowded): (Outlines, Vec<[[f32; 4]; 2]>),
+        workspace: &WorkspaceWindow,
+        cx: &App,
+    ) -> Self {
         let (place, areas) = place(workspace, cx);
         Self {
             outlines,
             place,
             areas,
+            crowded,
         }
     }
 
@@ -59,7 +66,7 @@ pub(super) fn record(workspace: &Entity<WorkspaceWindow>, window: &mut Window, c
     if FRAMES.with_borrow(Option::is_some) {
         let workspace = workspace.clone();
         window.defer(cx, move |window, cx| {
-            let frame = Frame::new(outlines(window), workspace.read(cx), cx);
+            let frame = Frame::new(drawn(window, cx), workspace.read(cx), cx);
             FRAMES.with_borrow_mut(|frames| frames.iter_mut().for_each(|f| f.push(frame.clone())));
         });
     }
@@ -76,24 +83,95 @@ fn place(workspace: &WorkspaceWindow, cx: &App) -> (String, [(f64, f64); 2]) {
     (place, [shown, measured])
 }
 
-fn outlines(window: &Window) -> Outlines {
+/// The outlines of the frame, and what overlaps in its toolbars and tab strips.
+fn drawn(window: &Window, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
     let scale = window.scale_factor();
-    let mut frame: Outlines = window
+    let sides = |b: Bounds<gpui::ScaledPixels>| {
+        [
+            b.origin.x.as_f32() / scale,
+            b.origin.y.as_f32() / scale,
+            b.size.width.as_f32() / scale,
+            b.size.height.as_f32() / scale,
+        ]
+    };
+    let mut frame: Vec<_> = window
         .painted_quads()
         .iter()
         .filter(|quad| quad.border_color == gpui::red())
-        .map(|quad| {
-            let b = quad.bounds;
-            [
-                b.origin.x.as_f32() / scale,
-                b.origin.y.as_f32() / scale,
-                b.size.width.as_f32() / scale,
-                b.size.height.as_f32() / scale,
-            ]
-        })
+        .map(|quad| (sides(quad.bounds), sides(quad.content_mask.bounds)))
         .collect();
     frame.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    frame
+    let ui = cx.global::<Settings>().active.scale();
+    let height = |height: f32| (height * ui).round();
+    let toolbar = height(crate::ui::tokens::TOOLBAR_ROW_HEIGHT);
+    let control = height(crate::ui::tokens::TOOLBAR_CONTROL_SIZE);
+    // Each side of an outline has its own clip, together they are what shows of the element.
+    let mut shown: Vec<([f32; 4], [f32; 4])> = Vec::new();
+    for (bounds, side) in &frame {
+        match shown.last_mut() {
+            Some((last, mask)) if last == bounds => *mask = around(mask, side),
+            _ => shown.push((*bounds, *side)),
+        }
+    }
+    let mut crowded = Vec::new();
+    for (bar, _) in &shown {
+        let is_toolbar = (bar[3] - toolbar).abs() <= 1.;
+        let is_strip = (bar[3] - height(crate::ui::tokens::TABBAR_HEIGHT)).abs() <= 1.;
+        if bar[2] < 200. || !is_toolbar && !is_strip {
+            continue;
+        }
+        let mut controls: Vec<[f32; 4]> = Vec::new();
+        for (bounds, mask) in &shown {
+            let seen = common(bounds, mask);
+            if bounds[3] > bar[3] + 1. || !meet(&seen, bar) {
+                continue;
+            }
+            let cut = is_toolbar && (bounds[3] - control).abs() <= 0.5 && !covers(mask, bounds);
+            if cut || !covers(bar, &seen) && !covers(&seen, bar) {
+                crowded.push([*bar, *bounds]);
+            }
+            for other in &controls {
+                if meet(&seen, other) && !covers(&seen, other) && !covers(other, &seen) {
+                    crowded.push([*other, seen]);
+                }
+            }
+            controls.push(seen);
+        }
+    }
+    (
+        frame.into_iter().map(|(bounds, _)| bounds).collect(),
+        crowded,
+    )
+}
+
+/// The smallest box with both `a` and `b` in it.
+fn around(a: &[f32; 4], b: &[f32; 4]) -> [f32; 4] {
+    let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+    let right = (a[0] + a[2]).max(b[0] + b[2]);
+    let bottom = (a[1] + a[3]).max(b[1] + b[3]);
+    [x, y, right - x, bottom - y]
+}
+
+/// The part of `a` inside `b`.
+fn common(a: &[f32; 4], b: &[f32; 4]) -> [f32; 4] {
+    let (x, y) = (a[0].max(b[0]), a[1].max(b[1]));
+    let right = (a[0] + a[2]).min(b[0] + b[2]);
+    let bottom = (a[1] + a[3]).min(b[1] + b[3]);
+    [x, y, (right - x).max(0.), (bottom - y).max(0.)]
+}
+
+/// Whether `a` and `b` share more than their edges.
+fn meet(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    [0, 1]
+        .into_iter()
+        .all(|side| a[side] + a[side + 2] > b[side] + 0.5 && b[side] + b[side + 2] > a[side] + 0.5)
+}
+
+/// Whether `b` is inside `a`.
+fn covers(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    [0, 1].into_iter().all(|side| {
+        b[side] >= a[side] - 0.5 && b[side] + b[side + 2] <= a[side] + a[side + 2] + 0.5
+    })
 }
 
 /// The bounds in `a` that `b` has none for.
@@ -193,7 +271,7 @@ impl Rig {
             let frame = self.view.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear(cx);
-                outlines(window)
+                drawn(window, cx)
             });
             let frame = self
                 .view
@@ -212,8 +290,13 @@ impl Rig {
 
     /// Makes one change and compares every frame it draws with the state before and after.
     fn check(&mut self, name: &str, change: impl FnOnce(&mut Self)) {
-        let from = self.width;
         let before = self.settle();
+        self.check_from(&before, name, change);
+    }
+
+    /// `check` for a window that has settled in `before`. Returns what it settles in now.
+    fn check_from(&mut self, before: &Frame, name: &str, change: impl FnOnce(&mut Self)) -> Frame {
+        let from = self.width;
         FRAMES.set(Some(Vec::new()));
         change(self);
         self.view.run_until_parked();
@@ -231,11 +314,18 @@ impl Rig {
                     frame.areas[1],
                 ));
             }
+            if let Some([a, b]) = frame.crowded.first() {
+                self.wrong.push(format!(
+                    "{name} at {from} to {}, frame {}: {a:?} and {b:?} overlap in a bar",
+                    self.width,
+                    index + 1,
+                ));
+            }
             let early = missing(frame, &after);
             let late = missing(&after, frame);
             if early.is_empty() && late.is_empty() && frame.place == after.place
-                || missing(frame, &before).is_empty()
-                    && missing(&before, frame).is_empty()
+                || missing(frame, before).is_empty()
+                    && missing(before, frame).is_empty()
                     && frame.place == before.place
             {
                 continue;
@@ -252,6 +342,7 @@ impl Rig {
                 after.place,
             ));
         }
+        after
     }
 
     fn with(
@@ -293,8 +384,10 @@ impl Rig {
         let widths = [
             480., 540., 560., 640., 700., 760., 900., 1000., 1100., 1282., 1400., 1920.,
         ];
+        let name = format!("resize with {state}");
+        let mut shown = self.settle();
         for width in widths.into_iter().chain(widths.into_iter().rev()) {
-            self.check(&format!("resize with {state}"), |rig| rig.resize(width));
+            shown = self.check_from(&shown, &name, |rig| rig.resize(width));
         }
     }
 
