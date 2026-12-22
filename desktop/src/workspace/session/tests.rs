@@ -3245,7 +3245,6 @@ fn tab_strip_wheel_scrolls_overflowing_tabs(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("r02-3-whiteboard-quit");
-    let store = Store::open(&root).unwrap();
     let path = crate::whiteboard::create_whiteboard_file(&root).unwrap();
     let page = crate::layout::PageBox {
         view_box: [
@@ -3264,7 +3263,9 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
             .readers
             .inert_pdf_pages(path.clone(), vec![page]);
         let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        // Keep the store unbound (`None`) so SaveTicket deterministically fails
+        // in part 1 without invoking any prebuilt `evb-engine` on the host.
+        let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &revision).unwrap();
         let mut draft =
             crate::pilot_edit::NoteDraft::sticky(0, page, [100., 200.], "#ffd400").unwrap();
@@ -3296,10 +3297,8 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
         "R02.3: Session.quitting must stay armed while whiteboard save is in flight"
     );
 
-    // 1. If the save fails, quit cancels cleanly and the window stays open.
-    cx.update(|cx| {
-        viewer.update(cx, |v, cx| v.settle_close_for_test(false, cx));
-    });
+    // 1. Let the unbound-store SaveTicket fail naturally: quit cancels cleanly,
+    //    the window stays open, and the edits stay dirty.
     cx.run_until_parked();
     assert!(
         !cx.read(is_quitting),
