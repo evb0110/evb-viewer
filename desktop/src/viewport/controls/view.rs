@@ -17,6 +17,8 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+const RECENT_TABLE_INSET: f32 = 15.0;
+
 fn diagnostic_id(action: Action) -> &'static str {
     match action {
         Action::Reader(Command::Zoom) => "zoom-in",
@@ -2425,7 +2427,7 @@ impl Viewer {
             let loc_width = (main_width * 0.28).clamp(112.0 * scale, 260.0 * scale);
             let time_width = tokens::START_TABLE_TIME_WIDTH * scale;
             let actions_width = (tokens::ACTION_SIZE_SM + tokens::SPACE_8XL) * scale;
-            let table_inset = 15.0 * scale;
+            let table_inset = RECENT_TABLE_INSET * scale;
             let row_pl = table_inset + tokens::SPACE_13XL * scale;
             let col_gap = tokens::SPACE_12XL * scale;
 
@@ -3242,7 +3244,7 @@ mod tests {
         });
         let handle = cx.update(|window, _| window.window_handle());
         let scale = cx.read(|cx| cx.global::<Settings>().active.scale());
-        for (width, compact) in [(1920., false), (900., false), (600., true)] {
+        for (width, compact) in [(1920., false), (1280., false), (900., false), (600., true)] {
             cx.simulate_window_resize(handle, gpui::size(px(width), px(800.)));
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let frame = cx.debug_bounds("recent-table-frame").unwrap();
