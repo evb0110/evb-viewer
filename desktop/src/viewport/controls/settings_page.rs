@@ -2578,15 +2578,15 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1024.), px(900.)));
         open_on_empty_tab(&view, cx);
 
-        // Scroll Keyboard Shortcuts into view; sections follow it.
+        // Scroll Keyboard Shortcuts into view; long sections follow it.
         let trigger = cx
             .debug_bounds("settings-shortcuts-disclosure-trigger")
-            .expect("shortcuts trigger");
+            .unwrap();
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 if let Some(page) = viewer.controls.settings_page.as_ref() {
                     let mut offset = page.scroll.offset();
-                    offset.y += px(450.) - trigger.center().y;
+                    offset.y -= trigger.top() - px(300.);
                     page.scroll.set_offset(offset);
                 }
                 cx.notify();

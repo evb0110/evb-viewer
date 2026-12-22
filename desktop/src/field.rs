@@ -1389,9 +1389,6 @@ impl Field {
     }
 
     fn effective_visible_lines(&self, line_count: usize) -> usize {
-        if self.mode == Mode::Paragraph {
-            return line_count.max(1);
-        }
         match self.max_visible_lines {
             Some(max) => line_count.clamp(self.min_visible_lines, max),
             None => self.visible_lines,
@@ -2476,14 +2473,14 @@ impl Element for FieldElement {
         } else {
             style.size.width = px(field.width).into();
         }
-        let visible_lines = if field.max_visible_lines.is_some() {
-            field.effective_visible_lines(field.layout(window).lines.len())
-        } else if field.mode == Mode::Paragraph {
+        let lines = if field.mode == Mode::Paragraph {
             field.layout(window).lines.len().max(1)
+        } else if field.max_visible_lines.is_some() {
+            field.effective_visible_lines(field.layout(window).lines.len())
         } else {
             field.visible_lines
         };
-        style.size.height = px(field.line_height * visible_lines as f32).into();
+        style.size.height = px(field.line_height * lines as f32).into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -2541,8 +2538,12 @@ impl Element for FieldElement {
             cx,
         );
         let line_top = |line| bounds.top() + px(line_y(line, self.first_line, line_height));
-        let visible_lines = field.effective_visible_lines(layout.lines.len());
-        let visible = self.first_line..self.first_line + visible_lines;
+        let visible_count = if field.mode == Mode::Paragraph {
+            layout.lines.len().max(1)
+        } else {
+            field.effective_visible_lines(layout.lines.len())
+        };
+        let visible = self.first_line..self.first_line + visible_count;
         for (line, left, right) in layout.selection_rects(&selection) {
             if !visible.contains(&line) {
                 continue;
@@ -2560,7 +2561,7 @@ impl Element for FieldElement {
             .iter()
             .enumerate()
             .skip(self.first_line)
-            .take(visible_lines)
+            .take(visible_count)
         {
             for run in &line.runs {
                 for part in &run.payload.parts {
