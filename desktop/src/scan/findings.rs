@@ -674,8 +674,10 @@ mod tests {
             width_points: 205.4,
             height_points: 108.0,
         };
-        let mut page = PageOverride::default();
-        page.layout_override = PageLayout::Single;
+        let mut page = PageOverride {
+            layout_override: PageLayout::Single,
+            ..Default::default()
+        };
         page.manual_content_boxes.full = Some(crate::scan::settings::Rect {
             rotation_degrees: 0,
             x_normalized: 0.05,

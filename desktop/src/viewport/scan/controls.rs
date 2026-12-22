@@ -15,7 +15,7 @@ use crate::{
         settings::{
             AUTO_DEWARP_DEPTH_MAX, AUTO_DEWARP_DEPTH_MIN, Alignment, Binarization, CopyScope,
             Despeckle, Half, LayoutMode, MANUAL_SKEW_MAX_DEGREES, MANUAL_SKEW_MIN_DEGREES,
-            MARGIN_MAX_MM, Margins, Options, OutputMode, PageLayout, PageOverride, ReadingOrder,
+            MARGIN_MAX_MM, Margins, Options, OutputMode, PageLayout, ReadingOrder,
         },
     },
     shell::{
@@ -4477,6 +4477,7 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scan::settings::PageOverride;
     use crate::scan::settings::Split;
 
     fn record(page: u32, layout: Layout) -> PageRecord {

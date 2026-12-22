@@ -141,43 +141,45 @@ impl SharedDocument {
             cx,
         );
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        std::thread::spawn(move || {
-            crate::store::drill::delay_at("scan-run");
-            let progress = tx.clone();
-            let cleaned = job::convert(
-                &supervisor,
-                owner,
-                job::Cleanup {
-                    basis: &basis,
-                    output_edits: Some(&output_edits),
-                    options: &options,
-                    records: &records,
-                    pages: pages.as_deref(),
-                },
-                &stop,
-                &mut |d, t| {
-                    let _ = progress.unbounded_send(Ran::Progress(d, t));
-                },
-            );
-            drop(lease);
-            let result = match cleaned {
-                Ok(cleaned) if !stop.stopped() => edits
-                    .generated(name.clone(), &cleaned.output.path)
-                    .map(|made| (made, cleaned.summary, name))
-                    .map_err(|_| RunEnd::Failed("scanCleanup.errors.io")),
-                Ok(_) | Err(None) => Err(RunEnd::Stopped),
-                Err(Some(error)) => Err(RunEnd::Failed(failure(&error, &options))),
-            };
-            // A stop that came while the output was being kept still wins: nothing opens.
-            let result = match result {
-                Ok((made, _, _)) if stop.stopped() => {
-                    let _ = made.retire(true);
-                    Err(RunEnd::Stopped)
-                }
-                other => other,
-            };
-            let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
-        });
+        cx.background_executor()
+            .spawn(async move {
+                crate::store::drill::delay_at("scan-run");
+                let progress = tx.clone();
+                let cleaned = job::convert(
+                    &supervisor,
+                    owner,
+                    job::Cleanup {
+                        basis: &basis,
+                        output_edits: Some(&output_edits),
+                        options: &options,
+                        records: &records,
+                        pages: pages.as_deref(),
+                    },
+                    &stop,
+                    &mut |d, t| {
+                        let _ = progress.unbounded_send(Ran::Progress(d, t));
+                    },
+                );
+                drop(lease);
+                let result = match cleaned {
+                    Ok(cleaned) if !stop.stopped() => edits
+                        .generated(name.clone(), &cleaned.output.path)
+                        .map(|made| (made, cleaned.summary, name))
+                        .map_err(|_| RunEnd::Failed("scanCleanup.errors.io")),
+                    Ok(_) | Err(None) => Err(RunEnd::Stopped),
+                    Err(Some(error)) => Err(RunEnd::Failed(failure(&error, &options))),
+                };
+                // A stop that came while the output was being kept still wins: nothing opens.
+                let result = match result {
+                    Ok((made, _, _)) if stop.stopped() => {
+                        let _ = made.retire(true);
+                        Err(RunEnd::Stopped)
+                    }
+                    other => other,
+                };
+                let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
+            })
+            .detach();
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
                 let ended = matches!(event, Ran::Done(_));
@@ -285,23 +287,26 @@ impl SharedDocument {
         let owner = self.key;
         session::log(json!({"event": "scan-detect-started", "pages": pages}), cx);
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        std::thread::spawn(move || {
-            // A drill holds detection here so a lane can stop it before the engine starts.
-            crate::store::drill::delay_at("scan-detection");
-            let progress = tx.clone();
-            let result = job::detect(&supervisor, owner, basis, &options, &stop, &mut |d, t| {
-                let _ = progress.unbounded_send(Event::Progress(d, t));
-            });
-            // The lease keeps the bytes until the engine is done with them.
-            drop(lease);
-            let result = match result {
-                Ok(records) => Ok(Box::new(records)),
-                Err(_) if stop.stopped() => Err(Ended::Stopped),
-                Err(None) => Err(Ended::Stopped),
-                Err(Some(error)) => Err(Ended::Failed(error.code)),
-            };
-            let _ = tx.unbounded_send(Event::Done(result));
-        });
+        cx.background_executor()
+            .spawn(async move {
+                // A drill holds detection here so a lane can stop it before the engine starts.
+                crate::store::drill::delay_at("scan-detection");
+                let progress = tx.clone();
+                let result =
+                    job::detect(&supervisor, owner, basis, &options, &stop, &mut |d, t| {
+                        let _ = progress.unbounded_send(Event::Progress(d, t));
+                    });
+                // The lease keeps the bytes until the engine is done with them.
+                drop(lease);
+                let result = match result {
+                    Ok(records) => Ok(Box::new(records)),
+                    Err(_) if stop.stopped() => Err(Ended::Stopped),
+                    Err(None) => Err(Ended::Stopped),
+                    Err(Some(error)) => Err(Ended::Failed(error.code)),
+                };
+                let _ = tx.unbounded_send(Event::Done(result));
+            })
+            .detach();
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
                 let ended = matches!(event, Event::Done(_));
@@ -1149,5 +1154,6 @@ mod tests {
                 doc.stop_scan_detection(cx);
             });
         });
+        cx.run_until_parked();
     }
 }
