@@ -177,6 +177,8 @@ pub(super) struct Outline {
     pub selected: Option<Path>,
     pub collapsed: BTreeSet<Path>,
     pub rename: Option<RenameState>,
+    /// The view the reader last chose.
+    display: DisplayMode,
     pub scroll: UniformListScrollHandle,
     /// Stable's bookmark Edit Mode (`DocumentBookmarkToolbar.vue`): off in read mode,
     /// where right-click does nothing; on when editing bookmarks and opening the outline menu.
@@ -195,6 +197,7 @@ impl Default for Outline {
             selected: None,
             collapsed: BTreeSet::new(),
             rename: None,
+            display: DisplayMode::default(),
             scroll: UniformListScrollHandle::new(),
             edit_mode: false,
             active: None,
@@ -921,6 +924,7 @@ impl Viewer {
                 outline.rename = None;
                 outline.active = None;
                 outline.collapsed.clear();
+                outline.display = DisplayMode::default();
             } else if tree_changed && !was_local {
                 // External outline edit (Undo/Redo, linked view, or agent MCP):
                 // keep a pending rename attached to its moved bookmark (§7 C7), otherwise
@@ -1299,6 +1303,7 @@ impl Viewer {
             return;
         };
         let parents = all_parent_paths(&cache.tree);
+        outline.display = mode;
         match mode {
             DisplayMode::TopLevelOnly => {
                 outline.collapsed = parents;
@@ -1440,6 +1445,11 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let scale = active.scale();
         let strings = active.strings.clone();
+        let tokens = if active.dark {
+            crate::ui::tokens::DARK
+        } else {
+            crate::ui::tokens::LIGHT
+        };
         let synced = self.sync_outline();
         let Some(sidebar) = self.tab.sidebar.as_ref() else {
             return div().into_any_element();
@@ -1449,6 +1459,7 @@ impl Viewer {
         let selected = sidebar.outline.selected.clone().filter(|p| !p.is_empty());
         let rename = sidebar.outline.rename.clone();
         let collapsed = sidebar.outline.collapsed.clone();
+        let display = sidebar.outline.display;
 
         let Some((shown, active_paths, is_djvu)) = synced else {
             let unavailable = matches!(
@@ -1477,12 +1488,9 @@ impl Viewer {
         let icon_button =
             |id: &'static str, key: &'static str, icon_name: &'static str, enabled: bool| {
                 crate::ui::IconButton::new(id, icon_name, strings.text(key).to_owned())
-                    .size(px(26. * scale))
-                    .icon_size(px(15. * scale))
-                    .radius(px(crate::ui::tokens::RADIUS_MD))
-                    .icon_color(theme.text)
-                    .border_color(theme.border)
-                    .hover_bg(theme.selected)
+                    .size(px(32. * scale))
+                    .icon_size(px(16. * scale))
+                    .radius(px(crate::ui::tokens::CONTROL_RADIUS))
                     .disabled(!enabled)
             };
         let text_button = |id: &'static str, key: &'static str, enabled: bool| {
@@ -1511,9 +1519,10 @@ impl Viewer {
                 icon_button(
                     "bookmark-top-level",
                     "bookmarks.topLevelOnly",
-                    "ph:list",
+                    "ph:rows",
                     !shown.is_empty(),
                 )
+                .selected(display == DisplayMode::TopLevelOnly)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                     viewer.set_display_mode(DisplayMode::TopLevelOnly, cx);
                 })),
@@ -1522,9 +1531,10 @@ impl Viewer {
                 icon_button(
                     "bookmark-expand-all",
                     "bookmarks.expandAll",
-                    "ph:corners-out",
+                    "ph:tree-view",
                     !shown.is_empty(),
                 )
+                .selected(display == DisplayMode::ExpandAll)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                     viewer.set_display_mode(DisplayMode::ExpandAll, cx);
                 })),
@@ -1533,9 +1543,10 @@ impl Viewer {
                 icon_button(
                     "bookmark-expand-current",
                     "bookmarks.expandCurrentPath",
-                    "ph:book-open",
+                    "ph:crosshair-simple",
                     !shown.is_empty(),
                 )
+                .selected(display == DisplayMode::ExpandCurrentPath)
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                     viewer.set_display_mode(DisplayMode::ExpandCurrentPath, cx);
                 })),
@@ -1548,30 +1559,23 @@ impl Viewer {
             .flex()
             .flex_wrap()
             .items_center()
-            .justify_between()
-            .gap_1()
-            .pb_1()
+            .gap_x_6()
+            .gap_y_1()
+            .px_1()
+            .pb_2()
             .border_b_1()
             .border_color(theme.border)
             .child(display_group);
         if !is_djvu {
             let edit_mode = self.bookmark_edit_mode();
-            let edit_mode_key = if edit_mode {
-                "bookmarks.exitEditMode"
+            let (edit_mode_key, edit_mode_icon) = if edit_mode {
+                ("bookmarks.exitEditMode", "ph:pencil-simple-line")
             } else {
-                "bookmarks.enterEditMode"
+                ("bookmarks.enterEditMode", "ph:pencil")
             };
-            controls = controls.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        icon_button("bookmark-add", "bookmarks.addTopLevel", "ph:plus", editable)
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                viewer.add_top_level_bookmark(cx)
-                            })),
-                    )
+            let mut actions = div().ml_auto().flex().items_center().gap_1();
+            if edit_mode {
+                actions = actions
                     .child(
                         icon_button(
                             "bookmark-rename",
@@ -1583,27 +1587,44 @@ impl Viewer {
                             |viewer, _: &ClickEvent, window, cx| viewer.start_rename(window, cx),
                         )),
                     )
+                    // The slot stays while nothing is selected, so selecting never
+                    // moves the toolbar.
                     .child(
-                        icon_button(
-                            "bookmark-remove",
-                            "bookmarks.removeBookmark",
-                            "ph:trash",
-                            editable && has_selection,
-                        )
-                        .on_click(
-                            cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.remove_bookmark(cx)),
+                        div().when(!has_selection, |slot| slot.invisible()).child(
+                            icon_button(
+                                "bookmark-remove",
+                                "bookmarks.removeBookmark",
+                                "ph:trash",
+                                editable && has_selection,
+                            )
+                            .icon_color(theme.error)
+                            .on_click(cx.listener(
+                                |viewer, _: &ClickEvent, _, cx| viewer.remove_bookmark(cx),
+                            )),
                         ),
                     )
                     .child(
-                        icon_button("bookmark-edit-mode", edit_mode_key, "ph:pen-nib", editable)
-                            .selected(edit_mode)
-                            .when(edit_mode, |b| {
-                                b.bg(theme.selected).border_color(theme.primary)
-                            })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                viewer.toggle_bookmark_edit_mode(window, cx)
+                        icon_button("bookmark-add", "bookmarks.addTopLevel", "ph:plus", editable)
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                viewer.add_top_level_bookmark(cx)
                             })),
-                    ),
+                    );
+            }
+            controls = controls.child(
+                actions.child(
+                    icon_button(
+                        "bookmark-edit-mode",
+                        edit_mode_key,
+                        edit_mode_icon,
+                        editable,
+                    )
+                    .selected(edit_mode)
+                    .on_click(cx.listener(
+                        |viewer, _: &ClickEvent, window, cx| {
+                            viewer.toggle_bookmark_edit_mode(window, cx)
+                        },
+                    )),
+                ),
             );
         }
 
@@ -1652,7 +1673,7 @@ impl Viewer {
                 .text_sm()
                 .text_color(theme.muted)
                 .child(strings.text("bookmarks.noBookmarks").to_owned());
-            if editable {
+            if editable && self.bookmark_edit_mode() {
                 empty = empty.child(
                     text_button("bookmark-add-first", "bookmarks.addFirst", true).on_click(
                         cx.listener(|viewer, _: &ClickEvent, _, cx| {
@@ -1664,21 +1685,27 @@ impl Viewer {
             container.child(empty)
         } else {
             let entity = cx.entity();
-            let row_height = px(28. * scale);
+            // `--bookmark-row-height`.
+            let row_height = px(42. * scale);
+            let color = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
+            let chosen_bg = color(tokens.choice_selected_bg);
+            let chosen_border = color(tokens.choice_selected_border);
+            let edit_mode = self.bookmark_edit_mode();
+            // Only the current entry is marked, not the chain above it.
+            let current = active_paths.iter().max_by_key(|path| path.len()).cloned();
             let list = uniform_list("bookmarks-rows", count, {
                 let shown = shown.clone();
                 let focus = focus.clone();
                 let selected = selected.clone();
                 let rename = rename.clone();
                 let collapsed = collapsed.clone();
-                let active_paths = active_paths.clone();
                 let strings = strings.clone();
-                move |range, _window, _cx| {
+                move |range, window, _cx| {
                     range
                         .filter_map(|index| {
                             let row = shown.get(index)?;
                             let on = selected.as_ref() == Some(&row.path);
-                            let in_active_path = active_paths.contains(&row.path);
+                            let is_current = current.as_ref() == Some(&row.path);
                             let is_collapsed = collapsed.contains(&row.path);
                             let renaming = rename
                                 .as_ref()
@@ -1713,7 +1740,11 @@ impl Viewer {
                             let focus_down = focus.clone();
                             let focus_right = focus.clone();
                             let chevron = if row.children {
-                                let glyph = if is_collapsed { "▸" } else { "▾" };
+                                let glyph = if is_collapsed {
+                                    "ph:caret-right"
+                                } else {
+                                    "ph:caret-down"
+                                };
                                 let chevron_label = strings.text(if is_collapsed {
                                     "bookmarks.expand"
                                 } else {
@@ -1723,7 +1754,7 @@ impl Viewer {
                                     .id(("bookmark-toggle", index))
                                     .role(Role::Button)
                                     .aria_label(chevron_label.to_owned())
-                                    .w(px(16. * scale))
+                                    .size(px(25.6 * scale))
                                     .flex_none()
                                     .flex()
                                     .items_center()
@@ -1735,10 +1766,15 @@ impl Viewer {
                                             viewer.toggle_collapsed(&toggle_path, cx);
                                         });
                                     })
-                                    .child(glyph)
+                                    .child(
+                                        gpui::svg()
+                                            .path(glyph)
+                                            .size(px(16. * scale))
+                                            .text_color(theme.muted),
+                                    )
                                     .into_any_element()
                             } else {
-                                div().w(px(16. * scale)).flex_none().into_any_element()
+                                div().w(px(25.6 * scale)).flex_none().into_any_element()
                             };
                             let entry = div()
                                 .id(("bookmark", index))
@@ -1746,23 +1782,46 @@ impl Viewer {
                                 .aria_label(SharedString::from(label))
                                 .aria_selected(on)
                                 .when(row.children, |d| d.aria_expanded(!is_collapsed))
-                                .when(on, |d| d.bg(theme.selected).aria_active_descendant())
-                                .w_full()
+                                .when(on, |d| d.aria_active_descendant())
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
                                 .overflow_hidden()
-                                .h(row_height)
+                                .h_full()
                                 .flex()
                                 .items_center()
-                                .gap_1()
-                                .pl(px(4. + 14. * row.depth as f32))
-                                .pr_1()
-                                .rounded_md()
-                                .text_sm()
-                                .when(in_active_path, |d| {
-                                    d.text_color(theme.primary)
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                })
+                                .gap(px(5.6 * scale))
+                                // Stable's 1 px border, 2 px at the start, then 4 px.
+                                .pl(px(5. * scale))
+                                .pr(px(4. * scale))
+                                .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
+                                .border_1()
+                                .border_color(gpui::transparent_black())
+                                .text_size(gpui::rems(0.8125))
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(theme.selected))
+                                .hover(move |s| s.bg(theme.hover))
+                                .when(is_current, |d| {
+                                    d.bg(theme.selected).text_color(theme.primary).child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top_0()
+                                            .bottom_0()
+                                            .w(px(2. * scale))
+                                            .bg(theme.primary),
+                                    )
+                                })
+                                .when(on && edit_mode, |d| {
+                                    d.bg(chosen_bg).border_color(chosen_border)
+                                })
+                                // Read mode shows the row the arrow keys are on.
+                                .when(
+                                    on && !edit_mode
+                                        && focus.is_focused(window)
+                                        && window.last_input_was_keyboard(),
+                                    |d| d.border_color(theme.primary),
+                                )
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     move |_: &MouseDownEvent, window, cx| {
@@ -1803,21 +1862,23 @@ impl Viewer {
                                     });
                                 })
                                 .child(chevron);
-                            Some(match renaming {
-                                Some(field) => entry.child(field).into_any_element(),
-                                None => entry
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .child(row.title.clone()),
-                                    )
-                                    .child(div().flex_none().text_color(theme.muted).child(
-                                        row.page.map(|p| (p + 1).to_string()).unwrap_or_default(),
-                                    ))
+                            let entry = match renaming {
+                                Some(field) => entry.child(field),
+                                None => entry.child(
+                                    div().flex_1().min_w_0().truncate().child(row.title.clone()),
+                                ),
+                            };
+                            let indent = (16. * row.depth as f32).min(80.);
+                            Some(
+                                div()
+                                    .w_full()
+                                    .h(row_height)
+                                    .flex()
+                                    .pl(px((15. + indent) * scale))
+                                    .pr(px(15. * scale))
+                                    .child(entry)
                                     .into_any_element(),
-                            })
+                            )
                         })
                         .collect()
                 }
@@ -1849,10 +1910,12 @@ fn approved_external_url(action: &ExternalAction) -> Option<url::Url> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DisplayMode {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum DisplayMode {
     TopLevelOnly,
     ExpandAll,
+    /// Stable's starting view.
+    #[default]
     ExpandCurrentPath,
 }
 
