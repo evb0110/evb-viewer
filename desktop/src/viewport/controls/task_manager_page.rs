@@ -1806,7 +1806,7 @@ mod tests {
             session::install(
                 None,
                 None,
-                crate::shell::recent::Recent::load(None, false).unwrap(),
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
                 test_options(),
                 (900.0, 672.0),
                 cx,
