@@ -1339,6 +1339,11 @@ export default {
             directDisabledReason: 'Dépasse la limite de taille de conversion directe à cette résolution.',
         },
     },
+    fileChanged: {
+        banner: 'Ce fichier a été modifié sur le disque.',
+        bannerDirty: 'Ce fichier a été modifié sur le disque. Le rechargement annulera vos modifications non enregistrées.',
+        reload: 'Recharger',
+    },
     common: {
         loading: 'Chargement...',
         retry: 'Réessayer',

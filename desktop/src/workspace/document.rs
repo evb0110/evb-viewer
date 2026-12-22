@@ -14,8 +14,46 @@ use crate::{
     pilot_edit::{AnnotationInventory, NoteDraft, NoteDrafts, PilotEdit, SaveDone, SaveTicket},
     store::{fsio, lease::ReadLease},
 };
-use gpui::{App, AppContext, Context, Entity};
-use std::path::{Path, PathBuf};
+use gpui::{App, AppContext, Context, Entity, Task};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+/// Interval between lightweight `stat(2)` polls for external disk modifications
+/// while at least one view of a saved document is open.
+const DISK_WATCH_INTERVAL: Duration = Duration::from_secs(2);
+/// Stability window before surfacing the reload banner so a file still being
+/// written (truncated or streaming bytes) settles before prompting the reader.
+const DISK_STABLE_DELAY: Duration = Duration::from_millis(350);
+
+/// Lightweight on-disk identity (`stat(2)` only, never reads file bytes) used to
+/// detect external modifications to an open document without breaking across
+/// atomic renames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskStamp {
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+    #[cfg(unix)]
+    pub ino: u64,
+}
+
+impl DiskStamp {
+    pub fn read(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let ino = {
+            use std::os::unix::fs::MetadataExt;
+            meta.ino()
+        };
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            ino,
+        })
+    }
+}
 
 #[path = "document_ocr.rs"]
 mod ocr;
@@ -87,6 +125,22 @@ pub struct SharedDocument {
     /// A protected PDF opened decrypted (M18), and whether this session's saves may drop the protection.
     pub protected: bool,
     unprotected_ok: bool,
+    /// On-disk identity captured when opened, saved, or reloaded.
+    disk_stamp: Option<DiskStamp>,
+    /// Changed on-disk identity waiting for one stability probe before surfacing the banner.
+    disk_pending: Option<DiskStamp>,
+    /// One-shot stability timer verifying a freshly written file stopped changing.
+    disk_settle: Option<Task<()>>,
+    /// Newer on-disk identity observed externally since `disk_stamp` and confirmed stable.
+    disk_changed: Option<DiskStamp>,
+    /// External change stamp the reader explicitly dismissed (a later change re-shows the banner).
+    disk_change_dismissed: Option<DiskStamp>,
+    /// Coalesces in-flight background `stat(2)` probes.
+    disk_check_inflight: bool,
+    /// Periodic disk watcher kept alive only while `views > 0`.
+    disk_watch: Option<Task<()>>,
+    /// Most recent generation produced by an explicit `reload_from_disk`.
+    reloaded_generation: u64,
 }
 
 #[derive(Default)]
@@ -115,12 +169,17 @@ impl Drafts {
 
 impl SharedDocument {
     pub fn new(path: PathBuf, revision: String, edits: Option<PilotEdit>, cx: &mut App) -> Self {
+        let destination = edits
+            .as_ref()
+            .map_or_else(|| path.clone(), PilotEdit::source);
+        let requires_save_as = edits.as_ref().is_some_and(PilotEdit::needs_save_as);
+        let disk_stamp = (!requires_save_as)
+            .then(|| DiskStamp::read(&destination))
+            .flatten();
         Self {
             key: session::next_key(cx),
             grant: None,
-            destination: edits
-                .as_ref()
-                .map_or_else(|| path.clone(), PilotEdit::source),
+            destination,
             directory: edits.as_ref().and_then(PilotEdit::directory_id),
             path,
             revision,
@@ -128,7 +187,7 @@ impl SharedDocument {
                 .as_ref()
                 .and_then(PilotEdit::working)
                 .map(std::sync::Arc::new),
-            requires_save_as: edits.as_ref().is_some_and(PilotEdit::needs_save_as),
+            requires_save_as,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
             edits,
             generation: 0,
@@ -151,6 +210,14 @@ impl SharedDocument {
             moves: Vec::new(),
             forgotten: 0,
             unprotected_ok: false,
+            disk_stamp,
+            disk_pending: None,
+            disk_settle: None,
+            disk_changed: None,
+            disk_change_dismissed: None,
+            disk_check_inflight: false,
+            disk_watch: None,
+            reloaded_generation: 0,
         }
     }
 
@@ -331,8 +398,180 @@ impl SharedDocument {
         self.views
     }
 
-    pub fn attach(&mut self) {
+    pub fn attach(&mut self, cx: &mut Context<Self>) {
         self.views += 1;
+        self.start_disk_watch(cx);
+    }
+
+    /// Whether an external modification on disk should show the reload banner.
+    pub fn external_change_pending(&self) -> bool {
+        self.disk_changed.is_some() && self.disk_changed != self.disk_change_dismissed
+    }
+
+    /// Whether a generation jump from `from` to the current generation crossed an
+    /// explicit external disk reload (so views discard stale tiles and open editors).
+    pub fn reloaded_since(&self, from: u64) -> bool {
+        self.reloaded_generation > from && self.reloaded_generation <= self.generation
+    }
+
+    /// Hides the reload banner for the currently observed on-disk version;
+    /// a subsequent external write surfaces it again.
+    pub fn dismiss_external_change(&mut self, cx: &mut Context<Self>) {
+        if self.disk_changed.is_some() {
+            self.disk_change_dismissed = self.disk_changed.clone();
+            cx.notify();
+        }
+    }
+
+    fn schedule_disk_settle(&mut self, cx: &mut Context<Self>) {
+        self.disk_settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DISK_STABLE_DELAY).await;
+            let _ = this.update(cx, |doc, cx| {
+                doc.disk_settle = None;
+                doc.check_disk_change(cx);
+            });
+        }));
+    }
+
+    fn start_disk_watch(&mut self, cx: &mut Context<Self>) {
+        if self.disk_watch.is_some() || self.saved_path().is_none() || self.disk_stamp.is_none() {
+            return;
+        }
+        self.disk_watch = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(DISK_WATCH_INTERVAL).await;
+                if this
+                    .update(cx, |doc, cx| doc.check_disk_change(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Runs a lightweight background `stat(2)` check for external modifications.
+    /// Files truncated to 0 bytes or still being modified within `DISK_STABLE_DELAY`
+    /// wait for one matching follow-up probe before surfacing the banner.
+    pub fn check_disk_change(&mut self, cx: &mut Context<Self>) {
+        if self.disk_check_inflight
+            || self.saving
+            || self.paging
+            || self.ocr.applying()
+            || self.correcting
+        {
+            return;
+        }
+        let Some(path) = self.saved_path().map(Path::to_path_buf) else {
+            return;
+        };
+        let Some(expected) = self.disk_stamp.clone() else {
+            return;
+        };
+        self.disk_check_inflight = true;
+        let probe = cx
+            .background_executor()
+            .spawn(async move { DiskStamp::read(&path) });
+        cx.spawn(async move |this, cx| {
+            let observed = probe.await;
+            let _ = this.update(cx, |doc, cx| {
+                doc.disk_check_inflight = false;
+                if doc.saving
+                    || doc.paging
+                    || doc.ocr.applying()
+                    || doc.correcting
+                    || doc.disk_stamp.as_ref() != Some(&expected)
+                {
+                    return;
+                }
+                match observed {
+                    Some(stamp) if stamp != expected => {
+                        if stamp.len == 0 {
+                            // Truncated mid-write: wait for the writer to finish.
+                            doc.disk_pending = None;
+                            doc.schedule_disk_settle(cx);
+                            return;
+                        }
+                        let aged = stamp
+                            .modified
+                            .and_then(|t| t.elapsed().ok())
+                            .is_some_and(|age| age >= DISK_STABLE_DELAY);
+                        let confirmed = aged || doc.disk_pending.as_ref() == Some(&stamp);
+                        if !confirmed {
+                            doc.disk_pending = Some(stamp);
+                            doc.schedule_disk_settle(cx);
+                            return;
+                        }
+                        doc.disk_pending = None;
+                        doc.disk_settle = None;
+                        if doc.disk_changed.as_ref() != Some(&stamp) {
+                            doc.disk_changed = Some(stamp);
+                            cx.notify();
+                        }
+                    }
+                    Some(_) | None => {
+                        // Unchanged, or deleted on disk (or mid-unlink before rename):
+                        // keep the open document in memory and hide any dead Reload banner.
+                        doc.disk_pending = None;
+                        doc.disk_settle = None;
+                        if doc.disk_changed.take().is_some() {
+                            cx.notify();
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reloads the document from the latest bytes on disk, retiring any discarded
+    /// edits so every linked view reopens cleanly at its current place.
+    pub fn reload_from_disk(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.saving || self.paging || self.ocr.applying() || self.correcting {
+            return false;
+        }
+        let Some(path) = self.saved_path().map(Path::to_path_buf) else {
+            return false;
+        };
+        let Some(stamp) = DiskStamp::read(&path).filter(|s| s.len > 0) else {
+            return false;
+        };
+        self.cancel_import(cx);
+        self.ocr.cancel();
+        self.scan.stop_all();
+        self.drafts.reset();
+        self.settle_flushes();
+        self.notes.clear();
+        self.failed_save = None;
+        self.inventory = None;
+        self.moves.clear();
+        self.disk_stamp = Some(stamp);
+        self.disk_pending = None;
+        self.disk_settle = None;
+        self.disk_changed = None;
+        self.disk_change_dismissed = None;
+        if let Ok(revision) = crate::engine::file_revision(&path) {
+            self.revision = revision;
+        }
+        if let Some(old_edits) = self.edits.take() {
+            self.working = None;
+            self.directory = None;
+            if let Err(error) = old_edits.retire(true) {
+                eprintln!(
+                    "evb-viewer-next: cannot remove replaced document recovery data on reload: {error}"
+                );
+            }
+            let store = cx
+                .try_global::<session::Session>()
+                .and_then(|s| s.store.clone());
+            self.edits = Some(PilotEdit::new(path, store));
+        }
+        self.search = Default::default();
+        self.generation += 1;
+        self.reloaded_generation = self.generation;
+        self.import(cx);
+        cx.notify();
+        true
     }
 
     /// A view closed. The last one retires the directory when nothing is unsaved, or when the reader
@@ -340,6 +579,9 @@ impl SharedDocument {
     pub fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
         self.views = self.views.saturating_sub(1);
         if self.views == 0 {
+            self.disk_watch = None;
+            self.disk_settle = None;
+            self.disk_pending = None;
             self.cancel_import(cx);
             self.ocr.cancel();
             self.scan.stop_all();
@@ -664,6 +906,16 @@ impl SharedDocument {
         let changed_bytes = result.is_ok() || (working.is_some() && !same_working);
         self.working = working.map(std::sync::Arc::new);
         self.requires_save_as = edits.needs_save_as();
+        if result.is_ok() {
+            self.disk_stamp = self.saved_path().and_then(DiskStamp::read);
+            self.disk_pending = None;
+            self.disk_settle = None;
+            self.disk_changed = None;
+            self.disk_change_dismissed = None;
+            if self.views > 0 {
+                self.start_disk_watch(cx);
+            }
+        }
         if changed_bytes {
             self.generation += 1;
         }

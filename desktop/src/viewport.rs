@@ -904,6 +904,8 @@ impl Viewer {
         cx.observe_window_activation(window, |viewer, window, cx| {
             if !window.is_window_active() {
                 viewer.cancel_pointer(cx);
+            } else if let Some(shared) = viewer.shared().cloned() {
+                shared.update(cx, |doc, cx| doc.check_disk_change(cx));
             }
         })
         .detach();
@@ -3958,6 +3960,7 @@ impl Render for Viewer {
         if djvu_banner.is_none() {
             self.sidebar_bounds.remove("djvu-banner-convert");
         }
+        let disk_reload_banner = self.disk_reload_banner(cx);
         let modal = self.overlay(window, cx);
         let hint = hint_text.map(|hint_text| {
             div()
@@ -4282,6 +4285,7 @@ impl Render for Viewer {
             .bg(theme.chrome)
             .text_color(theme.text)
             .children(toolbar)
+            .children(disk_reload_banner)
             .children(djvu_banner)
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 if viewer.sidebar_dragging() {

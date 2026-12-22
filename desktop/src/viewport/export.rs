@@ -12,14 +12,15 @@ use crate::{
     },
     shell::{
         catalog::Command,
-        commands::Action,
+        commands::{Action, Origin},
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
+    ui::{IconButton, tokens},
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, MouseButton, Role, SharedString, Task, Window, div,
-    prelude::*, px,
+    AnyElement, ClickEvent, Context, Hsla, MouseButton, Role, SharedString, Task, Window, div,
+    prelude::*, px, rgba, svg,
 };
 use std::path::{Path, PathBuf};
 
@@ -553,6 +554,155 @@ impl Viewer {
                                     );
                                 }))
                                 .child(action_label),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Reload banner shown above an open document when its file changed on disk.
+    pub(super) fn disk_reload_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let shared = self.shared()?.clone();
+        let (pending, dirty) = {
+            let doc = shared.read(cx);
+            (
+                doc.external_change_pending(),
+                self.unsaved(cx) || doc.unsaved(),
+            )
+        };
+        if !pending {
+            return None;
+        }
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let primary_fg: Hsla = rgba(if active.dark {
+            tokens::DARK.primary_fg
+        } else {
+            tokens::LIGHT.primary_fg
+        })
+        .into();
+        let hint = active
+            .strings
+            .text(if dirty {
+                "fileChanged.bannerDirty"
+            } else {
+                "fileChanged.banner"
+            })
+            .to_owned();
+        let reload_label = active.strings.text("fileChanged.reload").to_owned();
+        let save_as_label = active.strings.text("menu.saveAs").to_owned();
+        let dismiss_label = active.strings.text("common.dismiss").to_owned();
+        let reload_shared = shared.clone();
+        let dismiss_shared = shared;
+        Some(
+            div()
+                .id("disk-reload-banner")
+                .role(Role::Status)
+                .aria_label(SharedString::from(hint.clone()))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .px_3()
+                .py_1()
+                .bg(theme.overlay)
+                .border_b_1()
+                .border_color(theme.border)
+                .text_size(px(13. * scale))
+                .text_color(theme.text)
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            svg()
+                                .path("ph:arrow-clockwise")
+                                .size(px(14. * scale))
+                                .flex_none()
+                                .text_color(if dirty { theme.error } else { theme.primary }),
+                        )
+                        .child(div().flex_1().min_w_0().whitespace_normal().child(hint)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1p5()
+                        .when(dirty, |actions| {
+                            actions.child(
+                                div()
+                                    .id("disk-reload-save-as")
+                                    .role(Role::Button)
+                                    .keyboard_control(theme)
+                                    .flex_none()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .px_2p5()
+                                    .py_1()
+                                    .bg(theme.chrome)
+                                    .text_color(theme.text)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(theme.hover))
+                                    .aria_label(SharedString::from(save_as_label.clone()))
+                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                        window.prevent_default()
+                                    })
+                                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                        viewer.dispatch(
+                                            Action::Reader(Command::SaveAs),
+                                            Origin::Toolbar,
+                                            None,
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(save_as_label),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("disk-reload-action")
+                                .role(Role::Button)
+                                .keyboard_control(theme)
+                                .flex_none()
+                                .rounded_md()
+                                .px_2p5()
+                                .py_1()
+                                .bg(if dirty { theme.error } else { theme.primary })
+                                .text_color(primary_fg)
+                                .cursor_pointer()
+                                .aria_label(SharedString::from(reload_label.clone()))
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
+                                .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                                    if viewer.editor.composing() {
+                                        viewer.editor = super::editor::Editor::default();
+                                        viewer.sync_note(cx);
+                                    }
+                                    reload_shared.update(cx, |doc, cx| {
+                                        doc.reload_from_disk(cx);
+                                    });
+                                }))
+                                .child(reload_label),
+                        )
+                        .child(
+                            IconButton::new("disk-reload-dismiss", "ph:x", dismiss_label)
+                                .size(px(24. * scale))
+                                .icon_size(px(14. * scale))
+                                .hover_bg(theme.hover)
+                                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                    dismiss_shared.update(cx, |doc, cx| {
+                                        doc.dismiss_external_change(cx);
+                                    });
+                                })),
                         ),
                 )
                 .into_any_element(),
@@ -1159,6 +1309,176 @@ mod tests {
                 );
             });
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn disk_reload_banner_detects_dismisses_reappears_and_reloads_clean_and_dirty_docs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("disk-reload-banner", cx);
+        let shared = cx.update(|_, cx| view.read(cx).shared().expect("shared").clone());
+        let path = cx.read(|cx| shared.read(cx).destination());
+
+        // Initially clean with no external change: banner is absent.
+        cx.update(|window, cx| {
+            assert!(!shared.read(cx).external_change_pending());
+            window.refresh();
+            let _ = window.draw(cx);
+            if let Some(tree) = window.debug_a11y_tree_json() {
+                assert!(!tree.contains("This file changed on disk."));
+            }
+        });
+
+        // Truncated 0-byte file (mid-write) must NOT surface the banner or reload.
+        fs::write(&path, b"").unwrap();
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| doc.check_disk_change(cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(
+                !shared.read(cx).external_change_pending(),
+                "0-byte truncated file must wait for writer to finish"
+            );
+            assert!(
+                !shared.update(cx, |doc, cx| doc.reload_from_disk(cx)),
+                "reload_from_disk must refuse a 0-byte truncated file"
+            );
+        });
+
+        // External write on disk -> first probe arms stability check, second matching probe surfaces banner.
+        fs::write(&path, b"%PDF-1.4\n% external update 1\n").unwrap();
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| doc.check_disk_change(cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            // Confirming stability with a follow-up probe surfaces the banner.
+            shared.update(cx, |doc, cx| doc.check_disk_change(cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(shared.read(cx).external_change_pending());
+            window.refresh();
+            let _ = window.draw(cx);
+            if let Some(tree) = window.debug_a11y_tree_json() {
+                assert!(tree.contains("This file changed on disk."));
+                assert!(tree.contains("Reload"));
+                assert!(tree.contains("Dismiss"));
+                assert!(!tree.contains("Reloading will discard your unsaved changes."));
+            }
+        });
+
+        // Deleting the file on disk hides the dead Reload button and keeps the document open.
+        fs::remove_file(&path).unwrap();
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| doc.check_disk_change(cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(
+                !shared.read(cx).external_change_pending(),
+                "deleted file must not show a broken Reload banner"
+            );
+            assert!(!shared.update(cx, |doc, cx| doc.reload_from_disk(cx)));
+        });
+
+        // Atomic rename (temp file -> target, as editors save) surfaces the banner again once stable.
+        let tmp = dir.join("sample.pdf.tmp");
+        fs::write(&tmp, b"%PDF-1.4\n% atomic rename update\n").unwrap();
+        fs::rename(&tmp, &path).unwrap();
+        for _ in 0..2 {
+            cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| doc.check_disk_change(cx));
+            });
+            cx.run_until_parked();
+        }
+        cx.read(|cx| assert!(shared.read(cx).external_change_pending()));
+
+        // Dismiss hides the banner for this stamp, and re-checking the same stamp keeps it hidden.
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.dismiss_external_change(cx);
+                doc.check_disk_change(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!shared.read(cx).external_change_pending()));
+
+        // A second external write with a new stamp re-shows the banner once stable.
+        fs::write(&path, b"%PDF-1.4\n% external update 2 with extra bytes\n").unwrap();
+        for _ in 0..2 {
+            cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| doc.check_disk_change(cx));
+            });
+            cx.run_until_parked();
+        }
+        cx.read(|cx| assert!(shared.read(cx).external_change_pending()));
+
+        // Reloading updates disk_stamp, clears the banner, and bumps SharedDocument::generation.
+        let gen_before = cx.read(|cx| shared.read(cx).generation);
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                assert!(doc.reload_from_disk(cx));
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(!doc.external_change_pending());
+            assert_eq!(doc.generation, gen_before + 1);
+            assert!(doc.reloaded_since(gen_before));
+        });
+
+        // Dirty document (including half-typed note drafts): banner warns and offers Save As.
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                let mut edits = doc.edits.clone().expect("edits");
+                if !edits.ready() {
+                    edits.import(vec![], "rev-2").unwrap();
+                }
+                let mut next = edits.metadata().clone();
+                next.opening = Some(crate::history::metadata::Opening(Some(0)));
+                assert!(edits.set_metadata(next).unwrap());
+                doc.set_edits("tab-1", edits, cx);
+                assert!(doc.dirty());
+            });
+        });
+        fs::write(
+            &path,
+            b"%PDF-1.4\n% external update 3 while dirty with even more bytes\n",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| doc.check_disk_change(cx));
+            });
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| {
+            assert!(shared.read(cx).external_change_pending());
+            window.refresh();
+            let _ = window.draw(cx);
+            if let Some(tree) = window.debug_a11y_tree_json() {
+                assert!(tree.contains("Reloading will discard your unsaved changes."));
+                assert!(tree.contains("Save As"));
+            }
+        });
+
+        // Confirming reload on a dirty doc clears dirty state and banner cleanly.
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                assert!(doc.reload_from_disk(cx));
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(!doc.dirty());
+            assert!(!doc.external_change_pending());
+        });
+
         let _ = fs::remove_dir_all(dir);
     }
 }

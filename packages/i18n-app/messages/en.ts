@@ -1322,6 +1322,11 @@ export default {
             directDisabledReason: 'Exceeds the direct-conversion size limit at this resolution.',
         },
     },
+    fileChanged: {
+        banner: 'This file changed on disk.',
+        bannerDirty: 'This file changed on disk. Reloading will discard your unsaved changes.',
+        reload: 'Reload',
+    },
     common: {
         loading: 'Loading...',
         retry: 'Retry',

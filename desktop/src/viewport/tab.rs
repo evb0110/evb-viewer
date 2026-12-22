@@ -848,7 +848,7 @@ impl Viewer {
     }
 
     fn bind_owner(&mut self, shared: Entity<SharedDocument>, cx: &mut Context<Self>) {
-        shared.update(cx, |shared, _| shared.attach());
+        shared.update(cx, |shared, cx| shared.attach(cx));
         self.tab.generation = shared.read(cx).generation;
         self.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
         self.tab.shared = Some(shared);
@@ -976,24 +976,35 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        let (edits, generation, path, moved) = {
+        let (edits, generation, path, moved, disk_reloaded) = {
             let shared = shared.read(cx);
             self.editor.release_moved_note(&self.tab.id, shared);
-            let moved = if shared.generation == self.tab.generation {
+            let disk_reloaded = shared.reloaded_since(self.tab.generation);
+            let moved = if shared.generation == self.tab.generation || disk_reloaded {
                 Ok(None)
             } else {
                 shared.moves_since(self.tab.generation)
             };
             // A page hit belongs to the bytes still on screen. Only attach the new
             // history once those bytes have reopened with the new page order.
-            let edits = if matches!(moved, Ok(None)) {
+            let edits = if !disk_reloaded && matches!(moved, Ok(None)) {
                 shared.edits.clone()
             } else {
                 self.cancel_annotation();
                 None
             };
-            (edits, shared.generation, shared.view_path(), moved)
+            (
+                edits,
+                shared.generation,
+                shared.view_path(),
+                moved,
+                disk_reloaded,
+            )
         };
+        if disk_reloaded && self.editor.composing() {
+            self.editor = super::editor::Editor::default();
+            self.sync_note(cx);
+        }
         let was_editable = self.editable();
         if let Some(document) = &mut self.document {
             document.project(edits);
@@ -1007,7 +1018,7 @@ impl Viewer {
             self.record(json!({"event": "annotations-read", "count": edits.saved_count()}));
         }
         if generation != self.tab.generation && !self.tab.reopening {
-            if !matches!(moved, Ok(None)) {
+            if disk_reloaded || !matches!(moved, Ok(None)) {
                 // C3: close any open menu when the document's page set changes.
                 self.controls.mark_menu_stale();
             }
@@ -1016,21 +1027,25 @@ impl Viewer {
                 // generation, selection, and view so it resumes cleanly when activated.
                 self.tab.generation = generation;
                 cold.path = path;
-                match &moved {
-                    Ok(Some(map)) => {
-                        Self::follow(&mut cold.view, map);
-                        cold.selection.follow(map);
-                    }
-                    Ok(None) => {}
-                    Err(document::Forgotten) => {
-                        cold.selection = Default::default();
+                if disk_reloaded {
+                    cold.selection = Default::default();
+                } else {
+                    match &moved {
+                        Ok(Some(map)) => {
+                            Self::follow(&mut cold.view, map);
+                            cold.selection.follow(map);
+                        }
+                        Ok(None) => {}
+                        Err(document::Forgotten) => {
+                            cold.selection = Default::default();
+                        }
                     }
                 }
             } else if self.retained_output() {
                 self.tab.generation = generation;
                 self.start_open(path, cx);
             } else {
-                self.reopen(path, generation, moved, cx);
+                self.reopen(path, generation, moved, disk_reloaded, cx);
             }
         }
         self.scan_take_output(cx);
@@ -1050,6 +1065,7 @@ impl Viewer {
         path: PathBuf,
         generation: u64,
         moved: Result<Option<crate::history::pages::PageMap>, document::Forgotten>,
+        disk_reloaded: bool,
         cx: &mut Context<Self>,
     ) {
         self.tab.reopening = true;
@@ -1073,7 +1089,7 @@ impl Viewer {
             Self::follow(&mut view, map);
         }
         // A search answered for the old pages; it runs again on the new ones (row 4 of 3.6).
-        let rerun = (!matches!(moved, Ok(None)))
+        let rerun = (disk_reloaded || !matches!(moved, Ok(None)))
             .then(|| self.found().map(|found| found.rerun()))
             .flatten();
         let readers = cx.global::<session::Session>().readers.clone();
@@ -1089,17 +1105,22 @@ impl Viewer {
                     // them (M18). A page the change removed leaves the selection. When where they went
                     // is no longer known, none stays chosen (T2).
                     let mut selection = std::mem::take(&mut viewer.rail.selection);
-                    match &moved {
-                        Ok(Some(map)) => {
-                            selection.follow(map);
-                            let place =
-                                |page: usize| map.locate(page.saturating_sub(1) as u32) as usize + 1;
-                            viewer.tab.history.follow(&place);
-                        }
-                        Ok(None) => {}
-                        Err(document::Forgotten) => {
-                            selection = Default::default();
-                            viewer.editor.feedback_key("errors.pageOps.changed");
+                    if disk_reloaded {
+                        selection = Default::default();
+                    } else {
+                        match &moved {
+                            Ok(Some(map)) => {
+                                selection.follow(map);
+                                let place = |page: usize| {
+                                    map.locate(page.saturating_sub(1) as u32) as usize + 1
+                                };
+                                viewer.tab.history.follow(&place);
+                            }
+                            Ok(None) => {}
+                            Err(document::Forgotten) => {
+                                selection = Default::default();
+                                viewer.editor.feedback_key("errors.pageOps.changed");
+                            }
                         }
                     }
                     // V-R07 / ED-14 / D33: carry painted tiles across reopen only when
@@ -1108,31 +1129,40 @@ impl Viewer {
                     viewer.next_document += 1;
                     viewer.tab.pending_view = Some(view);
                     viewer.opened(viewer.next_document, Ok(opened), cx);
-                    if let (Some(mut old_tiles), Some(doc)) = (old_tiles, viewer.document.as_mut()) {
-                        match &moved {
-                            Ok(map) => {
-                                let new_pages = doc.pages.len();
-                                let draining = doc.tiles.adopt_stand_ins(
-                                    old_tiles,
-                                    doc.id,
-                                    map.as_ref(),
-                                    new_pages,
-                                    &mut viewer.ledger,
-                                );
-                                if draining.draining() > 0 {
-                                    viewer.closing.push(draining);
-                                }
-                                if doc.tiles.len() > 0 {
-                                    // Stand-ins cover the viewport immediately: skip the
-                                    // initial "Opening document..." overlay.
-                                    viewer.status = Status::Open;
-                                }
+                    if let (Some(mut old_tiles), Some(doc)) = (old_tiles, viewer.document.as_mut())
+                    {
+                        if disk_reloaded {
+                            // External reload may have replaced every page's content: drop old tiles.
+                            old_tiles.close(&mut viewer.ledger);
+                            if old_tiles.draining() > 0 {
+                                viewer.closing.push(old_tiles);
                             }
-                            Err(document::Forgotten) => {
-                                // Identity unproven beyond the 32 kept move maps: adopt nothing.
-                                old_tiles.close(&mut viewer.ledger);
-                                if old_tiles.draining() > 0 {
-                                    viewer.closing.push(old_tiles);
+                        } else {
+                            match &moved {
+                                Ok(map) => {
+                                    let new_pages = doc.pages.len();
+                                    let draining = doc.tiles.adopt_stand_ins(
+                                        old_tiles,
+                                        doc.id,
+                                        map.as_ref(),
+                                        new_pages,
+                                        &mut viewer.ledger,
+                                    );
+                                    if draining.draining() > 0 {
+                                        viewer.closing.push(draining);
+                                    }
+                                    if doc.tiles.len() > 0 {
+                                        // Stand-ins cover the viewport immediately: skip the
+                                        // initial "Opening document..." overlay.
+                                        viewer.status = Status::Open;
+                                    }
+                                }
+                                Err(document::Forgotten) => {
+                                    // Identity unproven beyond the 32 kept move maps: adopt nothing.
+                                    old_tiles.close(&mut viewer.ledger);
+                                    if old_tiles.draining() > 0 {
+                                        viewer.closing.push(old_tiles);
+                                    }
                                 }
                             }
                         }
@@ -1154,7 +1184,9 @@ impl Viewer {
                 }
                 Err(error) => {
                     viewer.tab.reopening = false;
-                    if matches!(moved, Ok(None)) {
+                    if disk_reloaded {
+                        viewer.editor.feedback(format!("{error}"));
+                    } else if matches!(moved, Ok(None)) {
                         viewer.editor.feedback(format!(
                             "The file was saved but could not reopen. Your edits are still open. {error}"
                         ));

@@ -1335,6 +1335,11 @@ export default {
             directDisabledReason: 'Supera il limite di dimensione della conversione diretta a questa risoluzione.',
         },
     },
+    fileChanged: {
+        banner: 'Questo file è cambiato su disco.',
+        bannerDirty: 'Questo file è cambiato su disco. Ricaricarlo scarterà le modifiche non salvate.',
+        reload: 'Ricarica',
+    },
     common: {
         loading: 'Caricamento...',
         retry: 'Riprova',

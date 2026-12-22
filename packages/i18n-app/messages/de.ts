@@ -1343,6 +1343,11 @@ export default {
             directDisabledReason: 'Überschreitet bei dieser Auflösung das Limit für die Direktkonvertierung.',
         },
     },
+    fileChanged: {
+        banner: 'Diese Datei wurde auf der Festplatte geändert.',
+        bannerDirty: 'Diese Datei wurde auf der Festplatte geändert. Beim Neuladen gehen ungespeicherte Änderungen verloren.',
+        reload: 'Neu laden',
+    },
     common: {
         loading: 'Wird geladen...',
         retry: 'Erneut versuchen',

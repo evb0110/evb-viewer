@@ -1336,6 +1336,11 @@ export default {
             directDisabledReason: 'Overschrijdt de limiet voor directe conversie bij deze resolutie.',
         },
     },
+    fileChanged: {
+        banner: 'Dit bestand is op schijf gewijzigd.',
+        bannerDirty: 'Dit bestand is op schijf gewijzigd. Opnieuw laden verwijdert uw niet-opgeslagen wijzigingen.',
+        reload: 'Opnieuw laden',
+    },
     common: {
         loading: 'Laden...',
         retry: 'Opnieuw proberen',
