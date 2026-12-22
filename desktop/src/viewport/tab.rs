@@ -954,11 +954,6 @@ impl Viewer {
         self.zoom = zoom;
     }
 
-    #[cfg(test)]
-    pub(crate) fn pending_view_for_test(&self) -> Option<(usize, Zoom)> {
-        self.tab.pending_view.as_ref().map(|v| (v.page, v.zoom))
-    }
-
     /// A second view of this document for a split (`linkDocumentView`).
     pub fn linked_seed(&self, _: &gpui::App) -> Option<TabSeed> {
         let shared = self.shared()?.clone();

@@ -7253,19 +7253,28 @@ fn reopen_closed_tab_restores_page_and_zoom_skips_missing_files_and_updates_menu
     // Delete gamma.pdf from disk before reopening: Ctrl/Cmd+Shift+T must skip gamma.pdf,
     // tell the user, and reopen beta.pdf with its saved page=3 and zoom=1.5!
     std::fs::remove_file(root.join("gamma.pdf")).unwrap();
+    // The stub cannot load, and a failed open removes its tab. A held test reader lets the
+    // reopened beta.pdf join a document with enough pages for page 3.
+    let _beta = view.update(|_, cx| {
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let readers = &cx.global::<Session>().readers;
+        readers.inert_pdf_pages(root.join("beta.pdf"), vec![page; 5])
+    });
     view.dispatch_action(crate::shell::commands::ReopenClosedTab);
     view.run_until_parked();
 
-    let (tab_count, notices, reopened_view, reopened_file) = handle
+    let (tab_count, notices, reopened) = handle
         .update(&mut view, |w, _, cx| {
             let tabs = w.agent_tabs().1;
             let active = w.active_viewer().expect("active viewer");
-            let v = active.read(cx);
             (
                 tabs.len(),
                 w.notice_texts_for_test(),
-                v.pending_view_for_test(),
-                v.checkpoint_tab("reopened", "pane", cx).source_ref,
+                active.read(cx).checkpoint_tab("reopened", "pane", cx),
             )
         })
         .unwrap();
@@ -7275,12 +7284,12 @@ fn reopen_closed_tab_restores_page_and_zoom_skips_missing_files_and_updates_menu
         "missing gamma.pdf must be reported to the user: {notices:?}"
     );
     assert_eq!(
-        reopened_file.as_deref(),
+        reopened.source_ref.as_deref(),
         Some(root.join("beta.pdf").to_string_lossy().as_ref())
     );
     assert_eq!(
-        reopened_view,
-        Some((3, crate::viewport::Zoom::Manual(1.5))),
+        (reopened.current_page, reopened.zoom),
+        (Some(3), Some(1.5)),
         "reopened tab must carry the closed tab's page and zoom"
     );
     assert!(!view.read(has_closed_tabs));
