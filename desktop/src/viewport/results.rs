@@ -620,6 +620,10 @@ impl Viewer {
             .map_or(start + first.height(), |&(row, top)| top + row.height());
         let handle = &sidebar.focuses.scroll;
         let height = f32::from(handle.bounds().size.height);
+        // A list not yet laid out starts at its top.
+        if height <= 0. {
+            return;
+        }
         let scrolled = -f32::from(handle.offset().y);
         let (start, end) = (start * scale, end * scale);
         let to = if start < scrolled || end - start > height {
@@ -697,7 +701,8 @@ mod tests {
                 let found = viewer.found_mut().unwrap();
                 found.query.text = "hit".into();
                 found.results = (0..4000).map(|i| hit(i as u32 / 2 + 1, i)).collect();
-                found.current = Some(0);
+                // As the first matches arrive, before the list was ever drawn.
+                viewer.select_match(0, cx);
                 let list = viewer.tab.sidebar.as_ref().unwrap().focuses.list.clone();
                 window.focus(&list, cx);
                 cx.notify();
@@ -715,6 +720,8 @@ mod tests {
         let header = cx.debug_bounds("search-page-1").expect("a page header");
         assert_eq!((header.size.height, first.size.height), (px(36.), px(100.)));
         assert!(cx.debug_bounds("search-hit-400").is_none());
+        let list = cx.debug_bounds("search-results-rows").unwrap();
+        assert_eq!(header.top(), list.top(), "the first page's header shows");
         cx.simulate_keystrokes("down");
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("search-hit-0"), Some(first));
