@@ -1570,6 +1570,25 @@ impl Viewer {
                         .text_size(pad(tokens::FONT_SIZE_XS))
                         .text_color(theme.primary)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_key_down({
+                            let view = view.clone();
+                            move |event: &gpui::KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                    && !event.keystroke.modifiers.modified()
+                                    && !event.is_held
+                                {
+                                    view.update(cx, |viewer, cx| {
+                                        if let Some(eq) = viewer.equalize_dialog()
+                                            && let Some(cat) = eq.categories.get_mut(cat_idx)
+                                        {
+                                            cat.expanded = !cat.expanded;
+                                        }
+                                        cx.notify();
+                                    });
+                                    cx.stop_propagation();
+                                }
+                            }
+                        })
                         .on_click({
                             let view = view.clone();
                             move |_: &ClickEvent, _, cx| {
