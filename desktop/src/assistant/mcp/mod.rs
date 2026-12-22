@@ -412,7 +412,7 @@ impl Context<'_> {
         let mut missing = Vec::new();
         let mut with_text = 0u64;
         for chunk in pages.chunks(pages::MAX_PAGES) {
-            for (page, text) in self.workspace.read_pages(&tab, chunk, 256, self.cancel)? {
+            for (page, text) in self.workspace.read_pages(&tab, chunk, self.cancel)? {
                 if text.trim().is_empty() {
                     missing.push(page);
                 } else {
@@ -478,9 +478,7 @@ impl Context<'_> {
             .and_then(Value::as_f64)
             .filter(|n| n.is_finite() && *n >= 1.0)
             .map_or(MAX_CHARS_PER_PAGE, |n| (n as usize).min(MAX_CHARS_CAP));
-        let texts = self
-            .workspace
-            .read_pages(&tab, &plan.pages, max, self.cancel)?;
+        let texts = self.workspace.read_pages(&tab, &plan.pages, self.cancel)?;
         cancelled(self.cancel)?;
         let mut result = Map::new();
         result.insert("tabId".into(), tab.tab_id.clone().into());
@@ -491,9 +489,20 @@ impl Context<'_> {
                 .map(|(page, text)| {
                     let chars = text.chars().count();
                     let truncated = chars > max;
-                    let text: String = text.chars().take(max).collect();
-                    json!({"page": page, "text": text, "charCount": chars, "truncated": truncated,
-                        "hasText": !text.trim().is_empty()})
+                    let has_text = !text.trim().is_empty();
+                    let text: String = if truncated {
+                        text.chars().take(max).collect()
+                    } else {
+                        text
+                    };
+                    json!({
+                        "page": page,
+                        "text": text,
+                        "textLength": chars,
+                        "charCount": chars,
+                        "truncated": truncated,
+                        "hasText": has_text,
+                    })
                 })
                 .collect::<Vec<_>>()
                 .into(),
@@ -537,10 +546,7 @@ impl Context<'_> {
         let mut results = Vec::new();
         let mut total = 0usize;
         for chunk in scope.chunks(pages::MAX_PAGES) {
-            for (page, text) in self
-                .workspace
-                .read_pages(&tab, chunk, usize::MAX, self.cancel)?
-            {
+            for (page, text) in self.workspace.read_pages(&tab, chunk, self.cancel)? {
                 let haystack = if match_case {
                     text.clone()
                 } else {
@@ -840,10 +846,19 @@ fn read_resource(params: &Value, cx: &Context) -> Result<Value, String> {
             match (kind.as_str(), rest) {
                 ("page", [page]) => {
                     let page = page
-                        .parse::<f64>()
+                        .parse::<u64>()
                         .ok()
-                        .and_then(|p| pages::normalize(&json!(p), None))
+                        .filter(|&p| p >= 1)
                         .ok_or_else(|| format!("Invalid EVB document page resource URI: {uri}"))?;
+                    let (_, tab) = cx.target(&target)?;
+                    require_pdf(&tab)?;
+                    if let Some(total) = tab.total_pages
+                        && page > total
+                    {
+                        return Err(format!(
+                            "Page {page} is outside the document's 1-{total} page range."
+                        ));
+                    }
                     target["pages"] = json!([page]);
                     let result = cx.read_pages(&target)?;
                     let body = result["pages"][0]["text"]

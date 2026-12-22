@@ -7,9 +7,9 @@
 //! `gpui_component::select` or `Input`, keeping `gdiplus.dll` out of the
 //! Windows executable).
 use super::tokens::{
-    self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH, FONT_SIZE_XS,
-    OPACITY_DISABLED, SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_LG, SPACE_SM,
-    TEXT_SIZE_BODY_SM,
+    self, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
+    FONT_SIZE_XS, OPACITY_DISABLED, SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_LG,
+    SPACE_SM, TEXT_SIZE_BODY_SM,
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
@@ -239,6 +239,7 @@ pub fn select<T: Clone + PartialEq + 'static>(
         label: label.into(),
         placeholder: None,
         disabled: false,
+        compact: false,
     }
 }
 
@@ -250,9 +251,16 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
     label: SharedString,
     placeholder: Option<SharedString>,
     disabled: bool,
+    compact: bool,
 }
 
 impl<T: Clone + PartialEq + 'static> SelectElement<T> {
+    /// Stable's `size="xs"` trigger, for dense sidebar forms.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = Some(placeholder.into());
         self
@@ -266,9 +274,11 @@ impl<T: Clone + PartialEq + 'static> SelectElement<T> {
 
 impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let dark = cx
+        let (dark, scale) = cx
             .try_global::<Settings>()
-            .is_some_and(|settings| settings.active.dark);
+            .map_or((false, 1.0), |settings| {
+                (settings.active.dark, settings.active.scale())
+            });
         let theme = Theme::new(dark);
         let palette = if dark { tokens::DARK } else { tokens::LIGHT };
         let elevated: gpui::Hsla = rgba(palette.bg_elevated).into();
@@ -311,10 +321,14 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             .flex()
             .items_center()
             .w_full()
-            .min_h(px(CONTROL_HEIGHT_SM))
-            .px(px(SPACE_6XL))
-            .py(px(SPACE_SM))
-            .gap(px(SPACE_3XL))
+            .min_h(px(if self.compact {
+                CONTROL_HEIGHT_XS * scale
+            } else {
+                CONTROL_HEIGHT_SM * scale
+            }))
+            .px(px(SPACE_6XL * scale))
+            .py(px(if self.compact { 0. } else { SPACE_SM * scale }))
+            .gap(px(SPACE_3XL * scale))
             .rounded(px(CONTROL_RADIUS))
             .bg(theme.chrome)
             .border_1()
@@ -356,7 +370,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             });
 
         if let Some(icon) = selected_opt.as_ref().and_then(|o| o.icon.as_ref()) {
-            trigger = trigger.child(render_icon(icon, theme));
+            trigger = trigger.child(render_icon(icon, theme, scale));
         }
 
         trigger = trigger
@@ -365,7 +379,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(TEXT_SIZE_BODY_SM))
+                    .text_size(px(TEXT_SIZE_BODY_SM * scale))
                     .text_color(if is_placeholder {
                         theme.dimmed
                     } else {
@@ -376,7 +390,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             .child(
                 svg()
                     .path("ph:caret-down")
-                    .size(px(CONTROL_ICON_SM))
+                    .size(px(CONTROL_ICON_SM * scale))
                     .flex_none()
                     .text_color(theme.dimmed),
             )
@@ -392,7 +406,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
         let mut wrapper = div().relative().w_full().child(trigger);
 
         if is_open {
-            let popup_width = trigger_bounds.size.width.max(px(160.));
+            let popup_width = trigger_bounds.size.width.max(px(160. * scale));
             let dismiss_entity = self.entity.clone();
             let dismiss_trigger_bounds = trigger_bounds_cell.clone();
             let list_key_entity = self.entity.clone();
@@ -406,11 +420,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 .flex()
                 .flex_col()
                 .min_w(popup_width)
-                .max_h(px(SELECT_CONTENT_MAX_HEIGHT))
+                .max_h(px(SELECT_CONTENT_MAX_HEIGHT * scale))
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .p(px(SPACE_SM))
-                .gap(px(2.))
+                .p(px(SPACE_SM * scale))
+                .gap(px((2. * scale).round()))
                 .rounded(px(CONTROL_RADIUS + 1.))
                 .bg(theme.overlay)
                 .border_1()
@@ -488,10 +502,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     })
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_3XL))
-                    .min_h(px(CONTROL_HEIGHT_SM))
-                    .px(px(SPACE_3XL))
-                    .py(px(SPACE_SM))
+                    .gap(px(SPACE_3XL * scale))
+                    .min_h(px(CONTROL_HEIGHT_SM * scale))
+                    .px(px(SPACE_3XL * scale))
+                    .py(px(SPACE_SM * scale))
                     .rounded(px(CONTROL_RADIUS - 1.))
                     .when(is_highlighted && !opt_disabled, |el| {
                         el.bg(theme.accent_soft)
@@ -519,13 +533,13 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     });
 
                 if let Some(icon) = &opt.icon {
-                    row = row.child(render_icon(icon, theme));
+                    row = row.child(render_icon(icon, theme, scale));
                 }
 
                 let mut text_col = div().flex().flex_col().flex_1().min_w_0().child(
                     div()
                         .truncate()
-                        .text_size(px(TEXT_SIZE_BODY_SM))
+                        .text_size(px(TEXT_SIZE_BODY_SM * scale))
                         .font_weight(if is_selected {
                             FontWeight::MEDIUM
                         } else {
@@ -545,7 +559,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     text_col = text_col.child(
                         div()
                             .truncate()
-                            .text_size(px(FONT_SIZE_XS))
+                            .text_size(px(FONT_SIZE_XS * scale))
                             .text_color(theme.muted)
                             .child(desc.clone()),
                     );
@@ -557,7 +571,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     row = row.child(
                         svg()
                             .path("ph:check")
-                            .size(px(CONTROL_ICON_SM))
+                            .size(px(CONTROL_ICON_SM * scale))
                             .flex_none()
                             .text_color(theme.primary),
                     );
@@ -568,7 +582,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
 
             let anchor_pos = point(
                 trigger_bounds.origin.x,
-                trigger_bounds.bottom() + px(SPACE_LG),
+                trigger_bounds.bottom() + px(SPACE_LG * scale),
             );
             wrapper = wrapper.child(
                 deferred(
@@ -586,27 +600,27 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
     }
 }
 
-fn render_icon(icon: &SelectIcon, theme: Theme) -> AnyElement {
+fn render_icon(icon: &SelectIcon, theme: Theme, scale: f32) -> AnyElement {
     match icon {
         SelectIcon::Icon(path) => svg()
             .path(*path)
-            .size(px(CONTROL_ICON_SM))
+            .size(px(CONTROL_ICON_SM * scale))
             .flex_none()
             .text_color(theme.dimmed)
             .into_any_element(),
-        SelectIcon::LocaleFlag(code) => render_locale_flag(code, theme),
+        SelectIcon::LocaleFlag(code) => render_locale_flag(code, theme, scale),
     }
 }
 
-/// Renders a crisp 16x16 circular flag badge for Stable's 9 supported locales
+/// Renders a crisp circular flag badge for Stable's 9 supported locales
 /// (`en`, `ru`, `fr`, `de`, `es`, `it`, `pt`, `pt-BR`, `nl`) using pure GPUI
 /// vector paths clipped mathematically to a circle (GPUI's `overflow_hidden()`
 /// clips only to a rectangle, so every stripe and cross is clipped to the disc
 /// before painting, leaving zero coloured square corners at any DPI).
-fn render_locale_flag(code: &'static str, theme: Theme) -> AnyElement {
+fn render_locale_flag(code: &'static str, theme: Theme, scale: f32) -> AnyElement {
     div()
         .relative()
-        .size(px(CONTROL_ICON_SM))
+        .size(px(CONTROL_ICON_SM * scale))
         .flex_none()
         .child(
             canvas(
@@ -969,6 +983,59 @@ mod tests {
             !select_entity.read_with(&cx, |s, _| s.is_open()),
             "clicking the trigger while open must close without reopening"
         );
+    }
+
+    #[gpui::test]
+    fn select_trigger_scales_with_interface_size(cx: &mut TestAppContext) {
+        use crate::shell::settings::PreferenceEdit;
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let select_entity = cx.update(|cx| {
+            Select::new(
+                vec![
+                    SelectOption::new("en", "English").icon(SelectIcon::LocaleFlag("en")),
+                    SelectOption::new("de", "Deutsch").icon(SelectIcon::LocaleFlag("de")),
+                ],
+                Some("en"),
+                cx,
+            )
+        });
+        let select_for_view = select_entity.clone();
+        let handle = cx.open_window(size(px(360.), px(320.)), move |_, _| SelectHarness {
+            select: select_for_view,
+            picked: Rc::new(RefCell::new(Vec::new())),
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+
+        let measure = |scale_ix: usize, cx: &mut VisualTestContext| -> f32 {
+            cx.update(|window, cx| {
+                Settings::set_preference(PreferenceEdit::UiScale(scale_ix), cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let bounds = select_entity.read_with(cx, |s, _| s.trigger_bounds.get());
+            f32::from(bounds.size.height)
+        };
+
+        let compact = measure(1, &mut cx); // 0.9x
+        let default = measure(2, &mut cx); // 1.0x
+        let large = measure(4, &mut cx); // 1.25x
+
+        assert!(
+            compact < default - 1.0 && default < large - 3.0,
+            "Select trigger height must scale with Interface Size: compact={compact:.1}, default={default:.1}, large={large:.1}"
+        );
+        assert!(
+            (large - CONTROL_HEIGHT_SM * 1.25).abs() <= 2.0,
+            "Large Select trigger height should be ~{:.1} px, got {large:.1}",
+            CONTROL_HEIGHT_SM * 1.25
+        );
+        cx.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::UiScale(2), cx);
+        });
     }
 
     #[test]

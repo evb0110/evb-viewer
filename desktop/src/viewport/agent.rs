@@ -62,6 +62,13 @@ impl Answer {
     pub(super) fn send(&self, result: Result<Value, String>) {
         *self.0.lock().unwrap() = Some(result);
     }
+
+    pub(super) fn finish_if_pending(&self, result: Result<Value, String>) {
+        let mut slot = self.0.lock().unwrap();
+        if slot.is_none() {
+            *slot = Some(result);
+        }
+    }
 }
 
 /// A slot and the wait that polls it.

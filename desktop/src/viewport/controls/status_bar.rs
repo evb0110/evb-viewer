@@ -190,7 +190,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let focus = self.focus_state(window, cx);
+        let focus = self.visual_focus_state(window, cx);
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();

@@ -461,22 +461,10 @@ impl Workspace for Bridge {
         &self,
         tab: &TabView,
         pages: &[u64],
-        max_chars: usize,
         cancel: &Cancel,
     ) -> Result<Vec<(u64, String)>, String> {
-        let mut reader = self.reader(tab, cancel)?;
-        let mut out = Vec::new();
-        for (generation, page) in pages.iter().enumerate() {
-            if cancel.is_cancelled() {
-                return Err("MCP HTTP request was aborted.".into());
-            }
-            let text = page_data(&mut reader, generation as u64 + 1, *page)?
-                .map(|data| page_text(&data))
-                .unwrap_or_default();
-            out.push((*page, text.chars().take(max_chars.max(1)).collect()));
-        }
-        let _ = reader.close();
-        Ok(out)
+        let (path, revision) = self.reader_target(tab, cancel)?;
+        read_pages_from_file(path, revision, pages, cancel)
     }
 
     fn read_page_data(
@@ -485,38 +473,137 @@ impl Workspace for Bridge {
         page: u64,
         cancel: &Cancel,
     ) -> Result<serde_json::Value, String> {
-        let mut reader = self.reader(tab, cancel)?;
-        let data = page_data(&mut reader, 1, page)?;
-        let _ = reader.close();
-        data.ok_or_else(|| format!("Page {page} has no readable text."))
+        let (path, revision) = self.reader_target(tab, cancel)?;
+        read_page_data_from_file(path, revision, page, cancel)
     }
 }
 
-/// The engine's text query reply for one page; `None` when it has no text data.
+fn next_reply(
+    reader: &mut crate::session::Session,
+    cancel: &Cancel,
+    timeout: Duration,
+    context: &str,
+) -> Result<crate::engine::Reply, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if cancel.is_cancelled() {
+            return Err("MCP HTTP request was aborted.".into());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!("Timed out while {context}."));
+        }
+        let slice = remaining.min(Duration::from_millis(80));
+        if let Some(reply) = reader.next(slice) {
+            return match reply {
+                Ok(crate::engine::Reply::Failed { error, .. }) => Err(error.to_string()),
+                Ok(reply) => Ok(reply),
+                Err(error) => Err(error.to_string()),
+            };
+        }
+    }
+}
+
+fn wait_opened(
+    reader: &mut crate::session::Session,
+    cancel: &Cancel,
+    timeout: Duration,
+) -> Result<(), String> {
+    match next_reply(reader, cancel, timeout, "opening PDF")? {
+        crate::engine::Reply::Opened => Ok(()),
+        _ => Err("Unexpected engine reply while opening PDF.".into()),
+    }
+}
+
+fn open_reader(
+    path: PathBuf,
+    revision: String,
+    cancel: &Cancel,
+) -> Result<crate::session::Session, String> {
+    let mut reader = crate::session::Session::open(path, revision).map_err(|e| e.to_string())?;
+    if let Err(error) = wait_opened(&mut reader, cancel, READ_TIMEOUT) {
+        let _ = reader.close();
+        return Err(error);
+    }
+    Ok(reader)
+}
+
+fn receive_page_data(
+    reader: &mut crate::session::Session,
+    generation: u64,
+    page: u64,
+    cancel: &Cancel,
+    timeout: Duration,
+) -> Result<Option<serde_json::Value>, String> {
+    match next_reply(reader, cancel, timeout, &format!("reading page {page}"))? {
+        crate::engine::Reply::Data {
+            generation: got,
+            data,
+            ..
+        } if got == generation => Ok(data),
+        _ => Err(format!(
+            "Unexpected engine reply while reading page {page}."
+        )),
+    }
+}
+
+/// The engine's text query reply for one page; `None` when the engine reports no text data.
 fn page_data(
     reader: &mut crate::session::Session,
     generation: u64,
     page: u64,
+    cancel: &Cancel,
 ) -> Result<Option<serde_json::Value>, String> {
     reader
         .read_viewer_data(generation, crate::selection::text_query(page as u32))
         .map_err(|e| e.to_string())?;
-    match reader.next(READ_TIMEOUT) {
-        Some(Ok(crate::engine::Reply::Data {
-            data: Some(data), ..
-        })) => Ok(Some(data)),
-        Some(Ok(crate::engine::Reply::Failed { error, .. })) => Err(error.to_string()),
-        Some(Err(error)) => Err(error.to_string()),
-        _ => Ok(None),
+    receive_page_data(reader, generation, page, cancel, READ_TIMEOUT)
+}
+
+fn read_pages_from_file(
+    path: PathBuf,
+    revision: String,
+    pages: &[u64],
+    cancel: &Cancel,
+) -> Result<Vec<(u64, String)>, String> {
+    let mut reader = open_reader(path, revision, cancel)?;
+    let mut out = Vec::new();
+    for (generation, page) in pages.iter().enumerate() {
+        if cancel.is_cancelled() {
+            let _ = reader.close();
+            return Err("MCP HTTP request was aborted.".into());
+        }
+        let text = match page_data(&mut reader, generation as u64 + 1, *page, cancel) {
+            Ok(data) => data.map(|data| page_text(&data)).unwrap_or_default(),
+            Err(error) => {
+                let _ = reader.close();
+                return Err(error);
+            }
+        };
+        out.push((*page, text));
     }
+    let _ = reader.close();
+    Ok(out)
+}
+
+fn read_page_data_from_file(
+    path: PathBuf,
+    revision: String,
+    page: u64,
+    cancel: &Cancel,
+) -> Result<serde_json::Value, String> {
+    let mut reader = open_reader(path, revision, cancel)?;
+    let data = page_data(&mut reader, 1, page, cancel);
+    let _ = reader.close();
+    data?.ok_or_else(|| format!("Page {page} has no readable text."))
 }
 
 impl Bridge {
-    /// A short-lived engine reader of the bytes the tab's view shows, at the revision it was planned on.
-    fn reader(&self, tab: &TabView, cancel: &Cancel) -> Result<crate::session::Session, String> {
+    /// The bytes the tab's view shows and the revision it was planned on.
+    fn reader_target(&self, tab: &TabView, cancel: &Cancel) -> Result<(PathBuf, String), String> {
         let id = tab.tab_id.clone();
         let guard = tab.guard();
-        let read = self.call(cancel, move |cx| {
+        self.call(cancel, move |cx| {
             for handle in session::workspaces(cx) {
                 let (view, reads) = view_of(handle, cx)?;
                 if let Some(live) = view.tab(&id) {
@@ -531,19 +618,131 @@ impl Bridge {
                 }
             }
             Err(format!("Tab {id} is not open."))
-        })?;
-        let (path, revision) = read;
-        crate::session::Session::open(path, revision).map_err(|e| e.to_string())
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::engine::{Error, Reply};
+    use crate::session::Session;
+
     #[test]
     fn page_text_keeps_engine_order_and_line_ends() {
         let data = serde_json::json!({"content": {"items": [
             {"str": "Ab", "hasEOL": false}, {"str": "laut", "hasEOL": true}, {"type": "beginMarkedContent"},
             {"str": "Zweite", "hasEOL": false}]}});
         assert_eq!(super::page_text(&data), "Ablaut\nZweite");
+    }
+
+    #[test]
+    fn wait_opened_consumes_opened_and_rejects_failure_unexpected_and_timeout() {
+        let cancel = Cancel::default();
+        let short = Duration::from_millis(50);
+
+        let mut ok_session = Session::from_replies(vec![Ok(Reply::Opened)]);
+        wait_opened(&mut ok_session, &cancel, short).unwrap();
+
+        let mut failed_session = Session::from_replies(vec![Ok(Reply::Failed {
+            generation: None,
+            error: Error::new("open", "corrupt pdf"),
+        })]);
+        assert!(
+            wait_opened(&mut failed_session, &cancel, short)
+                .unwrap_err()
+                .contains("corrupt pdf")
+        );
+
+        let mut unexpected_session = Session::from_replies(vec![Ok(Reply::Released)]);
+        assert!(
+            wait_opened(&mut unexpected_session, &cancel, short)
+                .unwrap_err()
+                .contains("Unexpected engine reply")
+        );
+
+        let mut timeout_session = Session::from_replies(vec![]);
+        assert!(
+            wait_opened(&mut timeout_session, &cancel, short)
+                .unwrap_err()
+                .contains("Timed out")
+        );
+    }
+
+    #[test]
+    fn receive_page_data_rejects_unexpected_reply_and_timeout_instead_of_returning_blank() {
+        let cancel = Cancel::default();
+        let short = Duration::from_millis(50);
+
+        // An unconsumed Opened reply or other unexpected reply is an error, not a blank page.
+        let mut unexpected = Session::from_replies(vec![Ok(Reply::Opened)]);
+        assert!(
+            receive_page_data(&mut unexpected, 1, 1, &cancel, short)
+                .unwrap_err()
+                .contains("Unexpected engine reply")
+        );
+
+        let mut timed_out = Session::from_replies(vec![]);
+        assert!(
+            receive_page_data(&mut timed_out, 1, 1, &cancel, short)
+                .unwrap_err()
+                .contains("Timed out")
+        );
+
+        // Explicit Data { data: None } still represents an empty page.
+        let mut empty_data = Session::from_replies(vec![Ok(Reply::Data {
+            generation: 1,
+            data: None,
+            payload: Vec::new(),
+        })]);
+        assert_eq!(
+            receive_page_data(&mut empty_data, 1, 1, &cancel, short).unwrap(),
+            None
+        );
+
+        // Matching Data { data: Some(...) } returns the page payload.
+        let payload =
+            serde_json::json!({"content": {"items": [{"str": "Hello", "hasEOL": false}]}});
+        let mut valid = Session::from_replies(vec![Ok(Reply::Data {
+            generation: 1,
+            data: Some(payload.clone()),
+            payload: Vec::new(),
+        })]);
+        assert_eq!(
+            receive_page_data(&mut valid, 1, 1, &cancel, short).unwrap(),
+            Some(payload)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn real_engine_session_reads_first_page_text_and_page_data() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/release/packaged-core-smoke.pdf");
+        let revision = crate::engine::file_revision(&fixture).unwrap();
+        let cancel = Cancel::default();
+
+        let pages = read_pages_from_file(fixture.clone(), revision.clone(), &[1, 2], &cancel)
+            .expect("real engine should read pages 1 and 2");
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0].0, 1);
+        assert!(
+            pages[0].1.contains("Packaged smoke searchable text page 1"),
+            "first page read must not be blank: {:?}",
+            pages[0].1
+        );
+        assert_eq!(pages[1].0, 2);
+        assert!(
+            pages[1].1.contains("Packaged smoke searchable text page 2"),
+            "second page read must contain page 2 text: {:?}",
+            pages[1].1
+        );
+
+        let data = read_page_data_from_file(fixture, revision, 1, &cancel)
+            .expect("real engine should read page 1 text layer data");
+        assert!(
+            page_text(&data).contains("Packaged smoke searchable text page 1"),
+            "page 1 data must contain page 1 text: {data}"
+        );
     }
 }

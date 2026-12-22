@@ -135,6 +135,7 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:arrow-down-right" => include_bytes!("../../assets/phosphor/arrow-down-right.svg"),
         "ph:dot-outline" => include_bytes!("../../assets/phosphor/dot-outline.svg"),
         "ph:text-align-center" => include_bytes!("../../assets/phosphor/text-align-center.svg"),
+        "ph:sparkle" => include_bytes!("../../assets/phosphor/sparkle.svg"),
         _ => return None,
     })
 }
