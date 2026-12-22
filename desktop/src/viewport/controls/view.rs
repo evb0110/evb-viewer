@@ -916,7 +916,8 @@ impl Viewer {
         let anchor_pos = match trigger_bounds {
             Some(bounds) => point(
                 (bounds.center().x - px(popover_w / 2.0)).max(px(8.0)),
-                bounds.bottom() + px(4.0),
+                // Clears the toolbar's bottom line, like the menus beside it.
+                bounds.bottom() + px(tokens::SPACE_3XL * scale),
             ),
             None => point(px(120.0), px(tokens::TOOLBAR_ROW_HEIGHT + 8.0)),
         };
@@ -1104,6 +1105,7 @@ impl Viewer {
 
         let content = div()
             .id("zoom-popover")
+            .debug_selector(|| "zoom-popover".to_owned())
             .role(Role::Dialog)
             .track_focus(&popover.focus)
             .aria_label(text(cx, "zoom.actualSize"))
@@ -3383,8 +3385,14 @@ mod tests {
         };
         press(cx, "enter");
         assert!(cx.read(|cx| view.read(cx).controls.zoom_popover_field().is_some()));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let toolbar = cx.debug_bounds("reader-toolbar").unwrap();
+        let popover = cx.debug_bounds("zoom-popover").unwrap();
+        assert!(
+            popover.top() > toolbar.bottom(),
+            "the popover {popover:?} clears the toolbar's line {toolbar:?}",
+        );
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
             window.focus_prev(cx);
             window.draw(cx).clear(cx);
         });
