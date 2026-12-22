@@ -163,7 +163,7 @@ fn key_of_state(
     let guard = Guard {
         tab_id: owner.tab.clone(),
         instance: state.instance,
-        revision: state.revision,
+        revision: state.revision.clone(),
     };
     Some((
         Key {
