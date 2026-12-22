@@ -125,8 +125,9 @@ pub(super) struct StartLayout {
 /// (`@container (max-width: 880px)` in CSS px, inclusive and independent of UI scale)
 /// and `settings-panel-shared.css` (`34rem` = `544px`).
 pub(super) fn start_layout(viewport_width: f32, scale: f32) -> StartLayout {
-    let side_rail = viewport_width > START_RAIL_COLLAPSE_WIDTH;
-    let padding = 2.0 * (START_PANE_PADDING.1 * scale + start_shell_padding(viewport_width, scale));
+    let pane_padding = 2.0 * START_PANE_PADDING.1 * scale;
+    let side_rail = viewport_width - pane_padding > START_RAIL_COLLAPSE_WIDTH;
+    let padding = pane_padding + 2.0 * start_shell_padding(viewport_width, scale);
     let rail_overhead = if side_rail {
         padding + (START_RAIL_WIDTH + tokens::SPACE_16XL) * scale
     } else {
@@ -618,12 +619,30 @@ impl Viewer {
         let scale = settings.scale();
         let viewport_width = self.effective_pane_width(window);
         let layout = start_layout(viewport_width, scale);
-        let page_scrolls = !layout.side_rail && active != StartRailSection::Settings;
+        let page_scrolls = !layout.side_rail
+            && match active {
+                StartRailSection::Recent => true,
+                StartRailSection::Combine => {
+                    layout.main_width <= super::combine::COMBINE_NARROW_WIDTH
+                }
+                StartRailSection::Settings => false,
+            };
         let stacked = !layout.side_rail && viewport_width <= 448.0 * scale;
+        let max_vertical_padding = START_PANE_PADDING.0 + tokens::SPACE_12XL;
+        let vertical_padding =
+            if active == StartRailSection::Combine && !layout.side_rail && !page_scrolls {
+                let height = window.inner_window_bounds().get_bounds().size.height;
+                ((f32::from(height) / scale - 512.0) / 2.0 + tokens::SPACE_SM)
+                    .clamp(tokens::SPACE_SM, max_vertical_padding)
+            } else {
+                max_vertical_padding
+            };
+        let pane_vertical_padding = (vertical_padding - tokens::SPACE_12XL).max(0.0);
+        let shell_padding_limit = vertical_padding - pane_vertical_padding;
         let pane_py = if page_scrolls {
             0.0
         } else {
-            START_PANE_PADDING.0
+            pane_vertical_padding
         };
         let pane_px = if page_scrolls {
             0.0
@@ -796,11 +815,14 @@ impl Viewer {
                     .items_center()
                     .gap(px(tokens::SPACE_XL * scale))
             })
-            .when(!layout.side_rail && !page_scrolls, |d| {
-                d.pb(px(tokens::SPACE_3XL * scale))
-                    .border_b_1()
-                    .border_color(theme.border)
-            })
+            .when(
+                !layout.side_rail && active == StartRailSection::Settings,
+                |d| {
+                    d.pb(px(tokens::SPACE_3XL * scale))
+                        .border_b_1()
+                        .border_color(theme.border)
+                },
+            )
             .when(stacked, |d| d.flex_col().flex_nowrap().items_stretch())
             .child(recent_btn)
             .child(combine_btn)
@@ -823,12 +845,12 @@ impl Viewer {
             .h_full()
             .min_h_0()
             .mx_auto()
-            .pt(px(
-                (START_PANE_PADDING.0 - pane_py + tokens::SPACE_10XL) * scale
-            ))
-            .pb(px(
-                (START_PANE_PADDING.0 - pane_py + tokens::SPACE_12XL) * scale
-            ))
+            .pt(px((pane_vertical_padding - pane_py
+                + tokens::SPACE_10XL.min(shell_padding_limit))
+                * scale))
+            .pb(px((pane_vertical_padding - pane_py
+                + tokens::SPACE_12XL.min(shell_padding_limit))
+                * scale))
             .child(rail)
             .child(
                 div()
@@ -1974,10 +1996,12 @@ impl Viewer {
         if matches_query(&query, &about_haystacks) {
             let version_row = div()
                 .id("settings-about-version")
+                .debug_selector(|| "settings-about-version".into())
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap(px(tokens::SPACE_SM * scale))
+                .line_height(relative(tokens::LINE_HEIGHT_TEXT))
                 .child(
                     div()
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
@@ -2006,14 +2030,16 @@ impl Viewer {
                 .keyboard_control(theme)
                 .flex()
                 .items_center()
-                .gap(px(tokens::SPACE_MD * scale))
+                .gap(px(tokens::SPACE_LG * scale))
+                .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
                 .px(px(tokens::SPACE_9XL * scale))
-                .py(px(tokens::SPACE_MD * scale))
+                .py(px(tokens::SPACE_XS * scale))
                 .rounded(px(tokens::CONTROL_RADIUS))
                 .bg(rgba(palette.bg))
                 .border_1()
                 .border_color(theme.strong_border)
                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                .line_height(relative(tokens::LINE_HEIGHT_TEXT))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .cursor_pointer()
@@ -2043,12 +2069,21 @@ impl Viewer {
                         .flex()
                         .flex_col()
                         .gap(px(tokens::SPACE_9XL * scale))
-                        .child(version_row)
                         .child(
                             div()
-                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                                .text_color(theme.muted)
-                                .child(about_desc),
+                                .flex()
+                                .flex_col()
+                                .gap(px(tokens::SPACE_SM * scale))
+                                .child(version_row)
+                                .child(
+                                    div()
+                                        .id("settings-about-description")
+                                        .debug_selector(|| "settings-about-description".into())
+                                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                        .text_color(theme.muted)
+                                        .child(about_desc),
+                                ),
                         )
                         .child(div().flex().child(open_about_btn))
                         .into_any_element(),
@@ -2253,7 +2288,9 @@ mod tests {
         // R18.2: Stable's `@container (max-width: 880px)` is inclusive and in CSS px,
         // independent of UI scale.
         assert!(!start_layout(800.0, 0.90).side_rail);
-        assert!(!start_layout(880.0, 1.0).side_rail);
+        assert!(!start_layout(900.0, 1.0).side_rail);
+        assert!(!start_layout(912.0, 1.0).side_rail);
+        assert!(start_layout(913.0, 1.0).side_rail);
         assert!(start_layout(1024.0, 1.25).side_rail);
 
         // 800px window (<= 880px): rail collapses to top row, main stays wide enough for 2 cols.
@@ -2595,6 +2632,11 @@ mod tests {
         let open_about = cx
             .debug_bounds("settings-open-about")
             .expect("About section must show Open About and Acknowledgements button");
+        let version = cx.debug_bounds("settings-about-version").unwrap();
+        let description = cx.debug_bounds("settings-about-description").unwrap();
+        assert_eq!(open_about.size.height, px(32.));
+        assert_eq!(description.top() - version.bottom(), px(4.));
+        assert_eq!(open_about.top() - description.bottom(), px(12.));
         assert!(cx.debug_bounds("settings-about-nightly-badge").is_none());
         assert!(cx.debug_bounds("settings-about-sentry").is_none());
 
