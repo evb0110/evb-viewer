@@ -5264,7 +5264,7 @@ fn r17_1_non_document_and_whiteboard_tabs_match_stable_shared_chrome(
                 .global::<Session>()
                 .readers
                 .inert_pdf(wb_path.clone(), page);
-            w.open_document(opened, false, true, window, cx);
+            w.open_document(opened, false, true, None, window, cx);
         })
         .unwrap();
     view.run_until_parked();
@@ -5437,12 +5437,12 @@ fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpu
     let root = crate::store::testing::scratch("r17-1-close-join-menu");
     let (handle, mut view, (_, _, viewer_a), (pane_b, _, viewer_b)) = two_pane_pdf_split(&root, cx);
 
-    // Open toolbar More menu on active Pane A, then close Pane A's tab.
+    // Open toolbar App menu on active Pane A, then close Pane A's tab.
     view.update(|window, cx| {
         viewer_a.update(cx, |v, cx| {
             v.run_action(
                 crate::shell::commands::Action::Menu,
-                crate::shell::commands::Origin::Toolbar,
+                crate::shell::commands::Origin::Menu,
                 window,
                 cx,
             );
@@ -5496,7 +5496,7 @@ fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpu
         split_active.update(cx, |v, cx| {
             v.run_action(
                 crate::shell::commands::Action::Menu,
-                crate::shell::commands::Origin::Toolbar,
+                crate::shell::commands::Origin::Menu,
                 window,
                 cx,
             );
@@ -5753,6 +5753,252 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
         "keyboard Tab must traverse multiple controls across shared chrome without getting trapped (visited {})",
         visited.len()
     );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// R17.1 `.cached()` invalidation audit: an inactive cached pane must still
+/// repaint whenever external state changes:
+/// 1. theme switch (light <-> dark),
+/// 2. language switch,
+/// 3. view-affecting settings (annotation colours, equal page widths),
+/// 4. an edit made in another linked view of the same document,
+/// 5. a finished page tile render or preview delivery, and
+/// 6. a tab drag passing over the inactive pane.
+#[gpui::test]
+fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::PreferenceEdit;
+
+    let root = crate::store::testing::scratch("r17-1-cached-invalidation");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("shared.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n%shared\n").unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![page; 2]);
+        let rev = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], &rev).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), rev, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    view.run_until_parked();
+
+    // Open a linked split view of the same document (Pane A active, Pane B inactive).
+    let tab_a = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].0.clone())
+        .unwrap();
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
+    });
+    view.run_until_parked();
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_a, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    let ((_pane_a, viewer_a), (pane_b, viewer_b)) = handle
+        .update(&mut view, |w, _, _| {
+            let tabs = w.agent_tabs().1;
+            let a = tabs.iter().find(|(id, ..)| *id == &tab_a).unwrap();
+            let b = tabs.iter().find(|(id, ..)| *id != &tab_a).unwrap();
+            ((a.1.clone(), a.3.clone()), (b.1.clone(), b.3.clone()))
+        })
+        .unwrap();
+
+    // Baseline: confirm inactive Pane B stays cached (+0 renders) when Pane A scrolls.
+    let b_base = view.read(|cx| viewer_b.read(cx).render_count());
+    view.update(|_, cx| viewer_a.update(cx, |v, cx| v.scroll_for_test(40., cx)));
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).render_count()),
+        b_base,
+        "sanity check: inactive Pane B must be cached before external invalidations"
+    );
+
+    // 1. Theme switch (light -> dark) must repaint inactive Pane B.
+    let b0 = view.read(|cx| viewer_b.read(cx).render_count());
+    view.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::Dark(true), cx);
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b1 = view.read(|cx| viewer_b.read(cx).render_count());
+    assert!(b1 > b0, "theme switch must repaint cached inactive Pane B");
+
+    // 2. Language switch must repaint inactive Pane B.
+    view.update(|_, cx| {
+        Settings::set_preference(
+            PreferenceEdit::Locale(crate::shell::catalog::language("de")),
+            cx,
+        );
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b2 = view.read(|cx| viewer_b.read(cx).render_count());
+    assert!(
+        b2 > b1,
+        "language switch must repaint cached inactive Pane B"
+    );
+
+    // 3. View-affecting settings: annotation colour & equal page widths.
+    view.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::DefaultAnnotationColor("#3b82f6".into()), cx);
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b3 = view.read(|cx| viewer_b.read(cx).render_count());
+    assert!(
+        b3 > b2,
+        "annotation colour setting must repaint cached inactive Pane B"
+    );
+
+    assert!(!view.read(|cx| viewer_b.read(cx).equalize_widths_for_test()));
+    view.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::EqualizePageWidths(true), cx);
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b4 = view.read(|cx| viewer_b.read(cx).render_count());
+    assert!(
+        b4 > b3,
+        "equalize page widths setting must repaint cached inactive Pane B"
+    );
+    assert!(
+        view.read(|cx| viewer_b.read(cx).equalize_widths_for_test()),
+        "cached inactive Pane B must adopt updated equalize_page_widths"
+    );
+
+    // 4. Edit made in active linked Pane A must project into & repaint inactive Pane B.
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).live_edits_count_for_test()),
+        0
+    );
+    view.update(|_, cx| {
+        let mut next = shared.read(cx).edits.clone().unwrap();
+        let mut draft =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [100., 200.], "#ffd400").unwrap();
+        draft.text = "Linked view edit".into();
+        next.accept_sticky(draft).unwrap();
+        shared.update(cx, |doc, cx| doc.set_edits(&tab_a, next, cx));
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b5 = view.read(|cx| viewer_b.read(cx).render_count());
+    assert!(
+        b5 > b4,
+        "edit in linked Pane A must repaint cached inactive Pane B"
+    );
+    assert_eq!(
+        view.read(|cx| viewer_b.read(cx).live_edits_count_for_test()),
+        1,
+        "inactive Pane B must project the edit committed in Pane A"
+    );
+
+    // 5a. Preview adoption on the shared document must repaint inactive Pane B.
+    view.update(|_, cx| {
+        let shaped = shared.read(cx).edits.clone().unwrap();
+        shared.update(cx, |doc, cx| doc.adopt_previews(&shaped, cx));
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b6 = view.read(|cx| viewer_b.read(cx).render_count());
+    assert!(
+        b6 > b5,
+        "preview adoption must repaint cached inactive Pane B"
+    );
+
+    // 5b. Finished page tile render on inactive Pane B repaints Pane B while
+    //     active Pane A stays cached (+0 renders).
+    // Clear the inert reader's pending ReadText so Pane B queues real page tiles.
+    view.update(|_, cx| {
+        viewer_b.update(cx, |v, cx| v.mount_selectable_text_for_test(cx));
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b6_tiles = view.read(|cx| viewer_b.read(cx).render_count());
+    let a_before_tile = view.read(|cx| viewer_a.read(cx).render_count());
+    let delivered =
+        view.update(|_, cx| viewer_b.update(cx, |v, cx| v.deliver_pending_tiles_for_test(cx)));
+    assert!(
+        delivered > 0,
+        "inactive Pane B must have in-flight page tiles to finish"
+    );
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let b7 = view.read(|cx| viewer_b.read(cx).render_count());
+    let a_after_tile = view.read(|cx| viewer_a.read(cx).render_count());
+    assert!(
+        b7 > b6_tiles,
+        "finished page tile render must repaint cached inactive Pane B"
+    );
+    assert_eq!(
+        a_after_tile, a_before_tile,
+        "finished tile in inactive Pane B must not re-render active Pane A"
+    );
+
+    // 6. Drag passing over inactive Pane B paints the split-preview overlay over
+    //    Pane B and clears it when leaving the outer edge.
+    let from = view
+        .debug_bounds(Box::leak(format!("tab-{tab_a}").into_boxed_str()))
+        .expect("tab A bounds")
+        .center();
+    let content_b = view
+        .debug_bounds(Box::leak(format!("content-{pane_b}").into_boxed_str()))
+        .expect("Pane B content bounds");
+    let over_b_edge = gpui::point(content_b.right() - gpui::px(12.), content_b.center().y);
+    let over_b_center = content_b.center();
+    let preview_selector: &'static str =
+        Box::leak(format!("drop-preview-{pane_b}").into_boxed_str());
+
+    view.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    view.simulate_mouse_move(
+        gpui::point(from.x + gpui::px(16.), from.y),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    view.simulate_mouse_move(
+        over_b_edge,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let preview = view
+        .debug_bounds(preview_selector)
+        .expect("dragging over inactive Pane B edge must paint split preview overlay");
+    assert!(
+        preview.origin.x >= content_b.origin.x
+            && preview.right() <= content_b.right() + gpui::px(1.),
+        "split preview {preview:?} must lie within inactive Pane B {content_b:?}"
+    );
+
+    // Move drag into Pane B's center -> preview disappears; release without mutating layout.
+    view.simulate_mouse_move(
+        over_b_center,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        view.debug_bounds(preview_selector).is_none(),
+        "leaving inactive Pane B's edge must clear the split preview overlay"
+    );
+    view.simulate_mouse_up(
+        over_b_center,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    view.run_until_parked();
 
     std::fs::remove_dir_all(root).unwrap();
 }

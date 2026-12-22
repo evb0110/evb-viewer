@@ -926,8 +926,10 @@ impl Viewer {
             let equalize = cx.global::<Settings>().active.equalize_page_widths;
             if equalize != viewer.equalize_widths {
                 viewer.set_equalize_widths(equalize);
-                cx.notify();
             }
+            // Any Settings change (theme, language, scale, annotation colours,
+            // equal widths) must invalidate `.cached()` inactive panes too.
+            cx.notify();
         })
         .detach();
         cx.refresh_windows();
@@ -4457,6 +4459,47 @@ impl Viewer {
             .as_ref()
             .map(|doc| doc.text.copy_text())
             .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn equalize_widths_for_test(&self) -> bool {
+        self.equalize_widths
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_edits_count_for_test(&self) -> usize {
+        self.document
+            .as_ref()
+            .and_then(|doc| doc.edits.as_ref())
+            .map_or(0, |edits| edits.live().count())
+    }
+
+    /// Queues and completes pending visible page tiles through the real
+    /// `Tiles::next_request` -> `Viewer::reply` pipeline so tests can prove an
+    /// inactive `.cached()` pane repaints on finished page renders.
+    #[cfg(test)]
+    pub(crate) fn deliver_pending_tiles_for_test(&mut self, cx: &mut Context<Self>) -> usize {
+        let mut delivered = 0;
+        loop {
+            let next_id = self.tile_request_id.wrapping_add(1);
+            let Some(doc_id) = self.document.as_mut().and_then(|doc| {
+                doc.tiles.next_request(next_id, &self.ledger)?;
+                Some(doc.id)
+            }) else {
+                break;
+            };
+            self.tile_request_id = next_id;
+            let tile = crate::engine::Tile {
+                generation: next_id,
+                width: 4,
+                height: 4,
+                pixels: vec![0xff; 4 * 4 * 4],
+                reused: false,
+            };
+            self.reply(doc_id, None, Ok(Reply::Tile(tile)), None, cx);
+            delivered += 1;
+        }
+        delivered
     }
     /// Collect all notices this viewer wants in the window's toast stack (W15).
     pub(crate) fn collect_toasts(

@@ -3278,14 +3278,19 @@ impl WorkspaceWindow {
                 ..
             } => self.top_strips_element(first, window, cx),
             Node::Split {
+                id,
                 orientation: Orientation::Horizontal,
                 ratio,
                 first,
                 second,
-                ..
             } => {
                 let theme = Theme::new(cx.global::<Settings>().active.dark);
-                let share = Node::shown_ratio(*ratio);
+                let available_size = self
+                    .split_bounds
+                    .get(id)
+                    .map(|(_, b)| (f64::from(b.size.width) - f64::from(SASH)).max(0.0))
+                    .unwrap_or(0.0);
+                let share = Node::clamp_ratio_for_size(*ratio, available_size) as f32;
                 div()
                     .flex()
                     .flex_row()
@@ -3960,7 +3965,9 @@ impl WorkspaceWindow {
             .as_ref()
             .filter(|(target, _)| target == pane)
             .map(|(_, direction)| {
+                let preview_pane = pane.to_owned();
                 let half = div()
+                    .debug_selector(move || format!("drop-preview-{preview_pane}"))
                     .absolute()
                     .bg(theme.primary.opacity(0.14))
                     .border_2()
