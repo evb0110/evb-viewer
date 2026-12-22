@@ -120,7 +120,6 @@ fn ensure(owner: &DocumentTab, cx: &mut App) {
         field,
         scroll: ScrollHandle::new(),
         buttons: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
-        strip: cx.focus_handle().tab_stop(true),
         images: Vec::new(),
         error: None,
         picker: false,
@@ -132,7 +131,23 @@ fn ensure(owner: &DocumentTab, cx: &mut App) {
         .insert(owner.clone(), panel);
 }
 
-fn set_open(owner: &DocumentTab, open: bool, window: &mut Window, cx: &mut App) {
+pub fn is_open(tab: &str, viewer: &Viewer, cx: &App) -> bool {
+    if !runtime::enabled(cx) {
+        return false;
+    }
+    let owner = DocumentTab::of(tab.to_owned(), viewer, cx);
+    cx.try_global::<Assistant>()
+        .and_then(|assistant| assistant.panels.get(&owner))
+        .is_some_and(|panel| panel.open)
+}
+
+fn set_open(
+    owner: &DocumentTab,
+    viewer: Option<&Entity<Viewer>>,
+    open: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if open {
         runtime::load_instances(cx);
     }
@@ -140,13 +155,15 @@ fn set_open(owner: &DocumentTab, open: bool, window: &mut Window, cx: &mut App) 
         return;
     };
     panel.open = open;
-    let (field, strip) = (panel.field.clone(), panel.strip.clone());
+    let field = panel.field.clone();
     let focus = if open {
-        field.read(cx).focus_handle(cx)
+        Some(field.read(cx).focus_handle(cx))
     } else {
-        strip
+        viewer.map(|viewer| viewer.read(cx).focus_handle(cx))
     };
-    window.focus(&focus, cx);
+    if let Some(focus) = focus {
+        window.focus(&focus, cx);
+    }
     cx.refresh_windows();
 }
 
@@ -859,7 +876,7 @@ pub fn toggle(
         .panels
         .get(&owner)
         .is_some_and(|panel| panel.open);
-    set_open(&owner, !open, window, cx);
+    set_open(&owner, Some(&viewer), !open, window, cx);
 }
 
 pub fn open_guide(window: &mut Window, cx: &mut App) {
@@ -1203,8 +1220,8 @@ fn close_guide(window_id: u64, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The panel for the window being rendered, or a strip that opens it.
-/// Nothing at all while the assistant is off.
+/// The panel for the window being rendered when open, or `None` when closed or
+/// disabled (matching Stable, where the toolbar button is the sole toggle).
 pub fn mount(
     tab: Option<String>,
     viewer: Option<Entity<Viewer>>,
@@ -1226,36 +1243,7 @@ pub fn mount(
     let assistant = cx.global::<Assistant>();
     let panel = assistant.panels.get(&owner)?;
     if !panel.open {
-        let strip = panel.strip.clone();
-        return Some((
-            div()
-                .flex_none()
-                .w(px(36.))
-                .h_full()
-                .border_l_1()
-                .border_color(theme.border)
-                .bg(theme.chrome)
-                .flex()
-                .flex_col()
-                .items_center()
-                .pt_2()
-                .child(
-                    crate::ui::IconButton::new(
-                        "assistant-open",
-                        "ph:chat-circle-dots",
-                        text(cx, "assistant.open"),
-                    )
-                    .shortcut(crate::shell::commands::Action::ToggleAssistant.hint())
-                    .size(px(28.))
-                    .icon_size(px(18.))
-                    .icon_color(theme.primary)
-                    .hover_bg(theme.selected)
-                    .focus_handle(strip.clone())
-                    .on_click(move |_, window, cx| set_open(&owner, true, window, cx)),
-                )
-                .into_any_element(),
-            px(36.),
-        ));
+        return None;
     }
     let strings = cx.global::<Settings>().active.strings.clone();
     let target = Target {
@@ -1492,6 +1480,7 @@ pub fn mount(
     }
 
     let close_target = owner.clone();
+    let close_viewer = target.viewer.clone();
     let heading = state
         .file_name
         .filter(|_| has_document)
@@ -1523,7 +1512,9 @@ pub fn mount(
                 .icon_color(theme.primary)
                 .hover_bg(theme.selected)
                 .focus_handle(buttons[3].clone())
-                .on_click(move |_, window, cx| set_open(&close_target, false, window, cx)),
+                .on_click(move |_, window, cx| {
+                    set_open(&close_target, Some(&close_viewer), false, window, cx)
+                }),
         );
     let provider_label = format!(
         "{}: {}",
@@ -1812,8 +1803,11 @@ pub fn mount(
                     .flex_col()
                     .bg(theme.chrome)
                     .text_color(theme.text)
-                    .on_action(move |_: &ClosePanel, window, cx| {
-                        set_open(&owner, false, window, cx)
+                    .on_action({
+                        let action_viewer = target.viewer.clone();
+                        move |_: &ClosePanel, window, cx| {
+                            set_open(&owner, Some(&action_viewer), false, window, cx)
+                        }
                     })
                     .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
                     .on_action(|_: &PanelPrevious, window, cx| window.focus_prev(cx))
@@ -1846,7 +1840,7 @@ mod tests {
                 document: Some(17),
             };
             ensure(&owner, cx);
-            set_open(&owner, true, window, cx);
+            set_open(&owner, None, true, window, cx);
             let field = cx.global::<Assistant>().panels[&owner].field.clone();
             field.update(cx, |field, cx| {
                 field.replace_text_in_range(None, "private draft", window, cx);
@@ -1887,7 +1881,7 @@ mod tests {
                 document: Some(17),
             };
             ensure(&owner, cx);
-            set_open(&owner, true, window, cx);
+            set_open(&owner, None, true, window, cx);
             let mut png = Vec::new();
             image::RgbImage::new(2, 2)
                 .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -2200,7 +2194,7 @@ mod tests {
                 composer_field_width(520.0)
             );
 
-            set_open(&owner, true, window, cx);
+            set_open(&owner, None, true, window, cx);
             window.draw(cx).clear(cx);
             assert_eq!(
                 cx.global::<Assistant>().panels[&owner]
@@ -2311,5 +2305,111 @@ mod tests {
                 "focusing preset button shifted control {idx}: before={a:?} after={b:?}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let options = crate::viewport::Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: std::time::Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        let viewer_options = options.clone();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+            crate::ui::install(cx);
+            let recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+            crate::workspace::session::install(None, None, recent, options, (800., 600.), cx);
+            runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
+            assert!(runtime::enabled(cx));
+        });
+
+        struct ToggleHost {
+            viewer: Entity<Viewer>,
+            last_mounted_width: Option<gpui::Pixels>,
+        }
+        impl gpui::Render for ToggleHost {
+            fn render(
+                &mut self,
+                window: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let viewer_focus = self.viewer.read(cx).focus_handle(cx);
+                let mounted = mount(
+                    Some("tab-no-strip".into()),
+                    Some(self.viewer.clone()),
+                    window,
+                    cx,
+                );
+                self.last_mounted_width = mounted.as_ref().map(|(_, width)| *width);
+                div()
+                    .track_focus(&viewer_focus)
+                    .size_full()
+                    .children(mounted.map(|(element, _)| element))
+            }
+        }
+
+        let (host, visual) = cx.add_window_view(move |window, cx| {
+            let viewer = cx.new(|cx| {
+                Viewer::tab(
+                    viewer_options,
+                    crate::viewport::TabSeed {
+                        tab_id: Some("tab-no-strip".into()),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            });
+            ToggleHost {
+                viewer,
+                last_mounted_width: None,
+            }
+        });
+
+        visual.update(|window, cx| {
+            let viewer = host.read(cx).viewer.clone();
+            window.draw(cx).clear(cx);
+            // Closed panel must mount nothing (no 36 px right-edge strip).
+            assert!(!is_open("tab-no-strip", viewer.read(cx), cx));
+            assert_eq!(host.read(cx).last_mounted_width, None);
+
+            // Toggling opens the panel, updates `is_open`, mounts full width, and focuses composer.
+            toggle(
+                Some("tab-no-strip".into()),
+                Some(viewer.clone()),
+                window,
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            assert!(is_open("tab-no-strip", viewer.read(cx), cx));
+            let width = host
+                .read(cx)
+                .last_mounted_width
+                .expect("open panel must mount");
+            assert!(width >= px(ASSISTANT_WIDTH_MIN as f32));
+
+            // Toggling again closes the panel, mounts nothing, and returns focus to the viewer.
+            toggle(
+                Some("tab-no-strip".into()),
+                Some(viewer.clone()),
+                window,
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            assert!(!is_open("tab-no-strip", viewer.read(cx), cx));
+            assert_eq!(host.read(cx).last_mounted_width, None);
+            assert!(viewer.read(cx).focus_handle(cx).is_focused(window));
+        });
     }
 }

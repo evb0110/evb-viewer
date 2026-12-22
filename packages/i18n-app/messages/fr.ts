@@ -1556,6 +1556,7 @@ export default {
             disabledMessage: 'Activez EVB Assistant dans les paramètres pour utiliser la discussion avec l’assistant.',
             contextUnavailable:
                 'Impossible de restaurer le contexte de cette discussion Claude. Démarrez une nouvelle discussion pour continuer.',
+            nodeMissing: '{provider} nécessite Node.js. Installez Node.js ou ajoutez-le à votre PATH, puis redémarrez EVB Viewer.',
             codexMissing: 'Codex est introuvable. Installez Codex sur cet ordinateur ou choisissez son exécutable dans les paramètres.',
             invalidExecutable: '{provider} ne correspond pas à un exécutable pris en charge. Vérifiez le fichier dans les paramètres.',
             claudeMissing:
