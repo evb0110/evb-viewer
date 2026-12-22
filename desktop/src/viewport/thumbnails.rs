@@ -1022,7 +1022,8 @@ impl Viewer {
             .document
             .as_ref()
             .is_some_and(|doc| matches!(doc.source, Source::Djvu(_)));
-        let busy = self.editor.blocked();
+        let busy =
+            self.visual_busy_shown(cx) || self.editor.composing() || self.editor.image.is_some();
         let ops_disabled = is_djvu || busy;
         let target = self.document.as_ref().map(|doc| doc.id);
 

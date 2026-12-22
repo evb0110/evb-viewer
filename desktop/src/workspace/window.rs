@@ -2666,7 +2666,7 @@ impl WorkspaceWindow {
         &self,
         cx: &App,
         documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64)>,
-        tabs: &mut std::collections::BTreeMap<String, (bool, Option<crate::pilot_edit::NoteDraft>)>,
+        tabs: &mut std::collections::BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
     ) {
         for (id, viewer) in &self.tabs {
             let viewer = viewer.read(cx);
@@ -2678,8 +2678,7 @@ impl WorkspaceWindow {
                     .map_or(0, crate::pilot_edit::PilotEdit::generation);
                 documents.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
             }
-            let note = viewer.note_draft(cx);
-            tabs.insert(id.clone(), (viewer.is_composing(), note));
+            tabs.insert(id.clone(), viewer.unsaved_note_draft(cx));
         }
     }
 
@@ -3313,27 +3312,45 @@ impl WorkspaceWindow {
             let workspace = cx.weak_entity();
             let group = gpui::SharedString::from(format!("tab-{tab}"));
             let close_size = px(tokens::TAB_CLOSE_SIZE * scale);
-            // The close button's place: an unsaved tab shows a dot there until hovered.
+            // The close button's place: an unsaved tab shows a dot centered in
+            // the exact same slot as the close icon so turning the dot into `×`
+            // on save or hover never shifts either glyph.
             let mark = if unsaved {
                 Some(
                     div()
-                        .size(px(7. * scale))
-                        .rounded_full()
-                        .bg(theme.muted)
-                        .group_hover(group.clone(), |style| style.invisible())
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(px(7. * scale))
+                                .rounded_full()
+                                .bg(theme.muted)
+                                .group_hover(group.clone(), |style| style.invisible()),
+                        )
                         .into_any_element(),
                 )
             } else {
                 None
             };
-            let close_icon = svg()
-                .path("ph:x")
-                .size(px(14. * scale))
-                .text_color(theme.dimmed)
-                .when(unsaved, |icon| {
-                    icon.invisible()
-                        .group_hover(group.clone(), |style| style.visible())
-                });
+            let close_icon = div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .path("ph:x")
+                        .size(px(14. * scale))
+                        .text_color(theme.dimmed)
+                        .when(unsaved, |icon| {
+                            icon.invisible()
+                                .group_hover(group.clone(), |style| style.visible())
+                        }),
+                );
             list = list.child(
                 div()
                     .id(group.clone())
@@ -3568,10 +3585,8 @@ impl WorkspaceWindow {
                                     gpui::SharedString::from(format!("close-{close_id}")),
                                     strings.text("tabs.closeTab").to_owned(),
                                     div()
+                                        .relative()
                                         .size_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
                                         .children(mark)
                                         .child(close_icon),
                                 )

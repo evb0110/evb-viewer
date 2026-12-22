@@ -267,8 +267,8 @@ impl MoreToolsDialog {
 
 impl Viewer {
     pub(super) fn open_more_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_page_editor(false, window, cx);
-        self.close_zoom_popover(false, window, cx);
+        self.close_page_editor(super::FocusReturn::None, window, cx);
+        self.close_zoom_popover(super::FocusReturn::None, window, cx);
         self.close_menu(window, cx);
         let compact = f32::from(window.viewport_size().width) <= COMPACT_WIDTH;
         let (entries, groups) = self.more_tools_contents(compact, window, cx);

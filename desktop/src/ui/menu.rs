@@ -653,16 +653,25 @@ impl<T: Clone + 'static> Menu<T> {
                 });
             fill(menu, entries, &this, "root", max_height, window, cx)
         });
-        let dismiss = cx.subscribe_in(&popup, window, |menu, popup, _: &DismissEvent, _, cx| {
-            if menu.open.as_ref().is_some_and(
+        let dismiss = cx.subscribe_in(
+            &popup,
+            window,
+            |menu, popup, _: &DismissEvent, window, cx| {
+                if menu.open.as_ref().is_some_and(
                 |open| matches!(&open.content, OpenContent::Popup { popup: p, .. } if p == popup),
             ) {
-                menu.open = None;
+                let open = menu.open.take().unwrap();
                 menu.values.clear();
+                if popup.focus_handle(cx).contains_focused(window, cx)
+                    && let Some(previous) = &open.previous
+                {
+                    window.focus(previous, cx);
+                }
                 cx.emit(MenuClosed);
                 cx.notify();
             }
-        });
+            },
+        );
         popup.focus_handle(cx).focus(window, cx);
         self.open = Some(Open {
             _shown: Shown::new(cx),

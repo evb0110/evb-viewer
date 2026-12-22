@@ -154,22 +154,147 @@ struct Slot {
     /// directory is made from these bytes and the edits stay savable (with Save As).
     opened: Option<Mutex<File>>,
     originals: std::sync::OnceLock<original_labels::Originals>,
+    /// The metadata of `opened` at that moment, and its content witness once a worker has read it.
+    fact: Option<String>,
+    content: std::sync::OnceLock<String>,
+    /// Recovered edits whose file changed while the app was away: the views show the file as it is now,
+    /// which is not the version a plain Save may replace.
+    changed_since_crash: bool,
 }
 
 impl Slot {
-    /// Each copy needs the original bytes and exclusive access to the file cursor.
-    fn opened_at(&self, revision: &str) -> Result<std::sync::MutexGuard<'_, File>, Error> {
+    /// The bytes that were opened, through the handle that has been open since. Each copy needs
+    /// exclusive access to the file cursor.
+    fn opened_bytes(&self) -> Result<std::sync::MutexGuard<'_, File>, Error> {
         use std::io::Seek;
-        let mut file = self
-            .opened
-            .as_ref()
-            .map(|file| file.lock().unwrap())
-            .filter(|file| engine::handle_revision(file).ok().as_deref() == Some(revision))
-            .ok_or_else(|| {
-                Error::new("revision", "The source changed. Your edits are still open.")
-            })?;
+        let mut file = self.opened.as_ref().ok_or_else(changed)?.lock().unwrap();
+        if store::witness::metadata_fact(&file).ok() != self.fact
+            && content(&mut file).ok().as_ref() != Some(self.content.get().ok_or_else(changed)?)
+        {
+            return Err(changed());
+        }
         file.rewind()?;
         Ok(file)
+    }
+
+    /// The fact of the file at `path` when it still holds the opened bytes. A sync or backup program can
+    /// touch the file or copy the same bytes over it, so other metadata is settled by the contents.
+    fn unchanged(&self, path: &Path) -> Option<String> {
+        let mut file = File::open(path).ok()?;
+        let fact = store::witness::metadata_fact(&file).ok()?;
+        if self.fact.as_ref() == Some(&fact) {
+            return Some(fact);
+        }
+        let length = file.metadata().ok()?.len();
+        let opened = match self.content.get() {
+            Some(content) => content.clone(),
+            None => {
+                let mut opened = self.opened_bytes().ok()?;
+                (opened.metadata().ok()?.len() == length).then(|| content(&mut opened).ok())??
+            }
+        };
+        (opened.starts_with(&format!("content-v2:{length}:"))
+            && content(&mut file).ok()? == opened
+            && holds(path, &fact))
+        .then_some(fact)
+    }
+
+    /// The destination, while it is still the version the edits were made on. The store then compares
+    /// the next Save with the file as it is now.
+    fn destination(&self, directory: &mut DocumentDirectory) -> Result<Option<Base>, Error> {
+        let state = directory.state();
+        let baseline = state.baseline.unwrap_or_default();
+        let Some(path) = state.destination.map(PathBuf::from) else {
+            return Ok(None);
+        };
+        let fact = if holds(&path, &baseline) {
+            baseline
+        } else if self.changed_since_crash {
+            match store::witness::path_fact(&path)? {
+                Some(fact) => fact,
+                None => return Ok(None),
+            }
+        } else if let Some(fact) = self.unchanged(&path) {
+            directory.rebaseline(fact.clone()).map_err(store_error)?;
+            fact
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(Base {
+            path,
+            kept: Kept::Destination(fact),
+        }))
+    }
+
+    /// The bytes the edits belong to: the working revision, or without one the destination while it is
+    /// still the file they were made on. When another program has replaced or moved that file, its bytes
+    /// are read through the open handle.
+    fn base(&self, directory: &mut DocumentDirectory) -> Result<Base, Error> {
+        if let Some(lease) = directory.lease_current() {
+            return Ok(Base {
+                path: lease.path.clone(),
+                kept: Kept::Working(lease),
+            });
+        }
+        if let Some(base) = self.destination(directory)? {
+            return Ok(base);
+        }
+        let mut opened = self.opened_bytes()?;
+        let scratch = Scratch::create()?;
+        let path = scratch.path().join("opened.pdf");
+        std::io::copy(&mut *opened, &mut File::create_new(&path)?)?;
+        Ok(Base {
+            path,
+            kept: Kept::Opened(scratch),
+        })
+    }
+}
+
+fn content(file: &mut File) -> std::io::Result<String> {
+    let length = file.metadata()?.len();
+    store::witness::content_of_file(file, length)
+}
+
+fn changed() -> Error {
+    Error::new("revision", "The source changed. Your edits are still open.")
+}
+
+fn replaced() -> Error {
+    Error::new(
+        "conflict",
+        "The file changed in another program. Your edits are still open: use Save As.",
+    )
+}
+
+/// Some volumes renumber files, so the size and time decide where only the file id differs.
+fn is_version(fact: &str, baseline: &str) -> bool {
+    store::witness::same(Some(fact), Some(baseline))
+        || store::witness::renumbered(Some(fact), Some(baseline))
+}
+
+fn holds(path: &Path, baseline: &str) -> bool {
+    matches!(store::witness::path_fact(path), Ok(Some(fact)) if is_version(&fact, baseline))
+}
+
+/// `Slot::base`: a PDF to read, and what keeps its bytes there.
+struct Base {
+    path: PathBuf,
+    kept: Kept,
+}
+
+enum Kept {
+    Working(#[allow(dead_code, reason = "held, never read")] store::lease::ReadLease),
+    Destination(String),
+    Opened(#[allow(dead_code, reason = "held, never read")] Scratch),
+}
+
+impl Base {
+    /// Asked once the bytes are read: another program can replace the destination meanwhile.
+    fn check(&self) -> Result<(), Error> {
+        match &self.kept {
+            Kept::Destination(baseline) if !holds(&self.path, baseline) => Err(changed()),
+            Kept::Working(_) | Kept::Destination(_) | Kept::Opened(_) => Ok(()),
+        }
     }
 }
 
@@ -361,10 +486,29 @@ impl NoteDraft {
     }
 
     pub(crate) fn style_changed(&self, saved: &Entity) -> bool {
-        self.style.iter().any(|(key, value)| match key.as_str() {
-            "fontSize" => saved.fields.get(key).and_then(Value::as_f64) != value.as_f64(),
-            _ => saved.fields.get(key) != Some(value),
-        })
+        self.style
+            .iter()
+            .any(|(key, value)| field_differs(saved.fields.get(key), Some(value), key))
+    }
+
+    /// Whether this draft represents an unsaved change relative to `saved`:
+    /// - a new draft (`saved` is `None`) counts as unsaved only when it has
+    ///   non-whitespace text;
+    /// - a draft editing an existing entity counts as unsaved when its text,
+    ///   style, or place differs from `saved` (and text is present to commit).
+    pub(crate) fn has_unsaved_changes(&self, saved: Option<&Entity>) -> bool {
+        if self.text.trim().is_empty() {
+            return false;
+        }
+        let Some(saved) = saved else {
+            return true;
+        };
+        let base_changed = ["color", "fontSize", "rect", "position"]
+            .iter()
+            .any(|&key| field_differs(saved.fields.get(key), self.base.fields.get(key), key));
+        self.style_changed(saved)
+            || base_changed
+            || Self::editing(saved).is_none_or(|original| original.text != self.text)
     }
 
     /// A sticky note placed with its icon's top left at PDF point `at` of `page`, in `color`.
@@ -444,14 +588,28 @@ impl NoteDraft {
 /// Compositions belong to the stable tab, including through a transfer.
 pub type NoteDrafts = std::collections::BTreeMap<String, NoteDraft>;
 
+fn field_differs(saved: Option<&Value>, draft: Option<&Value>, key: &str) -> bool {
+    match key {
+        "fontSize" => saved.and_then(Value::as_f64) != draft.and_then(Value::as_f64),
+        "rect" | "position" => match (
+            saved.and_then(|v| serde_json::from_value::<geometry::Rect>(v.clone()).ok()),
+            draft.and_then(|v| serde_json::from_value::<geometry::Rect>(v.clone()).ok()),
+        ) {
+            (Some(a), Some(b)) => a != b,
+            _ => saved != draft,
+        },
+        _ => saved != draft,
+    }
+}
+
 fn ensure_directory<'a>(
     slot: &'a mut Option<DocumentDirectory>,
     document: &Slot,
     source: &Path,
     revision: &str,
+    save_as: bool,
 ) -> Result<&'a mut DocumentDirectory, Error> {
     if slot.is_none() {
-        let changed = || Error::new("revision", "The source changed. Your edits are still open.");
         let store = document
             .store
             .as_ref()
@@ -461,10 +619,21 @@ fn ensure_directory<'a>(
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document.pdf".into());
         let moved = matches!(std::fs::metadata(source), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
-        let created = if moved {
-            // The file was moved or deleted after it opened: its bytes are still the open handle's. The
-            // edits go on a copy of them with no destination, so Save asks for Save As.
-            let mut opened = document.opened_at(revision)?;
+        // A second view opened after the replacement names the new file, not the one the edits are on.
+        let other = !moved
+            && (engine::file_revision(source)? != revision
+                || document.opened.as_ref().is_some_and(|file| {
+                    engine::handle_revision(&file.lock().unwrap())
+                        .is_ok_and(|opened| opened != revision)
+                }))
+            && document.unchanged(source).is_none();
+        let created = if moved || other {
+            // The file was moved, deleted or replaced after it opened: its bytes are still the open
+            // handle's. The edits go on a copy of them with no destination, so Save asks for Save As.
+            let mut opened = document.opened_bytes()?;
+            if other && !save_as {
+                return Err(replaced());
+            }
             let mut copy = |out: &mut File| std::io::copy(&mut *opened, out).map(drop);
             DocumentDirectory::create(
                 store,
@@ -478,9 +647,6 @@ fn ensure_directory<'a>(
                 },
             )
         } else {
-            if engine::file_revision(source)? != revision {
-                return Err(changed());
-            }
             DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source))
         };
         *slot = Some(created.map_err(store_error)?);
@@ -494,6 +660,11 @@ impl PilotEdit {
         Self {
             source,
             document: Arc::new(Slot {
+                fact: opened
+                    .as_ref()
+                    .and_then(|file| store::witness::metadata_fact(file).ok()),
+                content: Default::default(),
+                changed_since_crash: false,
                 opened: opened.map(Mutex::new),
                 originals: Default::default(),
                 store,
@@ -512,6 +683,29 @@ impl PilotEdit {
             author: None,
             #[cfg(test)]
             fake_publish: false,
+        }
+    }
+
+    /// Reads the opened file of up to `limit` bytes once, so that later a touched file is known from a
+    /// rewritten one. Reads the whole file: call it on a worker.
+    pub fn remember_content(&self, limit: u64) {
+        let slot = &self.document;
+        if slot.content.get().is_some() || slot.fact.is_none() {
+            return;
+        }
+        // Its own handle: a Save may need the cursor of the other one meanwhile.
+        let Ok(mut file) = File::open(&self.source) else {
+            return;
+        };
+        let same = |file: &File| store::witness::metadata_fact(file).ok() == slot.fact;
+        if same(&file)
+            && file
+                .metadata()
+                .is_ok_and(|metadata| metadata.len() <= limit)
+            && let Ok(content) = content(&mut file)
+            && same(&file)
+        {
+            let _ = slot.content.set(content);
         }
     }
 
@@ -556,7 +750,7 @@ impl PilotEdit {
     /// (only the working one while the working bytes hold unpublished edits). Recovered edits keep their
     /// fields and bind to the object the read reports for their identity.
     pub fn import(&mut self, entities: Vec<Entity>, revision: &str) -> Result<(), Error> {
-        self.remember_labels(&entities, revision);
+        self.remember_labels(&entities);
         self.history
             .read(entities, self.unpublished, Some(revision.to_owned()))
             .map_err(|error| Error::new("history", error))?;
@@ -576,6 +770,13 @@ impl PilotEdit {
     ) -> Result<(Self, NoteDrafts), String> {
         let mut edits = Self::new(source, Some(store.clone()));
         edits.unpublished = directory.snapshot().needs_publication();
+        let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
+        slot.changed_since_crash = slot.fact.as_deref().is_some_and(|fact| {
+            !is_version(
+                fact,
+                directory.snapshot().baseline.as_deref().unwrap_or_default(),
+            )
+        });
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.state().drafts {
             edits.baseline = Baseline::Recovering;
@@ -1420,7 +1621,7 @@ impl PilotEdit {
         if slot.is_none() && !pending {
             return Ok(());
         }
-        let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
+        let document = ensure_directory(&mut slot, &self.document, &self.source, revision, false)?;
         if document.snapshot().drafts.is_none() && !pending {
             return Ok(());
         }
@@ -1679,7 +1880,7 @@ impl SaveTicket {
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
         let (outcome, result, kept_originals) =
-            match ensure_directory(&mut slot, &document, &source, &revision) {
+            match ensure_directory(&mut slot, &document, &source, &revision, save_as.is_some()) {
                 Ok(directory) => publish(
                     directory,
                     &document,
@@ -1821,27 +2022,21 @@ fn publish(
     repair: bool,
     optimize_lossless: bool,
 ) -> (Outcome, Result<Saved, Error>, Vec<(PathBuf, PathBuf)>) {
+    let base = match slot.base(document) {
+        Ok(base) => base,
+        Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
+    };
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
-    let lease = document.lease_current();
-    let input = match (&lease, &state.destination) {
-        (Some(lease), _) => lease.path.clone(),
-        (None, Some(destination)) => PathBuf::from(destination),
-        (None, None) => {
-            return (
-                Outcome::Unwritten,
-                Err(Error::new("save", "The document has no bytes to edit")),
-                Vec::new(),
-            );
-        }
-    };
+    let input = base.path.clone();
     // After a refused publication the working revision already holds every edit: publish it as it is.
     let mut rebuilt = None;
     let output = if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
-        None
+        // The store would read the destination, which no longer holds the opened bytes.
+        matches!(base.kept, Kept::Opened(_)).then(|| (None, input.clone(), Vec::new()))
     } else {
         match write(&input, deletes, written, metadata, pages, Some(slot)) {
-            Ok(output) => Some(output),
+            Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
             // Bytes that open but take no appended revision (a terminal startxref past where a strict
             // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
             // file it cannot read does. A signed or unknown original is not rewritten in place.
@@ -1868,7 +2063,7 @@ fn publish(
                 let written = write(&repaired.1, deletes, written, metadata, pages, Some(slot));
                 rebuilt = Some(repaired);
                 match written {
-                    Ok(output) => Some(output),
+                    Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
                     Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 }
             }
@@ -1876,7 +2071,7 @@ fn publish(
         }
     };
     let (scratch, output, bindings) = match output {
-        Some((scratch, output, bindings)) => (Some(scratch), Some(output), bindings),
+        Some((scratch, output, bindings)) => (scratch, Some(output), bindings),
         None => (None, None, Vec::new()),
     };
     // Repair PDF and Save rebuilds what would publish, the edits included; the rebuild keeps object
@@ -1900,7 +2095,13 @@ fn publish(
     } else {
         (None, output)
     };
-    drop(lease);
+    if let Err(error) = base.check() {
+        return (Outcome::Unwritten, Err(error), Vec::new());
+    }
+    let opened = match base.kept {
+        Kept::Opened(scratch) => Some(scratch),
+        Kept::Working(_) | Kept::Destination(_) => None,
+    };
     let target_destination = save_as
         .map(Path::to_path_buf)
         .or_else(|| state.destination.as_ref().map(PathBuf::from));
@@ -1917,7 +2118,7 @@ fn publish(
         }),
         save_as,
     });
-    drop((scratch, repaired, rebuilt, optimized));
+    drop((opened, scratch, repaired, rebuilt, optimized));
     let mut kept_originals = document.take_kept_originals();
     // S2a: once the working revision holds the edits, a failed publication leaves them there.
     let committed = document.state().current.map(|current| current.id) != expected;
@@ -2011,22 +2212,26 @@ fn write(
     slot: Option<&Slot>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let targets = resolve_targets(input, deletes)?;
-    let (first, mut remaining) = kinds::batch(written, &targets, metadata);
-    let mut payload = kinds::payload(first, &targets, pages)?;
-    if let Value::Object(payload) = &mut payload {
-        payload.extend(metadata.clone());
+    let mut batches = kinds::batches(written, &targets, metadata).into_iter();
+    let first = batches
+        .next()
+        .ok_or_else(|| Error::new("save", "There are no pending edits to save"))?;
+    let mut payload = kinds::payload(first.written, first.deletes, pages)?;
+    if let Value::Object(map) = &mut payload {
+        map.extend(first.metadata);
     }
-    let (mut scratch, mut output, mut bindings) = write_batch(input, first, payload, slot)?;
+    let (mut scratch, mut output, mut bindings) = write_batch(input, first.written, payload, slot)?;
     // Each append reads its predecessor's private PDF. Only the last one reaches
     // the store, after every batch has returned its new object references.
-    while !remaining.is_empty() {
-        let (batch, tail) = kinds::batch(remaining, &[], &serde_json::Map::new());
-        let payload = kinds::payload(batch, &[], pages)?;
-        let (next, path, created) = write_batch(&output, batch, payload, slot)?;
+    for batch in batches {
+        let mut payload = kinds::payload(batch.written, batch.deletes, pages)?;
+        if let Value::Object(map) = &mut payload {
+            map.extend(batch.metadata);
+        }
+        let (next, path, created) = write_batch(&output, batch.written, payload, slot)?;
         scratch = next;
         output = path;
         bindings.extend(created);
-        remaining = tail;
     }
     Ok((scratch, output, bindings))
 }
@@ -2236,16 +2441,21 @@ fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, E
             }
         }
     }
-    named
+    let resolved: Vec<Target> = named
         .into_iter()
         .zip(objects)
         .map(|(named, object)| named.or(object))
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| Error::new("revision", "Cannot identify the saved annotations"))
+        .ok_or_else(|| Error::new("revision", "Cannot identify the saved annotations"))?;
+    let mut seen = std::collections::HashSet::with_capacity(resolved.len());
+    Ok(resolved
+        .into_iter()
+        .filter(|target| seen.insert(*target))
+        .collect())
 }
 
 /// The largest image a placement takes (Electron's `ANNOTATION_RASTER_MAX_BYTES`).
-const MAX_RASTER: usize = 128 * 1024 * 1024;
+const MAX_RASTER: usize = kinds::limits::PLACED_IMAGE_BYTES;
 
 /// A validated PNG or JPEG prepared off the UI thread: keeps original bytes and starting
 /// rotation (`0`, `90`, `180`, `270`) for upright and plain quarter-turn EXIF tags, and

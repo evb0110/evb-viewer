@@ -569,6 +569,7 @@ impl Viewer {
     /// Whether this tab must stay warm and cannot be released to cold (W22).
     pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
+            || self.editor.composing()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
             || self.exporting()
@@ -720,11 +721,7 @@ impl Viewer {
     }
 
     pub fn unsaved(&self, cx: &gpui::App) -> bool {
-        self.editor.composing() || self.shared().is_some_and(|shared| shared.read(cx).dirty())
-    }
-
-    pub(crate) fn is_composing(&self) -> bool {
-        self.editor.composing()
+        self.has_unsaved_note(cx) || self.shared().is_some_and(|shared| shared.read(cx).dirty())
     }
 
     #[cfg(test)]
@@ -1082,6 +1079,7 @@ impl Viewer {
                 self.reopen(path, generation, moved, cx);
             }
         }
+        self.sync_loading_delays(cx);
         self.scan_take_output(cx);
         cx.notify();
     }
@@ -1161,6 +1159,7 @@ impl Viewer {
                     }
                     // V-R07 / ED-14 / D33: carry painted tiles across reopen only when
                     // page identity is proven (`Ok(Some(map))` via `PageMap::map` or `Ok(None)`).
+                    let was_open = matches!(viewer.status, Status::Open);
                     let old_tiles = viewer.close_session_for_reopen();
                     viewer.next_document += 1;
                     viewer.tab.pending_view = Some(view);
@@ -1179,9 +1178,10 @@ impl Viewer {
                                 if draining.draining() > 0 {
                                     viewer.closing.push(draining);
                                 }
-                                if doc.tiles.len() > 0 {
-                                    // Stand-ins cover the viewport immediately: skip the
-                                    // initial "Opening document..." overlay.
+                                if doc.tiles.len() > 0 || (was_open && map.is_none()) {
+                                    // Stand-ins cover the viewport immediately (or the same
+                                    // document reopened after a Save): skip the initial
+                                    // "Opening document..." overlay and keep status-bar metrics.
                                     viewer.status = Status::Open;
                                 }
                             }
@@ -1905,6 +1905,19 @@ impl Viewer {
                 .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
                     viewer.cancel_search(window, cx)
                 }))
+                .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, cx| {
+                    if !event.keystroke.modifiers.modified()
+                        && event.keystroke.key.as_str() == "escape"
+                        && viewer
+                            .tab
+                            .sidebar
+                            .as_ref()
+                            .is_some_and(|s| s.open && s.panel == Panel::Search)
+                    {
+                        viewer.cancel_search(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 .child(tabs)
                 .child(header)
                 .when_some(pages, |d, (rail, footer)| {
@@ -2159,7 +2172,7 @@ pub(super) mod tests {
         user_unit: 1.,
     };
 
-    fn install(
+    pub(crate) fn install(
         cx: &mut TestAppContext,
         profile: Option<PathBuf>,
         store: Option<crate::store::Store>,
