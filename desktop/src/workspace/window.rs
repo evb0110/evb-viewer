@@ -2653,14 +2653,36 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    pub fn can_restart(&self, cx: &App) -> bool {
-        self.restoring.is_empty()
-            && self.incoming.is_empty()
-            && self.outgoing.is_empty()
-            && self
-                .tabs
-                .values()
-                .all(|viewer| viewer.read(cx).can_restart(cx))
+    pub(crate) fn restart_state(&self, cx: &App) -> crate::viewport::RestartState {
+        if !self.restoring.is_empty() || !self.incoming.is_empty() || !self.outgoing.is_empty() {
+            return crate::viewport::RestartState::Busy;
+        }
+        self.tabs
+            .values()
+            .fold(crate::viewport::RestartState::Ready, |state, viewer| {
+                state.combine(viewer.read(cx).restart_state(cx))
+            })
+    }
+
+    pub(super) fn work_snapshot(
+        &self,
+        cx: &App,
+        documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64)>,
+        tabs: &mut std::collections::BTreeMap<String, (bool, Option<crate::pilot_edit::NoteDraft>)>,
+    ) {
+        for (id, viewer) in &self.tabs {
+            let viewer = viewer.read(cx);
+            if let Some(shared) = viewer.shared() {
+                let doc = shared.read(cx);
+                let edit_gen = doc
+                    .edits
+                    .as_ref()
+                    .map_or(0, crate::pilot_edit::PilotEdit::generation);
+                documents.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
+            }
+            let note = viewer.note_draft(cx);
+            tabs.insert(id.clone(), (viewer.is_composing(), note));
+        }
     }
 
     pub(super) fn dismiss_update_restart_prompt(

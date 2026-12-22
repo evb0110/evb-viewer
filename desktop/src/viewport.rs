@@ -31,7 +31,7 @@ mod review;
 mod scan;
 mod scrollbar;
 mod styles;
-pub(crate) use controls::ChoiceRow;
+pub(crate) use controls::{ChoiceRow, RestartState};
 pub(crate) use reader::Readers;
 mod tab;
 pub use tab::{
