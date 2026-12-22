@@ -739,7 +739,7 @@ pub(super) fn render_picker_control(
     if snapshot.selected_model.is_some() || saved_model.is_some() {
         detail_parts.push(model_label.clone());
     } else if is_checking {
-        detail_parts.push(text(cx, "assistant.loadingModels"));
+        detail_parts.push(text(cx, "assistant.statusChecking"));
     }
     if !effort_label.is_empty() {
         detail_parts.push(effort_label.clone());
