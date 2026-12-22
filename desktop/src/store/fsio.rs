@@ -117,6 +117,8 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temp);
         return Err(error);
     }
+    #[cfg(test)]
+    super::drill::point("atomic-directory-sync")?;
     sync_dir(parent)
 }
 
@@ -218,13 +220,14 @@ pub fn same_file(left: &Path, right: &Path) -> bool {
 
 /// `isNoHardLinkError`: what `link` reports on a volume without hard links (FAT32, exFAT, some shares) or
 /// across volumes: EXDEV, ENOTSUP, EOPNOTSUPP, EPERM, EMLINK, EISDIR, and the Windows errors Node maps to them.
+/// Also ENOSYS: FUSE drives without a link call answer it.
 fn is_no_hard_link(error: &io::Error) -> bool {
     let codes: &[i32] = if cfg!(windows) {
         &[1, 5, 17, 50, 1142]
     } else if cfg!(target_vendor = "apple") {
-        &[1, 18, 21, 31, 45, 102]
+        &[1, 18, 21, 31, 45, 78, 102]
     } else {
-        &[1, 18, 21, 31, 95]
+        &[1, 18, 21, 31, 38, 95]
     };
     error
         .raw_os_error()
@@ -232,20 +235,98 @@ fn is_no_hard_link(error: &io::Error) -> bool {
 }
 
 /// `moveFileToMissingPath`: a hard link that refuses an existing entry, then the source's unlink, whose
-/// failure `keep_source_on_error` tolerates. On a volume without hard links, a check and a rename.
+/// failure `keep_source_on_error` tolerates. If hard links and exclusive rename are unavailable,
+/// check the target immediately before renaming.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
-    match retry_windows(|| fs::hard_link(source, target)) {
+    let linked = super::drill::point("move-hard-link")
+        .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
+    match linked {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
         Err(error) if is_no_hard_link(&error) => {
             return retry_windows(|| {
-                if fs::symlink_metadata(target).is_ok() {
-                    return Err(io::Error::new(
+                let exclusive = super::drill::point("move-exclusive-rename").and_then(|()| {
+                    #[cfg(unix)]
+                    let moved = {
+                        use std::ffi::CString;
+                        use std::os::unix::ffi::OsStrExt;
+                        let from = CString::new(source.as_os_str().as_bytes())?;
+                        let to = CString::new(target.as_os_str().as_bytes())?;
+                        // SAFETY: both paths are NUL-terminated and outlive the call.
+                        unsafe {
+                            #[cfg(target_os = "linux")]
+                            {
+                                let cwd = libc::AT_FDCWD;
+                                libc::renameat2(
+                                    cwd,
+                                    from.as_ptr(),
+                                    cwd,
+                                    to.as_ptr(),
+                                    libc::RENAME_NOREPLACE,
+                                ) == 0
+                            }
+                            #[cfg(target_vendor = "apple")]
+                            {
+                                libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) == 0
+                            }
+                        }
+                    };
+                    #[cfg(windows)]
+                    let moved = {
+                        use std::os::windows::ffi::OsStrExt;
+                        use std::path::{Component, Prefix};
+                        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+                        let wide = |path: &Path| -> io::Result<Vec<u16>> {
+                            let path = std::path::absolute(path)?;
+                            let (prefix, skip) = match path.components().next() {
+                                Some(Component::Prefix(part)) => match part.kind() {
+                                    Prefix::Disk(_) => (r"\\?\", 0),
+                                    Prefix::UNC(_, _) => (r"\\?\UNC\", 2),
+                                    _ => ("", 0),
+                                },
+                                _ => ("", 0),
+                            };
+                            Ok(prefix
+                                .encode_utf16()
+                                .chain(path.as_os_str().encode_wide().skip(skip))
+                                .chain([0])
+                                .collect())
+                        };
+                        let from = wide(source)?;
+                        let to = wide(target)?;
+                        // SAFETY: both paths are NUL-terminated and outlive the call.
+                        unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) != 0 }
+                    };
+                    if moved {
+                        Ok(())
+                    } else {
+                        Err(io::Error::last_os_error())
+                    }
+                });
+                let Err(error) = exclusive else {
+                    return Ok(());
+                };
+                #[cfg(unix)]
+                let unsupported = [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS];
+                #[cfg(windows)]
+                let unsupported = [87, 50, 120];
+                if !error
+                    .raw_os_error()
+                    .is_some_and(|code| unsupported.contains(&code))
+                {
+                    return Err(error);
+                }
+                match fs::symlink_metadata(target) {
+                    Ok(_) => Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
                         format!("file exists: {}", target.display()),
-                    ));
+                    )),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        fs::rename(source, target)
+                    }
+                    Err(error) => Err(error),
                 }
-                fs::rename(source, target)
             });
         }
         Err(error) => return Err(error),
@@ -313,23 +394,41 @@ fn is_link(meta: &fs::Metadata) -> bool {
 /// link swapped in after that.
 pub fn assert_no_symlink(path: &Path) -> io::Result<()> {
     let path = std::path::absolute(path)?;
+    if let Some(segment) = link_segment(&path)? {
+        return Err(invalid(format!(
+            "Invalid file path: symlink path segment is not allowed ({})",
+            segment.display()
+        )));
+    }
+    Ok(())
+}
+
+fn link_segment(path: &Path) -> io::Result<Option<&Path>> {
     for segment in path
         .ancestors()
         .filter(|segment| segment.parent().is_some())
     {
         match fs::symlink_metadata(segment) {
             Ok(meta) if is_link(&meta) && !is_allowed_system_link(segment) => {
-                return Err(invalid(format!(
-                    "Invalid file path: symlink path segment is not allowed ({})",
-                    segment.display()
-                )));
+                return Ok(Some(segment));
             }
             Ok(_) => {}
             Err(error) if is_missing(&error) => {}
             Err(error) => return Err(error),
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+pub(crate) fn resolve_linked_directory(path: PathBuf) -> io::Result<PathBuf> {
+    let Some(link) = link_segment(&path)? else {
+        return Ok(path);
+    };
+    let resolved = plain(fs::canonicalize(link)?);
+    if path == link {
+        return Ok(resolved);
+    }
+    Ok(resolved.join(path.strip_prefix(link).expect("ancestor")))
 }
 
 /// The spelling a destination is kept under: absolute, with its folder resolved once, so a folder reached
@@ -350,7 +449,9 @@ pub fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
 fn plain(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
-        let text = path.to_string_lossy();
+        let Some(text) = path.to_str() else {
+            return path;
+        };
         if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
             return PathBuf::from(format!(r"\\{rest}"));
         }

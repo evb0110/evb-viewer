@@ -1657,6 +1657,10 @@ fn annotation_parity_whiteboard_draws_on_the_first_drag_and_keeps_tools(
     let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
     cx.update(|_, cx| {
         view.update(cx, |v, cx| {
+            v.shared()
+                .unwrap()
+                .clone()
+                .update(cx, |shared, _| shared.set_test_destination(board.clone()));
             v.document.as_mut().unwrap().grant =
                 crate::application::grant::Grant::acquire(board).unwrap();
             v.hand = true;

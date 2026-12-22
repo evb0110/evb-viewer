@@ -157,7 +157,7 @@ mod posix {
             };
             if endpoint
                 .as_ref()
-                .is_some_and(|p| *p != super::super::socket_dir(id).join("open"))
+                .is_some_and(|p| *p != super::super::activation_path(id))
             {
                 return Err(busy());
             }
@@ -175,7 +175,8 @@ mod posix {
         Ok(())
     }
 
-    pub(in super::super) fn claim(profile: &Path, directory: &Path) -> io::Result<Claim> {
+    pub(in super::super) fn claim(profile: &Path, endpoint: &Path) -> io::Result<Claim> {
+        let directory = endpoint.parent().ok_or_else(busy)?;
         let host = hostname()?;
         let id = directory
             .file_name()
@@ -187,7 +188,7 @@ mod posix {
         retire_dead_owner(profile, &host)?;
         claim.link(directory.join(COOKIE), cookie.clone())?;
         claim.link(profile.join(COOKIE), cookie)?;
-        claim.link(profile.join(SOCKET), directory.join("open"))?;
+        claim.link(profile.join(SOCKET), endpoint.to_owned())?;
         claim.link(
             profile.join(LOCK),
             format!("{host}-{}", std::process::id()).into(),
@@ -250,7 +251,7 @@ mod posix {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::application::instance::{self, socket_dir};
+        use crate::application::instance::{self, activation_path};
         use crate::store::{fsio, testing::scratch};
         use std::{
             net::Shutdown,
@@ -259,22 +260,22 @@ mod posix {
 
         struct Fixture {
             profile: PathBuf,
-            directory: PathBuf,
+            endpoint: PathBuf,
             listener: UnixListener,
         }
 
         impl Fixture {
             fn new() -> Self {
                 let profile = scratch("installed-instance");
-                let directory = socket_dir(&fsio::random_hex(16));
+                let endpoint = activation_path(&fsio::random_hex(16));
                 fs::DirBuilder::new()
                     .mode(0o700)
-                    .create(&directory)
+                    .create(endpoint.parent().unwrap())
                     .unwrap();
-                let listener = UnixListener::bind(directory.join("open")).unwrap();
+                let listener = UnixListener::bind(&endpoint).unwrap();
                 Self {
                     profile,
-                    directory,
+                    endpoint,
                     listener,
                 }
             }
@@ -282,7 +283,7 @@ mod posix {
 
         impl Drop for Fixture {
             fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.directory);
+                let _ = fs::remove_dir_all(self.endpoint.parent().unwrap());
                 let _ = fs::remove_dir_all(&self.profile);
             }
         }
@@ -290,7 +291,7 @@ mod posix {
         #[test]
         fn an_electron_secondary_reaches_only_the_claimed_native_profile() {
             let f = Fixture::new();
-            let owner = claim(&f.profile, &f.directory).unwrap();
+            let owner = claim(&f.profile, &f.endpoint).unwrap();
             let socket = fs::read_link(f.profile.join(SOCKET)).unwrap();
             assert_eq!(
                 fs::read_link(f.profile.join(COOKIE)).unwrap(),
@@ -335,12 +336,12 @@ mod posix {
                 "unparseable".into(),
             ] {
                 symlink(&target, &lock).unwrap();
-                assert!(claim(&f.profile, &f.directory).is_err());
+                assert!(claim(&f.profile, &f.endpoint).is_err());
                 assert_eq!(fs::read_link(&lock).unwrap(), PathBuf::from(target));
                 fs::remove_file(&lock).unwrap();
             }
             fs::write(&lock, b"not a link").unwrap();
-            assert!(claim(&f.profile, &f.directory).is_err());
+            assert!(claim(&f.profile, &f.endpoint).is_err());
             assert_eq!(fs::read(lock).unwrap(), b"not a link");
         }
 
@@ -359,7 +360,7 @@ mod posix {
             .unwrap();
             symlink(&old, f.profile.join(SOCKET)).unwrap();
             symlink("123", f.profile.join(COOKIE)).unwrap();
-            let owner = claim(&f.profile, &f.directory).unwrap();
+            let owner = claim(&f.profile, &f.endpoint).unwrap();
             assert_eq!(fs::read(&old).unwrap(), b"preserve");
             fs::remove_file(f.profile.join(COOKIE)).unwrap();
             symlink("successor", f.profile.join(COOKIE)).unwrap();
@@ -368,7 +369,7 @@ mod posix {
                 fs::read_link(f.profile.join(COOKIE)).unwrap(),
                 Path::new("successor")
             );
-            assert!(claim(&f.profile, &f.directory).is_err());
+            assert!(claim(&f.profile, &f.endpoint).is_err());
         }
 
         #[test]
@@ -376,8 +377,8 @@ mod posix {
             let f = Fixture::new();
             let id = fsio::random_hex(16);
             symlink(format!("evb-native-{id}"), f.profile.join(COOKIE)).unwrap();
-            symlink(socket_dir(&id).join("open"), f.profile.join(SOCKET)).unwrap();
-            let _owner = claim(&f.profile, &f.directory).unwrap();
+            symlink(activation_path(&id), f.profile.join(SOCKET)).unwrap();
+            let _owner = claim(&f.profile, &f.endpoint).unwrap();
             for payload in [
                 b"T\0relative\x001\0app".as_slice(),
                 b"T\0/tmp\0-1\0app",

@@ -519,10 +519,10 @@ fn pump(cx: &mut App) {
 
 /// One per-user location for the instance lock, settings and native store.
 pub fn profile_root() -> std::io::Result<PathBuf> {
-    dirs::config_dir()
+    let config = dirs::config_dir()
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(crate::version::product_name()))
-        .ok_or_else(|| std::io::Error::other("missing configuration folder"))
+        .ok_or_else(|| std::io::Error::other("missing configuration folder"))?;
+    Ok(crate::store::fsio::resolve_linked_directory(config)?.join(crate::version::product_name()))
 }
 
 #[cfg(target_os = "macos")]
@@ -730,6 +730,77 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn q85_config_links_are_resolved_before_claiming_the_product_profile() {
+        use crate::store::fsio;
+        use std::{fs, os::unix::fs::symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let real = root.join("real");
+        let alias = root.join("alias");
+        fs::create_dir(&real).unwrap();
+        symlink(&real, &alias).unwrap();
+        let plain = real.join("../real/config");
+        assert_eq!(
+            fsio::resolve_linked_directory(plain.clone())
+                .unwrap()
+                .as_os_str(),
+            plain.as_os_str()
+        );
+        let config = fsio::resolve_linked_directory(alias.join("config")).unwrap();
+        assert_eq!(config, real.join("config"));
+        let profile = config.join(crate::version::product_name());
+        let (tx, _rx) = futures::channel::mpsc::channel(1);
+        drop(
+            instance::Instance::claim(&profile, &[], tx)
+                .unwrap()
+                .unwrap(),
+        );
+        fs::remove_dir_all(&profile).unwrap();
+        symlink(&real, &profile).unwrap();
+        let (tx, _rx) = futures::channel::mpsc::channel(1);
+        assert!(instance::Instance::claim(&profile, &[], tx).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn q85_open_refuses_non_utf8_pdf_and_image() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        for name in [b"bad\xff.pdf", b"bad\xff.png"] {
+            let path = dir.path().join(OsStr::from_bytes(name));
+            assert_eq!(probe(path).err().unwrap().code, "invalid-source");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn q85_forwarded_non_utf8_file_is_refused_by_the_owner() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().canonicalize().unwrap().join("profile");
+        let bad = dir.path().join(OsStr::from_bytes(b"bad\xff.pdf"));
+        let (tx, mut rx) = futures::channel::mpsc::channel(1);
+        let owner = instance::Instance::claim(&profile, &[], tx).unwrap();
+        let (tx, _) = futures::channel::mpsc::channel(1);
+        assert!(
+            instance::Instance::claim(&profile, std::slice::from_ref(&bad), tx)
+                .unwrap()
+                .is_none()
+        );
+        let Activation::Urls(urls) = rx.try_recv().unwrap() else {
+            panic!("missing forwarded files");
+        };
+        let received = file_url(&urls[0]).unwrap();
+        assert_eq!(received, bad);
+        assert_eq!(probe(received).err().unwrap().code, "invalid-source");
+        drop(owner);
+    }
 
     #[test]
     fn a_missing_image_is_refused_before_conversion() {

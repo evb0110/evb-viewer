@@ -208,10 +208,12 @@ fn only_a_saved_change_stops_the_running_provider(cx: &mut gpui::TestAppContext)
     profile_with(profile.path(), true, false);
     let path = providers::store_path(profile.path());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Disabled: a saved change would read an enabled one's models again on a
+    // real thread, whose answer the test scheduler refuses.
     std::fs::write(
         &path,
         r#"{"version": 1, "instances": [{"id": "codex", "driver": "codex", "displayName": "Codex",
-            "enabled": true, "environment": [{"name": "KEY", "secret": true}]}]}"#,
+            "enabled": false, "environment": [{"name": "KEY", "secret": true}]}]}"#,
     )
     .unwrap();
     // The app's own store in tests is `Absent`, which refuses every call.
@@ -227,7 +229,6 @@ fn only_a_saved_change_stops_the_running_provider(cx: &mut gpui::TestAppContext)
     };
     cx.update(|cx| {
         cx.set_global(Settings::load(Some(profile.path())));
-        // No CLI on PATH: reading the models again starts nothing.
         let env = vec![
             ("TERM".into(), "xterm".into()),
             ("PATH".into(), profile.path().into()),

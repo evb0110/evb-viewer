@@ -438,7 +438,7 @@ impl Viewer {
     /// Appends one blank A4 portrait page to a whiteboard through the standard
     /// page-insertion path, so the addition is one undoable edit (`PdfAnnotationsPanel.vue`).
     pub(super) fn add_whiteboard_page(&mut self, cx: &mut Context<Self>) {
-        if !self.is_whiteboard() || self.editor.blocked() || !self.editable() {
+        if !self.is_whiteboard(cx) || self.editor.blocked() || !self.editable() {
             return;
         }
         let (Some(shared), Some(pages)) = (self.shared().cloned(), self.pdf_pages()) else {

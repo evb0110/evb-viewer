@@ -407,7 +407,7 @@ impl Viewer {
                 cx.emit(TabEvent::Workspace(Action::NewWhiteboard));
             }),
         ));
-        if self.is_whiteboard() {
+        if self.is_whiteboard(cx) {
             whiteboard_actions = whiteboard_actions.child(self.panel_action_button(
                 "annotation-whiteboard-add-page",
                 "ph:plus",
@@ -1978,17 +1978,27 @@ mod tests {
 
     #[gpui::test]
     fn add_whiteboard_page_routes_through_page_op_insert(cx: &mut gpui::TestAppContext) {
-        use crate::viewport::tab::tests::{linked, logged};
+        use crate::{
+            pilot_edit::PilotEdit,
+            viewport::tab::tests::{linked, logged},
+        };
         let (linked, cx) = linked(cx, "whiteboard-add-page");
-        let (a, log, dir) = cx.update(|_, cx| {
+        let (a, ordinary, log, dir) = cx.update(|_, cx| {
             let linked = linked.read(cx);
-            (linked.a.clone(), linked.log.clone(), linked.dir.clone())
+            (
+                linked.a.clone(),
+                linked.shared.clone(),
+                linked.log.clone(),
+                linked.dir.clone(),
+            )
         });
         let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
         cx.update(|_, cx| {
             a.update(cx, |viewer, cx| {
-                viewer.document.as_mut().unwrap().grant =
-                    crate::application::grant::Grant::acquire(board).unwrap();
+                let mut edits = PilotEdit::new(board.clone(), None);
+                edits.import(Vec::new(), "rev-1").unwrap();
+                let shared = crate::workspace::document::prepared(board.clone(), edits, cx);
+                viewer.set_owner(shared);
                 viewer.add_whiteboard_page(cx);
             });
         });
@@ -1998,6 +2008,14 @@ mod tests {
         assert_eq!(ops[0]["operation"], "insert");
         assert_eq!(ops[0]["after"], 4);
         assert_eq!(ops[0]["whiteboard"], true);
+        cx.update(|_, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.document.as_mut().unwrap().grant =
+                    crate::application::grant::Grant::acquire(board).unwrap();
+                viewer.set_owner(ordinary);
+                assert!(!viewer.is_whiteboard(cx));
+            });
+        });
         let _ = fs::remove_dir_all(dir);
     }
 

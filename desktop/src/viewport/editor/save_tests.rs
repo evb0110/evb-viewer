@@ -86,6 +86,26 @@ fn a_save_conflict_offers_save_as_and_cancel_keeps_the_edit(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn save_as_answer_survives_the_same_document_reopening(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("save-as-after-reopen", cx);
+    let path = dir.join("copy.pdf");
+    for choice in [None, Some(path.clone())] {
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.document.as_mut().unwrap().id += 1));
+        cx.simulate_new_path_selection(|_| choice.clone());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.editor.busy());
+            assert_eq!(viewer.editor.last_publish_target, choice.map(Some));
+        });
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn save_causes_have_messages_in_every_language(cx: &mut gpui::TestAppContext) {
     use crate::shell::catalog::{LANGUAGES, Strings};
     let (dir, view, cx) = editable_tab("save-languages", cx);

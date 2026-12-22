@@ -165,6 +165,11 @@ impl SharedDocument {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_test_destination(&mut self, destination: PathBuf) {
+        self.destination = destination;
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_test_inventory(&mut self, inventory: AnnotationInventory) {
         self.inventory = Some(inventory);
     }
@@ -629,9 +634,13 @@ impl SharedDocument {
                 "OCR is applying its result. Save again in a moment.",
             )));
         }
-        let save_as = match &intent {
-            FailedSave::SaveAs { path, .. } => Some(path.as_path()),
-            FailedSave::Save | FailedSave::Repair => None,
+        use crate::store::publication::Expected;
+        let (save_as, expected) = match &intent {
+            FailedSave::SaveAs { path, fact } => (
+                Some(path.as_path()),
+                fact.clone().map_or(Expected::Missing, Expected::Version),
+            ),
+            FailedSave::Save | FailedSave::Repair => (None, Expected::Any),
             FailedSave::PickSaveAs => return None,
         };
         let optimize_lossless = save_as.is_some()
@@ -640,6 +649,7 @@ impl SharedDocument {
                 .is_some_and(|settings| settings.active.optimize_pdf_on_save_as);
         let mut ticket = self.edits.as_mut()?.begin_save_with_options(
             save_as,
+            expected,
             revision,
             pages,
             matches!(intent, FailedSave::Repair),
