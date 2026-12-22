@@ -560,10 +560,18 @@ impl RenderOnce for Dialog {
         let body = if self.flush_body {
             body.into_any_element()
         } else if let Some(scroll) = self.body_scroll {
-            body.id("dialog-body")
-                .overflow_y_scroll()
-                .lock_scroll_axis()
-                .track_scroll(&scroll)
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    body.id("dialog-body")
+                        .overflow_y_scroll()
+                        .lock_scroll_axis()
+                        .track_scroll(&scroll),
+                )
                 .vertical_scrollbar(&scroll)
                 .into_any_element()
         } else {
