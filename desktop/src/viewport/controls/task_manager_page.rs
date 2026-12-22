@@ -522,29 +522,32 @@ fn collect_sampling_inputs(
     }
 
     // 5. Internal caches, graphics memory, host RAM, and performance mode.
-    let (policy, pool_totals, pool_peak, tier) =
-        crate::viewport::pool_snapshot(cx).unwrap_or_else(|| {
-            let mem = host_memory();
-            let policy = crate::ledger::Policy::for_memory(mem);
-            (policy, (0, 0), (0, 0), Some(Tier::for_memory(mem)))
-        });
+    let pool = crate::viewport::pool_snapshot(cx).unwrap_or_else(|| {
+        let mem = host_memory();
+        crate::viewport::PoolSnapshot {
+            policy: crate::ledger::Policy::for_memory(mem),
+            gpu_bytes: 0,
+            gpu_peak_bytes: 0,
+            tier: Some(Tier::for_memory(mem)),
+        }
+    });
     let logical_cpus = std::thread::available_parallelism().map_or(1, usize::from);
     let caches = CacheSummary {
         page_tiles_cpu_bytes: total_page_cpu,
-        page_tiles_cpu_budget_bytes: policy.cpu_bytes,
+        page_tiles_cpu_budget_bytes: pool.policy.cpu_bytes,
         thumbnails_bytes: total_thumb_cpu.saturating_add(total_thumb_gpu),
-        thumbnails_budget_bytes: policy.pool_bytes(),
+        thumbnails_budget_bytes: pool.policy.pool_bytes(),
         previews_memory_bytes: total_preview_ram,
         previews_memory_budget_bytes: total_preview_ram_cap
             .max(crate::preview_cache::MAX_IN_MEMORY_BYTES as u64),
         previews_disk_bytes: total_preview_disk,
-        gpu_bytes: pool_totals.1,
-        gpu_budget_bytes: policy.gpu_bytes,
-        gpu_peak_bytes: pool_peak.1,
+        gpu_bytes: pool.gpu_bytes,
+        gpu_budget_bytes: pool.policy.gpu_bytes,
+        gpu_peak_bytes: pool.gpu_peak_bytes,
         host_total_memory_bytes: host_memory(),
         host_available_memory_bytes: host_available_memory(),
         performance_mode: settings.performance_mode,
-        memory_tier: tier,
+        memory_tier: pool.tier,
         logical_cpus,
     };
 

@@ -429,9 +429,7 @@ impl SortState {
         pointer_over_table: bool,
     ) -> Vec<usize> {
         let live_numeric = matches!(self.column, SortColumn::Memory | SortColumn::Cpu);
-        let should_reorder = if !live_numeric {
-            true
-        } else if self.pinned_order.is_empty() {
+        let should_reorder = if !live_numeric || self.pinned_order.is_empty() {
             true
         } else if pointer_over_table {
             false

@@ -129,11 +129,22 @@ pub(crate) fn pool_tier(cx: &gpui::App) -> Tier {
 }
 
 /// Snapshot of the process-wide raster reservation pool for Task Manager.
-pub(crate) fn pool_snapshot(
-    cx: &gpui::App,
-) -> Option<(crate::ledger::Policy, (u64, u64), (u64, u64), Option<Tier>)> {
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PoolSnapshot {
+    pub policy: crate::ledger::Policy,
+    pub gpu_bytes: u64,
+    pub gpu_peak_bytes: u64,
+    pub tier: Option<Tier>,
+}
+
+pub(crate) fn pool_snapshot(cx: &gpui::App) -> Option<PoolSnapshot> {
     let pool = &cx.try_global::<MemoryPool>()?.0;
-    Some((pool.policy(), pool.totals(), pool.peak(), pool.tier()))
+    Some(PoolSnapshot {
+        policy: pool.policy(),
+        gpu_bytes: pool.totals().1,
+        gpu_peak_bytes: pool.peak().1,
+        tier: pool.tier(),
+    })
 }
 
 /// Summary of one open document view for Task Manager sampling.
