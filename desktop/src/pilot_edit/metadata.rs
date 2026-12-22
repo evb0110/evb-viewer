@@ -29,7 +29,7 @@ pub(super) fn from_report(report: &Value, total: u32) -> Result<Metadata, Error>
 impl PilotEdit {
     /// Takes the metadata read of the bytes the views show, beside `import` of their annotations.
     pub fn import_metadata(&mut self, read: Metadata) {
-        self.history.read_metadata(read, self.unpublished);
+        Arc::make_mut(&mut self.history).read_metadata(read, self.unpublished);
         self.generation += 1;
     }
 
@@ -43,7 +43,7 @@ impl PilotEdit {
         if !self.editable() {
             return Err(Error::new("busy", "The document cannot be edited now"));
         }
-        let changed = self.history.set_metadata(next);
+        let changed = Arc::make_mut(&mut self.history).set_metadata(next);
         self.generation += u64::from(changed);
         Ok(changed)
     }

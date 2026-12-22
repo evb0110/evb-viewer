@@ -2411,6 +2411,7 @@ export default {
             passwordPromptLabel: 'Mot de passe',
             passwordPromptOpen: 'Ouvrir',
             passwordPromptIncorrect: 'Ce mot de passe est incorrect. Réessayez.',
+            passwordPromptTooLong: 'Le mot de passe dépasse la limite de {limit} octets.',
             unsupportedEncryption: 'Ce PDF utilise un chiffrement qu’EVB Viewer ne peut pas ouvrir.',
             djvuRasterLimit: 'Cette page DjVu est trop grande pour être affichée en pleine résolution.',
             djvuComponentsRequired:
@@ -2581,6 +2582,10 @@ export default {
             workingCopyLostTitle: 'Modifications non enregistrées introuvables',
             workingCopyLostDescription:
                 'Les modifications non enregistrées de {fileName} se trouvent dans une copie de travail absente de cet ordinateur ou qui n’a pas pu être lue ; le document a donc été ouvert dans sa dernière version enregistrée. Elles sont conservées pour un prochain démarrage qui retrouvera la copie de travail.',
+            changedWhileClosedDescription:
+                '{fileName} a été modifié pendant que l’application était fermée. Vos modifications non enregistrées sont affichées sur la nouvelle version. Vérifiez qu’elles sont au bon endroit, puis utilisez Enregistrer sous.',
+            changesDoNotFitDescription:
+                '{fileName} a été modifié pendant que l’application était fermée, et vos modifications non enregistrées ne correspondent pas à ses pages ; elles ne sont donc pas affichées. Elles sont conservées. Pour les retrouver, remettez la version précédente du fichier à sa place et redémarrez l’application.',
         },
         settings: {
             load: 'Impossible de charger les paramètres',
@@ -2712,5 +2717,15 @@ export default {
         searchPlaceholder: 'Rechercher dans le document',
         goToPage: 'Aller à la page {page}',
         goToPageRenderFailed: 'Aller à la page {page}. Aperçu de la page indisponible.',
+    },
+    stableImport: {
+        title: 'Copié depuis EVB Viewer',
+        description: 'Importé : {items}.',
+        openSettings: 'Ouvrir les paramètres',
+        partSettings: 'paramètres',
+        partRecentFiles: 'fichiers récents',
+        partScanCleanup: 'nettoyage des scans',
+        partAssistantProviders: 'comptes de l’assistant',
+        partOcrModels: 'modèles OCR',
     },
 };

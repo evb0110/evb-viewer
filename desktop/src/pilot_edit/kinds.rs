@@ -330,6 +330,7 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
             .and_then(Value::as_str)
             .map(str::to_owned),
         materialized: false,
+        image_data: None,
         fields,
     })
 }
@@ -502,10 +503,16 @@ fn placed_image(entity: &Entity, payload: &mut Value) -> Result<(), Error> {
             "The image's bytes are no longer available. It stays unsaved.",
         ));
     }
+    let Some(bytes_base64) = entity.image_data_base64() else {
+        return Err(Error::new(
+            "image",
+            "The image's bytes are no longer available. It stays unsaved.",
+        ));
+    };
     for key in ["mimeType", "byteLength", "sha256"] {
         record[key] = image[key].clone();
     }
-    record["bytesBase64"] = image["dataBase64"].clone();
+    record["bytesBase64"] = Value::String(bytes_base64.to_owned());
     push(payload, "placedImages", record);
     Ok(())
 }
@@ -880,10 +887,7 @@ impl Budget {
                 } else {
                     next.placed_images = next.placed_images.saturating_add(1);
                     if let Some(image) = entity.fields.get("image") {
-                        let inline = image
-                            .get("dataBase64")
-                            .and_then(Value::as_str)
-                            .map_or(0, str::len);
+                        let inline = entity.image_data_base64().map_or(0, str::len);
                         let raw = image.get("byteLength").and_then(Value::as_u64).unwrap_or(0);
                         let is_png = image
                             .get("mimeType")
@@ -1254,6 +1258,7 @@ mod tests {
             deleted: false,
             author: None,
             materialized: false,
+            image_data: None,
             fields: fields.as_object().unwrap().clone(),
         }
     }

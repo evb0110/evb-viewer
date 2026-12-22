@@ -18,6 +18,8 @@ use std::{
 };
 
 pub const LIMIT: usize = 10;
+/// Retain reading positions for up to 200 files while showing at most `LIMIT` in Recent Files.
+pub const RETAIN_LIMIT: usize = 200;
 const FILE: &str = "recentFiles.json";
 const MAX_BYTES: u64 = 4 << 20;
 
@@ -268,7 +270,7 @@ impl Recent {
                 extra: previous.map(|entry| entry.extra).unwrap_or_default(),
             },
         );
-        self.entries.truncate(LIMIT);
+        self.entries.truncate(RETAIN_LIMIT);
         if let Err(error) = self.save() {
             self.entries = saved_entries;
             return Err(error);
@@ -562,11 +564,15 @@ mod tests {
         for file in &files {
             recent.opened(file).unwrap();
         }
-        assert_eq!(recent.entries().len(), LIMIT);
+        assert_eq!(recent.entries().len(), 12);
         assert_eq!(recent.entries()[0].file_name, "book 11.pdf");
-        assert!(
-            !recent.remember(&files[0], view(3)).unwrap(),
-            "not in the list"
+        // Reading position is still remembered past the 10-item visible Recent Files cap.
+        assert!(recent.remember(&files[0], view(3)).unwrap());
+        assert_eq!(
+            Recent::view(recent.entries(), &files[0])
+                .unwrap()
+                .current_page,
+            3
         );
         assert!(recent.remember(&files[5], view(17)).unwrap());
         assert!(!recent.remember(&files[5], view(17)).unwrap());
@@ -579,6 +585,16 @@ mod tests {
                 .current_page,
             17
         );
+        // Opening more than RETAIN_LIMIT evicts the oldest stored view.
+        let mut overflow = reloaded;
+        for i in 12..=RETAIN_LIMIT {
+            let path = dir.join(format!("book {i}.pdf"));
+            fs::write(&path, format!("bytes {i}")).unwrap();
+            overflow.opened(&path).unwrap();
+        }
+        assert_eq!(overflow.entries().len(), RETAIN_LIMIT);
+        assert!(Recent::view(overflow.entries(), &files[0]).is_none());
+        let reloaded = overflow;
         assert_eq!(reloaded.data["other"]["kept"], true);
         // Other bytes: the position no longer applies.
         fs::write(&files[5], "changed bytes, longer").unwrap();

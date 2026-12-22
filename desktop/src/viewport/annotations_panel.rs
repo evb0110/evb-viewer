@@ -1894,6 +1894,7 @@ mod tests {
                     deleted: false,
                     author: None,
                     materialized: false,
+                    image_data: None,
                     fields: json!({
                         "tool": "rectangle",
                         "strokeColor": "#ef4444",

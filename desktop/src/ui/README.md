@@ -52,7 +52,7 @@
 - Draw a fresh frame (`cx.update(|window, cx| window.draw(cx).clear(cx))`) before each `cx.simulate_keystrokes(...)` so key bindings match the latest dispatch tree (`desktop/src/ui/menu.rs::tests::press`).
 
 ## 10. Real-Input and AT-SPI Verification (BGK)
-- Verify visible behaviour, keyboard reach, and light/dark appearance on BGK via `fleet-preland --pin bgk --raw --portable --snapshot ... -- bgk-visible-run -- <script>` using real `/dev/uinput` pointer/key events (never open windows or send synthetic input on the Mac).
+- Verify visible behaviour, keyboard reach, and light/dark appearance on BGK via `fleet-preland --pin bgk --raw --portable --snapshot ... -- bgk-visible-run --private -- <script>` with `evdev.UInput` pointer/key events. `--private` gives each run its own hidden desktop. Leave it out only to measure speed or record video (never open windows or send synthetic input on the Mac).
 - Before inspecting AT-SPI roles and accessible names (`menu`, `menu item`, `dialog`, `button`, `checkbox`), enable the bus flag on BGK:
   `gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'`.
 
