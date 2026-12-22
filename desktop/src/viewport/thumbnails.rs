@@ -987,6 +987,9 @@ impl Viewer {
                     continue;
                 }
                 let page_num = item.page as u32;
+                if document.changed_pages.contains_key(&page_num) {
+                    continue;
+                }
                 let Some(disk_key) =
                     self.thumbnail_key_for(item.page - 1, crate::preview_cache::PREVIEW_WIDTH_PX)
                 else {
@@ -3052,6 +3055,52 @@ mod tests {
             );
             assert_eq!(viewer.rail.reveal.visible_reveal_steps(), 1);
         });
+    }
+
+    #[gpui::test]
+    fn rail_preview_cache_skips_edited_pages_in_memory_and_on_disk(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-edited-cache", cx);
+        let hash = format!("{:064x}", 1);
+        let cache = Arc::new(
+            crate::preview_cache::open_document_with_hash(&dir, &hash, 4, 1_000_000)
+                .unwrap()
+                .cache,
+        );
+        let bgra = vec![235; 128 * 166 * 4];
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.preview_cache = Some(cache.clone());
+                for page in 1..=4 {
+                    let jpeg = cache.write_page_bgra(page, 128, 166, &bgra).unwrap();
+                    doc.preview_cached_pages.insert(page);
+                    if page <= 2 {
+                        doc.preview_cached_jpeg_bytes += jpeg.len();
+                        doc.preview_cached_jpegs.insert(page, jpeg);
+                    }
+                }
+                for page in [2, 3] {
+                    doc.changed_pages
+                        .insert(page, (serde_json::Value::Null, u64::from(page)));
+                }
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(272.), px(900.)));
+                viewer.prepare_rail(bounds, 1.0, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let tiles = &viewer.document.as_ref().unwrap().tiles;
+            for (page, cached) in [(1, true), (2, false), (3, false), (4, true)] {
+                let key = viewer.thumbnail_key_for(page - 1, 128).unwrap();
+                assert_eq!(
+                    tiles.has_exact_or_larger_thumbnail(&key),
+                    cached,
+                    "page {page}"
+                );
+            }
+        });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Ticking the last page opens the footer under the list. The list scrolls only as far as
