@@ -334,7 +334,12 @@ impl Viewer {
                         cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
-                            viewer.start_label_drag(event.position, grip, rect);
+                            let held = if grip == Grip::Move {
+                                CursorStyle::ClosedHand
+                            } else {
+                                cursor
+                            };
+                            viewer.start_label_drag(event.position, grip, held, rect);
                             cx.notify();
                         }),
                     )

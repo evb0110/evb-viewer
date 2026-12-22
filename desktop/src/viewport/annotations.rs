@@ -2,7 +2,7 @@
 //! and the paint of what the engine does not draw yet. The engine paints saved annotations and FreeText
 //! previews; every other pending annotation is painted here from its canonical geometry until a Save
 //! writes its appearance, and the slice hides the saved object it replaces (see `PilotEdit::display`).
-use super::{Document, Viewer};
+use super::{Document, Drag, Viewer};
 use crate::{
     history::annotations::{Entity, Kind},
     layout::PageBox,
@@ -18,7 +18,8 @@ use crate::{
     shell::commands::Action,
 };
 use gpui::{
-    Bounds, ContentMask, Context, Hsla, PathBuilder, Pixels, Point, Window, hsla, point, px,
+    Bounds, ContentMask, Context, CursorStyle, Hsla, PathBuilder, Pixels, Point, Window, hsla,
+    point, px,
 };
 use serde_json::{Value, json};
 
@@ -46,6 +47,8 @@ pub(super) struct Carry {
     /// moves six logical pixels. Scrolling the page is not a drag.
     press: Option<Point<Pixels>>,
     grip: Grip,
+    /// The pointer for the whole gesture.
+    cursor: CursorStyle,
     shift: bool,
     /// A field can have grown while typing. Drag its displayed box, not
     /// the older rectangle held by the document.
@@ -305,33 +308,77 @@ impl Viewer {
         true
     }
 
+    /// The framed annotation and its grip under the pointer: the selected one
+    /// at its handles, or anywhere while a picture is being placed.
+    fn frame_grip(&self, position: Point<Pixels>) -> Option<(&Document, &Entity, Grip)> {
+        let doc = self.document.as_ref()?;
+        if let Some(draft) = &self.editor.image {
+            return Some((doc, draft, grip_at(doc, draft, position, true)));
+        }
+        if self.editor.selected.len() != 1 || self.editor.blocked() || !self.can_annotate() {
+            return None;
+        }
+        let entity = doc
+            .edits
+            .as_ref()?
+            .get(&self.editor.selected[0])
+            .filter(|e| kinds::resizable(e))?;
+        let grip = grip_at(doc, entity, position, false);
+        (grip != Grip::Move).then_some((doc, entity, grip))
+    }
+
+    /// The pointer over the frame that a press would take.
+    pub(super) fn frame_cursor(&self, position: Point<Pixels>) -> Option<CursorStyle> {
+        let (doc, entity, grip) = self.frame_grip(position)?;
+        let placed = Placed::of(doc, entity)?;
+        let frame = Frame::of(entity, placed.page)?;
+        Some(match grip {
+            Grip::Resize(handle) => resize_cursor(&placed, frame, handle),
+            Grip::Rotate => CursorStyle::OpenHand,
+            Grip::Move => {
+                let inside = doc
+                    .text
+                    .pdf_point_on(entity.page_index as usize + 1, position)
+                    .is_some_and(|pdf| frame.contains(marker_point(placed.page, pdf), 0.));
+                if inside {
+                    CursorStyle::OpenHand
+                } else {
+                    CursorStyle::Arrow
+                }
+            }
+        })
+    }
+
+    /// The pointer of the gesture in progress. It holds wherever the pointer goes.
+    pub(super) fn gesture_cursor(&self) -> Option<CursorStyle> {
+        match self.drag {
+            Some(Drag::Pan(..)) => return Some(CursorStyle::ClosedHand),
+            Some(Drag::Area(..)) => return Some(CursorStyle::Crosshair),
+            Some(Drag::Thumb(..)) => return Some(CursorStyle::Arrow),
+            Some(Drag::HeldPage(_)) => return None,
+            None => {}
+        }
+        if let Some(carry) = &self.editor.carry {
+            // A press on the body that has not moved yet may still be a click.
+            let click = carry.grip == Grip::Move && carry.press.is_some();
+            return (carry.movable && !click).then_some(carry.cursor);
+        }
+        if self.editor.drawing() {
+            return self.editor.tool.map(super::editor::Tool::cursor);
+        }
+        self.document
+            .as_ref()
+            .is_some_and(|doc| doc.text.dragging())
+            .then_some(CursorStyle::IBeam)
+    }
+
     /// The selected frame owns its handles, including a Shift-press
     /// to preserve image proportions instead of toggling selection.
     pub(super) fn frame_pointer(&mut self, position: Point<Pixels>) -> bool {
-        let Some(doc) = &self.document else {
-            return false;
-        };
         let placing = self.editor.image.is_some();
-        let entity = if let Some(draft) = &self.editor.image {
-            draft
-        } else {
-            if self.editor.selected.len() != 1 || self.editor.blocked() || !self.can_annotate() {
-                return false;
-            }
-            let Some(selected) = doc
-                .edits
-                .as_ref()
-                .and_then(|edits| edits.get(&self.editor.selected[0]))
-                .filter(|e| kinds::resizable(e))
-            else {
-                return false;
-            };
-            selected
-        };
-        let grip = grip_at(doc, entity, position, placing);
-        if grip == Grip::Move && !placing {
+        let Some((doc, entity, grip)) = self.frame_grip(position) else {
             return false;
-        }
+        };
         let page_index = entity.page_index;
         let Some(pdf) = doc.text.pdf_point_on(page_index as usize + 1, position) else {
             return placing;
@@ -341,6 +388,12 @@ impl Viewer {
         if grip == Grip::Move && !Frame::of(entity, page).is_some_and(|f| f.contains(at, 0.)) {
             return true;
         }
+        let cursor = match (grip, Placed::of(doc, entity), Frame::of(entity, page)) {
+            (Grip::Resize(handle), Some(placed), Some(frame)) => {
+                resize_cursor(&placed, frame, handle)
+            }
+            _ => CursorStyle::ClosedHand,
+        };
         self.editor.carry = Some(Carry {
             id: entity.identity.id.clone(),
             page_index,
@@ -348,6 +401,7 @@ impl Viewer {
             last: at,
             press: Some(position),
             grip,
+            cursor,
             shift: false,
             inline: None,
             open_on_click: false,
@@ -356,7 +410,13 @@ impl Viewer {
         true
     }
 
-    pub(super) fn start_label_drag(&mut self, position: Point<Pixels>, grip: Grip, rect: Rect) {
+    pub(super) fn start_label_drag(
+        &mut self,
+        position: Point<Pixels>,
+        grip: Grip,
+        cursor: CursorStyle,
+        rect: Rect,
+    ) {
         self.editor.pointer = evb_pointer::current().source;
         let Some(note) = self.editor.label_draft().filter(|_| !self.editor.busy()) else {
             return;
@@ -373,6 +433,7 @@ impl Viewer {
             last: at,
             press: Some(position),
             grip,
+            cursor,
             shift: false,
             inline: Some(rect),
             open_on_click: false,
@@ -498,6 +559,7 @@ impl Viewer {
                 last: at,
                 press: Some(position),
                 grip: Grip::Move,
+                cursor: CursorStyle::ClosedHand,
                 shift: false,
                 inline: None,
                 open_on_click: is_note,
@@ -1394,6 +1456,24 @@ fn grip_at(doc: &Document, entity: &Entity, position: Point<Pixels>, placing: bo
         .filter(|(_, d)| *d <= 9.)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(Grip::Move, |(handle, _)| Grip::Resize(handle))
+}
+
+/// The arrows that point the way a handle moves on screen, to the nearest
+/// eighth of a turn. The annotation and the view can both be rotated.
+fn resize_cursor(placed: &Placed, frame: Frame, [x, y]: Handle) -> CursorStyle {
+    let center = placed.window(frame.at([0., 0.]));
+    let unit = |handle| {
+        let to = placed.window(frame.at(handle));
+        (to - center) * (1. / distance(to, center).max(f32::EPSILON))
+    };
+    let way = unit([1., 0.]) * x as f32 + unit([0., 1.]) * y as f32;
+    let eighths = f32::from(way.y).atan2(f32::from(way.x)) / std::f32::consts::FRAC_PI_4;
+    match (eighths.round() as i32).rem_euclid(4) {
+        0 => CursorStyle::ResizeLeftRight,
+        1 => CursorStyle::ResizeUpLeftDownRight,
+        2 => CursorStyle::ResizeUpDown,
+        _ => CursorStyle::ResizeUpRightDownLeft,
+    }
 }
 
 /// Use the same painted handle points for hit-testing and resizing.

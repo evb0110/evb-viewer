@@ -396,7 +396,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         if let Some(updates) = cx.global::<Owner>().source.live()
             && let Some(Err(error)) = updates.record_clean_shutdown()
         {
-            eprintln!("Cannot record clean update shutdown: {error}");
+            stderr_line!("Cannot record clean update shutdown: {error}");
         }
         std::future::ready(())
     })
@@ -451,7 +451,7 @@ pub(super) fn observe_session(cx: &mut App) {
                 && let Ok(documents) = u32::try_from(inspected.documents)
                 && let Some(Err(error)) = updates.record_session_inspected(documents)
             {
-                eprintln!("Cannot record update session inspection: {error}");
+                stderr_line!("Cannot record update session inspection: {error}");
                 owner.set_toast(UpdateToastKind::Error {
                     key: "updates.installPreparationFailed",
                     version: None,

@@ -591,7 +591,7 @@ pub fn run(
     let mut reopen = tx.clone();
     app.on_open_urls(move |urls| {
         if tx.try_send(Activation::Urls(urls)).is_err() {
-            eprintln!("open queue is full");
+            stderr_line!("open queue is full");
         }
     });
     app.on_reopen(move |_| {

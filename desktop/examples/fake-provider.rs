@@ -630,6 +630,7 @@ fn pi() {
 
 /// `codex mcp add|get|remove` against `$CODEX_HOME/config.toml`, the subset
 /// of the real CLI's format the registration reads and rewrites.
+#[allow(clippy::print_stderr)]
 fn codex_mcp(args: &[String]) -> i32 {
     let home = std::path::PathBuf::from(env::var("CODEX_HOME").unwrap_or_default());
     let config = home.join("config.toml");
@@ -727,6 +728,7 @@ fn codex_mcp(args: &[String]) -> i32 {
     }
 }
 
+#[allow(clippy::print_stderr)]
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "mcp") {

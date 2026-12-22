@@ -326,6 +326,7 @@ impl Field {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        self.drag = DragMode::None;
         self.text = text.to_owned();
         self.composition = None;
         self.anchor = if select_all { 0 } else { self.text.len() };
@@ -788,6 +789,7 @@ impl Field {
         self.read_only = read_only;
         if read_only {
             if let Some(composition) = self.composition.take() {
+                self.drag = DragMode::None;
                 self.text = composition.before.text;
                 self.anchor = composition.before.anchor;
                 self.head = composition.before.head;
@@ -984,6 +986,7 @@ impl Field {
     }
 
     fn restore(&mut self, snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        self.drag = DragMode::None;
         self.text = snapshot.text;
         self.anchor = snapshot.anchor;
         self.head = snapshot.head;
@@ -1054,6 +1057,7 @@ impl Field {
             self.redo.clear();
         }
         self.typing = typed;
+        self.drag = DragMode::None;
         self.text.replace_range(range.clone(), new_text);
         self.commit_composition();
         let caret = range.start + new_text.len();
@@ -1429,6 +1433,9 @@ impl Field {
     }
 
     fn hit(&self, position: Point<Pixels>) -> Option<(usize, Affinity)> {
+        if self.laid_out != self.text {
+            return None;
+        }
         let (layout, bounds) = (self.layout.as_ref()?, self.bounds?);
         let line = self.line_at(layout, bounds, position.y);
         let scroll_x = self.horizontal_scroll(layout, bounds);
@@ -1873,6 +1880,7 @@ impl EntityInputHandler for Field {
             });
         }
         self.typing = false;
+        self.drag = DragMode::None;
         self.text.replace_range(range.clone(), new_text);
         let start_utf16 = self.utf16(range.start);
         let inserted = new_text.encode_utf16().count();
@@ -3182,6 +3190,88 @@ mod tests {
             });
             let f = multi.read(cx);
             assert_eq!(&f.text[f.selection()], "gamma delta");
+        });
+    }
+
+    #[gpui::test]
+    fn deleting_a_double_clicked_word_ends_the_held_drag(cx: &mut TestAppContext) {
+        let (field, visual) =
+            cx.add_window_view(|_, cx| Field::inline_search("🙂 привет", "Search".to_owned(), cx));
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            cx.write_to_clipboard(ClipboardItem::new_string("previous copy".to_owned()));
+            let f = field.read(cx);
+            let bounds = f.bounds.expect("field painted");
+            let (_, x) = f
+                .layout
+                .as_ref()
+                .unwrap()
+                .caret("🙂 пр".len(), Affinity::Downstream);
+            let y = bounds.top() + px(f.line_height / 2.0);
+            field.update(cx, |f, cx| {
+                f.on_mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: point(bounds.left() + px(x), y),
+                        modifiers: gpui::Modifiers::none(),
+                        click_count: 2,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(&f.text[f.selection()], "привет");
+                f.backspace(&Backspace, window, cx);
+            });
+
+            window.draw(cx).clear(cx);
+            field.update(cx, |f, cx| {
+                f.on_mouse_move(
+                    &MouseMoveEvent {
+                        position: point(bounds.left(), y),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: gpui::Modifiers::none(),
+                    },
+                    window,
+                    cx,
+                );
+                f.copy(&Copy, window, cx);
+                assert_eq!(f.text(), "🙂 ");
+            });
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("previous copy")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn clicking_before_repaint_cannot_select_from_deleted_text(cx: &mut TestAppContext) {
+        let (field, visual) =
+            cx.add_window_view(|_, cx| Field::inline_search("привет🙂", "Search".to_owned(), cx));
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            field.update(cx, |f, cx| {
+                let bounds = f.bounds.expect("field painted");
+                let position = point(bounds.right(), bounds.top() + px(f.line_height / 2.0));
+                f.select_everything(window, cx);
+                f.backspace(&Backspace, window, cx);
+                f.on_mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position,
+                        modifiers: gpui::Modifiers::none(),
+                        click_count: 1,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(f.text(), "");
+                assert_eq!(f.selection(), 0..0);
+            });
         });
     }
 

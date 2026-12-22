@@ -390,7 +390,7 @@ fn keep_destination_mode(
         if mode != staged_mode
             && let Err(error) = set_permissions(temp, fs::Permissions::from_mode(mode))
         {
-            eprintln!(
+            stderr_line!(
                 "evb-viewer-next: could not keep destination mode for {}: {error}",
                 destination.display()
             );

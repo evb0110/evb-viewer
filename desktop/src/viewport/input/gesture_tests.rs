@@ -322,6 +322,67 @@ fn every_resize_handle_moves_its_edges_and_keeps_the_opposite_fixed(cx: &mut gpu
     let _ = fs::remove_dir_all(dir);
 }
 
+fn pointer(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> String {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |_, cx| cx.notify());
+        window.draw(cx).clear(cx);
+    });
+    cx.read(|cx| {
+        cx.debug_state()["windows"][0]["cursor_style"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    })
+}
+
+#[gpui::test]
+fn the_pointer_shows_the_grip_and_keeps_it_for_the_whole_drag(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("grip-pointer", cx);
+    let p = saved_square(&view, cx);
+    let edge = at(&view, cx, 0.1, 0.15);
+    let elsewhere = at(&view, cx, 0.5, 0.15);
+    let toolbar = point(px(200.), px(10.));
+
+    cx.simulate_mouse_move(edge, None, Modifiers::none());
+    assert_eq!(pointer(&view, cx), "PointingHand");
+    cx.simulate_click(p, Modifiers::none());
+    for (x, y, arrows) in [
+        (-1., -1., "ResizeUpLeftDownRight"),
+        (0., -1., "ResizeUpDown"),
+        (1., -1., "ResizeUpRightDownLeft"),
+        (1., 0., "ResizeLeftRight"),
+        (1., 1., "ResizeUpLeftDownRight"),
+        (0., 1., "ResizeUpDown"),
+        (-1., 1., "ResizeUpRightDownLeft"),
+        (-1., 0., "ResizeLeftRight"),
+    ] {
+        let grip = at(&view, cx, 0.2 + 0.1 * x, 0.2 + 0.1 * y);
+        cx.simulate_mouse_move(grip, None, Modifiers::none());
+        assert_eq!(pointer(&view, cx), arrows, "over grip ({x},{y})");
+        cx.simulate_mouse_down(grip, Left, Modifiers::none());
+        for over in [grip, edge, p, elsewhere, toolbar] {
+            cx.simulate_mouse_move(over, Left, Modifiers::none());
+            assert_eq!(pointer(&view, cx), arrows, "dragging grip ({x},{y})");
+        }
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.cancel_annotation()));
+        cx.simulate_mouse_up(toolbar, Left, Modifiers::none());
+    }
+
+    cx.simulate_mouse_move(edge, None, Modifiers::none());
+    assert_eq!(pointer(&view, cx), "OpenHand");
+    cx.simulate_mouse_down(edge, Left, Modifiers::none());
+    for over in [p, elsewhere, toolbar] {
+        cx.simulate_mouse_move(over, Left, Modifiers::none());
+        assert_eq!(pointer(&view, cx), "ClosedHand");
+    }
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.cancel_annotation()));
+    cx.simulate_mouse_up(elsewhere, Left, Modifiers::none());
+    cx.simulate_mouse_move(elsewhere, None, Modifiers::none());
+    assert_eq!(pointer(&view, cx), "Arrow");
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn group_toggle_nudge_recolor_and_delete_are_single_commands(cx: &mut gpui::TestAppContext) {
     use crate::shell::commands::Action;
@@ -1828,8 +1889,8 @@ fn unselected_unfilled_shapes_and_diagonal_lines_hit_and_hover_only_on_stroke_wh
         assert_eq!(v.editor.selected, vec![hollow_rect.clone()]);
         assert_eq!(
             v.page_cursor_at(hr_center),
-            CursorStyle::PointingHand,
-            "selected rectangle interior must show shape pointer"
+            CursorStyle::OpenHand,
+            "a selected rectangle can be carried by its interior"
         );
     });
     cx.simulate_mouse_down(hr_center, Left, Modifiers::none());

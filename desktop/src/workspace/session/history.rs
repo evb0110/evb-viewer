@@ -91,14 +91,16 @@ impl History {
                             }
                             Ok(false) => continue,
                             Err(error) => {
-                                eprintln!("Cannot update recent files: {error}");
+                                stderr_line!("Cannot update recent files: {error}");
                                 continue;
                             }
                         },
                         Request::Position(path, view) => match recent.remember(&path, view) {
                             Ok(false) => continue,
                             Ok(true) => {}
-                            Err(error) => eprintln!("Cannot save recent reading position: {error}"),
+                            Err(error) => {
+                                stderr_line!("Cannot save recent reading position: {error}")
+                            }
                         },
                         Request::Select(path, new_tab) => {
                             // A native menu can outlive a reorder or a clear.

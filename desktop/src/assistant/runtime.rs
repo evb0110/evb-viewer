@@ -1021,7 +1021,7 @@ fn persist_preferences(assistant: &Assistant) {
         favorites: assistant.favorites.clone(),
     };
     if let Err(error) = prefs.save(profile) {
-        eprintln!("evb-viewer-next: cannot save assistant preferences: {error}");
+        stderr_line!("evb-viewer-next: cannot save assistant preferences: {error}");
     }
 }
 

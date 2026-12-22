@@ -482,7 +482,7 @@ pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()
     });
     cx.spawn(async move |cx| {
         if let Err(error) = task.await {
-            eprintln!("evb-viewer-next: cannot open a window: {error}");
+            stderr_line!("evb-viewer-next: cannot open a window: {error}");
             cx.update(|cx| {
                 if cx.windows().is_empty() {
                     crate::application::startup::show(
@@ -551,7 +551,7 @@ pub fn open_restored(
         Ok(_) => {
             let _ = ready.send(());
         }
-        Err(error) => eprintln!("evb-viewer-next: cannot open a restored window: {error}"),
+        Err(error) => stderr_line!("evb-viewer-next: cannot open a restored window: {error}"),
     })
     .detach();
     mapped
@@ -1750,7 +1750,7 @@ impl WorkspaceWindow {
                 && let Some(profile) = session::profile(cx)
                 && let Err(error) = crate::store::kept_notices::forget(&profile, &original)
             {
-                eprintln!(
+                stderr_line!(
                     "evb-viewer-next: could not forget kept-original notice for {}: {error}",
                     original.display()
                 );
@@ -2231,7 +2231,7 @@ impl WorkspaceWindow {
                         );
                     }
                     Err(error) => {
-                        eprintln!("evb-viewer-next: cannot create whiteboard: {error}");
+                        stderr_line!("evb-viewer-next: cannot create whiteboard: {error}");
                         let message = cx
                             .global::<Settings>()
                             .active
@@ -2621,7 +2621,7 @@ impl WorkspaceWindow {
                         );
                     }
                     Err(error) => {
-                        eprintln!("evb-viewer-next: cannot create whiteboard: {error}");
+                        stderr_line!("evb-viewer-next: cannot create whiteboard: {error}");
                         let message = cx
                             .global::<Settings>()
                             .active

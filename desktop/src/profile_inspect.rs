@@ -112,6 +112,7 @@ pub struct InspectError {
     pub message: String,
 }
 
+#[allow(clippy::print_stderr)]
 pub fn main(mut args: impl Iterator<Item = OsString>) -> i32 {
     let (Some(profile), state, None) = (args.next(), args.next(), args.next()) else {
         eprintln!("{USAGE}");

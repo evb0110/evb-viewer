@@ -58,6 +58,7 @@ impl log::Log for ProbeLog {
                 && (target.starts_with("probe") || target.starts_with("gpui"))
     }
 
+    #[allow(clippy::print_stderr)]
     fn log(&self, record: &log::Record) {
         if !self.enabled(record.metadata()) {
             return;
@@ -416,6 +417,7 @@ impl Render for Probe {
 
 /// `origin` places the window on the display attached last; agents use it to
 /// open the window on a virtual display instead of the user's screen.
+#[allow(clippy::print_stderr)]
 pub fn run(log_path: Option<PathBuf>, origin: Option<(f32, f32)>) {
     let file = log_path.and_then(|path| match File::create(&path) {
         Ok(file) => Some(Mutex::new(file)),

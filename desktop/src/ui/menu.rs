@@ -50,8 +50,9 @@ fn menu_icon_color(dark: bool, danger: bool, disabled: bool) -> gpui::Hsla {
     }
 }
 
-/// Stable's gap between a dropdown and its trigger (reka's `sideOffset`).
-const SIDE_OFFSET: f32 = 4.;
+/// Stable's gap between a dropdown and its trigger (`sideOffset: 8` in
+/// `AppDropdownMenuContent.vue`). It clears the toolbar's bottom line.
+const SIDE_OFFSET: f32 = tokens::SPACE_3XL;
 
 /// One icon toggle button inside [`MenuEntry::IconBar`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2335,14 +2336,15 @@ fn row<T: Clone + 'static>(
 /// coordinates its anchor uses; it paints above the window's content.
 pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Option<AnyElement> {
     let open = menu.read(cx).open.as_ref()?;
+    let scale = cx
+        .try_global::<Settings>()
+        .map_or(1.0, |settings| settings.active.scale());
+    let gap = px(SIDE_OFFSET * scale);
     let (position, corner) = match open.anchor {
         MenuAnchor::Point(position) => (position, Anchor::TopLeft),
-        MenuAnchor::Below(bounds) => (
-            point(bounds.left(), bounds.bottom() + px(SIDE_OFFSET)),
-            Anchor::TopLeft,
-        ),
+        MenuAnchor::Below(bounds) => (point(bounds.left(), bounds.bottom() + gap), Anchor::TopLeft),
         MenuAnchor::BelowEnd(bounds) => (
-            point(bounds.right(), bounds.bottom() + px(SIDE_OFFSET)),
+            point(bounds.right(), bounds.bottom() + gap),
             Anchor::TopRight,
         ),
     };

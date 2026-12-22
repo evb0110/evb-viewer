@@ -108,6 +108,9 @@ gpui_platform_apple = { version = "=0.3.0", features = ["test-support"] }
 [lints.rust]
 warnings = "deny"
 
+[lints.clippy]
+print_stderr = "deny"
+
 [profile.release]
 codegen-units = 1
 lto = "thin"

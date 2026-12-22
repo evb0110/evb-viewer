@@ -1,4 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+#![cfg_attr(test, allow(clippy::print_stderr))]
 //! EVB Viewer Next (D12). M02: one window that asks the real engine for the
 //! page count and page sizes of the file named on the command line. M03:
 //! `--probe [LOG [X,Y]]` opens the toolkit gate's probe screen instead,
@@ -25,6 +26,14 @@
 //! M07: `--pilot-stdio [FILE]` takes the measurement harness's input over
 //! inherited pipes, and `--teardown-check LOG [CYCLES]` opens and closes a
 //! second window beside an idle first one.
+// A detached terminal can no longer accept diagnostics. Keep the app running.
+macro_rules! stderr_line {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 mod application;
 mod assistant;
 mod djvu;
@@ -80,6 +89,7 @@ use std::path::PathBuf;
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    #[allow(clippy::print_stderr)]
     if let Some(flag @ ("--version" | "--build-info")) = first.as_deref().and_then(|a| a.to_str()) {
         if args.next().is_some() {
             eprintln!("{flag} takes no arguments");
@@ -108,6 +118,7 @@ fn main() {
         });
         return probe::run(log, origin);
     }
+    #[allow(clippy::print_stderr)]
     if first.as_deref() == Some("--teardown-check".as_ref()) {
         let Some(log) = args.next() else {
             eprintln!("Usage: evb-viewer-next --teardown-check LOG [CYCLES]");
@@ -125,6 +136,7 @@ fn main() {
     if first.as_deref() == Some("--inspect-profile".as_ref()) {
         std::process::exit(profile_inspect::main(args));
     }
+    #[allow(clippy::print_stderr)]
     if first.as_deref() == Some("--view-check".as_ref()) {
         let (Some(file), Some(log)) = (args.next(), args.next()) else {
             eprintln!("Usage: evb-viewer-next --view-check FILE LOG");
@@ -136,6 +148,7 @@ fn main() {
         }
         return;
     }
+    #[allow(clippy::print_stderr)]
     if first.as_deref() == Some("--job-check".as_ref()) {
         let (Some(file), Some(log)) = (args.next(), args.next()) else {
             eprintln!("Usage: evb-viewer-next --job-check FILE LOG");
@@ -147,6 +160,7 @@ fn main() {
         }
         return;
     }
+    #[allow(clippy::print_stderr)]
     if first.as_deref() == Some("--djvu-check".as_ref()) {
         let (Some(fixtures), Some(log)) = (args.next(), args.next()) else {
             eprintln!("Usage: evb-viewer-next --djvu-check FIXTURES LOG");
@@ -244,6 +258,7 @@ fn main() {
         }
         next = args.next();
     }
+    #[allow(clippy::print_stderr)]
     if let Some(cycles) = reader_teardown
         && (cycles == 0
             || options.log.is_none()
