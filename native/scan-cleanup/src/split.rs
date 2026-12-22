@@ -613,8 +613,7 @@ impl SplitResult {
         self.pages = leaf_polygons(width, height, cutter, self.diagnostics.fold_band);
     }
 
-    /// No automatic cut certifies: the sheet stays whole and unresolved, and a
-    /// page in a spread cohort names the conflict.
+    /// No cut certifies for a kept half: the middle of the sheet, as before any measuring.
     pub(crate) fn fallback_keep_half_to_middle(&mut self, width: usize, height: usize) {
         let mut fallback = split_at(
             width,
@@ -629,6 +628,8 @@ impl SplitResult {
         *self = fallback;
     }
 
+    /// No automatic cut certifies: the sheet stays whole and unresolved, and a
+    /// page in a spread cohort names the conflict.
     pub(crate) fn withdraw_uncertified_cut(
         &mut self,
         width: usize,
