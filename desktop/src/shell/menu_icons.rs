@@ -18,6 +18,7 @@ pub fn icon(action: Action) -> &'static str {
         SetOpeningPage => "ph:book-open",
         ResetOpeningPage => "ph:arrow-u-up-left",
         DeletePages => "ph:trash",
+        Edit => "ph:chat-circle-dots",
         other => other.descriptor().2,
     }
 }
@@ -79,6 +80,11 @@ mod tests {
         assert_eq!(icon(Action::PasteImage), "ph:clipboard-text");
         assert_eq!(icon(Action::PenTabletMode), "ph:pen-nib");
         assert_eq!(icon(Action::Draw), "ph:pen-nib");
+        assert_eq!(icon(Action::Edit), "ph:chat-circle-dots");
+        assert_eq!(
+            icon(Action::Reader(Command::QuickNote)),
+            "ph:chat-circle-dots"
+        );
     }
 
     #[test]

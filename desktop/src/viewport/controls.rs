@@ -1277,6 +1277,9 @@ impl Viewer {
                 }
                 let key = match action {
                     Action::Image => "menu.insertImageFromFile",
+                    Action::Reader(Command::ScanCleanup) => "toolbar.cleanUpScan",
+                    Action::Reader(Command::Ocr) => "toolbar.recognizeText",
+                    Action::Reader(Command::ToggleTextReview) => "toolbar.reviewText",
                     _ => action.descriptor().1,
                 };
                 let mut item = ui::MenuItem::new(
