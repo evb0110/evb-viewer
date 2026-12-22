@@ -10,29 +10,12 @@ use crate::{
         commands, icons, reveal,
         theme::{KeyboardControl, Theme},
     },
-    ui::tokens,
+    ui::{TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, MouseButton, Render, Role, SharedString, Window, div,
-    prelude::*, px, svg,
+    AnyElement, App, ClickEvent, Context, MouseButton, Role, SharedString, Window, div, prelude::*,
+    px, svg,
 };
-
-struct StatusTip(String, Theme);
-
-impl Render for StatusTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(self.1.border)
-            .bg(self.1.overlay)
-            .text_color(self.1.text)
-            .text_sm()
-            .child(self.0.clone())
-    }
-}
 
 /// Stable's status-bar save indicator state (`TSaveDotState`), evaluated in
 /// exact precedence order: `Saving` > `Failed` > `Dirty` > `Clean` > `Idle`.
@@ -70,38 +53,9 @@ pub(crate) fn resolve_save_dot_state(
     SaveDotState::Clean
 }
 
-/// Whether clicking the status bar's save indicator should trigger Save / retry.
-pub(crate) fn save_dot_actionable(
-    state: SaveDotState,
-    editable: bool,
-    saving: bool,
-    busy: bool,
-) -> bool {
-    matches!(state, SaveDotState::Failed | SaveDotState::Dirty) && editable && !saving && !busy
-}
-
 /// Formats a byte count using Stable's `formatBytes` rules (`app/utils/formatters.ts`).
 pub(crate) fn format_bytes(bytes: u64, strings: &Strings) -> String {
-    const UNITS: [&str; 4] = [
-        "common.unitKilobyte",
-        "common.unitMegabyte",
-        "common.unitGigabyte",
-        "common.unitTerabyte",
-    ];
-    if bytes < 1024 {
-        return format!("{bytes} {}", strings.text("common.unitByte"));
-    }
-    let mut value = bytes as f64;
-    let mut unit_index = 0usize;
-    loop {
-        value /= 1024.0;
-        if value < 1024.0 || unit_index + 1 >= UNITS.len() {
-            break;
-        }
-        unit_index += 1;
-    }
-    let decimals = if value >= 10.0 { 1 } else { 2 };
-    format!("{value:.decimals$} {}", strings.text(UNITS[unit_index]))
+    strings.format_bytes(bytes)
 }
 
 fn revision_file_bytes(revision: &str) -> Option<u64> {
@@ -164,7 +118,7 @@ fn icon_svg(name: &str, size: f32, color: gpui::Hsla) -> Option<gpui::Svg> {
 }
 
 impl Viewer {
-    fn document_file_bytes(&self, cx: &App) -> Option<u64> {
+    pub(super) fn document_file_bytes(&self, cx: &App) -> Option<u64> {
         if let Some(doc) = &self.document
             && let Some(bytes) = revision_file_bytes(&doc.revision)
         {
@@ -239,8 +193,7 @@ impl Viewer {
                 folder_btn.a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
         }
         let folder_tip = show_in_folder_label;
-        let folder_btn = folder_btn
-            .tooltip(move |_, cx| cx.new(|_| StatusTip(folder_tip.clone(), theme)).into());
+        let folder_btn = folder_btn.app_tooltip(folder_tip, "");
 
         let path_tip = full_path.unwrap_or_else(|| display_name.clone());
         let path_label = div()
@@ -251,7 +204,7 @@ impl Viewer {
             .truncate()
             .text_ellipsis_middle()
             .child(format!("\u{2068}{display_name}\u{2069}"))
-            .tooltip(move |_, cx| cx.new(|_| StatusTip(path_tip.clone(), theme)).into());
+            .app_tooltip(path_tip, "");
 
         let left = div()
             .flex_1()
@@ -304,12 +257,7 @@ impl Viewer {
             if has_metric {
                 metrics = metrics.child(divider(theme, scale));
             }
-            let actionable = save_dot_actionable(
-                save_state,
-                focus.editable && !focus.composing,
-                focus.saving,
-                focus.busy,
-            );
+            let actionable = Action::Reader(Command::Save).state(focus).enabled;
             let tint = save_dot_tint(save_state, theme);
             let (icon_name, label_key, tooltip_key) = match save_state {
                 SaveDotState::Saving => (
@@ -366,11 +314,7 @@ impl Viewer {
                 save_btn =
                     save_btn.a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
             }
-            metrics =
-                metrics
-                    .child(save_btn.tooltip(move |_, cx| {
-                        cx.new(|_| StatusTip(tooltip.clone(), theme)).into()
-                    }));
+            metrics = metrics.child(save_btn.app_tooltip(tooltip, ""));
             has_metric = true;
         }
 
@@ -470,10 +414,7 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .justify_end()
-                .child(
-                    control
-                        .tooltip(move |_, cx| cx.new(|_| StatusTip(tooltip.clone(), theme)).into()),
-                );
+                .child(control.app_tooltip(tooltip, ""));
             metrics = metrics.child(slot);
         }
 
@@ -541,37 +482,43 @@ mod tests {
 
     #[test]
     fn failed_save_dot_stays_clickable_for_retry() {
-        assert!(save_dot_actionable(
-            SaveDotState::Failed,
-            true,
-            false,
-            false
-        ));
-        assert!(save_dot_actionable(SaveDotState::Dirty, true, false, false));
-        assert!(!save_dot_actionable(
-            SaveDotState::Clean,
-            true,
-            false,
-            false
-        ));
-        assert!(!save_dot_actionable(
-            SaveDotState::Saving,
-            true,
-            true,
-            false
-        ));
-        assert!(!save_dot_actionable(
-            SaveDotState::Failed,
-            true,
-            false,
-            true
-        ));
-        assert!(!save_dot_actionable(
-            SaveDotState::Failed,
-            false,
-            false,
-            false
-        ));
+        use crate::shell::commands::Focus;
+        let save = Action::Reader(Command::Save);
+        let clean = Focus {
+            document: Some(1),
+            pdf: true,
+            editable: true,
+            ..Default::default()
+        };
+        let failed = Focus {
+            save_failed: true,
+            ..clean
+        };
+        assert!(save.state(failed).enabled);
+        assert!(
+            save.state(Focus {
+                dirty: true,
+                ..clean
+            })
+            .enabled
+        );
+        assert!(!save.state(clean).enabled);
+        for disabled in [
+            Focus {
+                saving: true,
+                ..failed
+            },
+            Focus {
+                busy: true,
+                ..failed
+            },
+            Focus {
+                editable: false,
+                ..failed
+            },
+        ] {
+            assert!(!save.state(disabled).enabled);
+        }
     }
 
     #[test]
@@ -581,6 +528,10 @@ mod tests {
         assert_eq!(format_bytes(1536, &strings), "1.50 KB");
         assert_eq!(format_bytes(12 * 1024, &strings), "12.0 KB");
         assert_eq!(format_bytes(2 * 1024 * 1024, &strings), "2.00 MB");
+        let ru = Strings::new(crate::shell::catalog::language("ru"));
+        assert_eq!(format_bytes(1638, &ru), "1,60 КБ");
+        let fr = Strings::new(crate::shell::catalog::language("fr"));
+        assert_eq!(format_bytes(1638, &fr), "1,60 Ko");
     }
 
     #[test]

@@ -255,6 +255,22 @@ fn composes(path: &Path, components: &[(&str, &Path)], page: u32, size: (u32, u3
 }
 
 #[test]
+fn a_turned_page_opens_with_the_turn_to_upright() {
+    let scratch = Scratch::new("turns");
+    let mut bytes = fs::read(source("search-marker.djvu")).unwrap();
+    // The orientation byte of the only page's INFO chunk.
+    for (flag, rotation, width) in [(1, 0, 300), (6, 90, 140), (2, 180, 300), (5, 270, 140)] {
+        bytes[33] = flag;
+        let book = scratch.0.join(format!("turn-{flag}.djvu"));
+        fs::write(&book, &bytes).unwrap();
+        let replies = view(&[open(&book, &[])]);
+        let page = &replies[0].header["djvu"]["pages"][0];
+        assert_eq!(page["rotation"], rotation, "{page}");
+        assert_eq!(page["width"], width, "{page}");
+    }
+}
+
+#[test]
 fn composed_tiles_equal_the_djvu_read_oracle() {
     let book = eusebius();
     let opened = view(&[open(&book, &[])]);

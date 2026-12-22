@@ -10,7 +10,7 @@
 //! A caller that already routes these keys turns `keyboard` off and passes
 //! its own `selected`.
 
-use super::tokens;
+use super::{tokens, tooltip::TooltipExt as _};
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId, FocusHandle, Hsla,
@@ -116,6 +116,7 @@ pub struct Dialog {
     close_ring: bool,
     width: f32,
     close_label: Option<SharedString>,
+    close_icon: &'static str,
     on_dismiss: Option<Handler>,
     on_select: Option<SelectHandler>,
     on_bounds: Option<BoundsHandler>,
@@ -137,6 +138,7 @@ impl Dialog {
             close_ring: true,
             width: tokens::MODAL_MAX_WIDTH,
             close_label: None,
+            close_icon: "ph:x",
             on_dismiss: None,
             on_select: None,
             on_bounds: None,
@@ -184,6 +186,12 @@ impl Dialog {
         self
     }
 
+    /// Overrides the header dismiss button icon (default `"ph:x"`, e.g. `"ph:arrow-left"` for Back).
+    pub fn close_icon(mut self, icon: &'static str) -> Self {
+        self.close_icon = icon;
+        self
+    }
+
     /// Escape, the close button and a press on the scrim run `on_dismiss`. The
     /// close button shows only with a `close_label`, its accessible name.
     pub fn on_dismiss(
@@ -197,6 +205,7 @@ impl Dialog {
     }
 
     /// The keys moved the selection to a button.
+    #[allow(dead_code)]
     pub fn on_select(mut self, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(on_select));
         self
@@ -340,8 +349,7 @@ impl RenderOnce for Dialog {
                     .debug_selector(|| "dialog-close".into())
                     .role(Role::Button)
                     .aria_label(label.clone())
-                    .tooltip_show_delay(super::tooltip::TOOLTIP_DELAY)
-                    .tooltip(super::tooltip::tooltip(label, ""))
+                    .app_tooltip(label, "")
                     .flex_none()
                     .flex()
                     .items_center()
@@ -369,7 +377,7 @@ impl RenderOnce for Dialog {
                     .on_click(move |_: &ClickEvent, window, cx| dismiss(window, cx))
                     .child(
                         svg()
-                            .path("ph:x")
+                            .path(self.close_icon)
                             .size(pad(if self.panel_layout {
                                 tokens::CONTROL_ICON_SM
                             } else {

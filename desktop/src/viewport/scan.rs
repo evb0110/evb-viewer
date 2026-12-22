@@ -1040,6 +1040,31 @@ fn number(value: &Value, key: &str) -> f64 {
     value[key].as_f64().unwrap_or(0.0)
 }
 
+/// Where a detail render lies on its output (`0..1`). The engine renders the
+/// whole page, with no region, where it cannot crop (manual zones, mixed mode).
+fn detail_area(metadata: &Value) -> Option<Area> {
+    let region = &metadata["renderRegion"];
+    let out_w = metadata["outputWidthPx"].as_f64()?;
+    let out_h = metadata["outputHeightPx"].as_f64()?;
+    if out_w <= 0.0 || out_h <= 0.0 {
+        return None;
+    }
+    if !region.is_object() {
+        return Some(Area {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        });
+    }
+    Some(Area {
+        x: (number(region, "xPx") / out_w).clamp(0.0, 1.0),
+        y: (number(region, "yPx") / out_h).clamp(0.0, 1.0),
+        w: (number(region, "widthPx") / out_w).clamp(0.0, 1.0),
+        h: (number(region, "heightPx") / out_h).clamp(0.0, 1.0),
+    })
+}
+
 /// The engine's description of one output, on the turned page: its source region and its box.
 fn placed(metadata: &Value, rotation: u16) -> Option<(Area, Option<Area>)> {
     let (mut w, mut h) = (
@@ -3283,18 +3308,7 @@ impl Viewer {
                             .outputs
                             .into_iter()
                             .filter_map(|output| {
-                                let region = &output.metadata["renderRegion"];
-                                let out_w = output.metadata["outputWidthPx"].as_f64()?;
-                                let out_h = output.metadata["outputHeightPx"].as_f64()?;
-                                if !region.is_object() || out_w <= 0.0 || out_h <= 0.0 {
-                                    return None;
-                                }
-                                let area = Area {
-                                    x: (number(region, "xPx") / out_w).clamp(0.0, 1.0),
-                                    y: (number(region, "yPx") / out_h).clamp(0.0, 1.0),
-                                    w: (number(region, "widthPx") / out_w).clamp(0.0, 1.0),
-                                    h: (number(region, "heightPx") / out_h).clamp(0.0, 1.0),
-                                };
+                                let area = detail_area(&output.metadata)?;
                                 Some(DetailTile {
                                     half: output.half(),
                                     region: area,
@@ -3302,7 +3316,10 @@ impl Viewer {
                                 })
                             })
                             .collect();
-                        if !tiles.is_empty() {
+                        if tiles.is_empty() {
+                            // Settled: the same view does not ask again.
+                            viewer.scan.detail_failed = Some(detail_key);
+                        } else {
                             viewer.record(json!({"event": "scan-detail-tile", "page": page, "tiles": tiles.len()}));
                             viewer.scan.detail_shown = Some((detail_key, tiles));
                             viewer.scan.detail_failed = None;
@@ -5856,7 +5873,8 @@ mod tests {
     #[gpui::test]
     fn narrow_panes_keep_the_preview_and_every_command_on_screen(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase};
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("scan-narrow", cx);
+        // Detection runs on a real thread, which the test scheduler refuses.
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-narrow", cx);
         cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
         for locale in ["de", "ru"] {
             cx.update(|window, cx| {
@@ -5911,5 +5929,31 @@ mod tests {
         }
         assert!(seen_cleanup && seen_preview);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_whole_page_detail_render_covers_the_page() {
+        // What the engine returns for a page with a manual zone.
+        let whole = json!({"outputWidthPx": 900, "outputHeightPx": 1200});
+        assert_eq!(
+            detail_area(&whole),
+            Some(Area {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0
+            })
+        );
+        let tile = json!({"outputWidthPx": 900, "outputHeightPx": 1200,
+            "renderRegion": {"xPx": 225, "yPx": 300, "widthPx": 450, "heightPx": 600}});
+        assert_eq!(
+            detail_area(&tile),
+            Some(Area {
+                x: 0.25,
+                y: 0.25,
+                w: 0.5,
+                h: 0.5
+            })
+        );
     }
 }

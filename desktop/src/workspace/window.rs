@@ -16,7 +16,7 @@ use super::{
     checkpoint::{NotReopened, PaneState, Stored, Workspace},
     close::{Confirmations, Decision, Scope},
     document::SharedDocument,
-    layout::{Direction, Node, Orientation},
+    layout::{Direction, Node, Orientation, SASH},
     model::{Model, Pane, Removed, new_id},
     session,
     tab_menu::{self, TabCommand},
@@ -32,7 +32,7 @@ use crate::{
         theme::{KeyboardControl, Theme},
     },
     ui::{
-        self,
+        self, TooltipExt as _,
         chrome::{self, Frame},
         tokens,
     },
@@ -44,13 +44,14 @@ use crate::{
 use futures::channel::oneshot;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EntityId,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    Render, Role, Styled, Subscription, Window, WindowBounds, WindowHandle, WindowId,
-    WindowOptions, canvas, div, prelude::*, px, relative, size, svg,
+    FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, Role, ScrollEvent, ScrollHandle, Styled,
+    Subscription, Window, WindowBounds, WindowHandle, WindowId, WindowOptions, canvas, div, point,
+    prelude::*, px, relative, size, svg,
 };
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::PathBuf,
     rc::Rc,
     time::Duration,
@@ -365,6 +366,18 @@ pub struct WorkspaceWindow {
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>)>,
     /// Each tab as last painted: its menu opens under it from the keyboard.
     tab_bounds: HashMap<String, Bounds<Pixels>>,
+    /// Per-tab focus handles for arrow/Home/End keyboard navigation along the strip.
+    tab_focuses: HashMap<String, FocusHandle>,
+    /// Tabs whose painted title is cut short: hovering one shows the whole name.
+    shortened_tabs: HashSet<String>,
+    /// Per-pane horizontal scroll handles for overflowing tab strips.
+    tab_scrolls: HashMap<String, ScrollHandle>,
+    /// Tab and pointer position where a middle-button press began (closed on matching release).
+    middle_press: Option<(String, Point<Pixels>)>,
+    /// Pane whose non-title-row empty strip received a left press (opens a new tab on double-click).
+    empty_strip_down: Option<String>,
+    /// Each pane's shown tab as last placed in its strip, to follow it when it moves.
+    tab_shown: HashMap<String, (String, [Pixels; 3])>,
     /// Each pane's split-view trigger button as last painted.
     pane_split_bounds: HashMap<String, Bounds<Pixels>>,
     /// Anchored split-view menu (`PaneSplitMenu.vue`) built on C3 `ui::Menu`.
@@ -382,8 +395,9 @@ pub struct WorkspaceWindow {
     frame: Frame,
     /// Title-row move/double-click gesture state, kept across re-renders.
     title_drag: Rc<chrome::DragState>,
-    /// Width of the optional Windows/Linux in-window menu bar in this frame.
-    menu_bar_width: Pixels,
+    /// Painted bounds of the Windows/Linux `≡` window menu button, so `F10`,
+    /// bare `Alt`, and `Alt+<letter>` anchor directly beneath it.
+    window_menu_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The assistant panel takes the title row's end in this frame.
     /// Width of the mounted right-side assistant column (panel + sash, collapsed rail, or 0).
     assistant_reserve: Pixels,
@@ -395,12 +409,35 @@ pub struct WorkspaceWindow {
     _activation: Option<Subscription>,
     _split_menu_chosen: Subscription,
     _split_menu_closed: Subscription,
+    _menu_keys: Subscription,
     _restore_focus: Subscription,
 }
 
 /// Minimum logical window size that keeps the collapsed desktop toolbar (`ToolbarLayout::for_width(480)`),
 /// status bar, and Linux CSD inset free of clipping or overlap.
 const MIN_WINDOW_SIZE: (f32, f32) = (480., 320.);
+
+/// Scrolls an overflowing horizontal tab list from either horizontal or vertical
+/// wheel deltas; returns `true` when the strip overflows and handled the wheel.
+fn scroll_tab_strip(scroll: &ScrollHandle, event: &ScrollEvent, line_height: Pixels) -> bool {
+    let max_x = scroll.max_offset().x;
+    if max_x <= px(0.) {
+        return false;
+    }
+    let delta = event.delta.pixel_delta(line_height);
+    let dx = if f32::from(delta.x).abs() > 0.01 {
+        delta.x
+    } else {
+        delta.y
+    };
+    if f32::from(dx).abs() <= 0.01 {
+        return false;
+    }
+    let current = scroll.offset();
+    let next_x = (current.x + dx).clamp(-max_x, px(0.));
+    scroll.set_offset(point(next_x, current.y));
+    true
+}
 
 fn pane_title_row_reserve_end(
     right_edge: bool,
@@ -563,6 +600,12 @@ impl WorkspaceWindow {
             checked_kept_notices: HashMap::new(),
             split_bounds: HashMap::new(),
             tab_bounds: HashMap::new(),
+            tab_focuses: HashMap::new(),
+            shortened_tabs: HashSet::new(),
+            tab_scrolls: HashMap::new(),
+            middle_press: None,
+            empty_strip_down: None,
+            tab_shown: HashMap::new(),
             pane_split_bounds: HashMap::new(),
             split_menu,
             split_direction: Direction::Right,
@@ -573,7 +616,7 @@ impl WorkspaceWindow {
             title: String::new(),
             frame: Frame::System,
             title_drag: Rc::default(),
-            menu_bar_width: px(0.),
+            window_menu_bounds: Rc::default(),
             assistant_reserve: px(0.),
             tab_menu: None,
             maximized_pane: None,
@@ -583,6 +626,24 @@ impl WorkspaceWindow {
             _activation: Some(activation),
             _split_menu_chosen,
             _split_menu_closed,
+            _menu_keys: {
+                let window_id = window.window_handle().window_id();
+                let weak_workspace = cx.weak_entity();
+                cx.intercept_keystrokes(move |event, window, cx| {
+                    if cfg!(target_os = "macos") || window.window_handle().window_id() != window_id
+                    {
+                        return;
+                    }
+                    let handled = weak_workspace
+                        .update(cx, |workspace, cx| {
+                            workspace.handle_menu_key(&event.keystroke, window, cx)
+                        })
+                        .unwrap_or(false);
+                    if handled {
+                        cx.stop_propagation();
+                    }
+                })
+            },
             // A button can disappear when its action succeeds (clear history,
             // dismiss an error), or when a resize folds it into the menu.
             _restore_focus: cx.on_focus_lost(window, |workspace, window, cx| {
@@ -705,6 +766,14 @@ impl WorkspaceWindow {
             .iter()
             .filter_map(|pane| pane.active.as_deref())
             .collect();
+        let visibility_updates: Vec<(Entity<Viewer>, bool)> = self
+            .tabs
+            .iter()
+            .map(|(id, viewer)| (viewer.clone(), visible.contains(id.as_str())))
+            .collect();
+        for (viewer, shown) in visibility_updates {
+            viewer.update(cx, |v, _| v.set_pane_visible(shown));
+        }
         let inputs: Vec<TabLifecycleInput<'_>> = self
             .tabs
             .iter()
@@ -792,6 +861,10 @@ impl WorkspaceWindow {
 
     fn activate(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.model.activate(tab);
+        // Choosing the shown tab again also brings it back into view.
+        if let Some(pane) = self.model.pane_of(tab) {
+            self.tab_shown.remove(&pane.id);
+        }
         self.record_activation(tab);
         self.focus_active(window, cx);
         self.sync_context(cx);
@@ -799,6 +872,131 @@ impl WorkspaceWindow {
         self.reconcile_tab_lifecycle(cx);
         self.schedule_checkpoint(cx);
         cx.notify();
+    }
+
+    /// Scrolls the shown tab into view when it is chosen and when its layout changes: the strip
+    /// narrowed, or tabs before it did. Scrolling the strip by hand changes neither.
+    fn follow_shown_tab(
+        &mut self,
+        pane: &str,
+        tab: &str,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let Some(scroll) = self.tab_scrolls.get(pane) else {
+            return;
+        };
+        let Some(index) = self
+            .model
+            .pane_of(tab)
+            .and_then(|pane| pane.tabs.iter().position(|id| id == tab))
+        else {
+            return;
+        };
+        if cx.has_active_drag() {
+            return;
+        }
+        let list = scroll.bounds();
+        let start = bounds.left() - list.left() - scroll.offset().x;
+        let placed = (tab.to_owned(), [list.size.width, start, bounds.size.width]);
+        // A fraction of a pixel is layout snapping under a scroll, not a move.
+        let moved = self.tab_shown.get(pane).is_none_or(|(shown, was)| {
+            shown != tab
+                || was
+                    .iter()
+                    .zip(&placed.1)
+                    .any(|(a, b)| (*a - *b).abs() > px(1.))
+        });
+        if moved {
+            scroll.scroll_to_item(index);
+            self.tab_shown.insert(pane.to_owned(), placed);
+            window.request_animation_frame();
+        }
+    }
+
+    /// Maximum pointer travel (logical px) between middle-button press and release
+    /// that still counts as a middle-click rather than a middle-drag.
+    const MIDDLE_CLICK_DRAG_LIMIT: f32 = 8.0;
+
+    fn take_middle_click(&mut self, tab: &str, release: Point<Pixels>) -> bool {
+        let Some((pressed_tab, origin)) = self.middle_press.take() else {
+            return false;
+        };
+        if pressed_tab != tab {
+            return false;
+        }
+        let dx = f32::from(release.x - origin.x);
+        let dy = f32::from(release.y - origin.y);
+        dx * dx + dy * dy <= Self::MIDDLE_CLICK_DRAG_LIMIT * Self::MIDDLE_CLICK_DRAG_LIMIT
+    }
+
+    fn move_tab_focus(
+        &mut self,
+        from_tab: &str,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pane) = self.model.pane_of(from_tab) else {
+            return false;
+        };
+        let len = pane.tabs.len();
+        let Some(index) = pane.tabs.iter().position(|id| id == from_tab) else {
+            return false;
+        };
+        let target_index = match key {
+            "left" | "up" if len > 1 => (index + len - 1) % len,
+            "right" | "down" if len > 1 => (index + 1) % len,
+            "home" if index != 0 => 0,
+            "end" if index + 1 < len => len - 1,
+            _ => return false,
+        };
+        let target_tab = pane.tabs[target_index].clone();
+        if let Some(scroll) = self.tab_scrolls.get(&pane.id) {
+            scroll.scroll_to_item(target_index);
+        }
+        let handle = self
+            .tab_focuses
+            .entry(target_tab)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        window.focus(&handle, cx);
+        cx.notify();
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn focus_tab_for_test(
+        &mut self,
+        tab: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self
+            .tab_focuses
+            .entry(tab.to_owned())
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_frame_for_test(&mut self, frame: Frame, cx: &mut Context<Self>) {
+        self.frame = frame;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn tab_scroll_offset_for_test(&self, pane: &str) -> Option<(Pixels, Pixels)> {
+        let scroll = self.tab_scrolls.get(pane)?;
+        Some((scroll.offset().x, scroll.max_offset().x))
+    }
+
+    #[cfg(test)]
+    pub(super) fn shortened_tab_for_test(&self, tab: &str) -> bool {
+        self.shortened_tabs.contains(tab)
     }
 
     /// Opens `tab`'s menu on its pane's shown view, at the pointer `at`, else under the tab (Shift+F10).
@@ -850,7 +1048,7 @@ impl WorkspaceWindow {
                 .unzip();
         let mut title = self.tabs[tab].read(cx).title(cx);
         if title.is_empty() {
-            title = settings.active.strings.text("tabs.newTab").to_owned();
+            title = settings.active.strings.text("emptyState.start").to_owned();
         }
         let labels: Vec<_> = rows.iter().map(|row| row.label.clone()).collect();
         session::log(json!({"event": "tab-menu", "tab": tab, "rows": labels}), cx);
@@ -995,13 +1193,52 @@ impl WorkspaceWindow {
         &self.title
     }
 
-    /// The title row's ends on a drawn frame: the window menu button at the
-    /// start, and the optional in-window menu bar (C4) immediately before the
-    /// caption buttons at the end, over the strips.
+    /// Handles Windows/Linux keyboard access to the `≡` application menu:
+    /// plain `F10` or bare `Alt` tap toggles the menu, and `Alt+<letter>`
+    /// opens the matching top-level menu section. Returns `true` if handled.
+    pub(crate) fn handle_menu_key(
+        &mut self,
+        stroke: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(viewer) = self.active_viewer().cloned() else {
+            return false;
+        };
+        if viewer.read(cx).dialog_kind().is_some() {
+            return false;
+        }
+        let anchor = if self.frame.drawn(window) {
+            self.window_menu_bounds.get()
+        } else {
+            Bounds::default()
+        };
+        let m = stroke.modifiers;
+        let plain = !m.control && !m.platform && !m.alt && !m.shift && !m.function;
+        if plain && (stroke.key == "f10" || stroke.key == "alt") {
+            viewer.update(cx, |viewer, cx| {
+                viewer.toggle_app_menu_from(anchor, window, cx);
+            });
+            return true;
+        }
+        if m.alt && !m.control && !m.platform && !m.shift && !m.function {
+            let mut chars = stroke.key.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next())
+                && ch.is_alphabetic()
+            {
+                return viewer.update(cx, |viewer, cx| {
+                    viewer.open_app_menu_section_by_key(ch, anchor, window, cx)
+                });
+            }
+        }
+        false
+    }
+
+    /// The title row's ends on a drawn frame: the `≡` window menu button at
+    /// the start, and the caption buttons at the end, over the strips.
     fn caption_overlays(
         &self,
         theme: Theme,
-        menu_bar: Option<chrome::MenuBarSlot>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -1017,13 +1254,18 @@ impl WorkspaceWindow {
             menu: strings.text("toolbar.appMenu").to_owned(),
         };
         let workspace = cx.weak_entity();
-        let menu = chrome::window_menu_button(theme, &labels, move |button, window, cx| {
-            let _ = workspace.update(cx, |workspace, cx| {
-                if let Some(viewer) = workspace.active_viewer().cloned() {
-                    viewer.update(cx, |viewer, cx| viewer.app_menu_from(button, window, cx));
-                }
-            });
-        });
+        let menu = chrome::window_menu_button(
+            theme,
+            &labels,
+            self.window_menu_bounds.clone(),
+            move |button, window, cx| {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    if let Some(viewer) = workspace.active_viewer().cloned() {
+                        viewer.update(cx, |viewer, cx| viewer.app_menu_from(button, window, cx));
+                    }
+                });
+            },
+        );
         let workspace = cx.weak_entity();
         // The caption Close runs the same handshake as the window manager's.
         let close = move |window: &mut Window, cx: &mut App| {
@@ -1046,17 +1288,7 @@ impl WorkspaceWindow {
                     .into_any_element(),
             );
         }
-        if menu_bar.is_some() || captions.is_some() {
-            let menu_bar = menu_bar.map(|slot| {
-                div()
-                    .id("window-menu-bar-slot")
-                    .occlude()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(chrome::ROW))
-                    .child(slot.element)
-            });
+        if let Some(captions) = captions {
             overlays.push(
                 div()
                     .absolute()
@@ -1065,8 +1297,7 @@ impl WorkspaceWindow {
                     .flex()
                     .items_center()
                     .h(px(chrome::ROW))
-                    .children(menu_bar)
-                    .children(captions)
+                    .child(captions)
                     .into_any_element(),
             );
         }
@@ -1126,6 +1357,18 @@ impl WorkspaceWindow {
         }
     }
 
+    /// The panes on screen: the active one alone in fullscreen, the maximized
+    /// one, else the whole layout.
+    fn shown_layout(&self, window: &Window) -> Node {
+        if shell::fullscreen(window) {
+            return Node::leaf(&self.model.active_pane);
+        }
+        match &self.maximized_pane {
+            Some(pane) => Node::leaf(pane),
+            None => self.model.layout.clone(),
+        }
+    }
+
     fn reconcile_maximized_pane(&mut self) {
         if self.model.panes.len() <= 1
             || self
@@ -1181,6 +1424,17 @@ impl WorkspaceWindow {
         let viewers: Vec<_> = self.tabs.values().cloned().collect();
         for viewer in viewers {
             viewer.update(cx, |viewer, cx| viewer.close_updates_dialog(window, cx));
+        }
+    }
+
+    pub(super) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(
+            Action::Reader(crate::shell::catalog::Command::Settings),
+            window,
+            cx,
+        );
+        if let Some(viewer) = self.active_viewer().cloned() {
+            viewer.update(cx, |viewer, cx| viewer.show_about(window, cx));
         }
     }
 
@@ -1475,8 +1729,15 @@ impl WorkspaceWindow {
     }
 
     /// An activation of a protected or damaged PDF (M18): the view opens it through its working copy.
-    pub fn open_prepared(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(viewer) = self.active_viewer().cloned()
+    pub fn open_prepared(
+        &mut self,
+        path: PathBuf,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !new_tab
+            && let Some(viewer) = self.active_viewer().cloned()
             && viewer.read(cx).vacant()
         {
             viewer.update(cx, |viewer, cx| viewer.open_path(path, cx));
@@ -1507,15 +1768,18 @@ impl WorkspaceWindow {
         self.activate(&id, window, cx);
     }
 
-    /// An activation: the tab in front takes it when it is empty, otherwise a new tab does.
+    /// An activation: the tab in front takes it when it is empty and no new tab was asked for,
+    /// otherwise a new tab does.
     pub fn open_document(
         &mut self,
         opened: Opened,
         from_disk: bool,
+        new_tab: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(viewer) = self.active_viewer().cloned()
+        if !new_tab
+            && let Some(viewer) = self.active_viewer().cloned()
             && viewer.read(cx).vacant()
         {
             viewer.update(cx, |viewer, cx| viewer.accept(opened, cx));
@@ -1616,6 +1880,30 @@ impl WorkspaceWindow {
                 cx.notify();
             }
             TabEvent::OpenDocument(document) => self.open_shared(document.clone(), window, cx),
+            TabEvent::OpenView {
+                document,
+                path,
+                view,
+            } => {
+                let pane = self.model.pane_of(tab).map(|pane| pane.id.clone());
+                let seed = Seed {
+                    pane,
+                    ..Seed::of(TabSeed {
+                        shared: document.clone(),
+                        path: path.clone(),
+                        view: Some((**view).clone()),
+                        ..TabSeed::default()
+                    })
+                };
+                let id = self.add(seed, false, window, cx);
+                self.activate(&id, window, cx);
+            }
+            TabEvent::OpenInNewTab(path) => {
+                if let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone()) {
+                    self.select_pane(&pane, cx);
+                }
+                session::open_recent_in_new_tab(path.clone(), cx);
+            }
         }
     }
 
@@ -1636,7 +1924,7 @@ impl WorkspaceWindow {
                         if has_doc {
                             self.split(Direction::Right, false, window, cx);
                         }
-                        self.open_prepared(path.clone(), window, cx);
+                        self.open_prepared(path.clone(), false, window, cx);
                         session::log(
                             json!({"event": "whiteboard-created", "path": path.to_string_lossy()}),
                             cx,
@@ -1644,6 +1932,13 @@ impl WorkspaceWindow {
                     }
                     Err(error) => {
                         eprintln!("evb-viewer-next: cannot create whiteboard: {error}");
+                        let message = cx
+                            .global::<Settings>()
+                            .active
+                            .strings
+                            .text("errors.file.open")
+                            .to_owned();
+                        self.add_notices(vec![format!("{message} ({error})")], cx);
                     }
                 }
             }
@@ -1689,6 +1984,9 @@ impl WorkspaceWindow {
                     .find(|tab| self.tabs[tab].read(cx).is_settings_page())
                 {
                     self.activate(&tab, window, cx);
+                    if let Some(viewer) = self.tabs.get(&tab).cloned() {
+                        viewer.update(cx, |v, cx| v.open_settings_page(window, cx));
+                    }
                     return;
                 }
                 if let Some(viewer) = self.active_viewer().cloned()
@@ -1853,7 +2151,7 @@ impl WorkspaceWindow {
                 let viewer = self.tabs.get(tab)?;
                 let mut title = viewer.read(cx).title(cx);
                 if title.is_empty() {
-                    title = strings.text("tabs.newTab").to_owned();
+                    title = strings.text("emptyState.start").to_owned();
                 }
                 Some((tab.clone(), title))
             })
@@ -1988,6 +2286,13 @@ impl WorkspaceWindow {
                     }
                     Err(error) => {
                         eprintln!("evb-viewer-next: cannot create whiteboard: {error}");
+                        let message = cx
+                            .global::<Settings>()
+                            .active
+                            .strings
+                            .text("errors.file.open")
+                            .to_owned();
+                        self.add_notices(vec![format!("{message} ({error})")], cx);
                     }
                 }
             }
@@ -2162,6 +2467,7 @@ impl WorkspaceWindow {
             Decision::Ready => self.remove_tab(tab, window, cx),
             Decision::Prompted => {
                 self.model.activate(tab);
+                self.reconcile_tab_lifecycle(cx);
                 cx.notify();
             }
             Decision::Blocked => {}
@@ -2178,6 +2484,15 @@ impl WorkspaceWindow {
         self.subscriptions.remove(tab);
         self.checked_kept_notices.remove(tab);
         self.tab_bounds.remove(tab);
+        self.shortened_tabs.remove(tab);
+        self.tab_focuses.remove(tab);
+        if self
+            .middle_press
+            .as_ref()
+            .is_some_and(|(pressed, _)| pressed == tab)
+        {
+            self.middle_press = None;
+        }
         viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
         if let Some(Removed::NeedsPlaceholder(pane)) = self.model.remove(tab) {
             self.add(
@@ -2304,6 +2619,7 @@ impl WorkspaceWindow {
             if decision != Decision::Ready {
                 if decision == Decision::Prompted {
                     self.model.activate(&tab);
+                    self.reconcile_tab_lifecycle(cx);
                     cx.notify();
                 }
                 return decision;
@@ -2763,10 +3079,10 @@ impl WorkspaceWindow {
         let strings = settings.active.strings.clone();
         let scale = settings.active.scale();
         // The top panes' strips are the title row of a drawn frame (`--pane-tab-start/end`).
-        let (top, left_edge, right_edge) = self.model.layout.edges(&pane.id);
+        let (top, left_edge, right_edge) = self.shown_layout(window).edges(&pane.id);
         let title_row = top && self.frame.drawn(window);
         let (reserve_start, reserve_end) = if title_row {
-            self.frame.reserve(window, self.menu_bar_width)
+            self.frame.reserve(window)
         } else {
             (px(0.), px(0.))
         };
@@ -2777,8 +3093,10 @@ impl WorkspaceWindow {
         // Only the front pane's shown tab joins the toolbar at full contrast (`split-inactive`).
         let quiet = self.model.panes.len() > 1 && !active_pane;
         let only = pane.tabs.len() == 1;
+        let pane_scroll = self.tab_scrolls.get(&pane.id).cloned();
         let mut list = div()
             .id(gpui::SharedString::from(format!("tab-list-{}", pane.id)))
+            .debug_selector(|| format!("tab-list-{}", pane.id))
             .role(Role::TabList)
             .aria_label(strings.text("tabs.tabListLabel").to_owned())
             .flex()
@@ -2786,6 +3104,7 @@ impl WorkspaceWindow {
             .min_w_0()
             .items_stretch()
             .overflow_x_scroll()
+            .when_some(pane_scroll.as_ref(), |el, scroll| el.track_scroll(scroll))
             .pl(px(tokens::SPACE_3XL * scale))
             .pt(px(tokens::SPACE_3XS * scale));
         let mut previous_shown = true;
@@ -2799,7 +3118,7 @@ impl WorkspaceWindow {
             let reader = viewer.read(cx);
             let mut title = reader.title(cx);
             if title.is_empty() {
-                title = strings.text("tabs.newTab").to_owned();
+                title = strings.text("emptyState.start").to_owned();
             }
             let moving = self.moving(tab);
             let unsaved = reader.unsaved(cx);
@@ -2819,8 +3138,12 @@ impl WorkspaceWindow {
             let id = tab.clone();
             let menu_id = tab.clone();
             let keyboard_id = tab.clone();
+            let middle_down_id = tab.clone();
+            let middle_up_id = tab.clone();
             let close_id = tab.clone();
             let drop_target = tab.clone();
+            let tab_focus = self.tab_focuses.get(tab).cloned();
+            let tab_scroll = pane_scroll.clone();
             let dragged = DraggedTab {
                 tab: tab.clone(),
                 title: title.clone(),
@@ -2857,6 +3180,7 @@ impl WorkspaceWindow {
                     .group(group.clone())
                     .debug_selector(|| format!("tab-{tab}"))
                     .role(Role::Tab)
+                    .when_some(tab_focus.as_ref(), |el, handle| el.track_focus(handle))
                     .keyboard_control(theme)
                     .aria_label(if unsaved {
                         format!("{label}, {}", strings.text("tabs.unsavedChanges"))
@@ -2915,12 +3239,38 @@ impl WorkspaceWindow {
                     })
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            workspace.middle_press = Some((middle_down_id.clone(), event.position));
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(move |workspace, event: &MouseUpEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            if workspace.take_middle_click(&middle_up_id, event.position) {
+                                workspace.close_tab(&middle_up_id, window, cx);
+                            }
+                        }),
+                    )
+                    .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
                             window.prevent_default();
                             workspace.tab_menu(&menu_id, Some(event.position), window, cx);
                         }),
                     )
+                    .when_some(tab_scroll, |el, scroll| {
+                        el.on_scroll(cx.listener(move |_, event: &ScrollEvent, window, cx| {
+                            if scroll_tab_strip(&scroll, event, window.line_height()) {
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }))
+                    })
                     .on_key_down(
                         cx.listener(move |workspace, event: &KeyDownEvent, window, cx| {
                             let key = &event.keystroke;
@@ -2936,12 +3286,42 @@ impl WorkspaceWindow {
                             if trigger {
                                 cx.stop_propagation();
                                 workspace.tab_menu(&keyboard_id, None, window, cx);
+                                return;
+                            }
+                            if key.modifiers.modified() {
+                                return;
+                            }
+                            match key.key.as_str() {
+                                "left" | "right" | "up" | "down" | "home" | "end" => {
+                                    if workspace.move_tab_focus(
+                                        &keyboard_id,
+                                        key.key.as_str(),
+                                        window,
+                                        cx,
+                                    ) {
+                                        cx.stop_propagation();
+                                    }
+                                }
+                                "enter" | "space" if !event.is_held => {
+                                    cx.stop_propagation();
+                                    workspace.activate(&keyboard_id, window, cx);
+                                }
+                                _ => {}
                             }
                         }),
                     )
-                    .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
-                        workspace.activate(&id, window, cx)
-                    }))
+                    .on_click(
+                        cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                            workspace.activate(&id, window, cx);
+                            if event.click_count() == 2
+                                && event.standard_click()
+                                && !cx.has_active_drag()
+                                && workspace.model.panes.len() > 1
+                            {
+                                workspace.run(Action::MaximizePane, window, cx);
+                            }
+                        }),
+                    )
                     // Lifting a tab brings it to the front (`useTabDragReorder` onDragStart).
                     .on_drag(dragged, move |dragged, _, window, cx| {
                         let _ = workspace
@@ -2949,18 +3329,58 @@ impl WorkspaceWindow {
                         cx.new(|_| dragged.clone())
                     })
                     .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.selected))
+                    .on_drop(cx.listener({
+                        let pane = pane.id.clone();
+                        move |workspace, paths: &gpui::ExternalPaths, window, cx| {
+                            workspace.open_dropped(paths, &pane, window, cx)
+                        }
+                    }))
                     .on_drop(
                         cx.listener(move |workspace, dragged: &DraggedTab, window, cx| {
                             workspace.drop_on_tab(&dragged.tab, &drop_target, window, cx)
                         }),
                     )
-                    .child(
+                    .when(self.shortened_tabs.contains(tab), |el| {
+                        el.app_tooltip_with(title.clone(), "", "", Duration::from_millis(800))
+                    })
+                    .child({
+                        let text = gpui::SharedString::from(format!("\u{2068}{title}\u{2069}"));
+                        let (workspace, tab) = (cx.entity(), tab.clone());
+                        let measured = text.clone();
                         div()
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(format!("\u{2068}{title}\u{2069}")),
-                    )
+                            .child(text)
+                            .child(
+                                canvas(
+                                    move |bounds, window, cx| {
+                                        let style = window.text_style();
+                                        let size = style.font_size.to_pixels(window.rem_size());
+                                        let run = style.to_run(measured.len());
+                                        let width = window
+                                            .text_system()
+                                            .shape_line(measured, size, &[run], None)
+                                            .width;
+                                        let shortened = width > bounds.size.width + px(0.5);
+                                        workspace.update(cx, |workspace, _| {
+                                            let changed = if shortened {
+                                                workspace.shortened_tabs.insert(tab)
+                                            } else {
+                                                workspace.shortened_tabs.remove(&tab)
+                                            };
+                                            if changed {
+                                                window.request_animation_frame();
+                                            }
+                                        });
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .size_full(),
+                            )
+                    })
                     .when(working, |tab| {
                         tab.child(div().text_color(theme.primary).child("…"))
                     })
@@ -3003,10 +3423,14 @@ impl WorkspaceWindow {
                     .relative()
                     .child({
                         let (workspace, tab) = (cx.entity(), tab.clone());
+                        let pane = pane.id.clone();
                         canvas(
-                            move |bounds, _, cx| {
-                                workspace.update(cx, |workspace, _| {
-                                    workspace.tab_bounds.insert(tab.clone(), bounds)
+                            move |bounds, window, cx| {
+                                workspace.update(cx, |workspace, cx| {
+                                    workspace.tab_bounds.insert(tab.clone(), bounds);
+                                    if shown {
+                                        workspace.follow_shown_tab(&pane, &tab, bounds, window, cx);
+                                    }
                                 });
                             },
                             |_, _, _, _| {},
@@ -3018,6 +3442,7 @@ impl WorkspaceWindow {
         }
         let pane_id = pane.id.clone();
         let new_tab = div()
+            .debug_selector(|| format!("new-tab-{}", pane.id))
             .occlude()
             .flex_none()
             .self_center()
@@ -3109,43 +3534,9 @@ impl WorkspaceWindow {
                 .size_full(),
             );
 
-        // End-of-title-row sidebar toggle reusing Track E's `toggle-sidebar` command (#2742).
-        let sidebar_toggle = (top && right_edge).then(|| {
-            let action = Action::Reader(Command::ToggleSidebar);
-            let focus = self
-                .active_viewer()
-                .map(|viewer| viewer.read(cx).menu_focus(window, cx).0)
-                .unwrap_or_default();
-            let state = action.state(focus);
-            let label = strings.text("toolbar.toggleSidebar").to_owned();
-            let shortcut = action.hint();
-            let active = state.selected;
-            let enabled = state.enabled;
-            div()
-                .debug_selector(|| "title-row-sidebar-toggle".to_owned())
-                .occlude()
-                .flex_none()
-                .self_center()
-                .mr(px(tokens::SPACE_SM * scale))
-                .child(
-                    ui::IconButton::new("title-row-sidebar-toggle", "ph:sidebar-simple", label)
-                        .shortcut(shortcut)
-                        .selected(active)
-                        .disabled(!enabled)
-                        .size(px(action_size))
-                        .icon_size(px(14. * scale))
-                        .radius(px(tokens::CONTROL_RADIUS))
-                        .icon_color(if active { theme.primary } else { theme.dimmed })
-                        .hover_bg(theme.subtle_hover)
-                        .hover_fg(theme.text)
-                        .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
-                            workspace.dispatch_viewer_action(action, Origin::Toolbar, window, cx);
-                        })),
-                )
-        });
-
         let mut strip = div()
             .id(gpui::SharedString::from(format!("tabs-{}", pane.id)))
+            .debug_selector(|| format!("tabs-{}", pane.id))
             .flex()
             .flex_none()
             .items_stretch()
@@ -3164,11 +3555,39 @@ impl WorkspaceWindow {
                     .child(list)
                     .child(new_tab),
             )
-            .child(split_trigger)
-            .children(sidebar_toggle);
+            .child(split_trigger);
         if title_row {
             strip = chrome::drag_area(strip, &self.title_drag);
+        } else {
+            let down_pane = pane.id.clone();
+            let click_pane = pane.id.clone();
+            strip = strip
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |workspace, _, window, _| {
+                        workspace.empty_strip_down =
+                            (!window.default_prevented()).then(|| down_pane.clone());
+                    }),
+                )
+                .on_click(
+                    cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                        if event.click_count() == 2
+                            && event.standard_click()
+                            && workspace.empty_strip_down.take().as_deref()
+                                == Some(click_pane.as_str())
+                        {
+                            workspace.model.activate_pane(&click_pane);
+                            workspace.run(Action::NewTab, window, cx);
+                        }
+                    }),
+                );
         }
+        let drop_pane = pane.id.clone();
+        strip = strip.on_drop(cx.listener(
+            move |workspace, paths: &gpui::ExternalPaths, window, cx| {
+                workspace.open_dropped(paths, &drop_pane, window, cx)
+            },
+        ));
         let strip_pane = pane.id.clone();
         strip = strip.on_drop(
             cx.listener(move |workspace, dragged: &DraggedTab, window, cx| {
@@ -3214,7 +3633,8 @@ impl WorkspaceWindow {
                     window.prevent_default();
                 }),
             )
-            .child(strip)
+            // Fullscreen is Stable's Zen mode: the page without its chrome.
+            .children((!shell::fullscreen(window)).then_some(strip))
             .child(
                 div()
                     .debug_selector(|| format!("content-{}", pane.id))
@@ -3315,6 +3735,29 @@ impl WorkspaceWindow {
             self.model.move_to(moved, &pane, index);
         }
         self.moved(moved, window, cx);
+    }
+
+    /// Files dropped on a pane's strip open in that pane, as on its pages.
+    fn open_dropped(
+        &mut self,
+        paths: &gpui::ExternalPaths,
+        pane: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .model
+            .pane(pane)
+            .and_then(|pane| pane.active.as_deref())
+            .and_then(|tab| self.tabs.get(tab))
+            .is_some_and(|viewer| !viewer.read(cx).accepts_input())
+        {
+            return;
+        }
+        cx.stop_propagation();
+        self.select_pane(pane, cx);
+        window.activate_window();
+        crate::application::submit(paths.paths().to_vec(), cx);
     }
 
     /// A tab dropped on a strip's free space goes to the end of that pane.
@@ -3434,8 +3877,8 @@ impl WorkspaceWindow {
                     .flex_none()
                     .bg(theme.border)
                     .hover(move |s| s.bg(theme.primary.opacity(0.6)))
-                    .when(horizontal, |d| d.w(px(4.)).h_full().cursor_col_resize())
-                    .when(!horizontal, |d| d.h(px(4.)).w_full().cursor_row_resize())
+                    .when(horizontal, |d| d.w(px(SASH)).h_full().cursor_col_resize())
+                    .when(!horizontal, |d| d.h(px(SASH)).w_full().cursor_row_resize())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |workspace, _: &MouseDownEvent, window, cx| {
@@ -3486,32 +3929,41 @@ impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_title(window, cx);
         self.reconcile_maximized_pane();
+        self.tab_focuses.retain(|id, _| self.tabs.contains_key(id));
+        for tab in self.tabs.keys() {
+            self.tab_focuses
+                .entry(tab.clone())
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
+        self.tab_scrolls
+            .retain(|pane_id, _| self.model.pane(pane_id).is_some());
+        self.tab_shown
+            .retain(|pane_id, _| self.model.pane(pane_id).is_some());
+        for pane in &self.model.panes {
+            self.tab_scrolls.entry(pane.id.clone()).or_default();
+        }
         if !cx.has_active_drag() {
             self.split_preview = None;
         }
         self.sync_menus(window, cx);
         self.sync_toasts(cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
-        let layout = match &self.maximized_pane {
-            Some(pane) => Node::leaf(pane),
-            None => self.model.layout.clone(),
-        };
-        let menu_bar = self
-            .frame
-            .drawn(window)
-            .then(|| chrome::menu_bar_slot(theme, window, cx))
-            .flatten();
-        self.menu_bar_width = menu_bar.as_ref().map_or(px(0.), |slot| slot.width);
+        let zen = shell::fullscreen(window);
+        let layout = self.shown_layout(window);
         // The assistant sits beside the panes: on a drawn frame it keeps the title row's end.
-        let assistant = crate::assistant::panel::mount(
-            self.model.active_tab().cloned(),
-            self.active_viewer().cloned(),
-            window,
-            cx,
-        );
+        let assistant = (!zen)
+            .then(|| {
+                crate::assistant::panel::mount(
+                    self.model.active_tab().cloned(),
+                    self.active_viewer().cloned(),
+                    window,
+                    cx,
+                )
+            })
+            .flatten();
         self.assistant_reserve = assistant.as_ref().map_or(px(0.), |(_, width)| *width);
         let assistant = assistant.map(|(panel, _)| {
-            let (_, end) = self.frame.reserve(window, self.menu_bar_width);
+            let (_, end) = self.frame.reserve(window);
             div()
                 .flex()
                 .flex_col()
@@ -3529,7 +3981,7 @@ impl Render for WorkspaceWindow {
                 .child(div().flex_1().min_h_0().child(panel))
                 .into_any_element()
         });
-        let overlays = self.caption_overlays(theme, menu_bar, window, cx);
+        let overlays = self.caption_overlays(theme, window, cx);
         let root = div()
             .id("workspace")
             .relative()
@@ -3749,6 +4201,12 @@ impl Render for WorkspaceWindow {
                 }
             }),
         )
+        .on_mouse_up(
+            MouseButton::Middle,
+            cx.listener(|workspace, _, _, _| {
+                workspace.middle_press = None;
+            }),
+        )
         .child(
             div()
                 .flex_1()
@@ -3805,7 +4263,7 @@ mod tests {
             px(644.)
         );
         // With the assistant expanded (388 px) under a wide DE/FR/RU menu bar (680 px),
-        // the pane reserves the remaining 292 px so split/sidebar buttons never cover the bar.
+        // the pane reserves the remaining 292 px so split buttons never cover the bar.
         assert_eq!(
             pane_title_row_reserve_end(true, px(680.), px(388.)),
             px(292.)

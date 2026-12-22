@@ -15,7 +15,10 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -50,6 +53,8 @@ struct Meta {
 #[derive(Debug, Clone)]
 pub(crate) struct DocCache {
     dir: PathBuf,
+    max_bytes: u64,
+    disk_bytes: Arc<AtomicU64>,
 }
 
 impl DocCache {
@@ -57,8 +62,14 @@ impl DocCache {
         self.dir.join(format!("p{page:06}.jpg"))
     }
 
+    /// Whether this document's preview directory has already reached its on-disk byte cap.
+    pub(crate) fn budget_reached(&self) -> bool {
+        self.disk_bytes.load(Ordering::Relaxed) >= self.max_bytes
+    }
+
     /// Writes one GPUI BGRA8 preview tile as a compact JPEG atomically into the
     /// cache and returns the encoded JPEG bytes for bounded in-memory lookup.
+    /// Refuses the write once this document would exceed `max_bytes` (R04.4).
     pub(crate) fn write_page_bgra(
         &self,
         page: u32,
@@ -68,8 +79,17 @@ impl DocCache {
     ) -> io::Result<Arc<[u8]>> {
         let jpeg = encode_bgra_to_jpeg(bgra, width, height)
             .ok_or_else(|| io::Error::other("failed to encode preview JPEG"))?;
+        let path = self.page_path(page);
+        let prev_len = fs::metadata(&path).map_or(0, |m| m.len());
+        let new_len = jpeg.len() as u64;
+        let current = self.disk_bytes.load(Ordering::Relaxed);
+        let projected = current.saturating_sub(prev_len).saturating_add(new_len);
+        if projected > self.max_bytes {
+            return Err(io::Error::other("preview cache byte budget reached"));
+        }
         fs::create_dir_all(&self.dir)?;
-        fsio::write_atomic(&self.page_path(page), &jpeg)?;
+        fsio::write_atomic(&path, &jpeg)?;
+        self.disk_bytes.store(projected, Ordering::Relaxed);
         Ok(Arc::from(jpeg))
     }
 
@@ -189,8 +209,13 @@ pub(crate) fn open_document_with_hash(
         Some(hash),
     );
     let (pages, jpegs, jpeg_bytes) = scan_and_preload_pages(&dir, page_count, MAX_IN_MEMORY_BYTES);
+    let initial_bytes = dir_size(&dir);
     Ok(OpenedCache {
-        cache: DocCache { dir },
+        cache: DocCache {
+            dir,
+            max_bytes: MAX_TOTAL_BYTES,
+            disk_bytes: Arc::new(AtomicU64::new(initial_bytes)),
+        },
         pages,
         jpegs,
         jpeg_bytes,
@@ -265,7 +290,9 @@ fn read_touched_ms(dir: &Path) -> u64 {
 }
 
 /// Removes expired document caches and evicts oldest entries until both
-/// `max_docs` and `max_bytes` are satisfied. Never deletes `keep_hash`.
+/// `max_docs` and `max_bytes` are satisfied. Never deletes `keep_hash`'s
+/// directory, but trims its `p*.jpg` page files if the active book alone
+/// exceeds `max_bytes` (R04.4).
 pub(crate) fn prune(
     root: &Path,
     now: u64,
@@ -301,16 +328,53 @@ pub(crate) fn prune(
     docs.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
     let mut total_bytes: u64 = docs.iter().map(|d| d.3).sum();
     let mut kept_count = docs.len();
+    let mut kept_dir: Option<PathBuf> = None;
     for (name, path, _, bytes) in docs.into_iter().rev() {
+        if keep_hash == Some(name.as_str()) {
+            kept_dir = Some(path);
+            continue;
+        }
         if kept_count <= max_docs && total_bytes <= max_bytes {
             break;
-        }
-        if keep_hash == Some(name.as_str()) {
-            continue;
         }
         if fs::remove_dir_all(&path).is_ok() {
             kept_count = kept_count.saturating_sub(1);
             total_bytes = total_bytes.saturating_sub(bytes);
+        }
+    }
+    if total_bytes > max_bytes
+        && let Some(dir) = kept_dir
+    {
+        trim_active_dir_pages(&dir, total_bytes - max_bytes);
+    }
+}
+
+fn trim_active_dir_pages(dir: &Path, mut excess: u64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut pages: Vec<(u32, PathBuf, u64)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let s = name.to_str()?;
+            let page = s
+                .strip_prefix('p')
+                .and_then(|rest| rest.strip_suffix(".jpg"))?
+                .parse::<u32>()
+                .ok()?;
+            let len = entry.metadata().ok()?.len();
+            Some((page, entry.path(), len))
+        })
+        .collect();
+    // Evict highest page numbers first so early pages stay warm.
+    pages.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, path, len) in pages {
+        if excess == 0 {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            excess = excess.saturating_sub(len);
         }
     }
 }
@@ -540,5 +604,47 @@ mod tests {
             !page_file.exists(),
             "stale schema v1 JPEG must be removed from disk"
         );
+    }
+
+    #[test]
+    fn byte_budget_caps_active_book_during_prune_and_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("preview-cache");
+        let active = format!("{:064x}", 0xaaaau64);
+        let sibling = format!("{:064x}", 0xbbbbu64);
+        let rgba = synthetic_page_rgba(128, 166);
+        let mut opened = open_document_with_hash(&root, &active, 20, 1_000).unwrap();
+        let sib = open_document_with_hash(&root, &sibling, 5, 900).unwrap();
+        let one_jpg = opened.cache.write_page_bgra(1, 128, 166, &rgba).unwrap();
+        let jpg_len = one_jpg.len() as u64;
+        for p in 2..=6 {
+            opened.cache.write_page_bgra(p, 128, 166, &rgba).unwrap();
+        }
+        sib.cache.write_page_bgra(1, 128, 166, &rgba).unwrap();
+
+        // Cap total cache at meta.json + 3 page JPEGs: sibling must be evicted AND
+        // active book must be trimmed back within max_bytes (R04.4).
+        let meta_len = fs::metadata(root.join(&active).join(META_NAME))
+            .unwrap()
+            .len();
+        let cap = meta_len + jpg_len * 3;
+        prune(&root, 1_000, MAX_AGE_MS, MAX_DOCUMENTS, cap, Some(&active));
+        assert!(!root.join(&sibling).exists(), "sibling evicted first");
+        assert!(root.join(&active).exists(), "active dir kept");
+        let remaining = dir_size(&root.join(&active));
+        assert!(
+            remaining <= cap,
+            "active book must stay within byte budget: {remaining} <= {cap}"
+        );
+
+        // Live writes on DocCache also enforce max_bytes rather than growing unboundedly.
+        opened.cache.max_bytes = remaining + jpg_len;
+        opened.cache.disk_bytes.store(remaining, Ordering::Relaxed);
+        assert!(opened.cache.write_page_bgra(10, 128, 166, &rgba).is_ok());
+        assert!(
+            opened.cache.write_page_bgra(11, 128, 166, &rgba).is_err(),
+            "write past max_bytes must be refused"
+        );
+        assert!(opened.cache.budget_reached());
     }
 }

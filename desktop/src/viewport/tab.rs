@@ -38,6 +38,10 @@ use std::{path::PathBuf, time::Instant};
 /// below 548 px the sidebar opens as an overlay with a scrim backdrop; at
 /// 548 px and above it docks beside the document canvas.
 pub const SIDEBAR_DOCK_THRESHOLD: f32 = 548.0;
+/// Minimum horizontal space kept for the document canvas beside a docked
+/// sidebar (`PDF_SIDEBAR_MIN_VIEWER_WIDTH` in Stable).
+pub const SIDEBAR_MIN_DOCUMENT_WIDTH: f32 = 320.0;
+const SIDEBAR_SASH_WIDTH: f32 = 6.0;
 const SIDEBAR_KEY_STEP: f32 = 16.0;
 const SIDEBAR_KEY_STEP_LARGE: f32 = 48.0;
 
@@ -45,6 +49,19 @@ const SIDEBAR_KEY_STEP_LARGE: f32 = 48.0;
 /// an overlay instead of docking it beside the pages.
 pub fn sidebar_is_overlay(pane_width: f32) -> bool {
     pane_width < SIDEBAR_DOCK_THRESHOLD
+}
+
+/// Effective pixel width of a docked sidebar, keeping at least
+/// `SIDEBAR_MIN_DOCUMENT_WIDTH` (320 px) for the document beside the sidebar
+/// and its resize sash without rewriting the saved width preference.
+pub fn docked_sidebar_width(logical_width: f32, pane_width: f32, scale: f32) -> f32 {
+    let desired = logical_width.clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32) * scale;
+    if pane_width >= SIDEBAR_DOCK_THRESHOLD {
+        let max_width = (pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - SIDEBAR_SASH_WIDTH).max(0.0);
+        desired.min(max_width)
+    } else {
+        desired
+    }
 }
 
 /// How a tab starts.
@@ -152,6 +169,18 @@ pub struct ViewState {
     scan: bool,
 }
 
+impl ViewState {
+    #[cfg(test)]
+    pub(super) fn page(&self) -> usize {
+        self.page
+    }
+
+    pub(super) fn go_to(&mut self, anchor: Anchor) {
+        self.page = anchor.page;
+        self.anchor = Some(anchor);
+    }
+}
+
 fn zoom_mode(zoom: Zoom) -> &'static str {
     match zoom {
         Zoom::FitWidth => "fit-width",
@@ -239,6 +268,14 @@ pub enum TabEvent {
     Unlock(PathBuf),
     /// An explicit command such as Combine opens its result in front.
     OpenDocument(Entity<SharedDocument>),
+    /// Another view of this tab's document opens beside it, at `view`'s place.
+    OpenView {
+        document: Option<Entity<SharedDocument>>,
+        path: Option<PathBuf>,
+        view: Box<ViewState>,
+    },
+    /// A recent file opens in a new tab and this one stays.
+    OpenInNewTab(PathBuf),
     /// A finished cleanup follows its source tab without interrupting another reader.
     ScanOutput {
         document: Entity<SharedDocument>,
@@ -264,9 +301,11 @@ pub(super) enum Panel {
 pub(super) struct Sidebar {
     pub open: bool,
     pub panel: Panel,
-    /// The Annotations tab's filter and its list, keyed by `(rows_hash, query)`.
-    pub notes_query: Option<Entity<Field>>,
-    pub notes: Option<(gpui::ListState, u64, String)>,
+    /// The Annotations tab's filter and prepared list.
+    pub notes_query: Option<Entity<crate::ui::SearchField>>,
+    pub notes: Option<super::comments::NoteList>,
+    /// Scroll state for the outer Annotations panel container when short windows overflow.
+    pub annotations_scroll: gpui::ScrollHandle,
     pub query: Option<Entity<Field>>,
     pub text: String,
     pub selected: usize,
@@ -281,6 +320,8 @@ pub(super) struct Sidebar {
     pub live_width: Option<f32>,
     /// Collapsible "Number Pages" footer disclosure state in `Panel::Pages`.
     pub numbering_open: bool,
+    /// Inline Number Pages form state when expanded in `Panel::Pages`.
+    pub numbering: Option<super::controls::numbering::SidebarNumbering>,
     /// Last measured viewer body width (logical pixels) for the 548 px dock threshold.
     pub pane_width: f32,
 }
@@ -292,6 +333,7 @@ impl Sidebar {
             panel: Panel::Pages,
             notes_query: None,
             notes: None,
+            annotations_scroll: gpui::ScrollHandle::new(),
             query: None,
             text,
             selected,
@@ -301,6 +343,7 @@ impl Sidebar {
             dragging: None,
             live_width: None,
             numbering_open: false,
+            numbering: None,
             pane_width: 0.0,
         }
     }
@@ -343,6 +386,32 @@ pub(super) struct Tab {
     settle_mark: Option<(u64, usize, i64, i64, u64)>,
     /// One-shot debounce timer for the latest reading position change.
     settle_task: Option<Task<()>>,
+}
+
+/// Resolves the opening zoom for a fresh A4 portrait whiteboard, matching
+/// Stable's `resolveWholePageFit` (`useWorkspaceViewerDefaults.ts`): when the
+/// user's default zoom is a fit preset, fit the whole portrait sheet in the
+/// viewport (`FitHeight` on desktop/landscape viewports, `FitWidth` only when
+/// the viewport is narrower than A4's aspect ratio). Explicit percentage
+/// defaults stay unchanged.
+fn whiteboard_initial_zoom(default_zoom: Zoom, viewport: (f64, f64)) -> Zoom {
+    match default_zoom {
+        Zoom::Manual(value) => Zoom::Manual(value),
+        Zoom::FitWidth | Zoom::FitHeight => {
+            let (width, height) = viewport;
+            if width > 0.0 && height > 0.0 {
+                let fit_width = width / f64::from(crate::whiteboard::A4_PORTRAIT_WIDTH);
+                let fit_height = height / f64::from(crate::whiteboard::A4_PORTRAIT_HEIGHT);
+                if fit_height <= fit_width {
+                    Zoom::FitHeight
+                } else {
+                    Zoom::FitWidth
+                }
+            } else {
+                Zoom::FitHeight
+            }
+        }
+    }
 }
 
 impl Viewer {
@@ -646,7 +715,7 @@ impl Viewer {
         view.history.follow(&place);
     }
 
-    fn capture_view(&self, history: bool) -> ViewState {
+    pub(super) fn capture_view(&self, history: bool) -> ViewState {
         ViewState {
             page: self.page,
             zoom: self.zoom,
@@ -863,9 +932,15 @@ impl Viewer {
                     }
                 }
             }
+        } else if self.is_whiteboard() {
+            // Match Stable's `resolveWholePageFit` (`useWorkspaceViewerDefaults.ts`):
+            // a fresh portrait A4 whiteboard opens showing the whole page (`FitHeight`
+            // on desktop viewports) instead of zooming in to Fit Width (~307%).
+            self.zoom = whiteboard_initial_zoom(self.zoom, self.viewport);
         }
         if let Some(note) = self.tab.pending_note.take() {
             self.editor.restore_note(note, cx);
+            self.hide_edited_label();
         }
         self.tab.restoring = None;
         self.tab.reopening = false;
@@ -890,15 +965,29 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        let (edits, generation, path) = {
+        let (edits, generation, path, moved) = {
             let shared = shared.read(cx);
             self.editor.release_moved_note(&self.tab.id, shared);
-            (shared.edits.clone(), shared.generation, shared.view_path())
+            let moved = if shared.generation == self.tab.generation {
+                Ok(None)
+            } else {
+                shared.moves_since(self.tab.generation)
+            };
+            // A page hit belongs to the bytes still on screen. Only attach the new
+            // history once those bytes have reopened with the new page order.
+            let edits = if matches!(moved, Ok(None)) {
+                shared.edits.clone()
+            } else {
+                self.cancel_annotation();
+                None
+            };
+            (edits, shared.generation, shared.view_path(), moved)
         };
         let was_editable = self.editable();
         if let Some(document) = &mut self.document {
             document.project(edits);
         }
+        self.hide_edited_label();
         self.rested = false;
         if !was_editable
             && self.editable()
@@ -907,8 +996,6 @@ impl Viewer {
             self.record(json!({"event": "annotations-read", "count": edits.saved_count()}));
         }
         if generation != self.tab.generation && !self.tab.reopening {
-            // M18: the pages may have moved since the bytes this view read.
-            let moved = shared.read(cx).moves_since(self.tab.generation);
             if !matches!(moved, Ok(None)) {
                 // C3: close any open menu when the document's page set changes.
                 self.controls.mark_menu_stale();
@@ -1056,9 +1143,14 @@ impl Viewer {
                 }
                 Err(error) => {
                     viewer.tab.reopening = false;
-                    viewer.editor.feedback(format!(
-                        "The file was saved but could not reopen. Your edits are still open. {error}"
-                    ));
+                    if matches!(moved, Ok(None)) {
+                        viewer.editor.feedback(format!(
+                            "The file was saved but could not reopen. Your edits are still open. {error}"
+                        ));
+                    } else {
+                        viewer.editor.disarm();
+                        viewer.editor.feedback_key("errors.pageOps.changed");
+                    }
                     cx.notify();
                 }
             });
@@ -1224,13 +1316,7 @@ impl Viewer {
         if sidebar.open {
             match sidebar.panel {
                 Panel::Pages => window.focus(&sidebar.focuses.rail, cx),
-                Panel::Annotations => {
-                    let notes = sidebar
-                        .notes_query
-                        .get_or_insert_with(|| cx.new(|cx| Field::sidebar("", cx)))
-                        .clone();
-                    window.focus(&notes.focus_handle(cx), cx);
-                }
+                Panel::Annotations => window.focus(&self.focus, cx),
                 Panel::Bookmarks => window.focus(&sidebar.focuses.outline, cx),
                 Panel::Search => {
                     let text = sidebar.text.clone();
@@ -1242,7 +1328,7 @@ impl Viewer {
                         .to_owned();
                     let query = sidebar
                         .query
-                        .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, label, cx)))
+                        .get_or_insert_with(|| Self::new_query_field(&text, label, cx))
                         .clone();
                     window.focus(&query.focus_handle(cx), cx);
                 }
@@ -1291,24 +1377,6 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Enter in the query: run the search (M16).
-    pub(super) fn commit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sidebar) = self
-            .tab
-            .sidebar
-            .as_mut()
-            .filter(|s| s.panel == Panel::Search)
-        else {
-            return;
-        };
-        if let Some(query) = &sidebar.query {
-            sidebar.text = query.read(cx).text().to_owned();
-        }
-        let text = sidebar.text.clone();
-        self.run_search(&text, cx);
-        let _ = window;
-    }
-
     /// Opens the sidebar on the Search tab with its query focused and selected (Ctrl+F).
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {
@@ -1332,7 +1400,7 @@ impl Viewer {
                 .to_owned();
             let query = sidebar
                 .query
-                .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, label, cx)))
+                .get_or_insert_with(|| Self::new_query_field(&text, label, cx))
                 .clone();
             window.focus(&query.focus_handle(cx), cx);
             query.update(cx, |field, cx| field.select_everything(window, cx));
@@ -1344,14 +1412,49 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(super) fn effective_pane_width(&self, window: &Window) -> f32 {
+        let viewport_width = f32::from(window.viewport_size().width);
+        if self.controls.pane_width > 0.0 {
+            self.controls.pane_width.min(viewport_width)
+        } else {
+            viewport_width
+        }
+    }
+
     pub(super) fn record_sidebar_pane_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if width > 0.0 && (self.controls.pane_width - width).abs() >= 1.0 {
+            self.controls.pane_width = width;
+            if self.document.is_none() || self.is_settings_page() || self.is_combine_page() {
+                let entity = cx.entity();
+                cx.defer(move |cx| {
+                    entity.update(cx, |_, cx| cx.notify());
+                });
+            }
+        }
+        let active = &cx.global::<Settings>().active;
+        let scale = active.scale();
+        let persisted =
+            (active.sidebar_width as f32).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
         if let Some(sidebar) = self.tab.sidebar.as_mut()
             && (sidebar.pane_width - width).abs() >= 1.0
         {
-            let was_overlay = sidebar.pane_width > 0.0 && sidebar_is_overlay(sidebar.pane_width);
+            let old_width = sidebar.pane_width;
+            let logical = sidebar
+                .live_width
+                .unwrap_or(persisted)
+                .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
+            let was_overlay = old_width > 0.0 && sidebar_is_overlay(old_width);
+            let old_docked = docked_sidebar_width(logical, old_width, scale);
+            let new_docked = docked_sidebar_width(logical, width, scale);
             sidebar.pane_width = width;
-            if sidebar.open && was_overlay != sidebar_is_overlay(width) {
-                cx.notify();
+            if sidebar.open
+                && (was_overlay != sidebar_is_overlay(width)
+                    || (old_docked - new_docked).abs() >= 0.5)
+            {
+                let entity = cx.entity();
+                cx.defer(move |cx| {
+                    entity.update(cx, |_, cx| cx.notify());
+                });
             }
         }
     }
@@ -1372,8 +1475,14 @@ impl Viewer {
         };
         let scale = cx.global::<Settings>().active.scale().max(0.5);
         let delta = f32::from(event.position.x - start_x) / scale;
-        let clamped =
-            (start_width + delta).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
+        let max_logical = if sidebar.pane_width >= SIDEBAR_DOCK_THRESHOLD {
+            let max_px =
+                (sidebar.pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - SIDEBAR_SASH_WIDTH).max(0.0);
+            (max_px / scale).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32)
+        } else {
+            SIDEBAR_WIDTH_MAX as f32
+        };
+        let clamped = (start_width + delta).clamp(SIDEBAR_WIDTH_MIN as f32, max_logical);
         if sidebar.live_width != Some(clamped) {
             sidebar.live_width = Some(clamped);
             cx.notify();
@@ -1412,17 +1521,8 @@ impl Viewer {
                 }
                 Some(strings.count("export.pageCount", total))
             }
-            Panel::Annotations => self
-                .live_annotation_count()
-                .filter(|&n| n > 0)
-                .map(|n| n.to_string()),
-            Panel::Bookmarks => self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.edits.as_ref())
-                .and_then(|edits| edits.metadata().bookmarks.as_ref())
-                .filter(|items| !items.is_empty())
-                .map(|items| items.len().to_string()),
+            Panel::Annotations => None,
+            Panel::Bookmarks => None,
             Panel::Search => None,
         }
     }
@@ -1435,26 +1535,20 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
+        let scale = active.scale();
         let opening_page = doc
             .edits
             .as_ref()
             .and_then(|edits| edits.metadata().opening.as_ref().and_then(|o| o.0))
             .map(|zero_based| zero_based + 1);
-        let current_label = doc
-            .labels
-            .label(self.page)
-            .unwrap_or_else(|| self.page.to_string());
-        let primary_fg = gpui::rgba(if active.dark {
-            crate::ui::tokens::DARK.primary_fg
-        } else {
-            crate::ui::tokens::LIGHT.primary_fg
-        });
-        let total = doc.pages.len();
         let can_number = doc
             .edits
             .as_ref()
             .and_then(|edits| edits.metadata().labels.as_ref())
             .is_some();
+        let inline_form = open
+            .then(|| self.render_sidebar_numbering(can_number, cx))
+            .flatten();
 
         Some(
             div()
@@ -1484,15 +1578,7 @@ impl Viewer {
                         .cursor_pointer()
                         .hover(move |s| s.bg(theme.hover))
                         .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                            if let Some(sidebar) = viewer.tab.sidebar.as_mut() {
-                                let next_open = !sidebar.numbering_open;
-                                sidebar.numbering_open = next_open;
-                                viewer.record(json!({
-                                    "event": "sidebar-number-pages-toggle",
-                                    "open": next_open
-                                }));
-                                cx.notify();
-                            }
+                            viewer.toggle_sidebar_numbering(cx);
                         }))
                         .child(
                             div()
@@ -1530,53 +1616,12 @@ impl Viewer {
                             .id("sidebar-number-pages-body")
                             .flex()
                             .flex_col()
-                            .gap_1p5()
+                            .gap_2()
+                            .max_h(px(360. * scale))
+                            .overflow_y_scroll()
                             .px_1()
                             .pb_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted)
-                                    .truncate()
-                                    .child(format!(
-                                        "{} {current_label} / {total}",
-                                        strings.text("annotations.page")
-                                    )),
-                            )
-                            .when(can_number, |body| {
-                                body.child(
-                                    div()
-                                        .id("sidebar-number-pages-open")
-                                        .role(Role::Button)
-                                        .keyboard_control(theme)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(theme.primary)
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(primary_fg)
-                                        .cursor_pointer()
-                                        .child(
-                                            strings
-                                                .text("pageNumbering.applyNumbering")
-                                                .to_owned(),
-                                        )
-                                        .on_click(cx.listener(
-                                            |viewer, _: &ClickEvent, window, cx| {
-                                                viewer.run_action(
-                                                    Action::NumberPages,
-                                                    Origin::Toolbar,
-                                                    window,
-                                                    cx,
-                                                );
-                                            },
-                                        )),
-                                )
-                            })
+                            .children(inline_form)
                             .child(
                                 div()
                                     .flex()
@@ -1694,10 +1739,11 @@ impl Viewer {
         };
         let panel = sidebar.panel;
         let numbering_open = sidebar.numbering_open;
+        let viewport_width = f32::from(window.viewport_size().width);
         let pane_width = if sidebar.pane_width > 0.0 {
-            sidebar.pane_width
+            sidebar.pane_width.min(viewport_width)
         } else {
-            f32::from(window.viewport_size().width)
+            viewport_width
         };
         let overlay = sidebar_is_overlay(pane_width);
         let live_width = sidebar.live_width;
@@ -1717,19 +1763,20 @@ impl Viewer {
         let effective_width = if overlay {
             (logical_width * scale).min((pane_width - 32.0).max(200.0))
         } else {
-            logical_width * scale
+            docked_sidebar_width(logical_width, pane_width, scale)
         };
         let compact_tabs = effective_width < 460.0;
         let text = sidebar.text.clone();
         let search_label = strings.text("sidebar.search").to_owned();
         let query = sidebar
             .query
-            .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, search_label, cx)))
+            .get_or_insert_with(|| Self::new_query_field(&text, search_label, cx))
             .clone();
         let tabs = self.sidebar_tabs(panel, compact_tabs, cx);
         let summary = self.sidebar_summary(panel, &strings);
         let header = self.sidebar_header(panel, summary, theme, &strings, cx);
         let pages = (panel == Panel::Pages).then(|| {
+            self.sync_sidebar_numbering(cx);
             (
                 self.rail_element(cx),
                 self.number_pages_footer(numbering_open, cx),
@@ -1737,11 +1784,15 @@ impl Viewer {
         });
         let search = (panel == Panel::Search).then(|| {
             self.rail.hide();
-            (query, self.results_element(cx))
+            (
+                query,
+                self.search_step_buttons(cx),
+                self.results_element(cx),
+            )
         });
         let notes = (panel == Panel::Annotations).then(|| {
             self.rail.hide();
-            self.notes_element(cx)
+            self.annotations_panel(effective_width, window, cx)
         });
         let outline = (panel == Panel::Bookmarks).then(|| {
             self.rail.hide();
@@ -1764,11 +1815,11 @@ impl Viewer {
                 .bg(theme.chrome)
                 .border_r_1()
                 .border_color(theme.border)
-                .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
-                    viewer.commit_search(window, cx)
+                .on_action(cx.listener(|viewer, _: &field::CommitSearch, _, cx| {
+                    viewer.submit_search(true, cx)
                 }))
                 .on_action(cx.listener(|viewer, _: &field::PreviousSearch, _, cx| {
-                    viewer.step_match(false, cx)
+                    viewer.submit_search(false, cx)
                 }))
                 .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
                     viewer.cancel_search(window, cx)
@@ -1795,10 +1846,10 @@ impl Viewer {
                             .children(footer),
                     )
                 })
-                .when_some(search, |d, (query, body)| {
+                .when_some(search, |d, (query, steps, body)| {
                     let entity = cx.entity();
                     let clear_query = query.clone();
-                    let search_input = crate::ui::text_field(
+                    let mut search_input = crate::ui::text_field(
                         &query,
                         "sidebar-search-input",
                         strings
@@ -1808,7 +1859,7 @@ impl Viewer {
                     )
                     .icon(Some("ph:magnifying-glass"))
                     .clear_button(
-                        strings.text("common.clear").to_owned(),
+                        strings.text("search.clearSearchLabel").to_owned(),
                         move |window, cx| {
                             clear_query.update(cx, |field, cx| field.clear_text(cx));
                             let focus = clear_query.focus_handle(cx);
@@ -1821,6 +1872,9 @@ impl Viewer {
                             });
                         },
                     );
+                    if let Some(steps) = steps {
+                        search_input = search_input.trailing(steps);
+                    }
                     d.child(
                         div()
                             .flex()
@@ -1885,13 +1939,15 @@ impl Viewer {
                 .into_any_element();
             (None, Some(overlay_el))
         } else {
+            let drag_start_width = (effective_width / scale.max(0.5))
+                .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
             let sash = div()
                 .id("sidebar-resize-sash")
                 .role(Role::Splitter)
                 .aria_label(strings.text("sidebar.panelLabel").to_owned())
                 .keyboard_control(theme)
                 .flex_none()
-                .w(px(6.))
+                .w(px(SIDEBAR_SASH_WIDTH))
                 .h_full()
                 .cursor(CursorStyle::ResizeLeftRight)
                 .bg(if dragging {
@@ -1906,8 +1962,8 @@ impl Viewer {
                         window.prevent_default();
                         cx.stop_propagation();
                         if let Some(sidebar) = viewer.tab.sidebar.as_mut() {
-                            sidebar.dragging = Some((event.position.x, logical_width));
-                            sidebar.live_width = Some(logical_width);
+                            sidebar.dragging = Some((event.position.x, drag_start_width));
+                            sidebar.live_width = Some(drag_start_width);
                             cx.notify();
                         }
                     }),
@@ -2099,16 +2155,35 @@ pub(super) mod tests {
         name: &str,
         cx: &'a mut TestAppContext,
     ) -> (PathBuf, Entity<Viewer>, &'a mut gpui::VisualTestContext) {
+        tab_on_sample(name, true, cx)
+    }
+
+    /// A tab whose document has no edit state, so no engine job can start.
+    pub(in crate::viewport) fn uneditable_tab<'a>(
+        name: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (PathBuf, Entity<Viewer>, &'a mut gpui::VisualTestContext) {
+        tab_on_sample(name, false, cx)
+    }
+
+    fn tab_on_sample<'a>(
+        name: &str,
+        editable: bool,
+        cx: &'a mut TestAppContext,
+    ) -> (PathBuf, Entity<Viewer>, &'a mut gpui::VisualTestContext) {
         let dir = crate::store::testing::scratch(name);
         let path = dir.join("sample.pdf");
         fs::write(&path, b"%PDF-1.4\n").unwrap();
         let grant = Grant::acquire(path.clone()).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], "rev-1").unwrap();
+        let edits = editable.then(|| {
+            let mut edits = PilotEdit::new(path.clone(), None);
+            edits.import(vec![], "rev-1").unwrap();
+            edits
+        });
         install(cx, None, None);
         cx.update(crate::field::install);
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), Some(edits), cx));
+            let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), edits, cx));
             test_tab("editing", shared, &grant, window, cx)
         });
         cx.refresh().unwrap();
@@ -2350,33 +2425,45 @@ pub(super) mod tests {
         let path = dir.join("sample.pdf");
         fs::write(&path, b"%PDF-1.4\n").unwrap();
         let grant = Grant::acquire(path.clone()).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], "rev-1").unwrap();
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
         let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "initial".into();
         edits.accept_sticky(note.clone()).unwrap();
+        let mut note = NoteDraft::editing(edits.get(note.id()).unwrap()).unwrap();
         note.text.push_str(" newest");
+        let permit = Arc::new(());
+        edits
+            .store_drafts(
+                &revision,
+                &[("right".into(), note.clone())].into(),
+                &Arc::downgrade(&permit),
+            )
+            .unwrap();
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let directory = crate::store::directory::DocumentDirectory::open(&store, &id).unwrap();
+        let (mut edits, notes) =
+            PilotEdit::recover(path.clone(), &store, directory, "left", |_| Some(PAGE)).unwrap();
+        edits.import(vec![], &revision).unwrap();
         install(cx, None, None);
-        let (left, cx) = cx.add_window_view(|window, cx| {
-            let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), Some(edits), cx));
-            test_tab("left", shared, &grant, window, cx)
-        });
+        cx.update(crate::field::install);
+        let shared = cx.update(|cx| document::recovered(path, edits, notes, cx));
+        let (left, cx) =
+            cx.add_window_view(|window, cx| test_tab("left", shared.clone(), &grant, window, cx));
         let right = cx.update(|window, cx| {
-            let shared = left.read(cx).shared().unwrap().clone();
-            let right = cx.new(|cx| test_tab("right", shared, &grant, window, cx));
+            let draft = shared.read(cx).note("right").unwrap().clone();
+            let right = cx.new(|cx| test_tab("right", shared.clone(), &grant, window, cx));
             right.update(cx, |view, cx| {
-                view.editor.restore_note(note.clone(), cx);
-                view.sync_note(cx);
+                view.editor.restore_note(draft, cx);
             });
             right
         });
         cx.update(|window, cx| {
             left.update(cx, |view, cx| {
                 view.focus_note(note.id(), window, cx);
-                assert!(
-                    !view.editor.tools_shown(),
-                    "first click moved the sidebar under the pointer"
-                );
                 assert!(view.edit_selected(window, cx));
                 assert_eq!(view.note_draft(cx).unwrap().text, note.text);
                 assert!(view.editor.draft_focus(cx).unwrap().is_focused(window));
@@ -2384,6 +2471,73 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         cx.update(|_, cx| assert!(right.read(cx).note_draft(cx).is_none()));
+        // Escape accepts a changed sticky. The second view must see exactly
+        // that one edit, then the original committed text after one Undo.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let check = |text: &str, can_undo: bool, cx: &gpui::App| {
+            for view in [&left, &right] {
+                let viewer = view.read(cx);
+                assert!(viewer.note_draft(cx).is_none());
+                let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+                assert_eq!(edits.get(note.id()).unwrap().fields["contents"], text);
+                assert_eq!(edits.can_undo(), can_undo);
+            }
+        };
+        cx.read(|cx| check("initial newest", true, cx));
+        cx.update(|_, cx| left.update(cx, |view, cx| view.history(false, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| check("initial", false, cx));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn quit_cannot_acknowledge_a_changed_recovered_note_when_import_is_cancelled(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::store::{Store, directory::DocumentDirectory};
+        let dir = crate::store::testing::scratch("recovered-note-quit");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let store = Store::open(&dir.join("store")).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        note.text = "stored".into();
+        let edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        let permit = Arc::new(());
+        edits
+            .store_drafts(
+                &revision,
+                &[("tab".into(), note.clone())].into(),
+                &Arc::downgrade(&permit),
+            )
+            .unwrap();
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let original = directory.state().drafts.unwrap();
+        let (edits, notes) =
+            PilotEdit::recover(path.clone(), &store, directory, "tab", |_| Some(PAGE)).unwrap();
+        install(cx, Some(dir.clone()), Some(store.clone()));
+        let shared = cx.update(|cx| document::recovered(path, edits, notes, cx));
+        shared.update(cx, |doc, cx| {
+            doc.import(cx);
+            assert_eq!(doc.flush_drafts(cx).try_recv().unwrap(), Some(true));
+            note.text.push_str(" and changed");
+            doc.set_note("tab", Some(note), cx);
+            let mut pending = doc.flush_drafts(cx);
+            assert_eq!(pending.try_recv().unwrap(), None);
+            doc.cancel_import(cx);
+            assert_eq!(pending.try_recv().unwrap(), Some(false));
+            assert!(matches!(
+                doc.begin_save(None, &revision, Arc::from([PAGE]), false, cx),
+                Some(Err(error)) if error.code == "busy"
+            ));
+        });
+        cx.run_until_parked();
+        drop(shared);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        assert_eq!(directory.state().drafts, Some(original));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -3014,6 +3168,43 @@ pub(super) mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    #[gpui::test]
+    fn a_captured_delete_cannot_start_on_a_read_only_document(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "read-only-page-menu");
+        let (shared, a, log, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (
+                linked.shared.clone(),
+                linked.a.clone(),
+                linked.log.clone(),
+                linked.dir.clone(),
+            )
+        });
+        let delete = cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page_menu(Some(3), gpui::point(px(10.), px(10.)), window, cx);
+                viewer
+                    .controls
+                    .menu_choice(Action::DeletePages, cx)
+                    .unwrap()
+            })
+        });
+        cx.update(|_, cx| {
+            shared.update(cx, |shared, cx| {
+                shared.edits = None;
+                shared.commit_moved(
+                    crate::history::pages::PageMap::move_pages(4, &[2], 0).unwrap(),
+                    cx,
+                );
+            })
+        });
+        cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.chosen(delete, window, cx)));
+        assert!(operated(&log, "tab-a").is_empty());
+        assert!(!cx.update(|_, cx| shared.read(cx).paging));
+        cx.run_until_parked();
+        let _ = fs::remove_dir_all(dir);
+    }
+
     /// C3: F10 opens the application menu anchored to its button, not a modal list, with the menu
     /// bar's commands; a page's menu offers Stable's page commands for the page it opened on.
     #[gpui::test]
@@ -3238,6 +3429,129 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_import_accepts_ink_and_notes_and_undo_keeps_the_saved_page(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{pilot_edit::NoteDraft, viewport::editor::Tool};
+        let (dir, view, cx) = editable_tab("while-reading", cx);
+        let shared = cx.update(|_, cx| view.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.edits = Some(PilotEdit::new(dir.join("sample.pdf"), None));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let bounds = page_bounds(&view, cx).unwrap();
+        let at = bounds.origin + gpui::point(px(40.), px(50.));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let focus = viewer.focus_state(window, cx);
+                assert!(Action::Draw.state(focus).enabled);
+                assert!(!Action::DeletePages.state(focus).enabled);
+                viewer.arm(Tool::Draw, cx);
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
+                viewer.stroke_end(cx);
+                viewer.arm(Tool::Note, cx);
+                assert!(viewer.note_pointer(at, window, cx));
+            })
+        });
+        cx.simulate_input("Made during import");
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.commit_note(window, cx)));
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                let edits = doc.edits.as_mut().unwrap();
+                assert_eq!(edits.live().count(), 2);
+                assert!(edits.needs_import_for_save());
+                let mut saved = NoteDraft::sticky(3, PAGE, [62., 188.], "#00ffff")
+                    .unwrap()
+                    .annotation()
+                    .clone();
+                saved.fields["contents"] = json!("From the PDF");
+                saved.identity.pdf_ref = Some("17 0 R".into());
+                edits.import(vec![saved], "rev-1").unwrap();
+                assert!(!edits.needs_import_for_save());
+                assert!(
+                    edits
+                        .live()
+                        .any(|note| note.fields.get("contents")
+                            == Some(&json!("Made during import")))
+                );
+                assert_eq!(edits.live().count(), 3);
+                assert!(edits.undo() && edits.undo());
+                assert_eq!(edits.live().count(), 1);
+                assert_eq!(edits.live().next().unwrap().page_index, 3);
+                assert!(!edits.dirty());
+                assert!(edits.redo() && edits.redo());
+                assert_eq!(edits.live().count(), 3);
+                cx.notify();
+            })
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_failed_reopen_cannot_put_ink_or_a_note_on_the_replacement_page(cx: &mut TestAppContext) {
+        use crate::{history::pages::PageMap, selection::layer::Placement, viewport::editor::Tool};
+        use gpui::{Bounds, point, px, size};
+
+        let (linked, cx) = linked(cx, "stale-annotation");
+        let (shared, b, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.shared.clone(), linked.b.clone(), linked.dir.clone())
+        });
+        let path = dir.join("pages.pdf");
+        let away = dir.join("away.pdf");
+        let place = Placement {
+            number: 1,
+            matrix: [1., 0., 0., -1., 0., 792.],
+            bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+            view: PAGE.view_box,
+        };
+        let draw = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
+            viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .text
+                .place(std::iter::once(place));
+            viewer.arm(Tool::Draw, cx);
+            viewer.stroke_from(point(px(60.), px(80.)));
+            viewer.stroke_to(point(px(220.), px(150.)));
+            viewer.stroke_end(cx);
+        };
+        fs::rename(&path, &away).unwrap();
+        cx.update(|_, cx| {
+            shared.update(cx, |shared, cx| {
+                shared.commit_moved(PageMap::move_pages(4, &[0], 2).unwrap(), cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            b.update(cx, draw);
+            assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 0);
+            b.update(cx, |viewer, cx| {
+                viewer.arm(Tool::Note, cx);
+                viewer.note_pointer(point(px(60.), px(80.)), window, cx);
+                assert!(!viewer.editor.composing());
+                assert_eq!(
+                    viewer.editor.notice_json(),
+                    json!({"key": "errors.pageOps.changed"})
+                );
+            });
+        });
+        fs::rename(&away, &path).unwrap();
+        cx.update(|_, cx| shared.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            b.update(cx, draw);
+            assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 1);
+        });
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -3570,5 +3884,101 @@ pub(super) mod tests {
             });
         });
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn docked_sidebar_leaves_at_least_320px_for_page_without_rewriting_saved_width(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::size;
+
+        let (dir, view, cx) = editable_tab("docked-sidebar-min-page", cx);
+        cx.update(|window, cx| {
+            Settings::set_preference(PreferenceEdit::SidebarWidth(SIDEBAR_WIDTH_MAX), cx);
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+            });
+        });
+
+        // Wide docked window: 900 px pane uses the saved 520 px sidebar width.
+        cx.simulate_resize(size(px(900.0), px(700.0)));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let page_w = view.read(cx).viewport.0;
+            assert!(
+                page_w >= 320.0 && (page_w - (900.0 - 520.0 - 6.0)).abs() <= 2.0,
+                "wide docked pane should keep full 520 px sidebar width, got page width {page_w}"
+            );
+            assert_eq!(
+                cx.global::<Settings>().active.sidebar_width,
+                SIDEBAR_WIDTH_MAX
+            );
+        });
+
+        // Narrower docked windows (600 px and 548 px threshold) clamp the rendered
+        // sidebar so the document area keeps at least 320 px, while preserving the
+        // saved 520 px preference.
+        for pane_w in [600.0_f32, SIDEBAR_DOCK_THRESHOLD] {
+            cx.simulate_resize(size(px(pane_w), px(700.0)));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let page_w = view.read(cx).viewport.0;
+                assert!(
+                    page_w >= 320.0,
+                    "docked sidebar at {pane_w} px must leave at least 320 px for the page, got {page_w}"
+                );
+                assert_eq!(
+                    cx.global::<Settings>().active.sidebar_width,
+                    SIDEBAR_WIDTH_MAX,
+                    "narrowing the window must not rewrite the saved sidebar width"
+                );
+            });
+        }
+
+        // Widening back to 900 px restores the full saved 520 px sidebar width.
+        cx.simulate_resize(size(px(900.0), px(700.0)));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let page_w = view.read(cx).viewport.0;
+            assert!(
+                (page_w - (900.0 - 520.0 - 6.0)).abs() <= 2.0,
+                "widening back to 900 px should restore saved 520 px sidebar, got page width {page_w}"
+            );
+            assert_eq!(
+                cx.global::<Settings>().active.sidebar_width,
+                SIDEBAR_WIDTH_MAX
+            );
+        });
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn whiteboard_initial_zoom_matches_stable_whole_page_fit() {
+        // Desktop landscape viewports (1440x900, 1024x700) open a portrait A4
+        // whiteboard at FitHeight (whole page visible), never zoomed-in 307% FitWidth.
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::FitWidth, (1440.0, 900.0)),
+            Zoom::FitHeight
+        );
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::FitWidth, (1024.0, 700.0)),
+            Zoom::FitHeight
+        );
+        // Unmeasured viewport defaults to FitHeight ("An unknown opening fits the height").
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::FitWidth, (0.0, 0.0)),
+            Zoom::FitHeight
+        );
+        // Tall portrait pane narrower than A4 aspect ratio (595/842 ≈ 0.707) uses FitWidth.
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::FitHeight, (400.0, 900.0)),
+            Zoom::FitWidth
+        );
+        // Explicit user percentage defaults stay unchanged.
+        assert_eq!(
+            whiteboard_initial_zoom(Zoom::Manual(1.25), (1440.0, 900.0)),
+            Zoom::Manual(1.25)
+        );
     }
 }

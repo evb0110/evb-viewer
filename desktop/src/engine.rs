@@ -83,6 +83,18 @@ pub struct PdfCatalog {
     /// The `/PageLabels` ranges (A15, M15), unless they could not be read.
     #[serde(default)]
     page_labels: Option<Value>,
+    /// An XFA form the viewer cannot run, which the reader is told about.
+    #[serde(default)]
+    pub xfa_form: Option<XfaForm>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum XfaForm {
+    /// No AcroForm field is left to show.
+    Pure,
+    /// Standard fields stay visible beside the XFA behavior.
+    Hybrid,
 }
 
 impl PdfCatalog {
@@ -567,6 +579,9 @@ pub struct DjvuPageSize {
     pub width: u32,
     pub height: u32,
     pub dpi: u32,
+    /// Degrees from raw to upright pixels: 0, 90, 180 or 270.
+    #[serde(default)]
+    pub rotation: u16,
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -895,20 +895,10 @@ impl Layer {
         window_rect(page.placement, &self.mark_quads(mark)?)
     }
 
-    /// A match's vertical centre on its page, from 0 at the top to 1, and
-    /// its top and bottom in window coordinates.
-    pub fn mark_fraction(&self, mark: &Mark) -> Option<(f64, f64, f64)> {
+    /// Where a match lies on its placed page: see [`quads_fraction`].
+    pub fn mark_fraction(&self, mark: &Mark) -> Option<(f64, [f64; 4])> {
         let page = self.pages.get(&mark.page)?;
-        let quads = self.mark_quads(mark)?;
-        let projected = super::project(&quads, page.placement.matrix);
-        let ys: Vec<f64> = projected.flat_map(|q| [q[1], q[3], q[5], q[7]]).collect();
-        let (top, bottom) = ys
-            .iter()
-            .fold((f64::MAX, f64::MIN), |(t, b), &y| (t.min(y), b.max(y)));
-        let bounds = page.placement.bounds;
-        let height = f64::from(f32::from(bounds.size.height));
-        let fraction = ((top + bottom) / 2.0 - f64::from(f32::from(bounds.top()))) / height;
-        (height > 0.0).then(|| (fraction.clamp(0.0, 1.0), top, bottom))
+        quads_fraction(page.placement, &self.mark_quads(mark)?)
     }
 
     pub fn paint(&self, window: &mut Window, marks: &[Mark]) {
@@ -1245,6 +1235,17 @@ pub(crate) fn window_rect(placement: Placement, quads: &[[f64; 8]]) -> Option<[f
     let (x0, x1) = xs.fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
     let (y0, y1) = ys.fold((f64::MAX, f64::MIN), |(a, b), &y| (a.min(y), b.max(y)));
     (x0 <= x1).then_some([x0, y0, x1, y1])
+}
+
+/// The vertical centre of `quads` on their page, from 0 at the top to 1,
+/// and their bounding box in window coordinates.
+pub(crate) fn quads_fraction(placement: Placement, quads: &[[f64; 8]]) -> Option<(f64, [f64; 4])> {
+    let rect = window_rect(placement, quads)?;
+    let [_, top, _, bottom] = rect;
+    let bounds = placement.bounds;
+    let height = f64::from(f32::from(bounds.size.height));
+    let fraction = ((top + bottom) / 2.0 - f64::from(f32::from(bounds.top()))) / height;
+    (height > 0.0).then(|| (fraction.clamp(0.0, 1.0), rect))
 }
 
 fn note_bytes(note: &Note) -> usize {

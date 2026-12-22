@@ -20,6 +20,7 @@ const menus = LOCALE_DEFINITIONS.map(({ code, name }) => {
         annotate: text['mobile.annotate'],
         scanAndOcr: text['toolbar.scanAndOcr'],
         numberPages: text['pageNumbering.numberPages'],
+        prefix: text['pageNumbering.prefix'],
         applicationMenu: text['toolbar.appMenu'],
         view: text['menu.view'],
         window: text['menu.window'],

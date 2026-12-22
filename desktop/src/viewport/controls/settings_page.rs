@@ -11,13 +11,14 @@ use crate::{
     field::{self, Field},
     shell::{
         catalog::LANGUAGES,
+        commands::shortcut_reference,
         settings::{
             PenPressure, PerformanceMode, PreferenceEdit, Settings, TabMemoryPolicy, ViewMode,
             ZOOMS,
         },
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, SegmentOption, SelectIcon, SelectOption, SwitchSize, tokens},
+    ui::{self, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _, tokens},
     workspace::session,
 };
 use gpui::{
@@ -25,6 +26,9 @@ use gpui::{
     KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
     relative, rgba, svg,
 };
+use icu_normalizer::DecomposingNormalizerBorrowed;
+use std::path::{Path, PathBuf};
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 const UI_SCALE_KEYS: [&str; 5] = [
     "settings.uiScaleAuto",
@@ -54,6 +58,35 @@ const START_RAIL_COLLAPSE_WIDTH: f32 = 880.0;
 /// (`settings-panel-shared.css:98`).
 const SETTINGS_TWO_COL_MIN_WIDTH: f32 = 544.0;
 
+// The destinations of Stable's `about.vue`.
+const SENTRY_URL: &str = "https://sentry.io/for/open-source/";
+const LICENSE_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/LICENSE";
+const NOTICES_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/THIRD_PARTY_NOTICES.md";
+
+/// Where `scripts/package.mjs` puts the generated notices beside this executable.
+fn packaged_notices(executable: &Path) -> Option<PathBuf> {
+    let directory = executable.parent()?;
+    let resources = if cfg!(target_os = "macos") {
+        directory.parent()?.join("Resources")
+    } else {
+        directory.join("resources")
+    };
+    Some(resources.join("THIRD-PARTY-NOTICES.txt"))
+}
+
+/// Opens the notices that ship with this installation; an unpackaged build has
+/// none, so it opens the published list.
+fn open_third_party_notices(cx: &mut App) {
+    let shipped = std::env::current_exe()
+        .ok()
+        .and_then(|exe| packaged_notices(&exe))
+        .filter(|path| path.is_file());
+    match shipped {
+        Some(path) => cx.open_with_system(&path),
+        None => cx.open_url(NOTICES_URL),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StartRailSection {
     Recent,
@@ -61,12 +94,14 @@ pub(super) enum StartRailSection {
     Settings,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct StartLayout {
     /// True when the rail sits on the left; false when it collapses into a top row.
     pub side_rail: bool,
     /// True when Settings form rows split into 34% label + control columns.
     pub two_column_rows: bool,
+    /// Available logical width inside `start-main` after shell padding and side rail.
+    pub main_width: f32,
 }
 
 /// Responsive layout breakpoints matching `PdfEmptyState.vue` (`880px`) and
@@ -79,10 +114,11 @@ pub(super) fn start_layout(viewport_width: f32, scale: f32) -> StartLayout {
     } else {
         padding
     };
-    let main_width = (viewport_width - rail_overhead).max(0.0);
+    let main_width = (viewport_width.min(START_SHELL_MAX_WIDTH * scale) - rail_overhead).max(0.0);
     StartLayout {
         side_rail,
         two_column_rows: main_width >= SETTINGS_TWO_COL_MIN_WIDTH * scale,
+        main_width,
     }
 }
 
@@ -379,13 +415,28 @@ impl SettingsPage {
     }
 }
 
-/// Case-insensitive substring match against any label or keyword in a settings row/section.
+/// Lowercase without accents, as Stable's `matchUiLabels` folds both sides.
+fn fold_label(text: &str) -> String {
+    DecomposingNormalizerBorrowed::new_nfd()
+        .normalize(&text.to_lowercase())
+        .chars()
+        .filter(|c| c.general_category_group() != GeneralCategoryGroup::Mark)
+        .collect()
+}
+
+/// Every query word appears somewhere in a row's labels and choices.
 pub(super) fn matches_query(query: &str, haystacks: &[&str]) -> bool {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    haystacks.iter().any(|h| h.to_lowercase().contains(&q))
+    let text = fold_label(&haystacks.join(" "));
+    fold_label(query)
+        .split_whitespace()
+        .all(|word| text.contains(word))
+}
+
+/// `matches_query` over a row's own labels plus the choices its select offers.
+fn matches_choices<T>(query: &str, labels: &[&str], choices: &[SelectOption<T>]) -> bool {
+    let mut haystacks = labels.to_vec();
+    haystacks.extend(choices.iter().map(|option| option.label.as_ref()));
+    matches_query(query, &haystacks)
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -410,6 +461,15 @@ impl Viewer {
         }
         self.record(serde_json::json!({"event": "settings-page", "open": true}));
         cx.notify();
+    }
+
+    /// Brings the open Settings page to About, its last section.
+    pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &self.controls.settings_page {
+            page.search.update(cx, |s, cx| s.clear(window, cx));
+            page.scroll.scroll_to_bottom();
+            cx.notify();
+        }
     }
 
     pub(super) fn close_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -458,7 +518,7 @@ impl Viewer {
         let dark = settings.dark;
         let theme = Theme::new(dark);
         let scale = settings.scale();
-        let viewport_width = f32::from(window.viewport_size().width);
+        let viewport_width = self.effective_pane_width(window);
         let layout = start_layout(viewport_width, scale);
         let (top_inset, bottom_inset) = settings_page_vertical_insets(scale);
         let recent_count = session::recent_entries(cx).len();
@@ -471,6 +531,7 @@ impl Viewer {
         let rail_item = |id: &'static str,
                          icon: &'static str,
                          label: String,
+                         tip: String,
                          badge: Option<usize>,
                          is_active: bool| {
             let icon_color = if is_active {
@@ -478,7 +539,6 @@ impl Viewer {
             } else {
                 rail_item_fg
             };
-            let tip = label.clone();
             div()
                 .id(id)
                 .role(Role::Button)
@@ -519,7 +579,7 @@ impl Viewer {
                         .text_color(theme.muted)
                         .child(count.to_string())
                 }))
-                .tooltip(ui::tooltip(tip, ""))
+                .app_tooltip(tip, "")
         };
 
         let combine_busy = self.combine_busy();
@@ -527,14 +587,18 @@ impl Viewer {
         let recent_btn = rail_item(
             "start-rail-recent",
             "ph:clock",
-            recent_label,
+            recent_label.clone(),
+            if combine_busy {
+                leave_tip.clone()
+            } else {
+                recent_label
+            },
             Some(recent_count),
             active == StartRailSection::Recent,
         )
         .when(combine_busy, |b| {
             b.opacity(tokens::OPACITY_DISABLED)
                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                .tooltip(ui::tooltip(leave_tip.clone(), ""))
         })
         .when(!combine_busy, |b| {
             b.on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
@@ -546,6 +610,7 @@ impl Viewer {
         let combine_btn = rail_item(
             "start-rail-combine",
             "ph:stack-plus",
+            combine_label.clone(),
             combine_label,
             None,
             active == StartRailSection::Combine,
@@ -557,14 +622,18 @@ impl Viewer {
         let settings_btn = rail_item(
             "start-rail-settings",
             "ph:gear",
-            settings_label,
+            settings_label.clone(),
+            if combine_busy {
+                leave_tip
+            } else {
+                settings_label
+            },
             None,
             active == StartRailSection::Settings,
         )
         .when(combine_busy, |b| {
             b.opacity(tokens::OPACITY_DISABLED)
                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                .tooltip(ui::tooltip(leave_tip, ""))
         })
         .when(!combine_busy, |b| {
             b.on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
@@ -658,7 +727,7 @@ impl Viewer {
         let query = page.search.read(cx).text(cx).trim().to_owned();
         let editable = can_edit_settings(cx);
         let t = |key: &'static str| text(cx, key);
-        let layout = start_layout(f32::from(window.viewport_size().width), scale);
+        let layout = start_layout(self.effective_pane_width(window), scale);
         let two_col = layout.two_column_rows;
         let display_font = ui::display_font(cx);
 
@@ -794,7 +863,7 @@ impl Viewer {
         }
 
         let lang_label = t("settings.language");
-        if matches_query(&query, &[&general_title, &lang_label]) {
+        if matches_choices(&query, &[&general_title, &lang_label], &language_options()) {
             let control = ui::select(&page.language, "settings-language", lang_label.clone(), cx)
                 .disabled(!editable)
                 .into_any_element();
@@ -802,7 +871,10 @@ impl Viewer {
         }
 
         let scale_label = t("settings.uiScale");
-        if matches_query(&query, &[&general_title, &scale_label]) {
+        let scale_choices = UI_SCALE_KEYS.map(&t);
+        let mut scale_haystacks = vec![general_title.as_str(), &scale_label];
+        scale_haystacks.extend(scale_choices.iter().map(String::as_str));
+        if matches_query(&query, &scale_haystacks) {
             let current_scale_idx = scale_index(active.scale_id());
             let options = UI_SCALE_KEYS
                 .iter()
@@ -878,7 +950,7 @@ impl Viewer {
         let mut viewer_rows: Vec<AnyElement> = Vec::new();
 
         let zoom_label = t("settings.defaultZoom");
-        if matches_query(&query, &[&viewer_title, &zoom_label]) {
+        if matches_choices(&query, &[&viewer_title, &zoom_label], &zoom_options(cx)) {
             let control = ui::select(&page.zoom, "settings-default-zoom", zoom_label.clone(), cx)
                 .disabled(!editable)
                 .into_any_element();
@@ -886,7 +958,11 @@ impl Viewer {
         }
 
         let view_mode_label = t("settings.defaultViewMode");
-        if matches_query(&query, &[&viewer_title, &view_mode_label]) {
+        if matches_choices(
+            &query,
+            &[&viewer_title, &view_mode_label],
+            &view_mode_options(cx),
+        ) {
             let control = ui::select(
                 &page.view_mode,
                 "settings-default-view-mode",
@@ -899,7 +975,11 @@ impl Viewer {
         }
 
         let scroll_label = t("settings.defaultScrollMode");
-        if matches_query(&query, &[&viewer_title, &scroll_label]) {
+        if matches_choices(
+            &query,
+            &[&viewer_title, &scroll_label],
+            &scroll_mode_options(cx),
+        ) {
             let control = ui::select(
                 &page.scroll_mode,
                 "settings-default-scroll-mode",
@@ -1045,7 +1125,11 @@ impl Viewer {
         }
 
         let mem_label = t("settings.tabMemoryPolicy");
-        if matches_query(&query, &[&viewer_title, &mem_label]) {
+        if matches_choices(
+            &query,
+            &[&viewer_title, &mem_label],
+            &tab_memory_options(cx),
+        ) {
             let control = ui::select(
                 &page.tab_memory,
                 "settings-tab-memory",
@@ -1136,7 +1220,11 @@ impl Viewer {
             ));
         }
         let pen_pressure_label = t("settings.penPressure");
-        if matches_query(&query, &[&pen_title, &pen_pressure_label]) {
+        if matches_choices(
+            &query,
+            &[&pen_title, &pen_pressure_label],
+            &pen_pressure_options(cx),
+        ) {
             let control = ui::select(
                 &page.pen_pressure,
                 "settings-pen-pressure",
@@ -1156,7 +1244,11 @@ impl Viewer {
         let perf_intro = t("settings.performanceDescription");
         let perf_label = t("settings.performanceMode");
         let perf_desc = t("settings.performanceModeDescription");
-        if matches_query(&query, &[&perf_title, &perf_intro, &perf_label, &perf_desc]) {
+        if matches_choices(
+            &query,
+            &[&perf_title, &perf_intro, &perf_label, &perf_desc],
+            &performance_mode_options(cx),
+        ) {
             let control = ui::select(
                 &page.performance_mode,
                 "settings-performance-mode",
@@ -1177,6 +1269,64 @@ impl Viewer {
                         .into_any_element(),
                     form_row(perf_label, control, Some(perf_desc)),
                 ],
+            ));
+        }
+
+        // Keyboard Shortcuts (Stable's `SettingsShortcutsPanel.vue`)
+        let keys_title = t("settings.shortcuts");
+        let keys_desc = t("settings.shortcutsDescription");
+        let mut key_rows: Vec<AnyElement> = shortcut_reference(cx)
+            .into_iter()
+            .filter_map(|(key, keys)| {
+                let label = t(key);
+                let mut haystacks = vec![keys_title.as_str(), &keys_desc, &label];
+                haystacks.extend(keys.iter().map(String::as_str));
+                if !matches_query(&query, &haystacks) {
+                    return None;
+                }
+                let row = div()
+                    .id(SharedString::from(format!("settings-shortcut-{key}")))
+                    .role(Role::Group)
+                    .aria_label(format!("{label}: {}", keys.join(" ")))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tokens::SPACE_9XL * scale))
+                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                    .text_color(theme.text)
+                    .child(div().min_w_0().whitespace_normal().child(label))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap(px(tokens::SPACE_SM * scale))
+                            .children(keys.into_iter().map(|part| {
+                                div()
+                                    .px(px(tokens::SPACE_MD * scale))
+                                    .rounded(px(tokens::CONTROL_RADIUS))
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .text_color(theme.muted)
+                                    .child(part)
+                            })),
+                    );
+                Some(row.into_any_element())
+            })
+            .collect();
+        if !key_rows.is_empty() {
+            key_rows.insert(
+                0,
+                div()
+                    .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                    .text_color(theme.muted)
+                    .whitespace_normal()
+                    .child(keys_desc)
+                    .into_any_element(),
+            );
+            sections.push(section_band(
+                "settings-section-shortcuts",
+                keys_title,
+                key_rows,
             ));
         }
 
@@ -1462,7 +1612,45 @@ impl Viewer {
         // 8. About
         let about_title = t("settings.aboutTitle");
         let about_desc = t("settings.aboutDescription");
-        if matches_query(&query, &[&about_title, &about_desc]) {
+        let ack_title = t("about.acknowledgementsHeading");
+        let ack_text = t("about.sentryAcknowledgement.message");
+        let ack_link = t("about.sentryAcknowledgement.linkLabel");
+        let legal_title = t("about.legalHeading");
+        let license_label = t("about.licenseLinkLabel");
+        let notices_label = t("about.thirdPartyNoticesLinkLabel");
+        if matches_query(
+            &query,
+            &[
+                &about_title,
+                &about_desc,
+                &ack_title,
+                &ack_text,
+                &ack_link,
+                &legal_title,
+                &license_label,
+                &notices_label,
+            ],
+        ) {
+            let link = |id: &'static str, label: String| {
+                div()
+                    .id(id)
+                    .role(Role::Link)
+                    .aria_label(label.clone())
+                    .keyboard_control(theme)
+                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                    .text_color(theme.primary)
+                    .underline()
+                    .cursor_pointer()
+                    .child(label)
+            };
+            let heading = |title: String| {
+                div()
+                    .pt(px(tokens::SPACE_9XL * scale))
+                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.strong)
+                    .child(title)
+            };
             sections.push(section_band(
                 "settings-section-about",
                 about_title,
@@ -1487,6 +1675,33 @@ impl Viewer {
                                 .text_color(theme.muted)
                                 .whitespace_normal()
                                 .child(about_desc),
+                        )
+                        .child(heading(ack_title))
+                        .child(
+                            div()
+                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                .text_color(theme.text)
+                                .whitespace_normal()
+                                .child(ack_text),
+                        )
+                        .child(
+                            div().flex().child(
+                                link("settings-about-sentry", ack_link)
+                                    .on_click(|_, _, cx| cx.open_url(SENTRY_URL)),
+                            ),
+                        )
+                        .child(heading(legal_title))
+                        .child(
+                            div().flex().child(
+                                link("settings-about-license", license_label)
+                                    .on_click(|_, _, cx| cx.open_url(LICENSE_URL)),
+                            ),
+                        )
+                        .child(
+                            div().flex().child(
+                                link("settings-about-notices", notices_label)
+                                    .on_click(|_, _, cx| open_third_party_notices(cx)),
+                            ),
                         )
                         .into_any_element(),
                 ],
@@ -1602,6 +1817,66 @@ mod tests {
         assert!(matches_query("dark", &["Theme", "Dark", "Light"]));
         assert!(matches_query("MEMORY", &["Tab Memory Saving"]));
         assert!(!matches_query("whiteboard", &["Theme", "Language"]));
+    }
+
+    #[test]
+    fn settings_query_ignores_accents_and_matches_words_in_any_order() {
+        assert!(matches_query("theme", &["Thème"]));
+        assert!(matches_query("francais", &["Langue", "Français"]));
+        assert!(matches_query("Thème", &["theme"]));
+        assert!(matches_query(
+            "size comfortable",
+            &["Interface Size", "Comfortable"]
+        ));
+        assert!(!matches_query(
+            "size dark",
+            &["Interface Size", "Comfortable"]
+        ));
+    }
+
+    #[gpui::test]
+    fn shortcut_reference_lists_the_bound_keys(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::field::install(cx);
+            crate::shell::commands::bind_keys(cx);
+            let rows = shortcut_reference(cx);
+            let keys = |label: &str| {
+                rows.iter()
+                    .find(|(key, _)| *key == label)
+                    .map(|(_, keys)| keys.join("+"))
+            };
+            let primary = if cfg!(target_os = "macos") {
+                "⌘"
+            } else {
+                "Ctrl"
+            };
+            assert_eq!(keys("menu.paste"), Some(format!("{primary}+V")));
+            let open =
+                crate::shell::commands::Action::Reader(crate::shell::catalog::Command::OpenFile)
+                    .descriptor()
+                    .1;
+            assert_eq!(keys(open), Some(format!("{primary}+O")));
+            let mut labels: Vec<_> = rows.iter().map(|(label, _)| *label).collect();
+            labels.sort_unstable();
+            labels.dedup();
+            assert_eq!(labels.len(), rows.len(), "one row per command");
+        });
+    }
+
+    #[test]
+    fn packaged_notices_sit_in_the_installation_resources() {
+        let (executable, expected) = if cfg!(target_os = "macos") {
+            (
+                "/a/App.app/Contents/MacOS/viewer",
+                "/a/App.app/Contents/Resources/THIRD-PARTY-NOTICES.txt",
+            )
+        } else {
+            ("/a/app/viewer", "/a/app/resources/THIRD-PARTY-NOTICES.txt")
+        };
+        assert_eq!(
+            packaged_notices(Path::new(executable)),
+            Some(PathBuf::from(expected))
+        );
     }
 
     #[test]
@@ -1853,6 +2128,18 @@ mod tests {
             "settings.checkForUpdates",
             "settings.aboutTitle",
             "settings.aboutDescription",
+            "settings.shortcuts",
+            "settings.shortcutsDescription",
+            "about.acknowledgementsHeading",
+            "about.sentryAcknowledgement.message",
+            "about.sentryAcknowledgement.linkLabel",
+            "about.legalHeading",
+            "about.licenseLinkLabel",
+            "about.thirdPartyNoticesLinkLabel",
+            "menu.cut",
+            "menu.copy",
+            "menu.paste",
+            "menu.selectAll",
             "annotations.penTabletMode",
             "annotations.penTabletModeDescription",
             "zoom.fitWidth",

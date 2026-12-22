@@ -30,21 +30,21 @@
 
 ## 5. Strings
 - `ui/` holds no user-facing English literals and never calls `rust-i18n` directly.
-- Callers resolve localized labels from `Settings.active.strings` and pass `SharedString` values or label structs (e.g. `ColorPickerLabels`, `Dialog::new(..., title)`, `MenuItem::new(v, label)`, `ui::tooltip(label, shortcut)`) into `ui/` (`desktop/src/ui/color_picker.rs`, `desktop/src/ui/tooltip.rs`).
+- Callers resolve localized labels from `Settings.active.strings` and pass `SharedString` values or label structs (e.g. `ColorPickerLabels`, `Dialog::new(..., title)`, `MenuItem::new(v, label)`, `TooltipExt::app_tooltip(label, shortcut)`) into `ui/` (`desktop/src/ui/color_picker.rs`, `desktop/src/ui/tooltip.rs`).
 
 ## 6. Icons
 - Every icon uses a `ph:<name>` identifier backed by byte-exact Phosphor SVGs in `desktop/src/shell/icons.rs`, served through `ui::Assets` (`gpui::AssetSource`).
 - `ui/mod.rs::library_icon()` maps `gpui-component`'s internal icon paths (`chevron-right`, `chevron-left`, `check`) onto `ph:` names so Lucide icons never reach users. `every_icon_named_in_the_source_has_an_asset` (`desktop/src/ui/mod.rs`) enforces registration.
 
 ## 7. Layers
-- Floating popups render through `deferred(anchored().position(..).anchor(..).snap_to_window_with_margin(..)).with_priority(100)` (`MENU_PRIORITY` in `desktop/src/ui/menu.rs`, also used in `desktop/src/ui/menu_bar.rs`).
+- Floating popups render through `deferred(anchored().position(..).anchor(..).snap_to_window_with_margin(..)).with_priority(100)` (`MENU_PRIORITY` in `desktop/src/ui/menu.rs`).
 - Mount each `*_layer` (e.g. `ui::menu_layer(&menu, cx)`) once per window at the window/view root so coordinates and z-order stay unambiguous.
 
 ## 8. Keyboard and Focus
 - `ui::install(cx)` strips window-wide (`Root` or unscoped) key bindings installed by `gpui_component::init(cx)` so workspace shortcuts stay owned by Next (`desktop/src/ui/mod.rs::window_wide`). Component-scoped bindings remain active inside their component.
 - Overlays (`ui::Menu`, `ui::Dialog`) save the previously focused `FocusHandle` on open and restore it on dismiss.
 - `ui::Dialog` tracks the caller's focus handle on its surface so focus stays trapped; pass `.keyboard(false)` and `.selected(..)` when the caller routes arrow/Tab/Enter itself (`desktop/src/ui/dialog.rs`).
-- Tooltips suppress themselves while any menu is open (`ui::menu::any_open()` in `desktop/src/ui/tooltip.rs`).
+- Tooltips suppress themselves while any menu is open (`ui::menu::any_open(cx)` in `desktop/src/ui/tooltip.rs`).
 
 ## 9. Tests
 - Install `Settings::load(None)` **before** calling `crate::ui::install(cx)` in every `#[gpui::test]` (`desktop/src/ui/menu.rs::tests::setup`).

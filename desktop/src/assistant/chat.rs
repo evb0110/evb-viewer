@@ -169,7 +169,7 @@ pub struct Conversation {
     pub messages: Vec<Message>,
     pub status: Status,
     pub tool: Option<String>,
-    /// Ordered tool names invoked in the active/latest turn (W39).
+    /// Ordered tool names invoked in this conversation (W39).
     pub tool_history: Vec<String>,
     /// The provider's own id to resume after its process ends.
     pub resumable: Option<String>,
@@ -387,7 +387,6 @@ impl Chats {
             });
         }
         conversation.tool = None;
-        conversation.tool_history.clear();
         // Claude fixes model, effort and Fast mode per process: a change
         // ends it, and the next process resumes the session.
         if conversation.driver == Driver::Claude
@@ -664,6 +663,7 @@ impl Chats {
                 conversation.tool = Some(name.clone());
                 conversation.tool_history.push(name);
             }
+            Ok(Event::ToolDone) => conversation.tool = None,
             Ok(Event::Done) => {
                 end_turn(conversation, &self.scopes);
                 conversation.status = Status::Idle;

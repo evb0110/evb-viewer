@@ -62,6 +62,10 @@ fn numbered_with_notes(path: &Path, count: usize, opening: Option<usize>, notes:
             "<< /Type /Annot /Subtype /Text /Rect [40 130 60 150] /NM (marker-{page}) /Contents (Preserve {page}) /CreationDate (D:20260615213400Z) /M (D:20260616213400Z) >>"
         ));
     }
+    write_pdf(path, objects);
+}
+
+fn write_pdf(path: &Path, mut objects: Vec<String>) {
     // An Info dictionary every rewrite must carry over unchanged.
     objects.push("<< /Title (Numbered fixture) /Author (EVB tests) >>".into());
     let info = objects.len();
@@ -667,7 +671,7 @@ fn labels_bookmarks_and_the_opening_page_save_and_follow_a_page_operation() {
     let mut check = check("metadata", 4);
     check
         .edits
-        .import_metadata(PilotEdit::read_metadata(&check.source).unwrap());
+        .import_metadata(super::metadata::read(&check.source, 4).unwrap());
     let read = check.edits.metadata().clone();
     assert_eq!(read.bookmarks.as_deref(), Some(&[][..]));
     assert_eq!(read.opening, Some(Opening(None)));
@@ -743,4 +747,428 @@ fn labels_bookmarks_and_the_opening_page_save_and_follow_a_page_operation() {
     assert!(check.edits.labels_dirty());
     assert!(check.edits.undo());
     assert!(!check.edits.dirty());
+}
+
+/// Two independently editable FreeText labels share a painted form. The resource
+/// graph fits the inline recovery allowance once, but not a second time.
+fn painted_labels(path: &Path) {
+    let appearance = "0.8 0.9 1 rg 0 0 200 55 re f 0 0.15 0.6 rg 0 0 8 55 re f BT /F 18 Tf 0 g 15 18 Td (Original label) Tj ET";
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+    ];
+    for id in [5, 6] {
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Annots [{id} 0 R] >>"
+        ));
+    }
+    for i in 0..2 {
+        objects.push(format!("<< /Type /Annot /Subtype /FreeText /P {} 0 R /NM (label-{i}) /Contents (Original label) /Rect [30 60 230 115] /DA (/F 18 Tf 0 g) /AP << /N 7 0 R >> >>", 3 + i));
+    }
+    objects.push(format!("<< /Type /XObject /Subtype /Form /BBox [0 0 200 55] /Resources << /Font << /F 8 0 R >> /Extra 9 0 R >> /Length {} >>\nstream\n{appearance}\nendstream", appearance.len()));
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >>".into());
+    let size = 600 * 1024;
+    objects.push(format!(
+        "<< /Length {size} >>\nstream\n{}\nendstream",
+        "x".repeat(size)
+    ));
+    write_pdf(path, objects);
+}
+
+#[test]
+#[ignore = "requires evb-engine, pdftoppm and EVB_PAGES_CHECK_DIR"]
+fn label_write_restores_both_painted_forms_after_edit_save_undo_save() {
+    let mut doc = check_pdf("painted-labels", painted_labels);
+    let pages = boxes(&doc);
+    let render = |page: usize| {
+        let result = Command::new("pdftoppm")
+            .args(["-r", "72", "-f", &page.to_string(), "-singlefile"])
+            .arg(&doc.source)
+            .output()
+            .unwrap();
+        assert!(result.status.success() && result.stdout.starts_with(b"P6"));
+        result.stdout
+    };
+    let originals = [render(1), render(2)];
+    for (i, page) in pages.iter().enumerate() {
+        let entity = doc.edits.get(&format!("label-{i}")).unwrap();
+        assert_eq!(entity.fields.contains_key("recoveryData"), i == 0);
+        let mut draft = super::NoteDraft::editing(entity).unwrap();
+        draft.text = "Changed label".into();
+        doc.edits
+            .accept_note(PilotEdit::prepare_note(draft, *page).unwrap())
+            .unwrap();
+    }
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    for (i, original) in originals.iter().enumerate() {
+        assert!(&render(i + 1) != original, "edit on page {}", i + 1);
+    }
+    assert!(doc.edits.undo() && doc.edits.undo());
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    for (i, original) in originals.iter().enumerate() {
+        assert!(
+            &render(i + 1) == original,
+            "original appearance on page {}",
+            i + 1
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_commits_style_and_text_together_and_undo_restores_both() {
+    let mut doc = check("styled-label", 1);
+    let pages = boxes(&doc);
+    doc.edits
+        .free_text(0, pages[0], [10., 50., 180., 80.], 14., "Before")
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let mut doc = check_pdf("styled-label-reopened", |path| {
+        fs::copy(&doc.source, path).unwrap();
+    });
+    let original = doc.edits.live().next().unwrap().clone();
+    let mut draft = super::NoteDraft::editing(&original).unwrap();
+    draft.text = "After".into();
+    draft.restyle_label("fontSize", serde_json::json!(22.));
+    draft.restyle_label("color", serde_json::json!("#123456"));
+    doc.edits
+        .accept_note(PilotEdit::prepare_note(draft, pages[0]).unwrap())
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
+    assert_eq!(saved.fields["text"], "After");
+    assert_eq!(saved.fields["fontSize"].as_f64(), Some(22.));
+    assert_eq!(saved.fields["color"], "#123456");
+    assert!(doc.edits.undo() && !doc.edits.can_undo());
+    let undone = doc.edits.get(&original.identity.id).unwrap();
+    for field in ["text", "color", "fontSize", "rect"] {
+        assert_eq!(undone.fields[field], original.fields[field]);
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_fits_a_dragged_draft_and_undo_restores_its_original_box() {
+    let mut doc = check("dragged-label", 1);
+    let page = boxes(&doc)[0];
+    doc.edits
+        .free_text(0, page, [10., 50., 180., 80.], 14., "Before")
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &[page]).unwrap();
+    let mut doc = check_pdf("dragged-label-reopened", |path| {
+        fs::copy(&doc.source, path).unwrap();
+    });
+    let original = doc.edits.live().next().unwrap().clone();
+    let mut draft = super::NoteDraft::editing(&original).unwrap();
+    draft.text = "After\nMoving".into();
+    draft.restyle_label("fontSize", serde_json::json!(18.));
+    draft.restyle_label(
+        "rect",
+        serde_json::json!({"left":0.2,"top":0.25,"width":0.4,"height":0.16}),
+    );
+    let prepared = PilotEdit::prepare_note(draft, page).unwrap();
+    doc.edits.accept_note(prepared).unwrap();
+    doc.edits.save(None, &doc.revision, &[page]).unwrap();
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
+    assert_eq!(saved.fields["text"], "After\nMoving");
+    assert_eq!(saved.fields["fontSize"].as_f64(), Some(18.));
+    let rect = super::kinds::bounds(&saved).unwrap();
+    assert!((rect.left - 0.2).abs() < 0.001 && (rect.top - 0.25).abs() < 0.001);
+    assert!((rect.width - 0.4).abs() < 0.001 && rect.height > 0.25);
+    assert!(doc.edits.undo() && !doc.edits.can_undo());
+    let restored = doc.edits.get(&original.identity.id).unwrap();
+    for key in ["text", "fontSize", "rect"] {
+        assert_eq!(restored.fields[key], original.fields[key]);
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_grows_a_reopened_box_at_the_chosen_type_size() {
+    let mut doc = check_pdf("long-label", |path| {
+        write_pdf(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>".into(),
+            ],
+        )
+    });
+    let pages = boxes(&doc);
+    doc.edits
+        .free_text(0, pages[0], [60., 660., 330., 696.], 22., "First")
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let mut doc = check_pdf("long-label-reopened", |path| {
+        fs::copy(&doc.source, path).unwrap();
+    });
+    let original = doc.edits.live().next().unwrap().clone();
+    assert_eq!(original.fields["fontSize"].as_f64(), Some(22.));
+    let mut draft = super::NoteDraft::editing(&original).unwrap();
+    draft.text = (1..=8)
+        .map(|n| format!("Line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    doc.edits
+        .accept_note(PilotEdit::prepare_note(draft, pages[0]).unwrap())
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
+    assert_eq!(saved.identity.pdf_ref, original.identity.pdf_ref);
+    assert_eq!(saved.fields["fontSize"].as_f64(), Some(22.));
+    let before = super::kinds::bounds(&original).unwrap();
+    let after = super::kinds::bounds(&saved).unwrap();
+    assert!(after.height > before.height * 6.);
+    assert!((after.width - before.width).abs() < 1e-5 && (after.top - before.top).abs() < 1e-5);
+    assert!(doc.edits.undo());
+    let undone = doc.edits.get(&original.identity.id).unwrap();
+    assert_eq!(undone.fields["text"], "First");
+    assert!((super::kinds::bounds(undone).unwrap().height - before.height).abs() < 1e-5);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_keeps_the_width_and_direction_of_a_quarter_turned_drag() {
+    use super::geometry::{Rect, label_page};
+    let mut doc = check("turned-labels", 2);
+    let pages = boxes(&doc);
+    for (i, rotation) in [270, 90].into_iter().enumerate() {
+        let page = pages[i];
+        let upright = label_page(page, rotation);
+        // Drag 180 points across the top of the turned page. Only the
+        // painted rectangle must be inside the page after the turn.
+        let displayed = Rect {
+            left: 0.05,
+            top: 0.05,
+            width: 0.9,
+            height: 0.12,
+        };
+        let mut draft =
+            super::NoteDraft::label(i as u32, displayed.label_in(upright, page), 18., rotation);
+        draft.text = "Turn test".into();
+        doc.edits
+            .accept_note(PilotEdit::prepare_note(draft, page).unwrap())
+            .unwrap();
+    }
+    let accessible = doc.edits.note_edits(&pages).added;
+    assert_eq!(accessible.len(), 2);
+    for note in accessible {
+        let [l, b, r, t] = note.rect;
+        assert!((r - l - 36.).abs() < 0.01 && (t - b - 180.).abs() < 0.01);
+    }
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(saved.len(), 2);
+    for (i, rotation) in [270, 90].into_iter().enumerate() {
+        assert_eq!(saved[i].fields["rotation"], rotation);
+        assert_eq!(saved[i].fields["fontSize"].as_f64(), Some(18.));
+        let frame = super::kinds::bounds(&saved[i])
+            .unwrap()
+            .label_in(pages[i], label_page(pages[i], rotation));
+        assert!((frame.width * 200. - 180.).abs() < 0.01);
+        assert!((frame.left - 0.05).abs() < 1e-5 && (frame.top - 0.05).abs() < 1e-5);
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn image_placement_saves_the_free_turn_and_preserves_the_source_size() {
+    let mut doc = check("free-turn", 1);
+    let pages = boxes(&doc);
+    let mut png = Vec::new();
+    let pixels = image::RgbaImage::from_fn(120, 60, |x, _| {
+        if x < 60 {
+            image::Rgba([240, 12, 18, 255])
+        } else {
+            image::Rgba([0, 24, 240, 255])
+        }
+    });
+    pixels
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let mut draft = PilotEdit::image_draft(0, pages[0], &png).unwrap();
+    let frame = super::kinds::handles::Frame::of(&draft, pages[0]).unwrap();
+    let (sin, cos) = 32.5_f64.to_radians().sin_cos();
+    let end = [0.5 + sin * 40. / 300., 0.5 - cos * 40. / 200.];
+    draft
+        .fields
+        .extend(frame.turn_drag([0.5, 0.3], end, false).unwrap());
+    doc.edits.accept_image(draft).unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(saved.len(), 1);
+    let after = super::kinds::handles::Frame::of(&saved[0], pages[0]).unwrap();
+    assert!((after.rotation - 32.5).abs() < 0.001);
+    assert!((after.rect.width - frame.rect.width).abs() < 1e-5);
+    assert!((after.rect.height - frame.rect.height).abs() < 1e-5);
+}
+
+/// ED-36: editing a partial inventory must never turn an omission into a deletion.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn unscanned_annotations_survive_edits_save_delete_and_undo() {
+    const COUNT: usize = 2280;
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("partial.pdf");
+    numbered_with_notes(&source, COUNT, None, &[0, COUNT - 1]);
+    let store =
+        Store::open(&PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("partial"))
+            .unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    let (entities, inventory, _) =
+        super::kinds::read_inventory(&source, COUNT, 1, &crate::jobs::Stop::default(), 1).unwrap();
+    assert!(!inventory.complete);
+    assert_eq!(entities.len(), 1);
+    assert_eq!(entities[0].page_index, 0);
+    edits.import(entities, &revision).unwrap();
+    let mut check = Check {
+        original: fs::read(&source).unwrap(),
+        source,
+        revision,
+        edits,
+    };
+    let verify = |pdf: &Path, last: usize| {
+        let saved = PilotEdit::read_annotations(pdf).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0].fields["contents"], "Edited");
+        assert_eq!(saved[1].identity.id, "marker-2279");
+        assert_eq!(saved[1].fields["contents"], "Preserve 2279");
+        assert_eq!(saved[1].page_index as usize, last - 1);
+        let output = Command::new("pdftotext")
+            .args(["-f", &last.to_string(), "-l", &last.to_string()])
+            .arg(pdf)
+            .arg("-")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "Page number 2280"
+        );
+    };
+    check
+        .edits
+        .update(
+            "marker-0",
+            [("contents".into(), "Edited".into())].into_iter().collect(),
+        )
+        .unwrap();
+    check
+        .edits
+        .save(None, &check.revision, &boxes(&check))
+        .unwrap();
+    verify(&check.source, COUNT);
+    fs::copy(&check.source, root.join("saved.pdf")).unwrap();
+    run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
+    verify(&current(&check), COUNT - 1);
+    check
+        .edits
+        .save(None, &check.revision, &boxes(&check))
+        .unwrap();
+    verify(&check.source, COUNT - 1);
+    fs::copy(&check.source, root.join("deleted.pdf")).unwrap();
+    assert!(check.edits.undo());
+    verify(&current(&check), COUNT);
+    check
+        .edits
+        .save(None, &check.revision, &boxes(&check))
+        .unwrap();
+    verify(&check.source, COUNT);
+}
+
+/// ED-36: a large book with few notes still has a complete editable inventory.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn large_book_includes_notes_after_page_two_thousand() {
+    const COUNT: usize = 2280;
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("large.pdf");
+    numbered_with_notes(&source, COUNT, None, &[0, COUNT - 1]);
+    let (entities, inventory, _) = super::kinds::read_inventory(
+        &source,
+        COUNT,
+        1,
+        &crate::jobs::Stop::default(),
+        super::MAX_ANNOTATION_RECORDS,
+    )
+    .unwrap();
+    assert!(inventory.complete, "{inventory:?}");
+    assert_eq!(inventory.scanned_page_count, COUNT);
+    assert_eq!(entities.len(), 2);
+    assert_eq!(entities[1].identity.id, "marker-2279");
+    assert_eq!(entities[1].page_index as usize, COUNT - 1);
+    assert_eq!(entities[1].fields["contents"], "Preserve 2279");
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_recovers_a_second_edit_before_the_first_save() {
+    use crate::store::directory::DocumentDirectory;
+    let name = "recover-label";
+    let mut doc = check(name, 1);
+    let pages = boxes(&doc);
+    doc.edits
+        .free_text(0, pages[0], [10., 50., 180., 80.], 14., "First")
+        .unwrap();
+    let first = doc.edits.live().next().unwrap().clone();
+    let mut draft = super::NoteDraft::editing(&first).unwrap();
+    draft.text = "Second".into();
+    draft.restyle_label("fontSize", serde_json::json!(22.));
+    draft.restyle_label("color", serde_json::json!("#123456"));
+    let permit = Arc::new(());
+    doc.edits
+        .store_drafts(
+            &doc.revision,
+            &[("right".into(), draft)].into(),
+            &Arc::downgrade(&permit),
+        )
+        .unwrap();
+    let id = doc.edits.directory_id().unwrap();
+    drop(doc.edits);
+
+    let store =
+        Store::open(&PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join(name)).unwrap();
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (mut edits, mut notes) =
+        PilotEdit::recover(doc.source.clone(), &store, directory, "left", |_| {
+            Some(pages[0])
+        })
+        .unwrap();
+    edits
+        .import(
+            PilotEdit::read_annotations(&doc.source).unwrap(),
+            &doc.revision,
+        )
+        .unwrap();
+    edits.regenerate_previews(|_| Some(pages[0]));
+    assert_eq!(edits.live().count(), 1);
+    assert_eq!(edits.get(&first.identity.id).unwrap().fields, first.fields);
+    assert!(edits.preview(&first).is_some());
+    assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
+    let note = notes.remove("right").unwrap();
+    assert_eq!(note.text, "Second");
+    assert!(!edits.can_undo());
+    edits
+        .accept_note(PilotEdit::prepare_note(note, pages[0]).unwrap())
+        .unwrap();
+    edits.save(None, &doc.revision, &pages).unwrap();
+    let read = || {
+        let mut labels = PilotEdit::read_annotations(&doc.source).unwrap();
+        assert_eq!(labels.len(), 1);
+        let label = labels.remove(0);
+        assert_eq!(label.identity.id, first.identity.id);
+        label.fields
+    };
+    let saved = read();
+    assert_eq!(saved["text"], "Second");
+    assert_eq!(saved["fontSize"].as_f64(), Some(22.));
+    assert_eq!(saved["color"], "#123456");
+    assert!(edits.undo() && !edits.can_undo());
+    edits.save(None, &doc.revision, &pages).unwrap();
+    let undone = read();
+    assert_eq!(undone["text"], "First");
+    assert_eq!(undone["fontSize"].as_f64(), Some(14.));
+    assert_eq!(undone["color"], "#111827");
 }

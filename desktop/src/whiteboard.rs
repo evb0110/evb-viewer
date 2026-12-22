@@ -79,13 +79,33 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
-/// Formats `"Whiteboard YYYY-MM-DD HH.MM"` from epoch seconds (`whiteboardBaseName`).
+/// Breaks `unix_secs` into local `(year, month, day, hour, minute)` via the
+/// shared `local_time` helper (`jiff`) so non-UTC offsets, midnight rollovers,
+/// and DST match Stable's `whiteboardBaseName(new Date())`.
+fn local_calendar_parts(unix_secs: i64) -> Option<(i64, u32, u32, u32, u32)> {
+    let dt = unix_secs
+        .checked_mul(1_000)
+        .and_then(crate::local_time::local_datetime)?;
+    Some((
+        i64::from(dt.year()),
+        u32::try_from(dt.month()).ok()?,
+        u32::try_from(dt.day()).ok()?,
+        u32::try_from(dt.hour()).ok()?,
+        u32::try_from(dt.minute()).ok()?,
+    ))
+}
+
+/// Formats `"Whiteboard YYYY-MM-DD HH.MM"` in local time from epoch seconds
+/// (`whiteboardBaseName`), falling back to UTC only if the OS rejects the timestamp.
 pub fn whiteboard_base_name_at(unix_secs: i64) -> String {
-    let days = unix_secs.div_euclid(86_400);
-    let rem = unix_secs.rem_euclid(86_400);
-    let hour = rem / 3_600;
-    let minute = (rem % 3_600) / 60;
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day, hour, minute) = local_calendar_parts(unix_secs).unwrap_or_else(|| {
+        let days = unix_secs.div_euclid(86_400);
+        let rem = unix_secs.rem_euclid(86_400);
+        let hour = (rem / 3_600) as u32;
+        let minute = ((rem % 3_600) / 60) as u32;
+        let (year, month, day) = civil_from_days(days);
+        (year, month, day, hour, minute)
+    });
     format!("Whiteboard {year:04}-{month:02}-{day:02} {hour:02}.{minute:02}")
 }
 
@@ -227,28 +247,92 @@ mod tests {
     #[test]
     fn create_whiteboard_file_creates_unique_names_and_is_recognized() {
         let dir = tempfile::tempdir().unwrap();
-        // 2026-12-21 12:30:00 UTC
+        // 2026-12-21 12:30:00 UTC (formatted in the host's local timezone).
         let ts = 1_797_856_200_i64;
-        assert_eq!(whiteboard_base_name_at(ts), "Whiteboard 2026-12-21 12.30");
+        let base = whiteboard_base_name_at(ts);
+        assert!(matches_whiteboard_file_name(&format!("{base}.pdf")));
 
         let first = create_whiteboard_file_at(dir.path(), ts).unwrap();
         let second = create_whiteboard_file_at(dir.path(), ts).unwrap();
         assert_eq!(
             first.file_name().unwrap().to_str().unwrap(),
-            "Whiteboard 2026-12-21 12.30.pdf"
+            format!("{base}.pdf")
         );
         assert_eq!(
             second.file_name().unwrap().to_str().unwrap(),
-            "Whiteboard 2026-12-21 12.30 (2).pdf"
+            format!("{base} (2).pdf")
         );
         assert!(is_whiteboard_path(&first));
         assert!(is_whiteboard_path(&second));
         assert!(fs::read(&first).unwrap().starts_with(b"%PDF-1.7\n"));
 
         // A copy saved elsewhere is an ordinary PDF, not a whiteboard.
-        let copy = dir.path().join("Whiteboard 2026-12-21 12.30.pdf");
+        let copy = dir.path().join(format!("{base}.pdf"));
         assert!(!is_whiteboard_path(&copy));
         let renamed = dir.path().join(WHITEBOARD_DIRECTORY_NAME).join("notes.pdf");
         assert!(!is_whiteboard_path(&renamed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn whiteboard_base_name_uses_local_time_across_midnight_and_dst() {
+        // Subprocess probe avoids mutating process-wide TZ in parallel test threads.
+        if let Ok(zone) = std::env::var("EVB_WHITEBOARD_TZ_PROBE") {
+            match zone.as_str() {
+                "yerevan" => {
+                    // 2026-12-21 21:43:00 UTC -> 2026-12-22 01:43 in Asia/Yerevan (UTC+4, across midnight).
+                    assert_eq!(
+                        whiteboard_base_name_at(1_797_889_380),
+                        "Whiteboard 2026-12-22 01.43"
+                    );
+                }
+                "new_york" => {
+                    // Spring-forward DST 2026-03-08: 06:30Z -> 01:30 EST; 07:30Z -> 03:30 EDT.
+                    assert_eq!(
+                        whiteboard_base_name_at(1_772_951_400),
+                        "Whiteboard 2026-03-08 01.30"
+                    );
+                    assert_eq!(
+                        whiteboard_base_name_at(1_772_955_000),
+                        "Whiteboard 2026-03-08 03.30"
+                    );
+                    // Cross-midnight negative offset: 2026-07-02 02:15Z -> 2026-07-01 22:15 EDT.
+                    assert_eq!(
+                        whiteboard_base_name_at(1_782_958_500),
+                        "Whiteboard 2026-07-01 22.15"
+                    );
+                    // Fall-back DST 2026-11-01: 05:30Z (EDT) and 06:30Z (EST) both format as 01.30.
+                    assert_eq!(
+                        whiteboard_base_name_at(1_793_511_000),
+                        "Whiteboard 2026-11-01 01.30"
+                    );
+                    assert_eq!(
+                        whiteboard_base_name_at(1_793_514_600),
+                        "Whiteboard 2026-11-01 01.30"
+                    );
+                }
+                other => panic!("unknown probe zone {other}"),
+            }
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        for (probe, tz) in [
+            ("yerevan", "Asia/Yerevan"),
+            ("new_york", "America/New_York"),
+        ] {
+            let out = std::process::Command::new(&exe)
+                .arg("--exact")
+                .arg("whiteboard::tests::whiteboard_base_name_uses_local_time_across_midnight_and_dst")
+                .env("EVB_WHITEBOARD_TZ_PROBE", probe)
+                .env("TZ", tz)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "TZ={tz} probe failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 }

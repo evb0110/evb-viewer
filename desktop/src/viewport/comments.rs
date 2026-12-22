@@ -8,7 +8,6 @@
 //! position while changing the filter resets it to the top.
 use super::{Viewer, tab::Panel};
 use crate::{
-    field::Field,
     history::annotations::{Entity, Kind},
     pilot_edit::{InventoryOmission, kinds},
     shell::{
@@ -16,22 +15,19 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui::tokens,
+    ui::{self, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Focusable, FontWeight, HighlightStyle, ListAlignment,
     ListState, Pixels, Role, StyledText, canvas, div, list, prelude::*, px, rgba,
 };
 use serde_json::{Value, json};
-use std::{
-    collections::hash_map::DefaultHasher,
-    hash::{Hash, Hasher},
-    ops::Range,
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
+
+type RowFocusMap = Rc<RefCell<HashMap<String, (gpui::FocusHandle, gpui::FocusHandle)>>>;
 
 /// Shape style metadata rendered when a shape annotation has no comment text.
-#[derive(Clone, Hash, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct ShapeStyle {
     stroke_color: Option<[u8; 3]>,
     fill_color: Option<[u8; 3]>,
@@ -57,7 +53,7 @@ impl ShapeStyle {
 }
 
 /// One row of the panel, read from its annotation.
-#[derive(Clone, Hash)]
+#[derive(Clone)]
 struct Row {
     id: String,
     page: u32,
@@ -73,8 +69,20 @@ struct Row {
     deletable: bool,
 }
 
+/// One preparation per document, edit generation, filter and language.
+/// Selection is painted by the row renderer and leaves scroll and layout intact.
+pub(super) struct NoteList {
+    document: gpui::EntityId,
+    generation: u64,
+    query: String,
+    language: usize,
+    rows: Rc<Vec<Row>>,
+    focuses: RowFocusMap,
+    state: ListState,
+}
+
 impl Row {
-    // Selection only changes the border. Keep it out of the list's layout key
+    // Selection only changes the paint. Keep it out of the list's layout key
     // so a press on a scrolled row doesn't jump back to the top.
     fn selected(&self, selection: Option<&str>) -> bool {
         selection == Some(self.id.as_str())
@@ -250,16 +258,12 @@ fn shape_style(entity: &Entity, text: &str) -> Option<ShapeStyle> {
         return None;
     }
     let stroke_color = kinds::rgb(entity.fields.get("strokeColor"));
-    let fill_color = entity
-        .fields
-        .get("fillColor")
-        .filter(|v| v.as_str() != Some("transparent"))
-        .and_then(|v| kinds::rgb(Some(v)));
+    let fill_color = kinds::rgb(entity.fields.get("fill"));
     let stroke_width_tenths = entity
         .fields
         .get("strokeWidth")
         .and_then(Value::as_f64)
-        .filter(|w| w.is_finite() && *w > 0.0)
+        .filter(|w| w.is_finite() && *w >= 0.0)
         .map(|w| (w * 10.0).round() as u32);
     if stroke_color.is_none() && fill_color.is_none() && stroke_width_tenths.is_none() {
         return None;
@@ -374,30 +378,92 @@ fn matches(row: &Row, query: &str, kind: &str, strings: &Strings) -> bool {
             .any(|token| token.contains(query))
 }
 
-impl Viewer {
-    /// Count of live annotations for the sidebar header summary.
-    pub(super) fn live_annotation_count(&self) -> Option<usize> {
-        let edits = self.document.as_ref()?.edits.as_ref()?;
-        edits.ready().then(|| edits.live().count())
+impl super::tab::Sidebar {
+    pub(super) fn notes_filter(
+        &mut self,
+        cx: &mut Context<Viewer>,
+    ) -> gpui::Entity<ui::SearchField> {
+        self.notes_query
+            .get_or_insert_with(|| {
+                let label = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .text("annotations.searchAnnotations")
+                    .to_owned();
+                let filter = ui::SearchField::new("", label, cx);
+                cx.subscribe(&filter, |_, _, _: &ui::SearchChanged, cx| cx.notify())
+                    .detach();
+                filter
+            })
+            .clone()
     }
+}
 
+impl Viewer {
     /// The rows in view: live annotations ordered by page, creation time, then
     /// source order, filtered by the query.
-    fn note_rows(&self, query: &str, cx: &gpui::App) -> Option<Vec<Row>> {
+    fn note_rows(
+        &mut self,
+        query: &str,
+        cx: &gpui::App,
+    ) -> Option<(Rc<Vec<Row>>, RowFocusMap, ListState)> {
+        let document = self.shared()?.entity_id();
         let edits = self.document.as_ref()?.edits.as_ref()?;
-        if !edits.ready() {
-            return None;
-        }
+        let generation = edits.generation();
         let strings = &cx.global::<Settings>().active.strings;
-        let query = query.trim().to_lowercase();
+        let language = strings.language;
+        let sidebar = self.tab.sidebar.as_mut()?;
+        let same_document = sidebar
+            .notes
+            .as_ref()
+            .filter(|list| list.document == document);
+        let previous = same_document.filter(|list| list.query == query);
+        if let Some(list) = previous
+            && list.generation == generation
+            && list.language == language
+        {
+            return Some((list.rows.clone(), list.focuses.clone(), list.state.clone()));
+        }
         let mut rows: Vec<Row> = edits
             .live()
             .enumerate()
             .map(|(source_index, entity)| row(entity, source_index))
+            .filter(|row| matches(row, query, strings.text(row.kind), strings))
             .collect();
         rows.sort_by(compare_rows);
-        rows.retain(|row| matches(row, &query, strings.text(row.kind), strings));
-        Some(rows)
+        let state = ListState::new(rows.len(), ListAlignment::Top, px(200.));
+        if let Some(list) = previous
+            && !rows.is_empty()
+        {
+            let mut scroll = list.state.logical_scroll_top();
+            scroll.item_ix = scroll.item_ix.min(rows.len() - 1);
+            state.scroll_to(scroll);
+        }
+        // Reuse existing focus handles keyed by annotation id so edits to other
+        // annotations, query changes, or language switches never drop focus, and
+        // allocate handles lazily only when a row is first drawn.
+        let focuses = match same_document {
+            Some(list) => {
+                list.focuses
+                    .borrow_mut()
+                    .retain(|id, _| edits.get(id).is_some());
+                list.focuses.clone()
+            }
+            None => Rc::new(RefCell::new(HashMap::new())),
+        };
+        let rows = Rc::new(rows);
+        sidebar.notes = Some(NoteList {
+            document,
+            generation,
+            query: query.to_owned(),
+            language,
+            rows: rows.clone(),
+            focuses: focuses.clone(),
+            state: state.clone(),
+        });
+        self.clear_note_bounds();
+        Some((rows, focuses, state))
     }
 
     /// A row's press: the view goes to the annotation's page, with the annotation in view, and selects it.
@@ -437,9 +503,68 @@ impl Viewer {
         }
     }
 
-    fn delete_note(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn delete_note(&mut self, id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let neighbor_id = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|sidebar| sidebar.notes.as_ref())
+            .and_then(|list| {
+                let pos = list.rows.iter().position(|row| row.id == id)?;
+                list.rows
+                    .get(pos + 1)
+                    .or_else(|| pos.checked_sub(1).and_then(|prev| list.rows.get(prev)))
+                    .map(|row| row.id.clone())
+            });
+        let row_had_focus = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|sidebar| sidebar.notes.as_ref())
+            .and_then(|list| list.focuses.borrow().get(id).cloned())
+            .is_some_and(|(row_focus, delete_focus)| {
+                row_focus.contains_focused(window, cx) || delete_focus.is_focused(window)
+            });
         self.editor.select(Some(id.to_owned()));
         self.delete_annotation(cx);
+        if self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.edits.as_ref())
+            .is_some_and(|edits| edits.get(id).is_some())
+        {
+            return;
+        }
+        if row_had_focus {
+            if let Some(next_id) = neighbor_id {
+                let next_focus = self
+                    .tab
+                    .sidebar
+                    .as_ref()
+                    .and_then(|sidebar| sidebar.notes.as_ref())
+                    .map(|list| {
+                        list.focuses
+                            .borrow_mut()
+                            .entry(next_id)
+                            .or_insert_with(|| {
+                                (
+                                    cx.focus_handle().tab_stop(true),
+                                    cx.focus_handle().tab_stop(true),
+                                )
+                            })
+                            .0
+                            .clone()
+                    });
+                if let Some(handle) = next_focus {
+                    window.focus(&handle, cx);
+                    return;
+                }
+            }
+            if let Some(sidebar) = self.tab.sidebar.as_mut() {
+                let filter_focus = sidebar.notes_filter(cx).focus_handle(cx);
+                window.focus(&filter_focus, cx);
+            }
+        }
     }
 
     /// The Annotations tab's body: its filter and the rows.
@@ -453,44 +578,114 @@ impl Viewer {
         let Some(sidebar) = self.tab.sidebar.as_mut() else {
             return div().into_any_element();
         };
-        let field = sidebar
-            .notes_query
-            .get_or_insert_with(|| cx.new(|cx| Field::sidebar("", cx)))
-            .clone();
-        let query = field.read(cx).text().to_owned();
-        let normalized_query = query.trim().to_lowercase();
-        let rows = self.note_rows(&query, cx);
-        let inventory_notice = self
-            .shared()
-            .and_then(|shared| shared.read(cx).inventory().cloned())
-            .filter(|inventory| !inventory.complete)
-            .map(|inventory| {
-                let mut details = Vec::new();
-                if inventory
-                    .omissions
-                    .contains(&InventoryOmission::DocumentParseFailure)
-                {
-                    details.push(
-                        strings
-                            .text("annotations.inventoryIncompleteDocumentParseFailure")
-                            .to_owned(),
-                    );
-                }
-                if inventory.omissions.contains(&InventoryOmission::PageCap)
-                    || inventory.omissions.contains(&InventoryOmission::RecordCap)
-                {
-                    details.push(
-                        strings
-                            .text("annotations.inventoryIncompleteScanLimit")
-                            .to_owned(),
-                    );
-                }
+        let field = sidebar.notes_filter(cx);
+        let normalized_query = field.read(cx).text(cx).trim().to_lowercase();
+        let rows = self.note_rows(&normalized_query, cx);
+        let count = rows.as_ref().map_or(0, |(rows, _, _)| rows.len());
+        let filtered = !normalized_query.is_empty();
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(|| "notes-filter-slot".into())
+                    .child(
+                        ui::search_field(
+                            &field,
+                            "notes-filter",
+                            strings.text("sidebar.searchAnnotations").to_owned(),
+                            strings.text("search.clearSearchLabel").to_owned(),
+                            cx,
+                        )
+                        .icon(None),
+                    ),
+            )
+            .when(count > 0 || filtered, |h| {
+                h.child(
+                    div()
+                        .id("notes-count")
+                        .role(Role::Status)
+                        .aria_label(format!("({count})"))
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .child(format!("({count})")),
+                )
+            });
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(header);
+        let Some(shared) = self.shared().cloned() else {
+            self.clear_note_bounds();
+            return panel.into_any_element();
+        };
+        let loading = shared.read(cx).importing_annotations();
+        let show_loading = self.notes_loading.active(loading, cx);
+        let inventory = shared.read(cx).inventory().filter(|inv| !inv.complete);
+        if show_loading {
+            let cancel = shared.clone();
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("notes-loading")
+                            .role(Role::Status)
+                            .aria_label(strings.text("common.loading").to_owned())
+                            .flex_1()
+                            .text_sm()
+                            .text_color(theme.muted)
+                            .child(strings.text("common.loading").to_owned()),
+                    )
+                    .child(
+                        ui::IconButton::new(
+                            "notes-cancel",
+                            "ph:x",
+                            strings.text("common.cancel").to_owned(),
+                        )
+                        .on_click(move |_, _, cx| {
+                            cancel.update(cx, |doc, cx| doc.cancel_import(cx))
+                        }),
+                    ),
+            );
+        }
+        if let Some(inv) = inventory {
+            let capped = inv.omissions.contains(&InventoryOmission::RecordCap);
+            let detail = if capped {
+                format!(
+                    "{} ({}/{})",
+                    strings.text("annotations.inventoryIncompleteScanLimit"),
+                    crate::pilot_edit::MAX_ANNOTATION_RECORDS,
+                    inv.total_records
+                )
+            } else if inv.omissions.contains(&InventoryOmission::Cancelled) {
+                strings.text("annotations.replyStatus.cancelled").to_owned()
+            } else {
+                strings
+                    .text("annotations.inventoryIncompleteDocumentParseFailure")
+                    .to_owned()
+            };
+            panel = panel.child(
                 div()
                     .id("notes-inventory-incomplete")
                     .role(Role::Status)
+                    .aria_label(format!(
+                        "{} · {detail}",
+                        strings.text("annotations.inventoryIncompleteTitle")
+                    ))
                     .flex()
-                    .flex_col()
-                    .gap_1()
+                    .gap_1p5()
                     .p_2()
                     .rounded_md()
                     .border_1()
@@ -498,152 +693,204 @@ impl Viewer {
                     .bg(theme.elevated)
                     .text_xs()
                     .child(
-                        div().font_weight(FontWeight::SEMIBOLD).child(
-                            strings
-                                .text("annotations.inventoryIncompleteTitle")
-                                .to_owned(),
-                        ),
+                        gpui::svg()
+                            .path("ph:warning-circle")
+                            .flex_none()
+                            .size(px(16.))
+                            .text_color(rgba(palette.warning)),
                     )
-                    .children(
-                        details
-                            .into_iter()
-                            .map(|detail| div().text_color(theme.muted).child(detail)),
-                    )
-            });
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted)
-                    .child(strings.text("sidebar.searchAnnotations").to_owned()),
-            )
-            .child(field);
-        let Some(rows) = rows else {
-            self.clear_note_bounds();
-            let show_loading = self.notes_loading.active(true, cx);
-            return div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(header)
-                .when(show_loading, |panel| {
-                    panel.child(
+                    .child(
                         div()
-                            .text_sm()
-                            .text_color(theme.muted)
-                            .child(strings.text("common.loading").to_owned()),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div().font_weight(FontWeight::SEMIBOLD).child(
+                                    strings
+                                        .text("annotations.inventoryIncompleteTitle")
+                                        .to_owned(),
+                                ),
+                            )
+                            .child(div().text_color(theme.muted).child(detail)),
                     )
-                })
-                .into_any_element();
+                    .when(!capped, |d| {
+                        d.child(
+                            ui::IconButton::new(
+                                "notes-retry",
+                                "ph:arrows-clockwise",
+                                strings.text("common.retry").to_owned(),
+                            )
+                            .on_click(move |_, _, cx| shared.update(cx, |doc, cx| doc.import(cx))),
+                        )
+                    }),
+            );
+        }
+        let Some((rows, focuses, state)) = rows else {
+            self.clear_note_bounds();
+            return panel.into_any_element();
         };
-        self.notes_loading.active(false, cx);
         if rows.is_empty() {
             self.clear_note_bounds();
-            let (title, hint) = if normalized_query.is_empty() {
-                (
-                    "annotations.noAnnotationsFound",
-                    "annotations.noAnnotationsHint",
-                )
+            if loading || inventory.is_some() {
+                return panel.into_any_element();
+            }
+            let title = if filtered {
+                "annotations.noMatchingAnnotations"
             } else {
-                ("annotations.noMatchingAnnotations", "")
+                "annotations.noAnnotationsFound"
             };
-            return div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(header)
-                .children(inventory_notice)
+            return panel
                 .child(
                     div()
                         .id("notes-empty")
                         .role(Role::Status)
+                        .aria_label(strings.text(title).to_owned())
                         .flex()
                         .flex_col()
                         .gap_1()
                         .text_sm()
                         .child(strings.text(title).to_owned())
-                        .when(!hint.is_empty(), |d| {
+                        .when(!filtered, |d| {
+                            d.child(
+                                div().text_color(theme.muted).child(
+                                    strings.text("annotations.noAnnotationsHint").to_owned(),
+                                ),
+                            )
+                        })
+                        .when(filtered, |d| {
                             d.child(
                                 div()
-                                    .text_color(theme.muted)
-                                    .child(strings.text(hint).to_owned()),
+                                    .id("notes-clear-search")
+                                    .role(Role::Button)
+                                    .aria_label(strings.text("search.clearSearchLabel").to_owned())
+                                    .keyboard_control(theme)
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .px_2()
+                                    .py_1()
+                                    .child(strings.text("search.clearSearchLabel").to_owned())
+                                    .on_click(move |_, window, cx| {
+                                        field.update(cx, |field, cx| field.clear(window, cx))
+                                    }),
                             )
                         }),
                 )
                 .into_any_element();
         }
-        let mut hasher = DefaultHasher::new();
-        rows.hash(&mut hasher);
-        normalized_query.hash(&mut hasher);
-        let key = hasher.finish();
-        let sidebar = self.tab.sidebar.as_mut().unwrap();
-        // ED-38: keep the list's scroll position across edits when the filter
-        // query stays the same; reset to top only when the query changes.
-        let state = match &sidebar.notes {
-            Some((state, known, _)) if *known == key => state.clone(),
-            previous => {
-                let prev_scroll = previous
-                    .as_ref()
-                    .filter(|(_, _, prev_query)| *prev_query == normalized_query)
-                    .map(|(prev_state, _, _)| prev_state.logical_scroll_top());
-                let state = ListState::new(rows.len(), ListAlignment::Top, px(200.));
-                if let Some(mut scroll) = prev_scroll {
-                    scroll.item_ix = scroll.item_ix.min(rows.len().saturating_sub(1));
-                    state.scroll_to(scroll);
-                }
-                sidebar.notes = Some((state.clone(), key, normalized_query.clone()));
-                self.clear_note_bounds();
-                state
-            }
-        };
-        let rows = Rc::new(rows);
         let selection = self.editor.selected().map(str::to_owned);
         let entity = cx.entity();
         let page_word = strings.text("annotations.page").to_owned();
         let delete_label = strings.text("annotations.delete").to_owned();
         let query_for_rows = normalized_query;
-        let listed = list(state, move |ix, _window, _cx| {
+        let listed = list(state, move |ix, window, cx| {
             let Some(row) = rows.get(ix) else {
                 return div().into_any_element();
             };
             let kind = strings.text(row.kind).to_owned();
             let selected = row.selected(selection.as_deref());
-            let heading = format!("{kind} · {page_word} {}", row.page);
+            let (row_focus, delete_focus) = focuses
+                .borrow_mut()
+                .entry(row.id.clone())
+                .or_insert_with(|| {
+                    (
+                        cx.focus_handle().tab_stop(true),
+                        cx.focus_handle().tab_stop(true),
+                    )
+                })
+                .clone();
+            let keyboard_focused =
+                row_focus.contains_focused(window, cx) || delete_focus.is_focused(window);
+            let reveal_delete = selected || keyboard_focused;
+            let row_group: gpui::SharedString = format!("note-row-group-{}", row.id).into();
+            let page = format!("{page_word} {}", row.page);
+            let mut heading = format!("{page} · {kind}");
             let id = row.id.clone();
-            let (focus_id, delete_id, bounds_id) = (id.clone(), id.clone(), id.clone());
+            let (focus_id, delete_id, key_delete_id, bounds_id) =
+                (id.clone(), id.clone(), id.clone(), id.clone());
             let reply_count = row.replies.len();
             let focus_entity = entity.clone();
             let delete_entity = entity.clone();
+            let key_delete_entity = entity.clone();
             let bounds_entity = entity.clone();
+            let delete = row.deletable.then(|| {
+                let btn = crate::ui::IconButton::new(
+                    (gpui::ElementId::from("note-delete"), id.clone()),
+                    "ph:trash",
+                    format!("{delete_label} · {heading}"),
+                )
+                .size(px(tokens::SIDEBAR_ACTION_SIZE))
+                .icon_size(px(tokens::ICON_SIZE_XS))
+                .icon_color(theme.muted)
+                .focus_handle(delete_focus)
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    delete_entity.update(cx, |viewer, cx| {
+                        viewer.delete_note(&delete_id, window, cx);
+                    });
+                });
+                div()
+                    .id((gpui::ElementId::from("note-delete-slot"), id.clone()))
+                    .flex_none()
+                    .size(px(tokens::SIDEBAR_ACTION_SIZE))
+                    .when(!reveal_delete, |slot| {
+                        slot.opacity(0.0)
+                            .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                    })
+                    .child(btn)
+            });
             let chip = row.color.map(|[r, g, b]| {
                 div()
                     .flex_none()
-                    .size(px(10.))
-                    .rounded_full()
+                    .size(px(tokens::ICON_SIZE_XS))
+                    .rounded(px(tokens::RADIUS_XS))
+                    .border_1()
+                    .border_color(theme.border)
                     .bg(gpui::rgb(u32::from_be_bytes([0, r, g, b])))
             });
-            let mut body = div().flex().flex_col().flex_1().min_w_0().gap_1().child(
-                div().flex().items_center().gap_1().children(chip).child(
-                    div().flex_1().min_w_0().text_sm().child(highlighted_text(
-                        heading.clone(),
-                        &query_for_rows,
-                        highlight_bg,
-                    )),
-                ),
-            );
+            let header = div()
+                .flex()
+                .items_center()
+                .gap(px(tokens::SIDEBAR_ROW_GAP))
+                .text_size(px(tokens::SIDEBAR_CAPTION_FONT_SIZE))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.primary)
+                        .child(highlighted_text(page, &query_for_rows, highlight_bg)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted)
+                        .child(highlighted_text(kind, &query_for_rows, highlight_bg)),
+                )
+                .children(chip)
+                .children(delete);
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(px(tokens::SIDEBAR_ROW_GAP))
+                .child(header);
             if let Some(style) = &row.shape_style {
                 let stroke_rgb = style.stroke_color.or(style.fill_color);
                 let stroke_h = style
                     .stroke_width_tenths
-                    .map_or(2.0, |t| (t as f32 / 10.0).clamp(1.0, 6.0));
+                    .map_or(2.0, |t| (t as f32 / 10.0).clamp(2.0, 8.0));
                 let opacity = f32::from(style.opacity_hundredths) / 100.0;
                 let style_label = style.label(&strings);
+                heading.push_str(" · ");
+                heading.push_str(&style_label);
                 let stroke_bar = div()
                     .flex_none()
-                    .w(px(24.))
+                    .w(px(32.))
                     .h(px(stroke_h))
                     .rounded_full()
                     .opacity(opacity)
@@ -653,8 +900,8 @@ impl Viewer {
                 let fill_swatch = style.fill_color.map(|[r, g, b]| {
                     div()
                         .flex_none()
-                        .size(px(10.))
-                        .rounded_sm()
+                        .size(px(tokens::ICON_SIZE_XS))
+                        .rounded(px(tokens::RADIUS_SM))
                         .border_1()
                         .border_color(theme.border)
                         .opacity(opacity)
@@ -662,18 +909,19 @@ impl Viewer {
                 });
                 body = body.child(
                     div()
-                        .id(("note-shape-style", ix))
+                        .id((gpui::ElementId::from("note-shape-style"), id.clone()))
                         .flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap(px(tokens::SIDEBAR_ROW_GAP))
+                        .min_h(px(2.3 * 1.35 * tokens::SIDEBAR_ROW_FONT_SIZE))
                         .child(stroke_bar)
                         .children(fill_swatch)
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_xs()
-                                .text_color(theme.muted)
+                                .text_size(px(tokens::SIDEBAR_ROW_FONT_SIZE))
+                                .text_color(theme.text)
                                 .truncate()
                                 .child(highlighted_text(
                                     style_label,
@@ -714,60 +962,78 @@ impl Viewer {
                 body = body.child(meta);
             }
             for (author, text) in &row.replies {
-                body = body.child(
-                    div()
-                        .ml_2()
-                        .pl_2()
-                        .border_l_2()
-                        .border_color(theme.border)
-                        .flex()
-                        .flex_col()
-                        .text_sm()
-                        .when(!author.is_empty(), |d| {
-                            d.child(div().text_xs().text_color(theme.muted).truncate().child(
-                                highlighted_text(author.clone(), &query_for_rows, highlight_bg),
-                            ))
-                        })
-                        .child(div().line_clamp(3).child(highlighted_text(
-                            text.clone(),
-                            &query_for_rows,
-                            highlight_bg,
-                        ))),
-                );
+                let matching = !query_for_rows.is_empty()
+                    && (author.to_lowercase().contains(&query_for_rows)
+                        || text.to_lowercase().contains(&query_for_rows));
+                body =
+                    body.child(
+                        div()
+                            .ml_2()
+                            .pl_2()
+                            .border_l_2()
+                            .border_color(theme.border)
+                            .flex()
+                            .flex_col()
+                            .text_sm()
+                            .when(!author.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted)
+                                        .when(!matching, |d| d.truncate())
+                                        .child(highlighted_text(
+                                            author.clone(),
+                                            &query_for_rows,
+                                            highlight_bg,
+                                        )),
+                                )
+                            })
+                            .child(div().when(!matching, |d| d.line_clamp(3)).child(
+                                highlighted_text(text.clone(), &query_for_rows, highlight_bg),
+                            )),
+                    );
             }
-            let delete = row.deletable.then(|| {
-                crate::ui::IconButton::new(
-                    ("note-delete", ix),
-                    "ph:trash",
-                    format!("{delete_label} · {heading}"),
-                )
-                .size(px(24.))
-                .icon_size(px(14.))
-                .icon_color(theme.muted)
-                .on_click(move |_: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    delete_entity.update(cx, |viewer, cx| viewer.delete_note(&delete_id, cx));
-                })
-            });
             div()
                 .pb_1()
                 .child(
                     div()
-                        .id(("note-row", ix))
+                        .id((gpui::ElementId::from("note-row"), id.clone()))
+                        .group(row_group)
+                        .track_focus(&row_focus)
                         .role(Role::Button)
                         .aria_label(row.accessible_name(&heading, &time_label))
                         .aria_selected(selected)
                         .keyboard_control(theme)
+                        .when(row.deletable, |card| {
+                            card.on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                                if matches!(event.keystroke.key.as_str(), "delete" | "backspace")
+                                    && !event.keystroke.modifiers.modified()
+                                {
+                                    cx.stop_propagation();
+                                    key_delete_entity.update(cx, |viewer, cx| {
+                                        viewer.delete_note(&key_delete_id, window, cx);
+                                    });
+                                }
+                            })
+                        })
                         .relative()
-                        .flex()
-                        .gap_1()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(if selected {
-                            theme.primary
-                        } else {
-                            theme.border
+                        .px_2()
+                        .py(px(tokens::SIDEBAR_ROW_PADDING_BLOCK))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .when(selected, |card| {
+                            card.bg(theme.selected)
+                                .rounded(px(tokens::CONTROL_RADIUS))
+                                .border_color(gpui::transparent_black())
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top_0()
+                                        .h_full()
+                                        .w(px(tokens::FOCUS_RING_WIDTH))
+                                        .bg(theme.primary),
+                                )
                         })
                         .cursor_pointer()
                         .child(
@@ -789,7 +1055,6 @@ impl Viewer {
                             .size_full(),
                         )
                         .child(body)
-                        .children(delete)
                         .on_click(move |event: &ClickEvent, window, cx| {
                             focus_entity.update(cx, |viewer, cx| {
                                 viewer.focus_note(&focus_id, window, cx);
@@ -803,14 +1068,7 @@ impl Viewer {
         })
         .flex_1()
         .size_full();
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .flex_1()
-            .min_h_0()
-            .child(header)
-            .children(inventory_notice)
+        panel
             .child(div().id("notes-list").flex_1().min_h_0().child(listed))
             .into_any_element()
     }
@@ -857,10 +1115,7 @@ impl Viewer {
                 } else {
                     theme.muted
                 }))
-                .when(compact, |d| {
-                    d.tooltip_show_delay(crate::ui::TOOLTIP_DELAY)
-                        .tooltip(crate::ui::tooltip(label.clone(), ""))
-                })
+                .when(compact, |d| d.app_tooltip(label.clone(), ""))
                 .when(!compact, |d| d.child(div().truncate().child(label)))
                 .when(on, |d| {
                     d.child(
@@ -948,6 +1203,7 @@ impl Viewer {
             Panel::Bookmarks => "sidebar.bookmarks",
             Panel::Search => "sidebar.search",
         };
+        let scale = cx.global::<Settings>().active.scale();
         div()
             .id("sidebar-header")
             .flex()
@@ -955,13 +1211,16 @@ impl Viewer {
             .items_center()
             .justify_between()
             .gap_2()
-            .px_2p5()
-            .pt_2()
-            .pb_1()
+            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+            .pt(px(tokens::SPACE_9XL * scale))
+            .pb(px(tokens::SPACE_SM * scale))
             .child(
                 div()
+                    .debug_selector(|| "sidebar-header-title".into())
                     .font_family(crate::ui::display_font(cx))
-                    .text_lg()
+                    .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(gpui::relative(1.25))
                     .text_color(theme.strong)
                     .truncate()
                     .child(strings.text(title_key).to_owned()),
@@ -996,12 +1255,10 @@ impl Viewer {
                 window.focus(&sidebar.focuses.rail, cx);
                 None
             }
-            Panel::Annotations => Some(
-                sidebar
-                    .notes_query
-                    .get_or_insert_with(|| cx.new(|cx| Field::sidebar("", cx)))
-                    .clone(),
-            ),
+            Panel::Annotations => {
+                window.focus(&self.focus, cx);
+                None
+            }
             Panel::Bookmarks => {
                 window.focus(&sidebar.focuses.outline, cx);
                 None
@@ -1017,7 +1274,7 @@ impl Viewer {
                 Some(
                     sidebar
                         .query
-                        .get_or_insert_with(|| cx.new(|cx| Field::inline_search(&text, label, cx)))
+                        .get_or_insert_with(|| Self::new_query_field(&text, label, cx))
                         .clone(),
                 )
             }
@@ -1126,6 +1383,348 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[gpui::test]
+    fn selection_reuses_prepared_rows_and_filtering_replaces_them(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("prepared-rows", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let note = entity("a", 0, Kind::Note, json!({"contents":"Alpha"}));
+                edits.import(vec![note], "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (first, _, _) = viewer.note_rows("", cx).unwrap();
+                assert_eq!(first.len(), 1);
+                viewer.focus_note("a", window, cx);
+                let (selected, _, _) = viewer.note_rows("", cx).unwrap();
+                assert!(Rc::ptr_eq(&first, &selected), "selection rebuilt every row");
+                assert!(viewer.note_rows("absent", cx).unwrap().0.is_empty());
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .update(
+                        "a",
+                        json!({"contents":"Previously absent"})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                assert_eq!(viewer.note_rows("absent", cx).unwrap().0.len(), 1);
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_list_delays_loading_and_offers_retry_after_cancel(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("cancel-import", cx);
+        cx.simulate_accessibility_activation();
+        let shared = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.shared().unwrap().clone()
+            })
+        });
+        cx.update(|window, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.edits = Some(crate::pilot_edit::PilotEdit::new(
+                    dir.join("sample.pdf"),
+                    None,
+                ));
+                doc.set_total_pages(2280);
+                doc.import(cx);
+            });
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(!tree.contains("notes-loading") && !tree.contains("notes-empty"));
+            view.update(cx, |viewer, cx| {
+                viewer
+                    .notes_loading
+                    .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("notes-loading") && tree.contains("notes-cancel"));
+            shared.update(cx, |doc, cx| {
+                doc.cancel_import(cx);
+                assert_eq!(
+                    doc.inventory().unwrap().omissions,
+                    [InventoryOmission::Cancelled]
+                );
+                let save = doc.begin_save(None, "rev-1", std::sync::Arc::from([]), false, cx);
+                assert!(matches!(save, Some(Err(error)) if error.code == "busy"));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("notes-retry") && !tree.contains("notes-empty"));
+            shared.update(cx, |doc, cx| {
+                doc.import(cx);
+                assert!(doc.importing_annotations() && doc.inventory().is_none());
+                doc.cancel_import(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                shared.read(cx).inventory().unwrap().omissions,
+                [InventoryOmission::Cancelled]
+            )
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_list_expands_the_matching_reply_beyond_three_lines(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("full-reply", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let reply = format!("{} Needle", "a long sentence in the reply ".repeat(15));
+                let note = entity(
+                    "parent",
+                    0,
+                    Kind::Note,
+                    json!({
+                        "contents": "Parent",
+                        "replies": [{"author": "Reviewer", "contents": reply}]
+                    }),
+                );
+                edits.import(vec![note], "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                let field = viewer
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .unwrap()
+                    .notes_filter(cx)
+                    .read(cx)
+                    .field()
+                    .clone();
+                window.focus(&field.focus_handle(cx), cx);
+            })
+        });
+        cx.run_until_parked();
+        let before = cx.update(|_, cx| view.read(cx).note_bounds["parent"].0.size.height);
+        cx.simulate_input("needle");
+        cx.run_until_parked();
+        let after = cx.update(|_, cx| view.read(cx).note_bounds["parent"].0.size.height);
+        assert!(
+            after > before,
+            "the matching line is still clipped at {after:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_list_exposes_omissions_to_both_agent_resources(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("agent-omissions", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.shared().unwrap().update(cx, |doc, _| {
+                    doc.set_test_inventory(crate::pilot_edit::AnnotationInventory {
+                        complete: false,
+                        omissions: vec![InventoryOmission::RecordCap],
+                        total_page_count: 2280,
+                        scanned_page_count: 2280,
+                        total_records: 10001,
+                    });
+                });
+                for action in ["annotation.list", "annotation.list_notes"] {
+                    let crate::viewport::agent::Run::Done(reply) = v
+                        .agent_action(action, &serde_json::Map::new(), false, window, cx)
+                        .unwrap()
+                    else {
+                        panic!("expected list")
+                    };
+                    assert_eq!(reply["inventoryComplete"], false);
+                    assert_eq!(reply["inventoryOmissions"], json!(["record-cap"]));
+                    assert_eq!(reply["inventoryScannedPageCount"], 2280);
+                }
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_list_incomplete_is_never_an_empty_result(cx: &mut gpui::TestAppContext) {
+        use crate::pilot_edit::AnnotationInventory;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("incomplete-list", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.shared().unwrap().update(cx, |doc, cx| {
+                    doc.set_test_inventory(AnnotationInventory {
+                        complete: false,
+                        omissions: vec![InventoryOmission::RecordCap],
+                        total_page_count: 2280,
+                        scanned_page_count: 2280,
+                        total_records: 10001,
+                    });
+                    cx.notify();
+                });
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("notes-inventory-incomplete"));
+            assert!(!tree.contains("notes-empty"));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_list_shows_the_selected_filled_rectangle_and_its_zero_width_stroke(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("filled-row", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let rect = entity(
+                    "box",
+                    0,
+                    Kind::Shape,
+                    json!({
+                        "tool": "rectangle", "strokeColor": "#cc0000", "strokeWidth": 0,
+                        "fill": "#00cc11", "opacity": 1,
+                        "rect": {"left": 0.2, "top": 0.2, "width": 0.2, "height": 0.1},
+                    }),
+                );
+                let note = entity("note", 0, Kind::Note, json!({"contents": "other"}));
+                edits.import(vec![rect, note], "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.editor.select(Some("box".into()));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(
+                tree.contains("Page 1 · Rectangle · Stroke 0 pt"),
+                "missing shape summary"
+            );
+            let center = view.read(cx).note_bounds["box"]
+                .0
+                .scale(window.scale_factor())
+                .center();
+            let theme = Theme::new(cx.global::<Settings>().active.dark);
+            let paints = window.painted_quads();
+            let bounds = paints
+                .iter()
+                .find(|quad| {
+                    quad.background == gpui::solid_background(theme.selected)
+                        && quad.bounds.contains(&center)
+                })
+                .expect("missing selected fill")
+                .bounds;
+            let in_row = |color: gpui::Hsla| {
+                paints.iter().find(|quad| {
+                    quad.background == gpui::solid_background(color)
+                        && bounds.contains(&quad.bounds.center())
+                })
+            };
+            let accent = in_row(theme.primary).expect("missing leading accent");
+            assert!(accent.bounds.right() < bounds.center().x);
+            let chip = in_row(gpui::rgb(0xcc0000).into()).expect("missing colour chip");
+            assert!(chip.bounds.center().x > bounds.center().x);
+            let fill = in_row(gpui::rgb(0x00cc11).into()).expect("missing fill swatch");
+            assert!(fill.bounds.center().y > chip.bounds.center().y);
+            view.update(cx, |viewer, cx| {
+                let field = viewer
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .unwrap()
+                    .notes_filter(cx)
+                    .read(cx)
+                    .field()
+                    .clone();
+                window.focus(&field.focus_handle(cx), cx);
+            });
+        });
+        cx.simulate_input("0 pt");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("(1)") && tree.contains("Page 1 · Rectangle · Stroke 0 pt"));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_list_names_its_search_and_counts_filtered_matches(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("filter-count", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let (_, mut edits) = v.edit_snapshot().unwrap();
+                let mut alpha = entity("alpha", 0, Kind::Note, json!({"contents":"Alpha"}));
+                let beta = entity("beta", 1, Kind::Note, json!({"contents":"Beta"}));
+                alpha.identity.pdf_ref = Some("9 0 R".into());
+                edits.import(vec![alpha, beta], "rev-1").unwrap();
+                v.commit_edits(edits, cx);
+                v.toggle_sidebar(window, cx);
+                v.show_sidebar_panel(Panel::Annotations, window, cx);
+                let field = v
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .unwrap()
+                    .notes_filter(cx)
+                    .read(cx)
+                    .field()
+                    .clone();
+                window.focus(&field.focus_handle(cx), cx);
+            })
+        });
+        for (query, count) in [("", "(2)"), ("Al", "(1)"), ("x", "(0)")] {
+            if !query.is_empty() {
+                cx.simulate_input(query);
+            }
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(
+                    tree.contains(
+                        cx.global::<Settings>()
+                            .active
+                            .strings
+                            .text("annotations.searchAnnotations")
+                    )
+                );
+                assert!(tree.contains(count), "missing {count}");
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_row_reads_its_kind_text_and_replies_and_the_filter_matches_them() {
         let strings = Strings::default();
@@ -1146,8 +1745,8 @@ mod tests {
         let label = time_label(found.display_ms, &strings).unwrap();
         assert_eq!(found.replies, vec![("Editor".into(), "Done".into())]);
         assert_eq!(
-            found.accessible_name("Highlight · Page 3", &label),
-            format!("Highlight · Page 3 · Check this · Reviewer · {label} · Editor · Done")
+            found.accessible_name("Page 3 · Highlight", &label),
+            format!("Page 3 · Highlight · Check this · Reviewer · {label} · Editor · Done")
         );
         assert!(found.selected(Some("a")) && found.deletable);
         for query in [
@@ -1178,7 +1777,7 @@ mod tests {
             "b",
             2,
             Kind::Shape,
-            json!({"tool": "draw", "strokeColor": "#e11d48", "strokeWidth": 2.5, "fillColor": "#fde047", "readOnly": true}),
+            json!({"tool": "draw", "strokeColor": "#e11d48", "strokeWidth": 2.5, "fill": "#fde047", "readOnly": true}),
         );
         let found = row(&ink, 1);
         assert_eq!(found.kind, "annotations.freehandLineLabel");
@@ -1273,5 +1872,274 @@ mod tests {
         let rtl_ranges = match_byte_ranges(text, "שלום");
         assert_eq!(rtl_ranges.len(), 1);
         assert_eq!(&text[rtl_ranges[0].clone()], "שלום");
+    }
+
+    #[gpui::test]
+    fn annotation_filter_omits_leading_magnifier_and_row_delete_preserves_slot_and_a11y(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("list-polish", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .import(
+                        vec![entity("r1", 0, Kind::Note, json!({"contents": "Note one"}))],
+                        "rev-1",
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // 1. Filter field has no leading magnifier: clicking 14 px from the left edge
+        // lands inside the text input itself rather than on a 14 px + 6 px leading icon.
+        let filter_bounds = cx
+            .debug_bounds("notes-filter-slot")
+            .expect("notes-filter-slot bounds");
+        let filter_focus = cx.read(|cx| {
+            view.read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .notes_query
+                .as_ref()
+                .unwrap()
+                .focus_handle(cx)
+        });
+        cx.update(|window, cx| window.focus(&filter_focus, cx));
+        cx.simulate_input("abcdef");
+        cx.run_until_parked();
+        cx.simulate_click(
+            gpui::point(filter_bounds.left() + px(14.), filter_bounds.center().y),
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_input("X");
+        cx.run_until_parked();
+        let query_text = cx.read(|cx| {
+            view.read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .notes_query
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .text(cx)
+                .to_owned()
+        });
+        assert!(
+            !query_text.ends_with('X') && query_text.contains('X'),
+            "clicking 14 px from notes-filter left edge should hit the text input (no leading magnifier), got {query_text:?}"
+        );
+        cx.update(|window, cx| {
+            let query = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .notes_query
+                .clone()
+                .unwrap();
+            query.update(cx, |field, cx| field.clear(window, cx));
+        });
+        cx.run_until_parked();
+
+        // 2. Unselected row keeps delete button in the a11y tree and reserves its exact slot width.
+        let (unselected_row_bounds, row_focus) = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let delete_label = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("annotations.delete");
+            assert!(
+                tree.contains(delete_label),
+                "unselected row delete button must remain reachable for screen readers"
+            );
+            let viewer = view.read(cx);
+            let row_bounds = viewer.note_bounds.get("r1").expect("r1 bounds").0;
+            let focus = viewer
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .notes
+                .as_ref()
+                .unwrap()
+                .focuses
+                .borrow()
+                .get("r1")
+                .expect("drawn row r1 focus handle")
+                .0
+                .clone();
+            (row_bounds, focus)
+        });
+
+        // Focusing or selecting the row keeps identical row bounds (no layout shift).
+        cx.update(|window, cx| {
+            window.focus(&row_focus, cx);
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some("r1".into()));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(row_focus.contains_focused(window, cx));
+            let selected_row_bounds = view.read(cx).note_bounds.get("r1").expect("r1 bounds").0;
+            assert_eq!(
+                unselected_row_bounds.size, selected_row_bounds.size,
+                "showing delete icon on select/focus must not shift row layout"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn row_focus_survives_edits_to_other_annotations_and_keyboard_delete_moves_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("row-focus-stable", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .import(
+                        vec![
+                            entity("r1", 0, Kind::Note, json!({"contents": "First note"})),
+                            entity("r2", 0, Kind::Note, json!({"contents": "Second note"})),
+                        ],
+                        "rev-1",
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                // Rebuilding rows does not allocate handles eagerly before rows are drawn.
+                let (_, focuses, _) = viewer.note_rows("", cx).unwrap();
+                assert!(
+                    focuses.borrow().is_empty(),
+                    "handles must be allocated lazily on draw"
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Focus r1 and verify it is focused.
+        let r1_focus = cx.update(|window, cx| {
+            let focus = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .notes
+                .as_ref()
+                .unwrap()
+                .focuses
+                .borrow()
+                .get("r1")
+                .expect("drawn r1 focus handle")
+                .0
+                .clone();
+            window.focus(&focus, cx);
+            focus
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(r1_focus.contains_focused(window, cx));
+        });
+
+        // Edit r2 (triggers a new edit generation and list rebuild); r1 must keep focus.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .update(
+                        "r2",
+                        json!({"contents": "Updated second note"})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(
+                r1_focus.contains_focused(window, cx),
+                "focused row must keep focus when another annotation is edited"
+            );
+        });
+
+        // Press Delete on r1: r1 is removed and focus moves to neighbour r2.
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        let r2_focus = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let viewer = view.read(cx);
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            assert!(edits.get("r1").is_none(), "r1 should be deleted");
+            assert!(edits.get("r2").is_some(), "r2 should remain");
+            let notes = viewer.tab.sidebar.as_ref().unwrap().notes.as_ref().unwrap();
+            let focuses = notes.focuses.borrow();
+            assert!(
+                !focuses.contains_key("r1"),
+                "deleted row handle should be pruned"
+            );
+            let r2 = focuses
+                .get("r2")
+                .expect("neighbour r2 focus handle")
+                .0
+                .clone();
+            assert!(
+                r2.contains_focused(window, cx),
+                "deleting focused r1 must move focus to neighbour r2"
+            );
+            r2
+        });
+
+        // Press Delete on r2 (last remaining row): focus moves to the list filter, not nowhere.
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let viewer = view.read(cx);
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            assert!(edits.get("r2").is_none(), "r2 should be deleted");
+            assert!(!r2_focus.contains_focused(window, cx));
+            let filter_focus = viewer
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .notes_query
+                .as_ref()
+                .unwrap()
+                .focus_handle(cx);
+            assert!(
+                filter_focus.is_focused(window),
+                "deleting the last focused row must move focus to the list filter"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

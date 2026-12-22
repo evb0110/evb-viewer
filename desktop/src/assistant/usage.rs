@@ -47,6 +47,8 @@ impl State {
 }
 
 pub struct Runtime {
+    /// `version::product_name()`; EVB Viewer Next never sends.
+    pub product: &'static str,
     pub packaged: bool,
     pub automation: bool,
     pub ci: bool,
@@ -55,7 +57,11 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn allowed(&self) -> bool {
-        self.packaged && !self.automation && !self.ci && !self.disabled
+        self.product != crate::version::NEXT_NAME
+            && self.packaged
+            && !self.automation
+            && !self.ci
+            && !self.disabled
     }
 
     pub fn current(automation: bool) -> Self {
@@ -68,6 +74,7 @@ impl Runtime {
             })
         };
         Self {
+            product: crate::version::product_name(),
             packaged: crate::version::is_packaged(),
             automation,
             ci: std::env::var("CI").is_ok_and(|v| !v.is_empty()),
@@ -260,11 +267,40 @@ mod tests {
 
     fn released() -> Runtime {
         Runtime {
+            product: "EVB Viewer",
             packaged: true,
             automation: false,
             ci: false,
             disabled: false,
         }
+    }
+
+    #[test]
+    fn a_released_next_build_makes_no_attempt_and_stable_may() {
+        let attempted = |product| {
+            let runtime = Runtime {
+                product,
+                ..released()
+            };
+            struct Accepts;
+            impl Sender for Accepts {
+                fn send(&self, _: &str, _: &Value) -> bool {
+                    true
+                }
+            }
+            attempt(
+                &runtime,
+                &State::from_settings(&json!({})),
+                at("2026-12-22", 0),
+                DEFAULT_ENDPOINT,
+                DESKTOP_WEBSITE_ID,
+                &Count::this_build(),
+                &Accepts,
+            )
+            .is_some()
+        };
+        assert!(!attempted(crate::version::NEXT_NAME));
+        assert!(attempted("EVB Viewer"));
     }
 
     /// Simulates a session on a fake clock: one attempt whenever one is due.

@@ -223,6 +223,8 @@ fn read_journal(destination: &Path) -> io::Result<Option<Journal>> {
     let bytes = match fsio::retry_windows(|| fs::read(&path)) {
         Ok(bytes) => bytes,
         Err(error) if fsio::is_missing(&error) => return Ok(None),
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => return Ok(None),
         Err(error) => return Err(error),
     };
     let invalid = || {
@@ -479,7 +481,9 @@ pub fn atomic_replace(
 ) -> io::Result<()> {
     fsio::assert_no_symlink(temp)?;
     fsio::assert_no_symlink(destination)?;
-    recover(destination)?;
+    if cfg!(windows) {
+        recover(destination)?;
+    }
     prepare(temp, destination)?;
     assert_current()?;
     drill::point("s4-checked")?;
@@ -606,6 +610,24 @@ mod tests {
         });
         assert!(called);
         assert_eq!(fs::read(&temp).unwrap(), b"staged");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn atomic_replace_accepts_232_to_241_byte_basenames_on_unix() {
+        let dir = crate::store::testing::scratch("long-basename-replace");
+        for total_len in [231usize, 232, 240, 241] {
+            let stem = "a".repeat(total_len - 4);
+            let name = format!("{stem}.pdf");
+            assert_eq!(name.len(), total_len);
+            let dest = dir.join(&name);
+            let temp = dir.join(format!(".staged-{total_len}.tmp"));
+            let payload = format!("payload-{total_len}");
+            fs::write(&temp, payload.as_bytes()).unwrap();
+            atomic_replace(&temp, &dest, None, &mut || Ok(()))
+                .unwrap_or_else(|err| panic!("len {total_len} failed: {err}"));
+            assert_eq!(fs::read(&dest).unwrap(), payload.as_bytes());
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 }

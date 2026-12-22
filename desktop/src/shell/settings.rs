@@ -493,6 +493,8 @@ pub struct Preferences {
     pub suppress_unencrypted_save_notice: bool,
     /// `penTabletMode`: pen draws while mouse selects (A7).
     pub pen_tablet_mode: bool,
+    /// `annotationKeepActive`: keep the armed annotation tool active after creating an annotation.
+    pub annotation_keep_active: bool,
     /// `penPressure`: `"off"` | `"normal"` | `"strong"` (A7 storage).
     pub pen_pressure: PenPressure,
     /// `sidebarWidth`: persisted sidebar width in logical pixels (220..=520, default 272, W34).
@@ -580,6 +582,7 @@ impl Preferences {
             agent_mcp: data["agentMcpEnabled"] == true,
             suppress_unencrypted_save_notice: data["suppressUnencryptedSaveNotice"] == true,
             pen_tablet_mode: data["penTabletMode"] == true,
+            annotation_keep_active: data["annotationKeepActive"] == true,
             pen_pressure: data["penPressure"]
                 .as_str()
                 .and_then(PenPressure::from_json_str)
@@ -724,6 +727,7 @@ pub enum PreferenceEdit {
     AssistantPanelEnabled(bool),
     SuppressUnencryptedSaveNotice(bool),
     PenTabletMode(bool),
+    AnnotationKeepActive(bool),
     PenPressure(PenPressure),
     SidebarWidth(f64),
     AssistantWidth(f64),
@@ -1097,6 +1101,10 @@ impl Settings {
                 store.active.pen_tablet_mode = enabled;
                 store.data["penTabletMode"] = enabled.into();
             }
+            PreferenceEdit::AnnotationKeepActive(enabled) => {
+                store.active.annotation_keep_active = enabled;
+                store.data["annotationKeepActive"] = enabled.into();
+            }
             PreferenceEdit::PenPressure(pressure) => {
                 store.active.pen_pressure = pressure;
                 store.data["penPressure"] = pressure.as_str().into();
@@ -1464,6 +1472,7 @@ mod tests {
             assert_eq!(defaults.performance_mode, PerformanceMode::Auto);
             assert!(!defaults.optimize_pdf_on_save_as);
             assert!(!defaults.pen_tablet_mode);
+            assert!(!defaults.annotation_keep_active);
             assert_eq!(defaults.pen_pressure, PenPressure::Off);
             assert!(!defaults.suppress_unencrypted_save_notice);
 
@@ -1485,6 +1494,7 @@ mod tests {
             Settings::set_preference(PreferenceEdit::PerformanceMode(PerformanceMode::High), cx);
             Settings::set_preference(PreferenceEdit::OptimizePdfOnSaveAs(true), cx);
             Settings::set_preference(PreferenceEdit::PenTabletMode(true), cx);
+            Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
             Settings::set_preference(PreferenceEdit::PenPressure(PenPressure::Strong), cx);
             Settings::set_preference(PreferenceEdit::SuppressUnencryptedSaveNotice(true), cx);
         });
@@ -1501,6 +1511,7 @@ mod tests {
         assert_eq!(active.performance_mode, PerformanceMode::High);
         assert!(active.optimize_pdf_on_save_as);
         assert!(active.pen_tablet_mode);
+        assert!(active.annotation_keep_active);
         assert_eq!(active.pen_pressure, PenPressure::Strong);
         assert!(active.suppress_unencrypted_save_notice);
 
@@ -1514,6 +1525,7 @@ mod tests {
         assert_eq!(reloaded.data["performanceMode"], "high");
         assert_eq!(reloaded.data["optimizePdfOnSaveAs"], true);
         assert_eq!(reloaded.data["penTabletMode"], true);
+        assert_eq!(reloaded.data["annotationKeepActive"], true);
         assert_eq!(reloaded.data["penPressure"], "strong");
         assert_eq!(reloaded.data["suppressUnencryptedSaveNotice"], true);
         assert_eq!(reloaded.data["clientDiagnosticsPreference"], "denied");
