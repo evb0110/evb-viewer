@@ -1089,6 +1089,7 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
             enabled: true,
             binary_path: None,
             home_path: None,
+            shadow_home_path: None,
             launch_args: None,
             launch_args_secret: false,
             launch_args_blob: false,
