@@ -161,10 +161,10 @@ pub(crate) enum NativeMutationContinuationFamily {
     PlacedImages,
 }
 
-pub(crate) const MAX_MARKUP_GEOMETRY_ITEMS: usize = 512;
+pub(crate) const MAX_MARKUP_GEOMETRY_ITEMS: usize = 4_096;
 pub(crate) const MAX_PLACED_IMAGE_MUTATIONS: usize = 16;
 pub(crate) const MAX_PLACED_IMAGE_GEOMETRY_UPDATES: usize = 256;
-pub(crate) const MAX_SHAPE_MUTATION_POINTS: usize = 20_000;
+pub(crate) const MAX_SHAPE_MUTATION_POINTS: usize = 95_000;
 pub(crate) const MAX_SHAPE_MUTATION_STROKES: usize = 4_096;
 
 fn deserialize_optional_markup_geometry<'de, D>(
@@ -703,9 +703,9 @@ mod protocol_schema_tests {
             Ok(_) => panic!("cumulative stroke points must be bounded during decoding"),
             Err(error) => error,
         };
-        assert!(error
-            .to_string()
-            .contains("shape strokes exceed the 20000-point admission ceiling"));
+        assert!(error.to_string().contains(&format!(
+            "shape strokes exceed the {MAX_SHAPE_MUTATION_POINTS}-point admission ceiling"
+        )));
     }
 
     #[test]

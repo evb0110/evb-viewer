@@ -227,6 +227,8 @@ const mutationLimits = [
     ['PAGE_LABEL_RANGES', 'usize', PDF_NATIVE_MUTATION_LIMITS.pageLabelRanges],
     ['BOOKMARK_ITEMS', 'usize', PDF_NATIVE_MUTATION_LIMITS.bookmarkItems],
     ['SHAPES', 'usize', PDF_NATIVE_MUTATION_LIMITS.shapes],
+    ['SHAPE_POINTS', 'usize', PDF_NATIVE_MUTATION_LIMITS.shapePoints],
+    ['SHAPE_STROKES', 'usize', PDF_NATIVE_MUTATION_LIMITS.shapeStrokes],
     ['SHAPE_CHUNK_POINTS', 'usize', PDF_NATIVE_MUTATION_LIMITS.shapeChunkPoints],
     ['MARKUP_GEOMETRY_ITEMS', 'usize', PDF_NATIVE_MUTATION_LIMITS.markupGeometryItems],
     ['PLACED_IMAGES', 'usize', PDF_NATIVE_MUTATION_LIMITS.placedImages],

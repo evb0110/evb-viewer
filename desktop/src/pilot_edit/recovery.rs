@@ -586,7 +586,7 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
                     .and_then(Value::as_array)
                     .is_some_and(|lines| {
                         !lines.is_empty()
-                            && lines.len() <= 512
+                            && lines.len() <= super::kinds::limits::MARKUP_GEOMETRY_ITEMS
                             && lines.iter().all(|line| rect(Some(line)).is_some())
                     })
         }
