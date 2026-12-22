@@ -28,8 +28,14 @@ pub(crate) const MIN_PAGES_FOR_WARM: usize = 100;
 pub(crate) const PREVIEW_WIDTH_PX: u32 = 128;
 /// Bounded in-memory cap for preloaded compressed preview JPEGs per open document.
 pub(crate) const MAX_IN_MEMORY_BYTES: usize = 16 << 20;
-/// Idle wait after the last user input before background warming begins.
+/// Idle wait after the last user input before background full-book warming begins.
 pub(crate) const IDLE_DELAY: Duration = Duration::from_secs(2);
+/// Shorter idle wait after the visible page settles before pre-warming the first
+/// screen of Pages-sidebar thumbnails around the current page at low priority.
+pub(crate) const SIDEBAR_PREWARM_DELAY: Duration = Duration::from_millis(250);
+/// Number of thumbnails around the current page warmed in advance so opening the
+/// Pages sidebar at rest paints the first screen complete in one step.
+pub(crate) const SIDEBAR_PREWARM_PAGES: usize = 12;
 /// Gentle pacing between consecutive idle preview renders.
 pub(crate) const PAGE_PACE_DELAY: Duration = Duration::from_millis(12);
 
@@ -415,6 +421,45 @@ pub(crate) fn decode_jpeg_to_bgra(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((width, height, bgra))
 }
 
+/// Returns up to `max_pages` 1-based page numbers covering the first screen of
+/// thumbnails around `anchor`, ordered current page first and then the visible
+/// window in ascending reading order.
+pub(crate) fn first_screen_pages(anchor: usize, page_count: usize, max_pages: usize) -> Vec<u32> {
+    if page_count == 0 || max_pages == 0 {
+        return Vec::new();
+    }
+    let count = page_count.min(max_pages);
+    let center = anchor.clamp(1, page_count);
+    let half_before = (count - 1) / 2;
+    let start = center
+        .saturating_sub(half_before)
+        .max(1)
+        .min(page_count.saturating_sub(count) + 1);
+    let end = (start + count - 1).min(page_count);
+    let mut out = Vec::with_capacity(count);
+    out.push(center as u32);
+    for page in start..=end {
+        if page != center {
+            out.push(page as u32);
+        }
+    }
+    out
+}
+
+/// Picks the next uncached 1-based page in the first sidebar screen around
+/// `anchor` (current page first, then reading order), returning `None` once
+/// the first screen is already cached.
+pub(crate) fn next_missing_sidebar_page(
+    anchor: usize,
+    page_count: usize,
+    cached: &HashSet<u32>,
+    skip: impl Fn(u32) -> bool,
+) -> Option<u32> {
+    first_screen_pages(anchor, page_count, SIDEBAR_PREWARM_PAGES)
+        .into_iter()
+        .find(|&page| !cached.contains(&page) && !skip(page))
+}
+
 /// Picks the next uncached 1-based page outward from `anchor`, returning `None`
 /// once every page in `1..=page_count` is cached or skipped by the caller.
 pub(crate) fn next_missing_page(
@@ -654,5 +699,31 @@ mod tests {
             "write past max_bytes must be refused"
         );
         assert!(opened.cache.budget_reached());
+    }
+
+    #[test]
+    fn first_screen_pages_orders_current_page_first_then_reading_order() {
+        assert_eq!(
+            first_screen_pages(1, 158, 12),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        );
+        assert_eq!(
+            first_screen_pages(50, 158, 12),
+            vec![50, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56]
+        );
+        assert_eq!(
+            first_screen_pages(158, 158, 12),
+            vec![158, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157]
+        );
+        assert_eq!(first_screen_pages(3, 5, 12), vec![3, 1, 2, 4, 5]);
+        let cached: HashSet<u32> = [50, 45, 46].into_iter().collect();
+        assert_eq!(
+            next_missing_sidebar_page(50, 158, &cached, |_| false),
+            Some(47)
+        );
+        assert_eq!(
+            next_missing_sidebar_page(50, 158, &cached, |page| page == 47),
+            Some(48)
+        );
     }
 }

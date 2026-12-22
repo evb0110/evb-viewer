@@ -270,6 +270,12 @@ impl Document {
         })
     }
 
+    /// A page the idle warm must not draw: no raster for it, or already refused.
+    fn preview_refused(&self, page: u32) -> bool {
+        self.idle_preview_key(page)
+            .is_none_or(|key| self.tiles.refused(&key))
+    }
+
     fn set_edits(&mut self, edits: PilotEdit) {
         // The labels the document's history holds, once read: an edit, an Undo or a linked view's
         // change shows here (M18).
@@ -538,6 +544,9 @@ struct Frame {
     shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
     refused: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
+    /// `images` show the page before a turn. Everything placed by the new
+    /// page's geometry (marks, annotations, notices) waits for its picture.
+    held: bool,
     /// The zoom-to-area rectangle being dragged.
     area: Option<Bounds<Pixels>>,
 }
@@ -756,6 +765,31 @@ pub struct Viewer {
     bookmarks_loading: DelayedLoading,
     review_loading: DelayedLoading,
     scan_loading: DelayedLoading,
+    /// The complete frame on screen, kept for the next page turn.
+    last_complete_frame: Option<HeldFrame>,
+    /// The previous page, shown until the turned-to page is complete, cannot
+    /// be drawn, or `PAGE_TURN_HOLD_LIMIT` passes.
+    page_turn_hold: Option<PageTurnHold>,
+    /// Search marks the last paint drew.
+    #[cfg(test)]
+    painted_marks: usize,
+}
+
+/// How long a turn may keep the previous page. A heavy scan can take seconds,
+/// while the page number and clicks already belong to the new page.
+const PAGE_TURN_HOLD_LIMIT: Duration = Duration::from_secs(1);
+
+struct PageTurnHold {
+    frame: HeldFrame,
+    /// Started by the first paint of the hold; dropping the hold cancels it.
+    deadline: Option<Task<()>>,
+}
+
+#[derive(Clone)]
+struct HeldFrame {
+    document_id: u64,
+    pages: Vec<Bounds<Pixels>>,
+    images: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
 }
 
 /// D44 hysteresis thresholds for entering and leaving fast-motion preview mode
@@ -957,6 +991,10 @@ impl Viewer {
             bookmarks_loading: DelayedLoading::default(),
             review_loading: DelayedLoading::default(),
             scan_loading: DelayedLoading::default(),
+            last_complete_frame: None,
+            page_turn_hold: None,
+            #[cfg(test)]
+            painted_marks: 0,
         };
         viewer.tab.id = tab_id;
         cx.on_focus(&viewer.focus, window, |_, _, cx| cx.notify())
@@ -1291,7 +1329,7 @@ impl Viewer {
             )
         });
         let preview_init_task = if matches!(source, Source::Pdf(_))
-            && pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM
+            && !pages.is_empty()
             && self.ledger.policy().read_ahead
             && crate::jobs::host_tier() != crate::jobs::HostTier::Low
             && self.options.script.is_empty()
@@ -1325,7 +1363,8 @@ impl Viewer {
                     doc.preview_cached_jpegs = opened.jpegs;
                     doc.preview_cached_jpeg_bytes = opened.jpeg_bytes;
                     if viewer.rested {
-                        viewer.schedule_preview_warm(crate::preview_cache::IDLE_DELAY, cx);
+                        viewer
+                            .schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
                     }
                 });
             }))
@@ -1384,6 +1423,7 @@ impl Viewer {
         self.layout_cache.borrow_mut().clear();
         self.geometry = None;
         self.resize_anchor = None;
+        self.clear_page_turn_hold();
         self.rested = false;
         self.last_input = Instant::now();
         self.attach(cx);
@@ -1634,6 +1674,9 @@ impl Viewer {
                     }
                 }
                 if error.code != "cancelled" {
+                    // A failing page must not hide behind the previous one.
+                    self.clear_page_turn_hold();
+                    cx.notify();
                     self.record(json!({"event": "engine-error", "error": error.to_string()}));
                     if delay {
                         self.note_tile_error(error.to_string());
@@ -2017,7 +2060,45 @@ impl Viewer {
         };
         self.geometry = Some(geometry);
         self.resize_anchor = None;
+        self.clear_page_turn_hold();
         self.rested = false;
+    }
+
+    fn clear_page_turn_hold(&mut self) {
+        self.last_complete_frame = None;
+        self.end_page_turn_hold();
+    }
+
+    fn end_page_turn_hold(&mut self) {
+        let Some(hold) = self.page_turn_hold.take() else {
+            return;
+        };
+        // An image only the hold still owns was evicted meanwhile and painted
+        // back into the window's atlas: it has to leave it again.
+        self.retired_stand_ins.extend(
+            hold.frame
+                .images
+                .into_iter()
+                .map(|(_, image)| image)
+                .filter(|image| Arc::strong_count(image) == 1),
+        );
+    }
+
+    fn start_page_turn_deadline(&mut self, cx: &mut Context<Self>) {
+        let Some(hold) = self.page_turn_hold.as_mut() else {
+            return;
+        };
+        hold.deadline.get_or_insert_with(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PAGE_TURN_HOLD_LIMIT).await;
+                let _ = this.update(cx, |viewer, cx| {
+                    // Also forgets the old frame, so that the next turn does
+                    // not bring back a page older than the sheet on screen.
+                    viewer.clear_page_turn_hold();
+                    cx.notify();
+                });
+            })
+        });
     }
 
     fn zoom_to(&mut self, zoom: Zoom, focus: (f64, f64)) {
@@ -2043,7 +2124,21 @@ impl Viewer {
         if count == 0 {
             return;
         }
-        self.page = page.clamp(1, count);
+        let target = page.clamp(1, count);
+        if target != self.page
+            && self.page_turn_hold.is_none()
+            && let Some(document) = self.document.as_ref()
+        {
+            self.page_turn_hold = self
+                .last_complete_frame
+                .clone()
+                .filter(|frame| frame.document_id == document.id)
+                .map(|frame| PageTurnHold {
+                    frame,
+                    deadline: None,
+                });
+        }
+        self.page = target;
         let geometry = self.layout(self.viewport, self.scale_factor);
         self.scroll =
             geometry.scroll_for_anchor(&Anchor::page_start(self.geometry_page(self.page)), None);
@@ -2169,6 +2264,7 @@ impl Viewer {
         );
         self.geometry = Some(geometry);
         self.resize_anchor = None;
+        self.clear_page_turn_hold();
         self.rested = false;
         true
     }
@@ -2214,10 +2310,15 @@ impl Viewer {
                 self.wheel.interior();
             }
         }
+        let before = self.scroll;
         self.scroll.top = (self.scroll.top + dy).clamp(0.0, max_top);
         let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
         self.scroll.left = (self.scroll.left + dx).max(min_left).min(max_left);
         self.rested = false;
+        if self.scroll != before {
+            // The reader moved on: a held picture would look frozen.
+            self.clear_page_turn_hold();
+        }
         if let Some(doc) = self.document.as_mut() {
             doc._preview_warm_task = None;
         }
@@ -2644,6 +2745,7 @@ impl Viewer {
                     ),
                 };
                 self.geometry = Some(geometry);
+                self.clear_page_turn_hold();
                 self.rested = false;
                 if self.zoom == Zoom::FitHeight {
                     // A07: the current row stays wholly framed as the chrome
@@ -2748,6 +2850,7 @@ impl Viewer {
             self.send_requests(cx);
         }
         let frame = self.frame(&placed, bounds, scale_factor);
+        self.start_page_turn_deadline(cx);
         self.last_prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
         frame
     }
@@ -3480,9 +3583,16 @@ impl Viewer {
         };
         matches!(doc.source, Source::Pdf(_))
             && doc.changed_pages.is_empty()
-            && doc.pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM
             && doc.preview_cache.is_some()
-            && doc.preview_cached_pages.len() < doc.pages.len()
+            && (crate::preview_cache::next_missing_sidebar_page(
+                self.page,
+                doc.pages.len(),
+                &doc.preview_cached_pages,
+                |page| doc.preview_refused(page),
+            )
+            .is_some()
+                || (doc.pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM
+                    && doc.preview_cached_pages.len() < doc.pages.len()))
     }
 
     fn can_warm_preview_cache(&self) -> bool {
@@ -3520,14 +3630,33 @@ impl Viewer {
             self.schedule_preview_warm(Duration::from_millis(250), cx);
             return;
         }
-        if let Some(remaining) =
-            crate::preview_cache::IDLE_DELAY.checked_sub(self.last_input.elapsed())
+        let anchor = self.page;
+        let (sidebar_page, full_book_eligible) =
+            match self.document.as_ref().filter(|d| d.id == doc_id) {
+                Some(doc) => (
+                    crate::preview_cache::next_missing_sidebar_page(
+                        anchor,
+                        doc.pages.len(),
+                        &doc.preview_cached_pages,
+                        |page| doc.preview_refused(page),
+                    ),
+                    doc.pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM,
+                ),
+                None => return,
+            };
+        let required_delay = if sidebar_page.is_some() {
+            crate::preview_cache::SIDEBAR_PREWARM_DELAY
+        } else if full_book_eligible {
+            crate::preview_cache::IDLE_DELAY
+        } else {
+            return;
+        };
+        if let Some(remaining) = required_delay.checked_sub(self.last_input.elapsed())
             && !remaining.is_zero()
         {
             self.schedule_preview_warm(remaining, cx);
             return;
         }
-        let anchor = self.page;
         let Some(document) = self.document.as_mut().filter(|d| d.id == doc_id) else {
             return;
         };
@@ -3547,16 +3676,18 @@ impl Viewer {
         let Source::Pdf(slice) = &document.source else {
             return;
         };
-        let Some(page) = crate::preview_cache::next_missing_page(
-            anchor,
-            document.pages.len(),
-            &document.preview_cached_pages,
-            |page| {
-                document
-                    .idle_preview_key(page)
-                    .is_none_or(|key| document.tiles.refused(&key))
-            },
-        ) else {
+        let Some(page) = sidebar_page.or_else(|| {
+            full_book_eligible
+                .then(|| {
+                    crate::preview_cache::next_missing_page(
+                        anchor,
+                        document.pages.len(),
+                        &document.preview_cached_pages,
+                        |page| document.preview_refused(page),
+                    )
+                })
+                .flatten()
+        }) else {
             return;
         };
         let key = document
@@ -3693,17 +3824,24 @@ impl Viewer {
         let Some(document) = self.document.as_mut() else {
             return frame;
         };
+        let doc_id = document.id;
         document
             .thumbnail_stand_in_pages
             .retain(|page| page_plans.iter().any(|(placed, _, _)| placed.page == *page));
+        let mut all_complete = !page_plans.is_empty();
+        let mut cannot_draw = false;
         for (page, probe, page_keys) in page_plans {
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             let page_bounds = to_logical(x, y, f64::from(page.raster.0), f64::from(page.raster.1));
             frame.pages.push(page_bounds);
             let Some(probe) = probe else {
+                all_complete = false;
+                cannot_draw = true;
                 continue;
             };
             if document.tiles.refused(&probe) {
+                all_complete = false;
+                cannot_draw = true;
                 frame.refused.push((probe.page, page_bounds));
                 continue;
             }
@@ -3729,13 +3867,17 @@ impl Viewer {
                         .into_iter()
                         .map(|(k, img)| (k.clone(), img.clone()))
                         .collect();
-                    if !already_sharp && !sharp.is_empty() && sharp.len() < page_keys.len() {
-                        document.tiles.counts.partial_visible_tile_frames += 1;
+                    if sharp.len() < page_keys.len() {
+                        all_complete = false;
+                        if !already_sharp && !sharp.is_empty() {
+                            document.tiles.counts.partial_visible_tile_frames += 1;
+                        }
                     }
                     document.thumbnail_stand_in_pages.remove(&page.page);
                     Resolved::Complete(sharp)
                 }
                 PageReveal::StandIns(stand_ins) => {
+                    all_complete = false;
                     if stand_ins
                         .iter()
                         .any(|(k, _)| document.tiles.is_thumbnail(k))
@@ -3752,6 +3894,7 @@ impl Viewer {
                     )
                 }
                 PageReveal::Shell => {
+                    all_complete = false;
                     document.thumbnail_stand_in_pages.remove(&page.page);
                     Resolved::Shell
                 }
@@ -3800,6 +3943,38 @@ impl Viewer {
                     frame.shell_labels.push((page_bounds, label));
                 }
             }
+        }
+        if all_complete {
+            self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
+                document_id: doc_id,
+                pages: frame.pages.clone(),
+                images: frame
+                    .images
+                    .iter()
+                    .map(|(b, img, _)| (*b, Arc::clone(img)))
+                    .collect(),
+            });
+            self.end_page_turn_hold();
+        } else if cannot_draw {
+            // The page shows its error and Retry at once.
+            self.clear_page_turn_hold();
+        } else if let Some(hold) = self
+            .page_turn_hold
+            .as_ref()
+            .map(|hold| &hold.frame)
+            .filter(|hold| hold.document_id == doc_id)
+        {
+            frame.held = true;
+            frame.pages = hold.pages.clone();
+            frame.images = hold
+                .images
+                .iter()
+                .map(|(b, img)| (*b, Arc::clone(img), None))
+                .collect();
+            frame.shell_labels.clear();
+        } else {
+            // What is on screen is not whole: nothing to come back to.
+            self.last_complete_frame = None;
         }
         frame
     }
@@ -3909,7 +4084,7 @@ impl Viewer {
         self.rested = true;
         crate::application::update::page_ready(cx);
         if self.can_schedule_preview_warm() {
-            self.schedule_preview_warm(crate::preview_cache::IDLE_DELAY, cx);
+            self.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
         }
         let Some(document) = &self.document else {
             return;
@@ -4404,7 +4579,11 @@ impl Render for Viewer {
                                             .unwrap_or_default(),
                                     )));
                                 }
-                                let notices = viewer.page_notices(&frame, bounds, window, cx);
+                                let notices = if frame.held {
+                                    Vec::new()
+                                } else {
+                                    viewer.page_notices(&frame, bounds, window, cx)
+                                };
                                 (frame, notices)
                             })
                         }
@@ -4450,8 +4629,23 @@ impl Render for Viewer {
                                     .border_color(hsla(0.58, 0.6, 0.45, 0.9)),
                             );
                         }
+                        #[cfg(test)]
+                        entity.update(cx, |viewer, _| {
+                            let marks = viewer.search_marks();
+                            let drawn = viewer.document.as_ref().map_or(0, |document| {
+                                marks
+                                    .iter()
+                                    .filter(|mark| {
+                                        !frame.held && document.text.mark_quads(mark).is_some()
+                                    })
+                                    .count()
+                            });
+                            viewer.painted_marks = drawn;
+                        });
                         let viewer = entity.read(cx);
-                        if let Some(document) = &viewer.document {
+                        if !frame.held
+                            && let Some(document) = &viewer.document
+                        {
                             viewer.paint_annotations(window, cx);
                             viewer.paint_review_highlight(window, theme, cx);
                             document.text.paint(window, &viewer.search_marks());
@@ -6795,6 +6989,321 @@ mod tests {
                 viewer.ledger.used(),
                 viewer.ledger.leases()
             );
+        });
+    }
+
+    #[gpui::test]
+    fn cold_paged_turn_holds_previous_page_until_the_new_one_is_whole_or_refused(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page_box = PageBox {
+                view_box: [0.0, 0.0, 462.0, 650.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page_box; 40];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.continuous = false;
+            viewer.zoom = Zoom::FitHeight;
+
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1400.), px(1035.)));
+            viewer.jump(1);
+            viewer.prepare(bounds, 2.0, false, cx);
+
+            // Settle page 1 completely so it becomes `last_complete_frame`.
+            let p1_wanted = viewer.planned.clone();
+            assert!(p1_wanted.len() >= 6);
+            let mut gen_id = 1u64;
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                for _ in 0..p1_wanted.len() {
+                    let key = doc
+                        .tiles
+                        .next_visible_request(gen_id, &viewer.ledger)
+                        .expect("p1 visible tile");
+                    assert_eq!(
+                        doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
+                        tiles::Delivery::Ready(key.clone())
+                    );
+                    let img = Arc::new(RenderImage::new([image::Frame::new(
+                        image::RgbaImage::from_pixel(
+                            key.rect[2].clamp(1, 4),
+                            key.rect[3].clamp(1, 4),
+                            image::Rgba([220, 220, 220, 255]),
+                        ),
+                    )]));
+                    doc.tiles.uploaded(&key, img);
+                    gen_id += 1;
+                }
+            }
+            let frame1 = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(frame1.images.len(), p1_wanted.len());
+            assert!(viewer.last_complete_frame.is_some());
+
+            // Jump to cold page 25 (not prefetched) and also plant a cached thumbnail on page 25
+            // to prove a normal page turn NEVER shows a blurred thumbnail stand-in.
+            let thumb25_key = viewer.thumbnail_key_for(24, 128).expect("thumb25 key");
+            let thumb25_img = Arc::new(RenderImage::new([image::Frame::new(
+                image::RgbaImage::from_pixel(4, 4, image::Rgba([100, 100, 100, 255])),
+            )]));
+            viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .tiles
+                .insert_cached_thumbnail(thumb25_key, thumb25_img, &mut viewer.ledger);
+
+            viewer.jump(25);
+            let held_frame = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(
+                held_frame.images.len(),
+                p1_wanted.len(),
+                "a cold page turn must keep showing the previous complete page"
+            );
+            assert!(
+                held_frame.shell_labels.is_empty(),
+                "held previous page must not flash a numbered shell"
+            );
+            assert!(
+                held_frame.images.iter().all(|(_, _, key)| key.is_none()),
+                "held previous-page images must not report new TileKeys as painted"
+            );
+
+            // Upload only half of page 25's tiles while the page is held:
+            // must STILL keep showing the previous page, zero patchwork!
+            let p25_wanted = viewer.planned.clone();
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                for _ in 0..(p25_wanted.len() / 2) {
+                    let key = doc
+                        .tiles
+                        .next_visible_request(gen_id, &viewer.ledger)
+                        .expect("p25 half tile");
+                    assert_eq!(
+                        doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
+                        tiles::Delivery::Ready(key.clone())
+                    );
+                    let img = Arc::new(RenderImage::new([image::Frame::new(
+                        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 200, 200, 255])),
+                    )]));
+                    doc.tiles.uploaded(&key, img);
+                    gen_id += 1;
+                }
+            }
+            let partial_during_hold = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(partial_during_hold.images.len(), p1_wanted.len());
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .counts
+                    .partial_visible_tile_frames,
+                0
+            );
+
+            // Upload remaining tiles of page 25 -> whole page swaps in on one frame!
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                while let Some(key) = doc.tiles.next_visible_request(gen_id, &viewer.ledger) {
+                    assert_eq!(
+                        doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
+                        tiles::Delivery::Ready(key.clone())
+                    );
+                    let img = Arc::new(RenderImage::new([image::Frame::new(
+                        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 200, 200, 255])),
+                    )]));
+                    doc.tiles.uploaded(&key, img);
+                    gen_id += 1;
+                }
+            }
+            let complete25 = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(complete25.images.len(), p25_wanted.len());
+            assert!(complete25.shell_labels.is_empty());
+            assert!(viewer.page_turn_hold.is_none());
+
+            // A refused target ends the hold at once, with its Retry.
+            viewer.jump(10);
+            viewer.prepare(bounds, 2.0, false, cx);
+            assert!(viewer.page_turn_hold.is_some());
+            let refused = viewer.planned[0].clone();
+            viewer.document.as_mut().unwrap().tiles.refuse(refused);
+            let frame = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(frame.images.is_empty());
+            assert_eq!(frame.refused.len(), 1);
+            assert!(viewer.page_turn_hold.is_none());
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .counts
+                    .partial_visible_tile_frames,
+                0
+            );
+        });
+    }
+
+    /// Delivers every visible tile the view still waits for.
+    fn deliver_tiles(viewer: &mut Viewer, generation: &mut u64) {
+        let document = viewer.document.as_mut().unwrap();
+        while let Some(key) = document
+            .tiles
+            .next_visible_request(*generation, &viewer.ledger)
+        {
+            document
+                .tiles
+                .delivered(*generation, true, &mut viewer.ledger);
+            let image = Arc::new(RenderImage::new([image::Frame::new(
+                image::RgbaImage::new(4, 4),
+            )]));
+            document.tiles.uploaded(&key, image);
+            *generation += 1;
+        }
+    }
+
+    #[gpui::test]
+    fn held_page_turn_draws_no_new_page_mark_and_ends_at_its_limit(cx: &mut gpui::TestAppContext) {
+        use crate::selection::{layer::PageData, tests::inventory_partial};
+        // The fixture's first word, as a match on page 25.
+        let word = inventory_partial()
+            .text()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        let length = word.encode_utf16().count();
+        let (dir, view, cx) = tab::tests::editable_tab("held-turn-marks", cx);
+        let mut generation = 1000;
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let document = viewer.document.as_mut().unwrap();
+                document.pages = vec![document.pages[0]; 40];
+                document.pages_generation = document.pages_generation.wrapping_add(1);
+                viewer.view_mode = layout::ViewMode::Single;
+                viewer.continuous = false;
+                viewer.zoom = Zoom::FitHeight;
+                viewer.focus_search(window, cx);
+                viewer.run_search(&word, cx);
+                viewer.found_mut().unwrap().results = vec![crate::search::Hit {
+                    page_number: 25,
+                    page_match_index: 0,
+                    match_index: 0,
+                    start_offset: 0,
+                    end_offset: length,
+                    excerpt: crate::search::Excerpt {
+                        prefix: false,
+                        suffix: false,
+                        before: String::new(),
+                        matched: word.clone(),
+                        after: String::new(),
+                    },
+                }];
+                viewer.jump(1);
+            });
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| viewer.jump(25));
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| {
+                assert!(viewer.page_turn_hold.is_some());
+                let text = &mut viewer.document.as_mut().unwrap().text;
+                *text = Default::default();
+            });
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| {
+                let text = &mut viewer.document.as_mut().unwrap().text;
+                for read in 1..=4 {
+                    if text.request(read, 25).is_some() {
+                        text.receive(read, read, Some(PageData::Text(inventory_partial())));
+                    }
+                }
+            });
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| {
+                assert!(viewer.page_turn_hold.is_some());
+                let marks = viewer.search_marks();
+                let text = &viewer.document.as_ref().unwrap().text;
+                assert!(marks.iter().any(|mark| text.mark_quads(mark).is_some()));
+                assert_eq!(viewer.painted_marks, 0, "no mark over the held page");
+                deliver_tiles(viewer, &mut generation);
+            });
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| {
+                assert!(viewer.page_turn_hold.is_none());
+                assert_eq!(viewer.painted_marks, 1, "the mark comes with its page");
+            });
+        });
+
+        // The completed turn left no timer behind to forget its frame.
+        cx.executor().advance_clock(PAGE_TURN_HOLD_LIMIT * 2);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(view.read(cx).last_complete_frame.is_some());
+            view.update(cx, |viewer, _| viewer.jump(10));
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().advance_clock(PAGE_TURN_HOLD_LIMIT * 6 / 10);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(view.read(cx).page_turn_hold.is_some());
+            // A second turn keeps the first deadline.
+            view.update(cx, |viewer, _| viewer.jump(11));
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().advance_clock(PAGE_TURN_HOLD_LIMIT / 2);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.page_turn_hold.is_none());
+                let bounds = viewer.page_hitbox.as_ref().unwrap().bounds;
+                let frame = viewer.prepare(bounds, 2.0, false, cx);
+                assert!(!frame.held);
+                assert_eq!(
+                    frame.shell_labels.first().map(|(_, label)| label.as_ref()),
+                    Some("11")
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn continuous_next_page_holds_until_whole_and_a_scroll_ends_the_hold(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let document = viewer.document.as_mut().unwrap();
+            document.pages = vec![document.pages[0]; 40];
+            document.pages_generation = document.pages_generation.wrapping_add(1);
+            viewer.continuous = true;
+            viewer.zoom = Zoom::Manual(3.7);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            let mut generation = 1;
+            viewer.jump(34);
+            viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let whole = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(!whole.images.is_empty());
+
+            viewer.jump(35);
+            let held = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(held.held && held.shell_labels.is_empty());
+            assert_eq!(held.images.len(), whole.images.len());
+
+            viewer.scroll_by(0.0, 100.0);
+            let moved = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(!moved.held);
+            assert!(viewer.page_turn_hold.is_none());
+            // Nothing whole was on screen, so the next click holds nothing.
+            viewer.jump(36);
+            assert!(viewer.page_turn_hold.is_none());
         });
     }
 }

@@ -84,6 +84,16 @@ pub struct TabSeed {
     /// Cloned visible painted tiles from the source pane (split or tab move)
     /// so Frame 1 shows real content with zero blank flash or opening indicator.
     pub stand_ins: Vec<(crate::tiles::TileKey, std::sync::Arc<gpui::RenderImage>)>,
+    /// Shared #2926 preview cache handle and preloaded JPEGs cloned from the source pane
+    /// so a split view or moved tab opens its Pages sidebar complete on Frame 1.
+    pub preview_seed: Option<PreviewSeed>,
+}
+
+pub struct PreviewSeed {
+    pub(in crate::viewport) cache: Option<std::sync::Arc<crate::preview_cache::DocCache>>,
+    pub(in crate::viewport) pages: std::collections::HashSet<u32>,
+    pub(in crate::viewport) jpegs: std::collections::HashMap<u32, std::sync::Arc<[u8]>>,
+    pub(in crate::viewport) jpeg_bytes: usize,
 }
 
 pub use crate::shell::settings::TabMemoryPolicy;
@@ -473,6 +483,7 @@ impl Viewer {
             note,
             cold_checkpoint,
             stand_ins,
+            preview_seed,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         let path = match &shared {
@@ -539,6 +550,17 @@ impl Viewer {
         if let Some(result) = initial {
             viewer.next_document += 1;
             viewer.opened(viewer.next_document, result, cx);
+            if let Some(seed) = preview_seed
+                && let Some(doc) = viewer.document.as_mut()
+            {
+                if seed.cache.is_some() {
+                    doc.preview_cache = seed.cache;
+                    doc._preview_init_task = None;
+                }
+                doc.preview_cached_pages = seed.pages;
+                doc.preview_cached_jpegs = seed.jpegs;
+                doc.preview_cached_jpeg_bytes = seed.jpeg_bytes;
+            }
             if !stand_ins.is_empty()
                 && let Some(doc) = viewer.document.as_mut()
                 && doc
@@ -855,6 +877,7 @@ impl Viewer {
             view,
             note: self.editor.note_draft(cx),
             stand_ins: self.clone_visible_stand_ins(),
+            preview_seed: self.clone_preview_seed(),
             ..TabSeed::default()
         })
     }
@@ -931,7 +954,21 @@ impl Viewer {
             shared: Some(shared),
             view: Some(self.capture_view(false)),
             stand_ins: self.clone_visible_stand_ins(),
+            preview_seed: self.clone_preview_seed(),
             ..TabSeed::default()
+        })
+    }
+
+    fn clone_preview_seed(&self) -> Option<PreviewSeed> {
+        let doc = self.document.as_ref()?;
+        if doc.preview_cache.is_none() && doc.preview_cached_jpegs.is_empty() {
+            return None;
+        }
+        Some(PreviewSeed {
+            cache: doc.preview_cache.clone(),
+            pages: doc.preview_cached_pages.clone(),
+            jpegs: doc.preview_cached_jpegs.clone(),
+            jpeg_bytes: doc.preview_cached_jpeg_bytes,
         })
     }
 

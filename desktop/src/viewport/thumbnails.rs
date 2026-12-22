@@ -19,7 +19,9 @@ use gpui::{
     Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, rgba, size, svg,
 };
 use std::{
+    collections::HashSet,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -84,6 +86,130 @@ pub(super) const AUTO_SCROLL_STEP_PX: f32 = 6.0;
 const AUTO_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
 /// Poll interval while waiting for A1 wheel motion to quiet so auto-follow wakes after a fast fling.
 const AUTO_FOLLOW_SETTLE_POLL: Duration = Duration::from_millis(50);
+/// Maximum hold window when opening a thumbnail rail so a fast-finishing screen
+/// of thumbnails reveals together in one calm step instead of popping in one by one.
+pub(super) const THUMBNAIL_BATCH_REVEAL_WINDOW: Duration = Duration::from_millis(120);
+
+/// Calm reveal coordinator for the PDF Pages sidebar:
+/// - If every visible thumbnail is ready (including within the 120 ms open window),
+///   reveals all of them together in one step.
+/// - Otherwise waits up to 120 ms on initial open, then reveals strictly the
+///   longest contiguous top-to-bottom ready prefix so thumbnails never pop in
+///   middle-outward or random order.
+/// - Never hides a thumbnail that has already been revealed in this rail session.
+#[derive(Default)]
+pub(super) struct ThumbnailReveal {
+    batch_started: Option<Instant>,
+    revealed_pages: HashSet<usize>,
+    last_revealed_visible: Vec<usize>,
+    visible_reveal_steps: usize,
+    pub(super) deadline_task: Option<Task<()>>,
+}
+
+impl ThumbnailReveal {
+    pub(super) fn reset(&mut self) {
+        self.batch_started = None;
+        self.revealed_pages.clear();
+        self.last_revealed_visible.clear();
+        self.visible_reveal_steps = 0;
+        self.deadline_task = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn visible_reveal_steps(&self) -> usize {
+        self.visible_reveal_steps
+    }
+
+    /// Resolves which visible pages (given in top-to-bottom reading order as
+    /// `(page, has_image)`) should paint on this frame, plus an optional remaining
+    /// hold delay to schedule a wake-up notification when the batch window ends.
+    pub(super) fn resolve(
+        &mut self,
+        visible_ready: &[(usize, bool)],
+        now: Instant,
+    ) -> (HashSet<usize>, Option<Duration>) {
+        let mut show = HashSet::new();
+        if visible_ready.is_empty() {
+            return (show, None);
+        }
+
+        let all_ready = visible_ready.iter().all(|&(_, ready)| ready);
+        let any_previously_revealed = visible_ready
+            .iter()
+            .any(|&(page, _)| self.revealed_pages.contains(&page));
+
+        // Always keep any visible thumbnail already shown on a previous frame.
+        for &(page, ready) in visible_ready {
+            if ready && self.revealed_pages.contains(&page) {
+                show.insert(page);
+            }
+        }
+
+        let wait = if all_ready {
+            for &(page, _) in visible_ready {
+                show.insert(page);
+                self.revealed_pages.insert(page);
+            }
+            self.batch_started = None;
+            None
+        } else if !any_previously_revealed {
+            let started = *self.batch_started.get_or_insert(now);
+            let elapsed = now.saturating_duration_since(started);
+            if elapsed < THUMBNAIL_BATCH_REVEAL_WINDOW {
+                Some(THUMBNAIL_BATCH_REVEAL_WINDOW - elapsed)
+            } else {
+                for &(page, ready) in visible_ready {
+                    if ready {
+                        show.insert(page);
+                        self.revealed_pages.insert(page);
+                    } else {
+                        break;
+                    }
+                }
+                None
+            }
+        } else {
+            // Advance strictly top-to-bottom for newly entering unrevealed rows.
+            for &(page, ready) in visible_ready {
+                if ready {
+                    show.insert(page);
+                    self.revealed_pages.insert(page);
+                } else {
+                    break;
+                }
+            }
+            None
+        };
+
+        let shown_vec: Vec<usize> = visible_ready
+            .iter()
+            .filter_map(|&(page, _)| show.contains(&page).then_some(page))
+            .collect();
+        if !shown_vec.is_empty()
+            && shown_vec
+                .iter()
+                .any(|p| !self.last_revealed_visible.contains(p))
+        {
+            self.visible_reveal_steps += 1;
+        }
+        if !shown_vec.is_empty() || self.last_revealed_visible.is_empty() {
+            self.last_revealed_visible = shown_vec;
+        }
+
+        (show, wait)
+    }
+}
+
+/// Stable's muted thumbnail loading placeholder (`DocumentThumbnailList.vue`:
+/// `.document-thumbnail-list__placeholder { background: var(--app-bg-accented); }`).
+pub(super) fn thumbnail_placeholder_color(dark: bool) -> Hsla {
+    rgba(if dark {
+        tokens::DARK.bg_accented
+    } else {
+        tokens::LIGHT.bg_accented
+    })
+    .into()
+}
 
 /// Quantizes CSS width × device pixel ratio up to a 32 px bucket (`resolveThumbnailRasterWidth`).
 pub(super) fn raster_width_bucket(css_width: f64, scale_factor: f64) -> u32 {
@@ -342,6 +468,8 @@ pub(super) struct Rail {
     settled_bucket_w: Option<u32>,
     /// Visible rows that painted without any thumbnail or stand-in bitmap on the last frame.
     blank_rows: usize,
+    /// Calm reveal coordinator preventing piecemeal/random pop-in on sidebar open.
+    reveal: ThumbnailReveal,
     /// Cached `(document_id, edits_generation)` and section index for inline thumbnail rows.
     section_cache: Option<((u64, u64), SectionIndex)>,
 }
@@ -407,6 +535,7 @@ impl Rail {
         self.follow_settle_task = None;
         self.drag_pointer_y = None;
         self.thumb_drag = None;
+        self.reveal.reset();
     }
 
     pub(super) fn clear(&mut self) {
@@ -755,9 +884,10 @@ impl Viewer {
             .rail
             .range_for_band(scroll - render_overscan, scroll + visible + render_overscan);
 
-        let centre_y = scroll + visible / 2.0;
         let mut items = Vec::with_capacity(virtual_range.len());
-        let mut visible_demand: Vec<(u64, usize, TileKey)> = Vec::new();
+        // Visible demand: current page first, then visible rows in top-to-bottom reading order.
+        let mut visible_demand: Vec<(bool, usize, TileKey)> = Vec::new();
+        // Overscan demand: closest offscreen rows to the visible band first, strictly after visible.
         let mut overscan_demand: Vec<(u64, usize, TileKey)> = Vec::new();
 
         let total_h = self.rail.row_height;
@@ -779,11 +909,15 @@ impl Viewer {
                 None
             };
             if let Some(tile_key) = &key {
-                let mid = top + total_h / 2.0;
-                let dist = ((mid - centre_y).abs() * 100.0).round() as u64;
                 if is_visible {
-                    visible_demand.push((dist, index, tile_key.clone()));
+                    visible_demand.push((index + 1 != self.page, index, tile_key.clone()));
                 } else {
+                    let dist_px = if top + total_h < scroll {
+                        scroll - (top + total_h)
+                    } else {
+                        (top - (scroll + visible)).max(0.0)
+                    };
+                    let dist = (dist_px * 100.0).round() as u64;
                     overscan_demand.push((dist, index, tile_key.clone()));
                 }
             }
@@ -818,13 +952,74 @@ impl Viewer {
             });
         }
 
-        visible_demand.sort_by_key(|(dist, idx, _)| (*dist, *idx));
+        visible_demand.sort_by_key(|(not_current, idx, _)| (*not_current, *idx));
         overscan_demand.sort_by_key(|(dist, idx, _)| (*dist, *idx));
         let wanted_visible: Vec<TileKey> = visible_demand.into_iter().map(|(_, _, k)| k).collect();
         let wanted_overscan: Vec<TileKey> =
             overscan_demand.into_iter().map(|(_, _, k)| k).collect();
 
-        let changed = self.rail.origin != bounds.origin
+        // Hydrate visible thumbnails from the #2926 preview cache on Frame 1 so a
+        // sidebar opened at rest paints the pre-warmed first screen immediately.
+        let mut ram_decodes: Vec<(TileKey, Arc<[u8]>)> = Vec::new();
+        let mut disk_loads: Vec<(u64, u32, TileKey, Arc<crate::preview_cache::DocCache>)> =
+            Vec::new();
+        if let Some(document) = self.document.as_ref()
+            && self.rotation == 0
+        {
+            for item in &items {
+                if !item.visible {
+                    continue;
+                }
+                let Some(key) = item.key.as_ref() else {
+                    continue;
+                };
+                if document.tiles.thumbnail_image(key).is_some() {
+                    continue;
+                }
+                let page_num = item.page as u32;
+                let Some(disk_key) =
+                    self.thumbnail_key_for(item.page - 1, crate::preview_cache::PREVIEW_WIDTH_PX)
+                else {
+                    continue;
+                };
+                if let Some(jpeg) = document.preview_cached_jpegs.get(&page_num) {
+                    ram_decodes.push((disk_key, Arc::clone(jpeg)));
+                } else if let Some(cache) = document.preview_cache.as_ref()
+                    && document.preview_cached_pages.contains(&page_num)
+                {
+                    disk_loads.push((document.id, page_num, disk_key, Arc::clone(cache)));
+                }
+            }
+        }
+        let mut hydrated = false;
+        if !ram_decodes.is_empty()
+            && let Some(document) = self.document.as_mut()
+        {
+            for (disk_key, jpeg) in ram_decodes {
+                if let Some((w, h, bgra)) = crate::preview_cache::decode_jpeg_to_bgra(&jpeg)
+                    && let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra)
+                {
+                    let key = TileKey {
+                        raster: (w, h),
+                        rect: [0, 0, w, h],
+                        ..disk_key
+                    };
+                    let img = Arc::new(gpui::RenderImage::new([image::Frame::new(buffer)]));
+                    if document
+                        .tiles
+                        .insert_cached_thumbnail(key, img, &mut self.ledger)
+                    {
+                        hydrated = true;
+                    }
+                }
+            }
+        }
+        for (doc_id, page_num, disk_key, cache) in disk_loads {
+            self.load_cached_disk_preview(doc_id, page_num, disk_key, cache, cx);
+        }
+
+        let changed = hydrated
+            || self.rail.origin != bounds.origin
             || self.rail.items.len() != items.len()
             || self.rail.wanted_visible != wanted_visible
             || self.rail.wanted_overscan != wanted_overscan
@@ -1019,7 +1214,8 @@ impl Viewer {
         }
         let count = self.pages().len();
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
+        let dark = active.dark;
+        let theme = Theme::new(dark);
         let strings = &active.strings;
         let is_djvu = self
             .document
@@ -1263,7 +1459,9 @@ impl Viewer {
         let count = self.pages().len();
         let entity = cx.entity();
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
+        let dark = active.dark;
+        let theme = Theme::new(dark);
+        let placeholder_bg = thumbnail_placeholder_color(dark);
         let ui_scale = active.scale();
         let primary_fg: Hsla = rgba(if active.dark {
             tokens::DARK.primary_fg
@@ -1739,6 +1937,44 @@ impl Viewer {
                         }
                     },
                     move |bounds, (), window, cx| {
+                        let now = Instant::now();
+                        let (show_set, reveal_wait) = entity.update(cx, |viewer, _| {
+                            let Some(document) = &viewer.document else {
+                                return (HashSet::new(), None);
+                            };
+                            let visible_ready: Vec<(usize, bool)> = viewer
+                                .rail
+                                .items
+                                .iter()
+                                .filter(|item| item.visible)
+                                .map(|item| {
+                                    let ready = item.key.as_ref().is_some_and(|key| {
+                                        document.tiles.thumbnail_image(key).is_some()
+                                    });
+                                    (item.page, ready)
+                                })
+                                .collect();
+                            viewer.rail.reveal.resolve(&visible_ready, now)
+                        });
+                        if let Some(delay) = reveal_wait {
+                            entity.update(cx, |viewer, cx| {
+                                if viewer.rail.reveal.deadline_task.is_none() {
+                                    viewer.rail.reveal.deadline_task =
+                                        Some(cx.spawn(async move |this, cx| {
+                                            cx.background_executor().timer(delay).await;
+                                            let _ = this.update(cx, |viewer, cx| {
+                                                viewer.rail.reveal.deadline_task = None;
+                                                cx.notify();
+                                            });
+                                        }));
+                                }
+                            });
+                        } else {
+                            entity.update(cx, |viewer, _| {
+                                viewer.rail.reveal.deadline_task = None;
+                            });
+                        }
+
                         let mut painted = Vec::new();
                         let mut blank_rows = 0usize;
                         let viewer = entity.read(cx);
@@ -1773,15 +2009,18 @@ impl Viewer {
                                 );
                                 window.paint_quad(fill(bar, theme.primary));
                             }
-                            window.paint_drop_shadows(item.bounds, thumb_radius, &page_shadow);
-                            window.paint_quad(
-                                fill(item.bounds, rgb(0xffffff)).corner_radii(thumb_radius),
-                            );
-                            // SB-T7: paint exact key, larger bucket, or adopted stand-in without blanking.
-                            if let Some(key) = &item.key
+                            // SB-T7 / calm reveal: only draw paper + shadow + bitmap once
+                            // revealed; while loading, draw Stable's muted accented placeholder.
+                            if show_set.contains(&item.page)
+                                && let Some(key) = &item.key
                                 && let Some((painted_key, image)) =
                                     document.tiles.thumbnail_image(key)
-                                && window
+                            {
+                                window.paint_drop_shadows(item.bounds, thumb_radius, &page_shadow);
+                                window.paint_quad(
+                                    fill(item.bounds, rgb(0xffffff)).corner_radii(thumb_radius),
+                                );
+                                if window
                                     .paint_image(
                                         item.bounds,
                                         item.bounds,
@@ -1791,9 +2030,15 @@ impl Viewer {
                                         false,
                                     )
                                     .is_ok()
-                            {
-                                painted.push(painted_key.clone());
+                                {
+                                    painted.push(painted_key.clone());
+                                } else {
+                                    blank_rows += 1;
+                                }
                             } else {
+                                window.paint_quad(
+                                    fill(item.bounds, placeholder_bg).corner_radii(thumb_radius),
+                                );
                                 blank_rows += 1;
                             }
                             // The slot a drop lands in: a 2 px bar inset inside the row's top or bottom edge.
@@ -2560,6 +2805,215 @@ mod tests {
                 }),
                 "selection bar should mount in footer when a page is selected: {nodes:#?}"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn rail_orders_current_page_first_then_visible_reading_order_before_overscan(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::layout::PageBox;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page; 158];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+
+            // Start on page 1 at top of rail: current page 1 first, then strictly ascending
+            // reading order (never middle-outward 5, 4, 6, 3, 7...).
+            viewer.page = 1;
+            let rail_bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(900.)));
+            viewer.prepare_rail(rail_bounds, 2.0, cx);
+            let visible_pages: Vec<u32> =
+                viewer.rail.wanted_visible.iter().map(|k| k.page).collect();
+            assert!(
+                visible_pages.len() >= 5,
+                "expected at least 5 visible rows, got {visible_pages:?}"
+            );
+            let expected: Vec<u32> = (1..=visible_pages.len() as u32).collect();
+            assert_eq!(
+                visible_pages, expected,
+                "current page 1 must be first followed by visible pages in strict reading order"
+            );
+            assert!(
+                viewer
+                    .rail
+                    .wanted_overscan
+                    .iter()
+                    .all(|k| !visible_pages.contains(&k.page)),
+                "overscan demand must stay separate from visible demand"
+            );
+
+            // Jump to page 40 (centred in the rail): page 40 must come FIRST, followed by all
+            // remaining visible rows in strictly ascending reading order.
+            viewer.page = 40;
+            viewer.rail.manual_cooldown_until = None;
+            viewer.prepare_rail(rail_bounds, 2.0, cx);
+            let visible_40: Vec<u32> = viewer.rail.wanted_visible.iter().map(|k| k.page).collect();
+            assert_eq!(
+                visible_40.first().copied(),
+                Some(40),
+                "current page 40 must be requested first, got {visible_40:?}"
+            );
+            let rest = &visible_40[1..];
+            assert!(
+                rest.windows(2).all(|w| w[0] < w[1]),
+                "remaining visible thumbnails must be in strict reading order, got {visible_40:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn thumbnail_reveal_batches_within_window_and_falls_back_to_top_to_bottom_prefix() {
+        let t0 = Instant::now();
+
+        // Case 1: thumbnails finish out of order within 120 ms -> held and revealed together in 1 step.
+        let mut reveal = ThumbnailReveal::default();
+        let (show0, wait0) = reveal.resolve(&[(1, false), (2, false), (3, true), (4, false)], t0);
+        assert!(
+            show0.is_empty(),
+            "must hold partial set during 120 ms batch window"
+        );
+        assert!(wait0.is_some());
+        assert_eq!(reveal.visible_reveal_steps(), 0);
+
+        let (show1, wait1) = reveal.resolve(
+            &[(1, true), (2, true), (3, true), (4, true)],
+            t0 + Duration::from_millis(80),
+        );
+        assert_eq!(
+            show1.len(),
+            4,
+            "all visible rows reveal together once complete"
+        );
+        assert!(wait1.is_none());
+        assert_eq!(
+            reveal.visible_reveal_steps(),
+            1,
+            "completing within 120 ms must take 1 visible step"
+        );
+
+        // Case 2: slow cold load arriving middle-outward (5, 4 & 6, 3 & 7, 2, 1 & 8)
+        // after 120 ms reveals strictly top-to-bottom prefix, never middle-outward.
+        let mut slow = ThumbnailReveal::default();
+        let _ = slow.resolve(
+            &[
+                (1, false),
+                (2, false),
+                (3, false),
+                (4, true),
+                (5, true),
+                (6, true),
+            ],
+            t0,
+        );
+        // After 120 ms, page 1 is still missing -> nothing from middle pops in yet.
+        let (after_deadline, wait_after) = slow.resolve(
+            &[
+                (1, false),
+                (2, false),
+                (3, false),
+                (4, true),
+                (5, true),
+                (6, true),
+            ],
+            t0 + THUMBNAIL_BATCH_REVEAL_WINDOW + Duration::from_millis(5),
+        );
+        assert!(
+            after_deadline.is_empty(),
+            "middle pages 4..=6 must not pop in before top page 1"
+        );
+        assert!(wait_after.is_none());
+
+        // Page 1 and 2 finish -> only contiguous top-to-bottom prefix [1, 2] reveals.
+        let (prefix_12, _) = slow.resolve(
+            &[
+                (1, true),
+                (2, true),
+                (3, false),
+                (4, true),
+                (5, true),
+                (6, true),
+            ],
+            t0 + Duration::from_millis(160),
+        );
+        assert_eq!(prefix_12, HashSet::from([1, 2]));
+
+        // Page 3 finishes -> pages 3, 4, 5, 6 reveal together in one step (total <= 2 steps!).
+        let (all_6, _) = slow.resolve(
+            &[
+                (1, true),
+                (2, true),
+                (3, true),
+                (4, true),
+                (5, true),
+                (6, true),
+            ],
+            t0 + Duration::from_millis(200),
+        );
+        assert_eq!(all_6, HashSet::from([1, 2, 3, 4, 5, 6]));
+        assert_eq!(slow.visible_reveal_steps(), 2);
+    }
+
+    #[gpui::test]
+    fn rail_opening_at_rest_with_preview_cache_reveals_in_one_step(cx: &mut gpui::TestAppContext) {
+        use crate::layout::PageBox;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page; 158];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+
+            // Simulate pre-warmed #2926 preview cache for the first screen around page 1.
+            let raw = vec![235u8; 128 * 166 * 4];
+            let jpeg: Arc<[u8]> =
+                Arc::from(crate::preview_cache::encode_bgra_to_jpeg(&raw, 128, 166).unwrap());
+            for p in 1..=12u32 {
+                doc.preview_cached_pages.insert(p);
+                doc.preview_cached_jpeg_bytes += jpeg.len();
+                doc.preview_cached_jpegs.insert(p, Arc::clone(&jpeg));
+            }
+
+            let rail_bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(900.)));
+            viewer.prepare_rail(rail_bounds, 2.0, cx);
+
+            let doc = viewer.document.as_ref().unwrap();
+            let visible_ready: Vec<(usize, bool)> = viewer
+                .rail
+                .items
+                .iter()
+                .filter(|item| item.visible)
+                .map(|item| {
+                    let ready = item
+                        .key
+                        .as_ref()
+                        .is_some_and(|key| doc.tiles.thumbnail_image(key).is_some());
+                    (item.page, ready)
+                })
+                .collect();
+            assert!(!visible_ready.is_empty());
+            assert!(
+                visible_ready.iter().all(|&(_, ready)| ready),
+                "all visible thumbnails on the first screen must hydrate immediately from preview cache: {visible_ready:?}"
+            );
+
+            let (shown, wait) = viewer.rail.reveal.resolve(&visible_ready, Instant::now());
+            assert_eq!(shown.len(), visible_ready.len());
+            assert!(wait.is_none());
+            assert!(
+                viewer.rail.reveal.visible_reveal_steps() <= 2,
+                "opening sidebar at rest must take <= 2 visible steps, got {}",
+                viewer.rail.reveal.visible_reveal_steps()
+            );
+            assert_eq!(viewer.rail.reveal.visible_reveal_steps(), 1);
         });
     }
 
