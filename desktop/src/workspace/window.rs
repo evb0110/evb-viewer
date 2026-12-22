@@ -1096,7 +1096,7 @@ impl WorkspaceWindow {
     ) {
         let linked = self
             .active_viewer()
-            .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
+            .is_some_and(|viewer| viewer.read(cx).shared().is_some());
         let action = match (direction, linked) {
             (Direction::Right, true) => Action::SplitRight,
             (Direction::Right, false) => Action::NewPaneRight,
@@ -2145,7 +2145,7 @@ impl WorkspaceWindow {
             .active
             .as_deref()
             .and_then(|tab| self.tabs.get(tab))
-            .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
+            .is_some_and(|viewer| viewer.read(cx).shared().is_some());
         let strings = cx.global::<Settings>().active.strings.clone();
         let mut entries: Vec<ui::MenuEntry<SplitChoice>> = Vec::new();
         let directions = [
@@ -4000,7 +4000,7 @@ impl WorkspaceWindow {
             let linked = self
                 .tabs
                 .get(&dragged.tab)
-                .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
+                .is_some_and(|viewer| viewer.read(cx).shared().is_some());
             self.split_pane(pane, direction, linked, window, cx);
             return;
         }
