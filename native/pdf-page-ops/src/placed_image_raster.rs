@@ -44,7 +44,7 @@ fn validate_within(width: u32, height: u32, max_pixels: u64) -> Result<()> {
     {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
-            "Placed image dimensions exceed the admission ceiling",
+            format!("Placed image dimensions exceed the admission ceiling: {width}x{height}"),
         ));
     }
     Ok(())

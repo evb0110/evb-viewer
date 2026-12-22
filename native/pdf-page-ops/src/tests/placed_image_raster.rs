@@ -249,11 +249,12 @@ fn png_aggregate_decode_budget_rejects_small_compressed_headers_before_expansion
 }
 
 #[test]
-fn a_placed_jpeg_header_may_exceed_the_expanded_image_limit() {
+#[cfg(not(target_family = "wasm"))]
+fn placed_jpeg_header_respects_the_desktop_reader_limit() {
     let mut bytes = minimal_jpeg_bytes();
-    // SOF0 height and width: 10000 x 10000, then 16001 x 16001.
-    bytes[7..11].copy_from_slice(&[0x27, 0x10, 0x27, 0x10]);
+    // SOF0 height and width: 7999 x 8000, then 8001 x 8000.
+    bytes[7..11].copy_from_slice(&[0x1F, 0x3F, 0x1F, 0x40]);
     assert!(try_inline_raster_mutations(&bytes, "image/jpeg").is_ok());
-    bytes[7..11].copy_from_slice(&[0x3E, 0x81, 0x3E, 0x81]);
+    bytes[7..11].copy_from_slice(&[0x1F, 0x41, 0x1F, 0x40]);
     assert!(try_inline_raster_mutations(&bytes, "image/jpeg").is_err());
 }

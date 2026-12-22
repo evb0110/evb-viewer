@@ -1136,13 +1136,14 @@ fn png_normalized_flate_page(
 }
 
 fn read_jpeg_page(bytes: Vec<u8>, max_pixels: u64, default_dpi: Option<u32>) -> Result<ImagePage> {
-    read_oriented_jpeg_page(bytes, max_pixels, default_dpi).map(|(page, _)| page)
+    read_oriented_jpeg_page(bytes, max_pixels, default_dpi, "JPEG").map(|(page, _)| page)
 }
 
 pub(crate) fn read_oriented_jpeg_page(
     bytes: Vec<u8>,
     max_pixels: u64,
     default_dpi: Option<u32>,
+    name: &str,
 ) -> Result<(ImagePage, u16)> {
     let metadata = parse_jpeg_metadata(&bytes)?;
     // Our PDF placement mirrors horizontally before applying /Rotate (clockwise),
@@ -1155,7 +1156,8 @@ pub(crate) fn read_oriented_jpeg_page(
     } else {
         max_pixels
     };
-    assert_pixel_limit(metadata.width, metadata.height, max_pixels)?;
+    assert_pixel_limit(metadata.width, metadata.height, max_pixels)
+        .map_err(|err| too_large_error(format!("{name}: {err}")))?;
     validate_jpeg_decodable(&bytes, metadata.width, metadata.height)?;
     let color_space = match metadata.components {
         1 => "DeviceGray",

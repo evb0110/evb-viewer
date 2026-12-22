@@ -681,3 +681,84 @@ fn desktop_direct_scan_checks_the_last_row_and_matches_both_tile_paths() {
     assert_eq!(rejected[1].header["code"], "too-large");
     assert!(rejected[1].payload.is_empty());
 }
+
+fn check_combine_limit(name: &str, width: u16, height: u16, picture: impl Fn(u16) -> Vec<u8>) {
+    let scratch = Scratch::new(name);
+    let input = scratch.0.join(name);
+    let request = json!({
+        "inputs": [input], "scratch": scratch.0, "memoryMb": 1024,
+        "job": {"kind": "images-to-pdf", "options": {"names": [name], "imagePageWidthPoints": 64}}
+    });
+    let request = serde_json::to_vec(&request).unwrap();
+    for (height, accepted) in [(height - 1, true), (height + 1, false)] {
+        fs::write(&input, picture(height)).unwrap();
+        let event = serde_json::to_value(run(&request, &Control::default(), &|_, _| {})).unwrap();
+        if accepted {
+            assert_eq!(event["type"], "result", "{event}");
+            let output = scratch.0.join(event["result"]["output"].as_str().unwrap());
+            let replies = view(&[
+                open(&output, "large-combine"),
+                render(1, 1, (64, 64), 1.0, r#"{"intent":"display"}"#),
+            ]);
+            assert_eq!(replies[1].header["type"], "tile", "{:?}", replies[1].header);
+            assert!(replies[1].payload[4 * (32 * 64 + 32)] < 128);
+            fs::remove_file(output).unwrap();
+        } else {
+            assert_eq!(event["code"], "too-large", "{event}");
+            let message = event["message"].as_str().unwrap();
+            assert!(
+                message.contains(name) && message.contains(&format!("{width}x{height}")),
+                "{event}"
+            );
+            assert!(fs::read_dir(&scratch.0).unwrap().all(|entry| !entry
+                .unwrap()
+                .path()
+                .join("output")
+                .exists()));
+        }
+    }
+}
+
+#[test]
+fn combine_jpeg_at_desktop_reader_limit() {
+    check_combine_limit("photo.jpg", 8000, 8000, |height| {
+        let mut jpeg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpeg, 75)
+            .encode(
+                &vec![32; 8000 * usize::from(height)],
+                8000,
+                height,
+                jpeg_encoder::ColorType::Luma,
+            )
+            .unwrap();
+        jpeg
+    });
+}
+
+#[test]
+fn combine_bilevel_tiff_at_desktop_reader_limit() {
+    check_combine_limit("scan.tif", 12800, 12500, |height| {
+        // Classic TIFF with one PackBits strip, grouped in runs of 64 bytes.
+        let strip_bytes = 50 * u32::from(height);
+        let tags = [
+            (256, 12800),
+            (257, u32::from(height)),
+            (258, 1),
+            (259, 32773),
+            (262, 0),
+            (273, 98),
+            (279, strip_bytes),
+        ];
+        let mut tiff = b"II*\0\x08\0\0\0\x07\0".to_vec();
+        for (tag, value) in tags {
+            tiff.extend_from_slice(&u16::to_le_bytes(tag));
+            tiff.extend_from_slice(&[4, 0, 1, 0, 0, 0]);
+            tiff.extend_from_slice(&value.to_le_bytes());
+        }
+        tiff.extend_from_slice(&[0; 4]);
+        for _ in 0..strip_bytes / 2 {
+            tiff.extend_from_slice(&[193, 255]);
+        }
+        tiff
+    });
+}
