@@ -1593,7 +1593,7 @@ impl Viewer {
                         .rounded(pad(tokens::CONTROL_RADIUS))
                         .border_1()
                         .border_color(if toggle_focused {
-                            theme.ring
+                            theme.primary
                         } else {
                             gpui::transparent_black()
                         })
