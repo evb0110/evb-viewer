@@ -1713,7 +1713,11 @@ impl Viewer {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(s(tokens::SPACE_12XL));
+            .gap(s(if is_running {
+                tokens::SPACE_9XL
+            } else {
+                tokens::SPACE_12XL
+            }));
 
         // 1. Structured document summary header
         body = body.child(render_summary_header(
@@ -2086,6 +2090,9 @@ impl Viewer {
             .close_ring(false)
             .keyboard(false)
             .child(body);
+        if is_running {
+            modal = modal.body_vertical_padding(tokens::SPACE_9XL, tokens::SPACE_9XL);
+        }
         if !saving_locked {
             let dismiss_entity = entity.clone();
             modal = modal.on_dismiss(
