@@ -17,6 +17,13 @@ options = request["job"]["options"]
 if "pidFile" in options:
     with open(options["pidFile"], "w") as f:
         f.write(str(os.getpid()))
+if request["job"]["kind"] == "ocr":
+    if options.get("selectOnly"):
+        print(json.dumps({"type": "result", "result": {"kind": "ocr", "report": {"outcome": "selected"}}}))
+        sys.exit(0)
+    if options["pages"]["pageCount"] == 1:
+        os._exit(3)
+    options.update(steps=100, delayMs=100)
 steps = options.get("steps", 1)
 done = sum(1 for name in os.listdir(scratch) if name.startswith("done-"))
 def emit(event):
@@ -487,4 +494,43 @@ fn active_jobs_reports_running_pid_progress_and_clears_on_end() {
         supervisor.active_jobs().is_empty(),
         "completed jobs must leave active_jobs()"
     );
+}
+
+#[test]
+fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
+    use crate::ocr::{chooser::Pages, models::Models, run};
+
+    let fixture = Fixture::new("ocr-ending");
+    let supervisor = fixture.supervisor(1);
+    let input = fixture.engine.with_extension("pdf");
+    fs::write(&input, b"unused by fake OCR").unwrap();
+    for count in [1, 2] {
+        let (tx, rx) = mpsc::channel();
+        let jobs = supervisor.clone();
+        let _handle = run::start(
+            run::Request {
+                input: input.clone(),
+                pages: Pages::All { count },
+                settings: Default::default(),
+                owner: 1,
+            },
+            Models::new(fixture.root.join("models")),
+            supervisor.clone(),
+            move |event| match event {
+                run::Event::Phase(run::Phase::Processing { done: 1, .. }) => {
+                    let active = jobs.active_jobs();
+                    assert!(jobs.cancel(active[0].id));
+                }
+                run::Event::Finished(finish) => tx.send(finish).unwrap(),
+                run::Event::Phase(_) => {}
+            },
+        );
+        let finish = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        if count == 1 {
+            assert!(matches!(finish, run::Finish::Failed { code, outline }
+                if code == "engine" && !outline.errors.is_empty()));
+        } else {
+            assert!(matches!(finish, run::Finish::Cancelled));
+        }
+    }
 }
