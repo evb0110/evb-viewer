@@ -81,7 +81,7 @@ pub(super) struct PickerItem {
 
 #[derive(Clone, Debug)]
 pub(super) enum PickerRow {
-    Model(PickerItem),
+    Model(Box<PickerItem>),
     More {
         key: String,
         instance_id: String,
@@ -268,7 +268,6 @@ struct PickerSnapshot {
     selected_effort: String,
     selected_fast: bool,
     supports_fast: bool,
-    query: String,
     is_searching: bool,
 }
 
@@ -343,14 +342,14 @@ fn build_snapshot(owner: &DocumentTab, cx: &App) -> PickerSnapshot {
     let rows: Vec<PickerRow> = if is_searching {
         rank_model_search(&items, &query)
             .into_iter()
-            .map(PickerRow::Model)
+            .map(|item| PickerRow::Model(Box::new(item)))
             .collect()
     } else if tab == FAVORITES_TAB {
         items
             .iter()
             .filter(|item| item.is_favorite)
             .cloned()
-            .map(PickerRow::Model)
+            .map(|item| PickerRow::Model(Box::new(item)))
             .collect()
     } else {
         let mut favorites = Vec::new();
@@ -368,7 +367,7 @@ fn build_snapshot(owner: &DocumentTab, cx: &App) -> PickerSnapshot {
         let mut out: Vec<PickerRow> = favorites
             .into_iter()
             .chain(current)
-            .map(PickerRow::Model)
+            .map(|item| PickerRow::Model(Box::new(item)))
             .collect();
         if !legacy.is_empty() {
             let holds_active = active_item.is_some_and(|item| {
@@ -376,7 +375,11 @@ fn build_snapshot(owner: &DocumentTab, cx: &App) -> PickerSnapshot {
             });
             let expanded = holds_active != toggled_legacy.contains(&tab);
             if expanded {
-                out.extend(legacy.into_iter().map(PickerRow::Model));
+                out.extend(
+                    legacy
+                        .into_iter()
+                        .map(|item| PickerRow::Model(Box::new(item))),
+                );
             }
             out.push(PickerRow::More {
                 key: format!("more:{tab}"),
@@ -410,7 +413,6 @@ fn build_snapshot(owner: &DocumentTab, cx: &App) -> PickerSnapshot {
         selected_effort: sel_effort,
         selected_fast: sel_fast,
         supports_fast,
-        query,
         is_searching,
     }
 }
@@ -630,35 +632,6 @@ fn move_highlight(owner: &DocumentTab, step: isize, cx: &mut App) {
         panel.picker_state.list_scroll.scroll_to_item(next_idx);
     }
     cx.refresh_windows();
-}
-
-/// Compact summary text used by tests and accessibility descriptions.
-pub(super) fn model_summary(owner: &DocumentTab, cx: &App) -> String {
-    let Some(instance) = selected_instance(owner, cx) else {
-        return text(cx, "assistant.selectInstance");
-    };
-    let catalog = runtime::catalog(&instance, cx);
-    let choice = runtime::choice_for(owner, &instance.id, cx);
-    let chosen = models::chosen(&catalog, &choice);
-    let resolved = models::resolve(&catalog, &choice);
-    let mut parts = vec![
-        chosen
-            .map(|m| m.label.clone())
-            .or(choice.model)
-            .unwrap_or_else(|| text(cx, "assistant.selectInstance")),
-    ];
-    if let Some(effort_id) = resolved.effort {
-        let label = chosen
-            .and_then(|m| m.efforts.as_ref())
-            .and_then(|e| e.iter().find(|o| o.id == effort_id))
-            .map(|o| o.label.clone())
-            .unwrap_or(effort_id);
-        parts.push(label);
-    }
-    if resolved.tier.is_some() {
-        parts.push(text(cx, "assistant.speedFast"));
-    }
-    parts.join(" · ")
 }
 
 fn ensure_focus_handles(owner: &DocumentTab, snapshot: &PickerSnapshot, cx: &mut App) {
