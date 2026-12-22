@@ -1075,6 +1075,7 @@ impl Viewer {
             Panel::Bookmarks => "sidebar.bookmarks",
             Panel::Search => "sidebar.search",
         };
+        let scale = cx.global::<Settings>().active.scale();
         div()
             .id("sidebar-header")
             .flex()
@@ -1082,13 +1083,16 @@ impl Viewer {
             .items_center()
             .justify_between()
             .gap_2()
-            .px_2p5()
-            .pt_2()
-            .pb_1()
+            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+            .pt(px(tokens::SPACE_9XL * scale))
+            .pb(px(tokens::SPACE_SM * scale))
             .child(
                 div()
+                    .debug_selector(|| "sidebar-header-title".into())
                     .font_family(crate::ui::display_font(cx))
-                    .text_lg()
+                    .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(gpui::relative(1.25))
                     .text_color(theme.strong)
                     .truncate()
                     .child(strings.text(title_key).to_owned()),
@@ -1123,7 +1127,10 @@ impl Viewer {
                 window.focus(&sidebar.focuses.rail, cx);
                 None
             }
-            Panel::Annotations => Some(sidebar.notes_filter(cx).read(cx).field().clone()),
+            Panel::Annotations => {
+                window.focus(&self.focus, cx);
+                None
+            }
             Panel::Bookmarks => {
                 window.focus(&sidebar.focuses.outline, cx);
                 None
@@ -1372,6 +1379,16 @@ mod tests {
                 viewer.commit_edits(edits, cx);
                 viewer.toggle_sidebar(window, cx);
                 viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                let field = viewer
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .unwrap()
+                    .notes_filter(cx)
+                    .read(cx)
+                    .field()
+                    .clone();
+                window.focus(&field.focus_handle(cx), cx);
             })
         });
         cx.run_until_parked();
@@ -1509,6 +1526,18 @@ mod tests {
             assert!(chip.bounds.center().x > bounds.center().x);
             let fill = in_row(gpui::rgb(0x00cc11).into()).expect("missing fill swatch");
             assert!(fill.bounds.center().y > chip.bounds.center().y);
+            view.update(cx, |viewer, cx| {
+                let field = viewer
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .unwrap()
+                    .notes_filter(cx)
+                    .read(cx)
+                    .field()
+                    .clone();
+                window.focus(&field.focus_handle(cx), cx);
+            });
         });
         cx.simulate_input("0 pt");
         cx.run_until_parked();
@@ -1534,6 +1563,16 @@ mod tests {
                 v.commit_edits(edits, cx);
                 v.toggle_sidebar(window, cx);
                 v.show_sidebar_panel(Panel::Annotations, window, cx);
+                let field = v
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .unwrap()
+                    .notes_filter(cx)
+                    .read(cx)
+                    .field()
+                    .clone();
+                window.focus(&field.focus_handle(cx), cx);
             })
         });
         for (query, count) in [("", "(2)"), ("Al", "(1)"), ("x", "(0)")] {

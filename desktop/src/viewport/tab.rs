@@ -1316,10 +1316,7 @@ impl Viewer {
         if sidebar.open {
             match sidebar.panel {
                 Panel::Pages => window.focus(&sidebar.focuses.rail, cx),
-                Panel::Annotations => {
-                    let notes = sidebar.notes_filter(cx);
-                    window.focus(&notes.focus_handle(cx), cx);
-                }
+                Panel::Annotations => window.focus(&self.focus, cx),
                 Panel::Bookmarks => window.focus(&sidebar.focuses.outline, cx),
                 Panel::Search => {
                     let text = sidebar.text.clone();

@@ -595,7 +595,13 @@ impl Viewer {
                 placement,
                 page: doc.pages[number - 1],
             };
-            stroke_path(window, &placed.corners(rect), 1.5, true, SELECTION);
+            stroke_path(
+                window,
+                &placed.corners(rect),
+                SELECTION_OUTLINE_WIDTH,
+                true,
+                selection_color(),
+            );
         }
         // The figure being dragged out, in its tool's style.
         if let Some(sketch) = &self.editor.sketch
@@ -650,12 +656,22 @@ impl Viewer {
     }
 }
 
-const SELECTION: Hsla = Hsla {
-    h: 0.58,
-    s: 0.85,
-    l: 0.45,
-    a: 1.0,
-};
+// Measured from `app/assets/css/pdf-viewer.css` (.pdf-annotation-selection-handles / handle):
+// 1 px solid `--app-toolbar-focus-ring` outline, 10x10 px white handles with 2 px radius and 1 px dark border.
+const SELECTION_OUTLINE: u32 = crate::ui::tokens::LIGHT.toolbar_focus_ring;
+const SELECTION_HANDLE_FILL: u32 = crate::ui::tokens::LIGHT.bg;
+const SELECTION_OUTLINE_WIDTH: f32 = 1.0;
+const SELECTION_HANDLE_SIZE: f32 = crate::ui::tokens::SPACE_6XL;
+const SELECTION_HANDLE_RADIUS: f32 = 2.0;
+
+fn selection_color() -> Hsla {
+    gpui::rgba(SELECTION_OUTLINE).into()
+}
+
+fn selection_handle_bounds(center: Point<Pixels>) -> gpui::Bounds<Pixels> {
+    let half = px(SELECTION_HANDLE_SIZE * 0.5);
+    gpui::Bounds::from_corners(center - point(half, half), center + point(half, half))
+}
 
 pub(super) fn color(value: Option<&Value>, alpha: f32) -> Option<Hsla> {
     let [r, g, b] = kinds::rgb(value)?;
@@ -1003,19 +1019,24 @@ fn outline(window: &mut Window, doc: &Document, entity: &Entity, handles: bool) 
         return;
     };
     let corners = frame_corners(&placed, frame);
-    let mut path = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.), px(3.)]);
+    let mut path = PathBuilder::stroke(px(SELECTION_OUTLINE_WIDTH));
     path.add_polygon(&corners, true);
     if let Ok(path) = path.build() {
-        window.paint_path(path, SELECTION);
+        window.paint_path(path, selection_color());
     }
     if handles && kinds::resizable(entity) {
+        let handle_fill: Hsla = gpui::rgba(SELECTION_HANDLE_FILL).into();
+        let handle_border = selection_color();
         for handle in HANDLES {
             let center = placed.window(frame.at(handle));
-            let square = [0, 2, 4, 6].map(|i| {
-                let [x, y] = HANDLES[i];
-                center + point(px(4. * x as f32), px(4. * y as f32))
-            });
-            fill(window, &square, SELECTION);
+            window.paint_quad(gpui::quad(
+                selection_handle_bounds(center),
+                gpui::Corners::all(px(SELECTION_HANDLE_RADIUS)),
+                handle_fill,
+                gpui::Edges::all(px(1.0)),
+                handle_border,
+                gpui::BorderStyle::Solid,
+            ));
         }
     }
 }
@@ -1034,5 +1055,20 @@ mod tests {
         assert_eq!(nudge(page, "right", false), Some((1. / 400., 0.)));
         assert_eq!(nudge(page, "down", true), Some((0., 10. / 200.)));
         assert_eq!(nudge(page, "pageup", false), None);
+    }
+
+    #[test]
+    fn selection_outline_and_handles_match_stable_spec() {
+        assert_eq!(SELECTION_OUTLINE_WIDTH, 1.0);
+        assert_eq!(SELECTION_HANDLE_SIZE, crate::ui::tokens::SPACE_6XL);
+        assert_eq!(SELECTION_HANDLE_RADIUS, 2.0);
+        assert_eq!(
+            SELECTION_OUTLINE,
+            crate::ui::tokens::LIGHT.toolbar_focus_ring
+        );
+        assert_eq!(SELECTION_HANDLE_FILL, crate::ui::tokens::LIGHT.bg);
+        let bounds = selection_handle_bounds(point(px(100.0), px(50.0)));
+        assert_eq!(bounds.origin, point(px(95.0), px(45.0)));
+        assert_eq!(bounds.size, gpui::size(px(10.0), px(10.0)));
     }
 }
