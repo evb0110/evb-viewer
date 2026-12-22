@@ -463,7 +463,7 @@ pub(super) fn render_composer(
         })
         .role(A11y::Button)
         .aria_label(SharedString::from(action_label.clone()))
-        .track_focus(&action_focus)
+        .track_focus(&action_focus.tab_stop(!action_disabled))
         .flex_none()
         .size(px(tokens::CONTROL_HEIGHT_SM))
         .rounded(px(tokens::RADIUS_FULL))
@@ -473,6 +473,7 @@ pub(super) fn render_composer(
         .justify_center()
         .when(action_disabled, |el| {
             el.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
+                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 .cursor_default()
         })
         .when(!action_disabled, |el| {
