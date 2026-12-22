@@ -2131,15 +2131,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input("9");
         cx.run_until_parked();
-        assert!(cx.debug_bounds("output-error").is_none());
-        assert!(cx.debug_bounds("print-summary").is_some());
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("output-error").is_some(),
-            "invalid submission"
-        );
-
+        assert!(cx.debug_bounds("output-error").is_some(), "invalid page");
         assert_eq!(cx.debug_bounds("scope-range"), Some(field));
         assert_eq!(cx.debug_bounds("dialog-button-0"), Some(cancel));
         // Submit stays clickable and keeps the dialog with its error.

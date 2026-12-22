@@ -755,8 +755,8 @@ impl Viewer {
                         .min_w_0()
                         .flex_shrink(1.0)
                         .truncate()
-                        .py(px(tokens::SPACE_2XS * scale))
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
                         .text_color(theme.muted)
                         .app_tooltip(hint.clone(), "")
                         .child(hint),
