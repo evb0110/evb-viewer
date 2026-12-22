@@ -27,6 +27,7 @@ pub fn instance(id: &str, driver: Driver) -> Instance {
         enabled: true,
         binary_path: Some(fake_provider()),
         home_path: None,
+        shadow_home_path: None,
         launch_args: None,
         launch_args_secret: false,
         launch_args_blob: false,

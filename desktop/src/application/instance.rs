@@ -25,7 +25,7 @@ use uds_windows::{UnixListener, UnixStream};
 
 use super::{Activation, MAX_FILES};
 
-const LIMIT: usize = 256 * 1024;
+const LIMIT: usize = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct Instance {

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::shell::catalog::Strings;
 use gpui::{App, Global};
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
@@ -48,6 +48,9 @@ pub struct Session {
     pub unseen: bool,
     /// Bumped when a run ends, so dialogs read model states again.
     pub generation: u64,
+    /// Last known model states kept across dialog reopens so installed languages
+    /// never flash as needing download while the background refresh runs.
+    pub cached_states: Option<HashMap<&'static str, State>>,
 }
 
 impl Session {
@@ -91,8 +94,8 @@ pub fn fill(template: &str, values: &[(&str, String)]) -> String {
         })
 }
 
-fn megabytes(bytes: u64) -> String {
-    format!("{:.1}", bytes as f64 / 1_000_000.0)
+fn megabytes(bytes: u64, strings: &Strings) -> String {
+    strings.format_fixed(bytes as f64 / 1_000_000.0, 1)
 }
 
 /// The progress line and percent of a running OCR.
@@ -114,8 +117,11 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
                 strings.text("ocr.modelDownload.retrying"),
                 &[
                     ("language", language.clone()),
-                    ("attempt", download.attempt.to_string()),
-                    ("attempts", download.max_attempts.to_string()),
+                    ("attempt", strings.format_uint(u64::from(download.attempt))),
+                    (
+                        "attempts",
+                        strings.format_uint(u64::from(download.max_attempts)),
+                    ),
                 ],
             );
             if download.retrying {
@@ -129,9 +135,9 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
                 strings.text("ocr.modelDownload.progress"),
                 &[
                     ("language", language),
-                    ("received", megabytes(download.received)),
-                    ("total", megabytes(download.total)),
-                    ("percent", percent.to_string()),
+                    ("received", megabytes(download.received, strings)),
+                    ("total", megabytes(download.total, strings)),
+                    ("percent", strings.format_uint(percent)),
                 ],
             );
             let text = if download.attempt > 1 {
@@ -145,8 +151,8 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
             fill(
                 strings.text("ocr.processingPages"),
                 &[
-                    ("processed", done.to_string()),
-                    ("total", total.to_string()),
+                    ("processed", strings.format_uint(u64::from(*done))),
+                    ("total", strings.format_uint(u64::from(*total))),
                 ],
             ),
             Some(if *total == 0 {
@@ -168,7 +174,7 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
         d.key().map(|key| {
             fill(
                 strings.text(key),
-                &[("page", d.page.unwrap_or(0).to_string())],
+                &[("page", strings.format_uint(u64::from(d.page.unwrap_or(0))))],
             )
         })
     };
@@ -188,7 +194,7 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             if kept > 0 {
                 lines.push(fill(
                     strings.text("ocr.existingTextKept"),
-                    &[("count", kept.to_string())],
+                    &[("count", strings.format_uint(kept as u64))],
                 ));
             }
             let warnings: Vec<String> = outline
@@ -225,7 +231,7 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                 (0, _) => {}
                 _ => lines.push(fill(
                     strings.text("ocr.existingTextKept"),
-                    &[("count", count.to_string())],
+                    &[("count", strings.format_uint(count as u64))],
                 )),
             }
             lines.extend(

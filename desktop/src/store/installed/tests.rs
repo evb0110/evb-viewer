@@ -1,5 +1,7 @@
 use super::*;
 use crate::store::{
+    Store,
+    directory::DocumentDirectory,
     drill::testing as hooks,
     manifest::{self, Manifest, Revision},
     testing::scratch,
@@ -41,14 +43,43 @@ impl Copy {
     }
 
     fn open(&self) -> io::Result<Option<Activation>> {
-        let (root, activation) = prepare_in(
+        let (refused, activation) = self.start()?;
+        assert!(refused.is_empty(), "{refused:?}");
+        Ok(activation)
+    }
+
+    fn start(&self) -> io::Result<(BTreeSet<String>, Option<Activation>)> {
+        let (root, refused, activation) = prepare_in(
             &self.profile,
             &self.state,
             &ReleaseTag::parse_version(VERSION).unwrap(),
             space::available,
         )?;
         assert_eq!(root, self.root);
-        Ok(activation)
+        Ok((refused, activation))
+    }
+
+    /// The app starts, and only `id` is left alone: opening it changes nothing in its directory.
+    fn refuses_only(&self, id: &str) {
+        let (refused, _) = self.start().unwrap();
+        assert_eq!(refused, BTreeSet::from([id.to_owned()]));
+        let store = Store {
+            root: self.root.clone(),
+            refused: refused.into(),
+            owner: None,
+        };
+        let dir = self.root.join("documents").join(id);
+        let files = || {
+            let mut names = fsio::list(&dir).unwrap();
+            names.sort();
+            names
+                .into_iter()
+                .map(|name| (fs::read(dir.join(&name)).unwrap(), name))
+                .collect::<Vec<_>>()
+        };
+        let before = files();
+        assert!(DocumentDirectory::open(&store, id).is_err());
+        assert_eq!(files(), before);
     }
 
     fn document(&self, id: &str) -> PathBuf {
@@ -91,24 +122,23 @@ fn no_space_or_unavailable_volume_prevents_an_intent_and_state_creation() {
 }
 
 #[test]
-fn inspect_every_working_copy_before_any_can_be_recovered() {
+fn a_damaged_working_copy_is_left_alone_while_the_others_open() {
     let copy = Copy::new();
     let first = copy.document("left");
     let second = copy.document("right");
     let bytes = fs::read(first.join("r2.pdf")).unwrap();
     let bad = second.join("r2.pdf");
     fs::write(&bad, b"wrong bytes").unwrap();
-    assert!(copy.open().is_err());
+    copy.refuses_only("right");
     fs::write(&bad, b"short").unwrap();
-    assert!(copy.open().is_err());
+    copy.refuses_only("right");
     fs::write(&bad, b"first bytes").unwrap();
     let unknown = second.join("future-media.json");
     fs::write(&unknown, b"please keep").unwrap();
-    assert!(copy.open().is_err());
+    copy.refuses_only("right");
     assert_eq!(fs::read(&unknown).unwrap(), b"please keep");
     fs::remove_file(unknown).unwrap();
     assert_eq!(fs::read(first.join("r2.pdf")).unwrap(), bytes);
-    assert!(!copy.record.exists());
     let activation = copy.open().unwrap().unwrap();
     assert_eq!(activation.receipt.documents_checked, 2);
     assert_eq!(fs::read(first.join("r2.pdf")).unwrap(), bytes);
@@ -116,7 +146,36 @@ fn inspect_every_working_copy_before_any_can_be_recovered() {
     assert!(copy.open().unwrap().is_none());
     // Even a complete receipt never skips later preflight.
     fs::remove_file(&bad).unwrap();
-    assert!(copy.open().is_err());
+    copy.refuses_only("right");
+}
+
+#[test]
+fn an_interrupted_create_or_a_changed_source_does_not_stop_the_start() {
+    let copy = Copy::new();
+    copy.document("book");
+    // The first revision is durable before the first manifest.
+    let created = copy.root.join("documents/created");
+    fs::create_dir(&created).unwrap();
+    fs::write(created.join("r1.pdf"), b"new bytes").unwrap();
+    copy.open().unwrap();
+    assert!(created.join("r1.pdf").exists());
+    // Drafts on a PDF another program has rewritten since.
+    let source = copy.base.join("source.pdf");
+    fs::write(&source, b"%PDF-1.4\n").unwrap();
+    let changed = copy.root.join("documents/changed");
+    fs::create_dir(&changed).unwrap();
+    let mut manifest = Manifest::new("pdf".into(), Some("source.pdf".into()));
+    manifest.destination = Some(source.to_string_lossy().into());
+    manifest.baseline = witness::file_witness(&source, false).unwrap();
+    manifest.drafts = Some("drafts-abc.json".into());
+    fs::write(
+        changed.join("manifest.json"),
+        manifest::encode_bytes(&manifest),
+    )
+    .unwrap();
+    fs::write(changed.join("drafts-abc.json"), b"{}").unwrap();
+    fs::write(&source, b"%PDF-1.4\nrewritten elsewhere\n").unwrap();
+    copy.refuses_only("changed");
 }
 
 #[test]
@@ -153,14 +212,14 @@ fn unresolved_references_unknown_drafts_and_corrupt_protection_are_never_consume
     let mut manifest = manifest::decode_bytes(&fs::read(&original).unwrap()).unwrap();
     manifest.drafts = Some("drafts-abc.json".into());
     fs::write(&original, manifest::encode_bytes(&manifest)).unwrap();
-    assert!(copy.open().is_err());
+    copy.refuses_only("book");
     let drafts = dir.join("drafts-abc.json");
     fs::write(
         &drafts,
         br#"{"annotationRecovery":{"payload":{"future":2}}}"#,
     )
     .unwrap();
-    assert!(copy.open().is_err());
+    copy.refuses_only("book");
     assert!(drafts.exists());
     manifest.drafts = None;
     let witness = copy.base.join("keep.pdf");
@@ -171,7 +230,7 @@ fn unresolved_references_unknown_drafts_and_corrupt_protection_are_never_consume
         ..Default::default()
     });
     fs::write(&original, manifest::encode_bytes(&manifest)).unwrap();
-    assert!(copy.open().is_err());
+    copy.refuses_only("book");
     assert_eq!(fs::read(&witness).unwrap(), b"owner bytes");
     manifest.pending_publish = None;
     fs::write(&original, manifest::encode_bytes(&manifest)).unwrap();
@@ -189,7 +248,6 @@ fn unresolved_references_unknown_drafts_and_corrupt_protection_are_never_consume
     fs::write(&window, &checkpoint).unwrap();
     assert!(copy.open().is_err());
     assert_eq!(fs::read_to_string(&window).unwrap(), checkpoint);
-    assert!(!copy.record.exists());
 }
 
 #[test]
@@ -197,7 +255,7 @@ fn activation_child() {
     let Some(base) = std::env::var_os(CHILD_ENV).map(PathBuf::from) else {
         return;
     };
-    let (_, pending) = prepare_in(
+    let (_, _, pending) = prepare_in(
         &base.join("EVB Viewer"),
         &base.join("evb-viewer-state"),
         &ReleaseTag::parse_version(VERSION).unwrap(),

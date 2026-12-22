@@ -1,18 +1,42 @@
 use std::{io, path::Path};
 
+/// A private copy of a PDF on a disk that cannot share its bytes must leave this much free, and a tenth
+/// of the volume.
+const LEAST_FREE: u64 = 2 << 30;
+
+/// Whether the volume at `path` has room for a convenience copy of `length` bytes.
+pub fn leaves_room(path: &Path, length: u64) -> bool {
+    on_volume(path).is_ok_and(|space| space.leaves(length))
+}
+
+/// What a volume has, in bytes: free for this user, and in all.
+#[derive(Clone, Copy)]
+struct Space {
+    free: u64,
+    total: u64,
+}
+
+impl Space {
+    fn leaves(self, length: u64) -> bool {
+        self.free
+            .checked_sub(length)
+            .is_some_and(|left| left >= LEAST_FREE.max(self.total / 10))
+    }
+}
+
 /// A new namespace has no directory yet. Query its nearest existing ancestor
 /// so the free-space check runs on the right volume without creating anything.
-pub(super) fn available(path: &Path) -> io::Result<u64> {
+pub(in crate::store) fn available(path: &Path) -> io::Result<u64> {
     for candidate in path.ancestors() {
         if candidate.try_exists()? {
-            return on_volume(candidate);
+            return on_volume(candidate).map(|space| space.free);
         }
     }
     Err(io::Error::other("cannot identify the profile volume"))
 }
 
 #[cfg(unix)]
-fn on_volume(path: &Path) -> io::Result<u64> {
+fn on_volume(path: &Path) -> io::Result<Space> {
     use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
     let name = CString::new(path.as_os_str().as_bytes())?;
     let mut info = MaybeUninit::<libc::statvfs>::uninit();
@@ -27,18 +51,50 @@ fn on_volume(path: &Path) -> io::Result<u64> {
         clippy::unnecessary_cast,
         reason = "the two libc field widths vary by target"
     )]
-    Ok((info.f_bavail as u64).saturating_mul(info.f_frsize as u64))
+    let bytes = |blocks: u64| blocks.saturating_mul(info.f_frsize as u64);
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "the libc field width varies by target"
+    )]
+    Ok(Space {
+        free: bytes(info.f_bavail as u64),
+        total: bytes(info.f_blocks as u64),
+    })
 }
 
 #[cfg(windows)]
-fn on_volume(path: &Path) -> io::Result<u64> {
+fn on_volume(path: &Path) -> io::Result<Space> {
     use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-    let mut free = 0;
-    // SAFETY: wide is NUL-terminated and the only requested output is a u64.
-    if unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, null_mut(), null_mut()) } == 0 {
+    let (mut free, mut total) = (0, 0);
+    // SAFETY: wide is NUL-terminated and both requested outputs are u64s.
+    if unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, null_mut()) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(free)
+    Ok(Space { free, total })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_convenience_copy_leaves_two_gigabytes_and_a_tenth_of_the_disk() {
+        const GIB: u64 = 1 << 30;
+        let small = |free| Space {
+            free,
+            total: 10 * GIB,
+        };
+        assert!(small(3 * GIB).leaves(GIB));
+        assert!(!small(3 * GIB).leaves(GIB + 1));
+        assert!(!small(GIB).leaves(3 * GIB));
+        let large = |free| Space {
+            free,
+            total: 1000 * GIB,
+        };
+        assert!(large(101 * GIB).leaves(GIB));
+        assert!(!large(100 * GIB).leaves(1));
+        assert!(on_volume(Path::new(".")).unwrap().total > 0);
+    }
 }

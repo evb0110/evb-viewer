@@ -242,7 +242,7 @@ Read `~/fleet-hosts.md` before using a host. Evidence levels V0–V5 are defined
 | Lane | Host | Proves | Does not prove |
 |---|---|---|---|
 | macOS Apple Silicon | The Mac workstation. Run hidden and without taking focus, as the shared rules require. | Metal, AppKit input and menus, the AX tree, the print helper, package launch | Older supported macOS releases |
-| Linux x64, X11 and Wayland | BGK through `fleet-preland --pin bgk -- bgk-visible-run --mode x11 -- COMMAND`, and again with `--mode wayland` | Real windows, input, IME, AT-SPI, portals, deb install | Old integrated graphics |
+| Linux x64, X11 and Wayland | BGK through `fleet-preland --pin bgk -- bgk-visible-run --private --mode x11 -- COMMAND`, and again with `--mode wayland`. Omit `--private` for timing and video | Real windows, input, IME, AT-SPI, portals, deb install | Old integrated graphics |
 | Linux x64, second machine | Kubuntu Dell through `fleet-host run kubuntu` | A laptop GPU stack and a second distribution state | Old integrated graphics |
 | Linux software rendering | VPS or BGK with Mesa lavapipe and llvmpipe | Launch and frames without a GPU | Speed on real hardware |
 | Windows 11 x64 | `bgk-win11`, following "Windows checks" in `~/fleet-hosts.md`. Virtual VGA, so expect Direct3D on the software adapter. M03 logs what is selected. | Builds, functional checks, UI Automation, IME, RDP reconnect, the no-GPU path | Hardware GPU speed, rotating disk |

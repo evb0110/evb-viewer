@@ -99,7 +99,7 @@ fn electron_capture_replays_into_one_highlight_and_an_uncommitted_field() {
     assert_eq!(request["color"], json!([34, 51, 68]));
     assert_eq!(note.base.fields["fontSize"], 12);
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
-    edits.history.recover(read.entities);
+    Arc::make_mut(&mut edits.history).recover(read.entities);
     edits.generation = read.generation;
     assert!(edits.note_edits(&[page(0)]).added.is_empty());
     assert_eq!(edits.overlays().count(), 1);
@@ -129,6 +129,7 @@ fn annotation_import_checkpoints_new_ink_without_overwriting_recovery() {
         .ink(0, &[vec![[0.1, 0.1], [0.3, 0.3]]], "#123456", 2., 1.)
         .unwrap();
     edits
+        .clone()
         .store_drafts(&revision, &NoteDrafts::new(), &Arc::downgrade(&permit))
         .unwrap();
     let id = edits
@@ -136,7 +137,7 @@ fn annotation_import_checkpoints_new_ink_without_overwriting_recovery() {
         .expect("ink is durable during the first read");
     drop(edits);
     let directory = DocumentDirectory::open(&store, &id).unwrap();
-    let original = directory.state().drafts.unwrap();
+    let original = directory.drafts().unwrap().unwrap();
     let (mut edits, notes) =
         PilotEdit::recover(source, &store, directory, "tab", |_| Some(page(0))).unwrap();
     assert!(edits.get(&stroke).is_some());
@@ -144,6 +145,7 @@ fn annotation_import_checkpoints_new_ink_without_overwriting_recovery() {
         .ink(0, &[vec![[0.7, 0.4], [0.9, 0.6]]], "#abcdef", 3., 1.)
         .unwrap();
     edits
+        .clone()
         .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
         .unwrap();
     assert_eq!(
@@ -154,14 +156,15 @@ fn annotation_import_checkpoints_new_ink_without_overwriting_recovery() {
             .unwrap()
             .as_ref()
             .unwrap()
-            .state()
-            .drafts,
+            .drafts()
+            .unwrap(),
         Some(original)
     );
     edits.import(Vec::new(), &revision).unwrap();
     assert!(edits.get(&stroke).is_some());
     assert!(edits.get(&second).is_some());
     edits
+        .clone()
         .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
         .unwrap();
     let source = edits.source();
@@ -193,12 +196,13 @@ fn first_write_names_the_new_directory_and_reopens_linked_compositions_once() {
     }
     let revision = crate::engine::file_revision(&source).unwrap();
     edits
+        .clone()
         .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
         .unwrap();
     let id = edits.directory_id().unwrap();
     drop(edits);
     let document = DocumentDirectory::open(&store, &id).unwrap();
-    let held = document.state().drafts.unwrap();
+    let held = document.drafts().unwrap().unwrap();
     let envelope = &held["annotationRecovery"];
     assert_eq!(envelope["artifactId"], "document-drafts");
     assert_eq!(envelope["documentInstanceId"], id);
@@ -219,11 +223,12 @@ fn first_write_names_the_new_directory_and_reopens_linked_compositions_once() {
         assert_eq!(restored[&tab].base.identity, draft.base.identity);
     }
     edits
+        .clone()
         .store_drafts(&revision, &NoteDrafts::new(), &Arc::downgrade(&permit))
         .unwrap();
     drop(edits);
     let directory = DocumentDirectory::open(&store, &id).unwrap();
-    assert!(directory.state().drafts.is_none());
+    assert!(directory.drafts().unwrap().is_none());
     assert_eq!(fs::read(source).unwrap(), bytes);
     drop(directory);
     fs::remove_dir_all(root).unwrap();
@@ -240,9 +245,8 @@ fn an_undone_saved_highlight_reopens_as_one_deletion() {
         )
         .unwrap();
     let id = edits.pending().next().unwrap().identity.id.clone();
-    let save = edits.history.begin_save(None);
-    edits
-        .history
+    let save = Arc::make_mut(&mut edits.history).begin_save(None);
+    Arc::make_mut(&mut edits.history)
         .settle(
             save,
             Settled::Published(&[Binding {
@@ -262,7 +266,7 @@ fn an_undone_saved_highlight_reopens_as_one_deletion() {
     })
     .unwrap();
     let mut next = PilotEdit::new("unused.pdf".into(), None);
-    next.history.recover(read.entities);
+    Arc::make_mut(&mut next.history).recover(read.entities);
     assert!(next.dirty());
     assert_eq!(
         next.removed().collect::<Vec<_>>(),
@@ -372,7 +376,7 @@ fn electron_m17_capture_replays_every_kind_onto_the_read_of_its_bytes() {
     assert_eq!(read.entities.len(), 8);
     assert!(read.notes.is_empty());
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
-    edits.history.recover(read.entities);
+    Arc::make_mut(&mut edits.history).recover(read.entities);
     edits.import(read_of_the_same_bytes(), "2").unwrap();
     assert!(edits.dirty());
     let square = edits.get("evb-shape:anno_s1").unwrap();
@@ -508,7 +512,7 @@ fn a_draft_with_a_later_stage_type_is_refused_and_left_as_it_was() {
                 crate::store::directory::DraftGuard::default(),
             )
             .unwrap();
-        let held = document.state().drafts.unwrap();
+        let held = document.drafts().unwrap().unwrap();
         drop(document);
         let reopened = DocumentDirectory::open(&store, "book").unwrap();
         let refused = PilotEdit::recover(source.clone(), &store, reopened, "tab", |_| {
@@ -516,7 +520,7 @@ fn a_draft_with_a_later_stage_type_is_refused_and_left_as_it_was() {
         });
         assert!(refused.is_err(), "{pointer}");
         document = DocumentDirectory::open(&store, "book").unwrap();
-        assert_eq!(document.state().drafts.unwrap(), held, "{pointer}");
+        assert_eq!(document.drafts().unwrap().unwrap(), held, "{pointer}");
     }
     drop(document);
     fs::remove_dir_all(root).unwrap();
@@ -598,7 +602,7 @@ fn electron_editors_on_saved_annotations_reopen_with_their_text() {
     assert_eq!(read.notes["right"].text, "box edited");
     assert_eq!(read.notes["right"].base.fields["rect"]["top"], 0.7);
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
-    edits.history.recover(read.entities);
+    Arc::make_mut(&mut edits.history).recover(read.entities);
     edits.import(read_of_the_same_bytes(), "2").unwrap();
     let output = encode(&edits, &read.notes, "book", 2).unwrap();
     let payload = &output["annotationRecovery"]["payload"];
@@ -740,7 +744,7 @@ fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
     assert!(decode(&only, &directory(), &manifest(), "tab", |_| Some(page(0))).is_ok());
     // Recovered parts go over the read of the bytes, unsaved; the encoder keeps them.
     let mut edits = PilotEdit::new("book.pdf".into(), None);
-    edits.history.recover_metadata(recovered.metadata.clone());
+    Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata.clone());
     edits.import_metadata(Metadata {
         labels: Some(crate::history::metadata::normalize(&[], 4)),
         bookmarks: Some(Vec::new()),
@@ -903,6 +907,7 @@ fn reopened_unsaved_notes_restore_the_commit_and_the_field_in_their_own_views() 
     ]);
     let permit = Arc::new(());
     edits
+        .clone()
         .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
         .unwrap();
     let id = edits.directory_id().unwrap();
@@ -937,6 +942,7 @@ fn reopened_unsaved_notes_restore_the_commit_and_the_field_in_their_own_views() 
     );
     // Cancel the other field and interrupt again. Both first versions remain.
     restored
+        .clone()
         .store_drafts(&revision, &NoteDrafts::new(), &Arc::downgrade(&permit))
         .unwrap();
     drop(restored);
@@ -1036,9 +1042,54 @@ fn reopening_a_changed_saved_label_restores_the_unsaved_revision_over_the_pdf() 
     .unwrap();
     assert_eq!(read.notes["tab"].text, "Second");
     let mut restored = PilotEdit::new("unused.pdf".into(), None);
-    restored.history.recover(read.entities);
+    Arc::make_mut(&mut restored.history).recover(read.entities);
     restored.import(read_of_the_same_bytes(), "2").unwrap();
     assert_eq!(restored.get("anno_t1").unwrap().fields["text"], "First");
     assert!(restored.dirty());
     assert!(!restored.can_undo());
+}
+
+/// A saved label with one edit pending, whose reopened editor has a new colour and size.
+#[test]
+fn a_changed_saved_label_recovers_the_open_editors_colour_and_size() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    edits
+        .update("anno_t1", Map::from_iter([("text".into(), json!("First"))]))
+        .unwrap();
+    let first = edits.get("anno_t1").unwrap().clone();
+    let mut draft = NoteDraft::editing(&first).unwrap();
+    draft.text = "Second".into();
+    draft.restyle_label("fontSize", json!(19.));
+    draft.restyle_label("color", json!("#123456"));
+    let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2).unwrap();
+    let read = decode(&data, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    let note = &read.notes["tab"];
+    assert_eq!(note.text, "Second");
+    assert_eq!(note.label_field("fontSize"), Some(&json!(19.)));
+    assert_eq!(note.label_field("color"), Some(&json!("#123456")));
+    // Cancel returns to the first edit, without the proposal.
+    for key in ["text", "fontSize", "color"] {
+        assert_eq!(read.entities[0].fields[key], first.fields[key]);
+    }
+    // Older builds refuse the whole record over an editor key they do not know.
+    let editor = data["annotationRecovery"]["payload"]["drafts"][0]
+        .as_object()
+        .unwrap();
+    let keys: BTreeSet<&str> = editor.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "annotationId",
+            "canonicalRevision",
+            "generation",
+            "geometry",
+            "kind",
+            "ownerTabId",
+            "text",
+        ])
+    );
 }

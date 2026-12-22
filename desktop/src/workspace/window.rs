@@ -72,8 +72,8 @@ const CHECKPOINT_DELAY: Duration = Duration::from_millis(400);
 pub struct Seed {
     pub tab: TabSeed,
     pub pane: Option<String>,
-    /// Restored with a note that it could not reopen the unsaved changes.
-    lost: Option<String>,
+    /// Restored with this message about the unsaved changes of the named file.
+    notice: Option<(&'static str, String)>,
     from: Option<String>,
 }
 
@@ -93,7 +93,7 @@ impl Seed {
         Self {
             tab,
             pane: None,
-            lost: None,
+            notice: None,
             from: None,
         }
     }
@@ -103,7 +103,7 @@ impl Seed {
 pub fn seeds(
     stored: &Stored,
     shared: &BTreeMap<String, Entity<SharedDocument>>,
-    lost: &BTreeSet<String>,
+    notices: &BTreeMap<String, &'static str>,
     cx: &App,
 ) -> Vec<Seed> {
     stored
@@ -130,9 +130,9 @@ pub fn seeds(
                     ..TabSeed::default()
                 },
                 pane: tab.pane_id.clone(),
-                lost: directory
-                    .filter(|d| lost.contains(*d))
-                    .map(|_| tab.file_name.clone().unwrap_or_default()),
+                notice: directory
+                    .and_then(|d| notices.get(d))
+                    .map(|key| (*key, tab.file_name.clone().unwrap_or_default())),
                 from: None,
             }
         })
@@ -287,7 +287,7 @@ impl Render for DraggedTab {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct MenuSnapshot {
     pub focus: commands::Focus,
-    pub text_field_focused: bool,
+    pub text_edit: Option<field::EditState>,
     pub scan_undo: bool,
     pub scan_redo: bool,
 }
@@ -350,6 +350,8 @@ pub struct WorkspaceWindow {
     subscriptions: HashMap<String, Vec<Subscription>>,
     options: Options,
     close_answers: Confirmations,
+    /// Tabs one command still has to close; the first is asking about unsaved work.
+    closing_tabs: VecDeque<String>,
     checkpoint_due: bool,
     checkpoint_scheduled: bool,
     last_written: Option<Vec<u8>>,
@@ -587,6 +589,7 @@ impl WorkspaceWindow {
             subscriptions: HashMap::new(),
             options,
             close_answers: Confirmations::default(),
+            closing_tabs: VecDeque::new(),
             checkpoint_due: false,
             checkpoint_scheduled: false,
             last_written: None,
@@ -652,12 +655,8 @@ impl WorkspaceWindow {
         };
         for seed in seeds {
             let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
-            if let Some(name) = &seed.lost {
-                workspace.persistent_notice(
-                    "errors.workspace.workingCopyLostDescription",
-                    name,
-                    cx,
-                );
+            if let Some((key, name)) = &seed.notice {
+                workspace.persistent_notice(key, name, cx);
                 // Lost work with no file to show as last saved (#1609): only the notice comes back.
                 if !has_document {
                     continue;
@@ -1096,7 +1095,7 @@ impl WorkspaceWindow {
     ) {
         let linked = self
             .active_viewer()
-            .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
+            .is_some_and(|viewer| viewer.read(cx).shared().is_some());
         let action = match (direction, linked) {
             (Direction::Right, true) => Action::SplitRight,
             (Direction::Right, false) => Action::NewPaneRight,
@@ -1176,15 +1175,37 @@ impl WorkspaceWindow {
         let Some(index) = pane_tabs.iter().position(|t| t == &tab) else {
             return;
         };
-        let closing: Vec<String> = pane_tabs
+        let closing: VecDeque<String> = pane_tabs
             .into_iter()
             .enumerate()
             .filter(|(i, _)| if others { *i != index } else { *i > index })
             .map(|(_, t)| t)
             .collect();
-        // An unsaved tab asks first and comes to the front to ask.
-        for other in closing {
-            self.close_tab(&other, window, cx);
+        self.closing_tabs = closing;
+        self.close_next(window, cx);
+    }
+
+    /// Closes the remaining tabs of Close Others or Close Tabs to the Right. An unsaved one comes to
+    /// the front to ask and stays first in the list; the rest wait for its answer.
+    fn close_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(tab) = self.closing_tabs.front().cloned() {
+            if self.try_close_tab(&tab, &Confirmations::default(), window, cx) == Decision::Prompted
+            {
+                return;
+            }
+            self.closing_tabs.pop_front();
+        }
+    }
+
+    /// The question in `tab` is settled, whatever the answer: go on with the tabs waiting for it.
+    fn close_answered(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .closing_tabs
+            .front()
+            .is_some_and(|asking| asking == tab)
+        {
+            self.closing_tabs.pop_front();
+            self.close_next(window, cx);
         }
     }
 
@@ -1329,20 +1350,27 @@ impl WorkspaceWindow {
             .active_viewer()
             .map(|viewer| viewer.read(cx).menu_focus(window, cx))
             .unwrap_or_default();
-        // `is_action_available` reads the rendered dispatch tree, which is empty
-        // during a window's first render before GPUI finishes painting it.
-        let text_field_focused = if self.frame_rendered {
-            window.is_action_available(&field::Cut, cx)
+        let password_can_paste = self
+            .active_viewer()
+            .is_some_and(|viewer| viewer.read(cx).password_can_paste());
+        let text_edit = if self.frame_rendered {
+            field::focused_edit_state(window, cx).or_else(|| {
+                password_can_paste.then_some(field::EditState {
+                    can_cut: false,
+                    can_copy: false,
+                    can_paste: true,
+                })
+            })
         } else {
             let entity = cx.entity();
             window.on_next_frame(move |_, cx| {
                 entity.update(cx, |workspace, _| workspace.frame_rendered = true);
             });
-            false
+            None
         };
         let next = MenuSnapshot {
             focus,
-            text_field_focused,
+            text_edit,
             scan_undo,
             scan_redo,
         };
@@ -1535,6 +1563,44 @@ impl WorkspaceWindow {
                 });
             });
         self.toasts.update(cx, |host, cx| host.push(item, cx));
+    }
+
+    /// Shows one toast summarizing what the one-time Stable-to-Next profile import copied,
+    /// with an action button to open Settings. Never shown when nothing was copied.
+    pub(super) fn show_stable_import_notice(
+        &mut self,
+        summary: &crate::stable_import::ImportSummary,
+        cx: &mut Context<Self>,
+    ) {
+        let strings = &cx.global::<Settings>().active.strings;
+        let Some((title, description)) = crate::stable_import::format_summary(summary, strings)
+        else {
+            return;
+        };
+        let open_label = strings.text("stableImport.openSettings").to_owned();
+        let weak = cx.weak_entity();
+        let toast_id = "stable-import-notice";
+        let item = ui::ToastItem::new(toast_id, ui::ToastTone::Info, title)
+            .description(description)
+            .lifetime(ui::ToastLifetime::Persistent)
+            .action(
+                ui::ToastAction::new("open-settings", open_label, move |window, cx| {
+                    let _ = weak.update(cx, |workspace, cx| {
+                        workspace.toasts.update(cx, |host, cx| {
+                            host.dismiss(toast_id, window, cx);
+                        });
+                        workspace.dispatch_viewer_action(
+                            Action::Reader(Command::Settings),
+                            Origin::Platform,
+                            window,
+                            cx,
+                        );
+                    });
+                })
+                .primary(),
+            );
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+        cx.notify();
     }
 
     fn sync_toasts(&self, cx: &mut Context<Self>) {
@@ -1859,7 +1925,9 @@ impl WorkspaceWindow {
                 Scope::Tab => {
                     let mut answers = Confirmations::default();
                     answers.record(changes);
-                    self.try_close_tab(tab, &answers, window, cx);
+                    if self.try_close_tab(tab, &answers, window, cx) != Decision::Prompted {
+                        self.close_answered(tab, window, cx);
+                    }
                 }
                 Scope::Window => {
                     self.close_answers.record(changes);
@@ -1874,7 +1942,7 @@ impl WorkspaceWindow {
                 Scope::Quit => session::cancel_quit(cx),
                 Scope::UpdateRestart => session::cancel_update_restart(cx),
                 Scope::Window => self.close_answers = Confirmations::default(),
-                Scope::Tab => {}
+                Scope::Tab => self.close_answered(tab, window, cx),
             },
             TabEvent::Ready { ok } => {
                 let ok = *ok;
@@ -2145,7 +2213,7 @@ impl WorkspaceWindow {
             .active
             .as_deref()
             .and_then(|tab| self.tabs.get(tab))
-            .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
+            .is_some_and(|viewer| viewer.read(cx).shared().is_some());
         let strings = cx.global::<Settings>().active.strings.clone();
         let mut entries: Vec<ui::MenuEntry<SplitChoice>> = Vec::new();
         let directions = [
@@ -2833,7 +2901,7 @@ impl WorkspaceWindow {
         let seed = Seed {
             tab: snapshot,
             pane: None,
-            lost: None,
+            notice: None,
             from: Some(self.id.clone()),
         };
         let tab = tab.to_owned();
@@ -3999,7 +4067,7 @@ impl WorkspaceWindow {
             let linked = self
                 .tabs
                 .get(&dragged.tab)
-                .is_some_and(|viewer| viewer.read(cx).linked_seed(cx).is_some());
+                .is_some_and(|viewer| viewer.read(cx).shared().is_some());
             self.split_pane(pane, direction, linked, window, cx);
             return;
         }
@@ -4305,6 +4373,7 @@ impl Render for WorkspaceWindow {
             commands::RotatePagesClockwise => Action::RotatePagesClockwise,
             commands::RotatePagesCounterclockwise => Action::RotatePagesCounterclockwise,
             commands::Crop => Action::Reader(Command::Crop),
+            commands::EqualizePageSizes => Action::EqualizePageSizes,
             commands::NumberPages => Action::NumberPages,
             commands::ExtractPages => Action::ExtractPages,
             commands::DeletePages => Action::DeletePages,

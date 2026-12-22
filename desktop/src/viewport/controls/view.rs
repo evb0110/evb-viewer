@@ -77,7 +77,7 @@ fn split_file_name(name: &str) -> (&str, &str) {
 /// File-type visual category matching Stable's `FileTypeIcon.vue` and
 /// `app/assets/icons/file-type-{pdf,djvu,image,document}.svg`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FileTypeKind {
+pub(super) enum FileTypeKind {
     Pdf,
     Djvu,
     Image,
@@ -85,7 +85,7 @@ enum FileTypeKind {
 }
 
 impl FileTypeKind {
-    fn from_name(name: &str) -> Self {
+    pub(super) fn from_name(name: &str) -> Self {
         let extension = std::path::Path::new(name)
             .extension()
             .and_then(|extension| extension.to_str())
@@ -103,7 +103,7 @@ impl FileTypeKind {
 /// Renders Stable's coloured document file-type icon (`32x36` aspect ratio,
 /// folded page corner, coloured PDF/DjVu/IMG pill or document lines) using the
 /// generated `tokens::LIGHT` / `tokens::DARK` `file_icon_*` palette.
-fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyElement {
+pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyElement {
     let palette = if dark { tokens::DARK } else { tokens::LIGHT };
     let (fill, stroke, fold, badge) = match kind {
         FileTypeKind::Pdf => (
@@ -577,8 +577,28 @@ impl Viewer {
                 })
                 .on_mouse_down_out(cx.listener(|viewer, _, window, cx| {
                     viewer.blur_page_editor(window, cx);
-                }))
-                .child(div().flex_1().min_w_0().flex().items_center().child(field))
+                }));
+            #[cfg(target_os = "linux")]
+            let editor = {
+                let paste_field = field.clone();
+                editor.on_mouse_down(MouseButton::Middle, move |event, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    paste_field.update(cx, |field, cx| {
+                        field.paste_primary_at(event.position, window, cx);
+                    });
+                })
+            };
+            let editor = editor
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .child(field),
+                )
                 .when(show_edges && count > 0, |row| {
                     row.child(
                         div()
@@ -1657,6 +1677,25 @@ impl Viewer {
             );
         }
 
+        if let Some(reason) = self.controls.copy_notice.clone() {
+            let dismiss_viewer = weak.clone();
+            items.push(
+                ToastItem::new(
+                    format!("viewer-copy-{tab_id}"),
+                    ToastTone::Warning,
+                    text(cx, "assistant.copyFailed"),
+                )
+                .description(reason)
+                .lifetime(ToastLifetime::Failure)
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                        viewer.controls.copy_notice = None;
+                        cx.notify();
+                    });
+                }),
+            );
+        }
+
         if let Some((key, path)) = &self.controls.error {
             let retry = if !key.starts_with("errors.recent.") {
                 path.clone().filter(|p| p.is_absolute())
@@ -2705,6 +2744,9 @@ impl Viewer {
         if matches!(dialog.panel, Panel::Crop(_)) {
             return Some(self.crop_overlay(dialog, window, cx));
         }
+        if matches!(dialog.panel, Panel::Equalize(_)) {
+            return Some(self.equalize_overlay(window, cx));
+        }
         if matches!(dialog.panel, Panel::Password(_) | Panel::Unprotected(_)) {
             return Some(self.protected_overlay(dialog, window, cx));
         }
@@ -2752,6 +2794,7 @@ impl Viewer {
             ),
             Panel::Ocr(_)
             | Panel::Crop(_)
+            | Panel::Equalize(_)
             | Panel::Output(_)
             | Panel::Password(_)
             | Panel::Unprotected(_)
@@ -4977,6 +5020,168 @@ mod tests {
             assert!(viewer.controls.zoom_popover_field().is_none());
             assert!(viewer.controls.zoom_button_focus.is_focused(window));
         });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn opening_modal_dialog_keeps_toolbar_status_bar_and_sidebar_ungreyed_while_refusing_commands(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            pilot_edit::NoteDraft,
+            shell::commands::{Action, Focus},
+            viewport::tab::{Panel as SidebarPanel, tests::editable_tab},
+        };
+        use std::collections::BTreeMap;
+
+        let (dir, view, cx) = editable_tab("modal-no-chrome-dim", cx);
+        cx.update(|window, cx| {
+            window.resize(gpui::size(px(1440.), px(900.)));
+            view.update(cx, |viewer, cx| {
+                // Seed dirty edit (enables Save + status-save-state + Undo), navigation Back,
+                // and open the Annotations sidebar so toolbar, status bar, and sidebar are all live.
+                let mut edits = viewer.edit_snapshot().unwrap().1;
+                let page = viewer.pages()[0];
+                let mut note = NoteDraft::sticky(0, page, [50., 50.], "#ffd400").unwrap();
+                note.text = "Modal check".into();
+                edits.accept_sticky(note).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.jump_edge(true, cx);
+                viewer.status = crate::viewport::Status::Open;
+                viewer.show_sidebar_panel(SidebarPanel::Annotations, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let snapshot_bounds = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                view.read(cx)
+                    .buttons
+                    .iter()
+                    .copied()
+                    .collect::<BTreeMap<&'static str, gpui::Bounds<gpui::Pixels>>>()
+            })
+        };
+        let snapshot_a11y_disabled = |cx: &mut gpui::VisualTestContext| -> BTreeMap<String, bool> {
+            let raw = cx.update(|window, _| {
+                window
+                    .debug_a11y_tree_json()
+                    .expect("a11y tree available after draw")
+            });
+            let tree: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let mut out = BTreeMap::new();
+            if let Some(nodes) = tree.get("nodes").and_then(|v| v.as_object()) {
+                for node in nodes.values() {
+                    if let Some(label) = node
+                        .get("aria")
+                        .and_then(|a| a.get("label"))
+                        .and_then(|l| l.as_str())
+                        && !label.is_empty()
+                    {
+                        let disabled = node
+                            .get("disabled")
+                            .and_then(|d| d.as_bool())
+                            .unwrap_or(false);
+                        out.insert(label.to_owned(), disabled);
+                    }
+                }
+            }
+            out
+        };
+        let snapshot_states =
+            |cx: &mut gpui::VisualTestContext| -> (Focus, Focus, (Focus, bool, bool)) {
+                cx.update(|window, cx| {
+                    let viewer = view.read(cx);
+                    (
+                        viewer.focus_state(window, cx),
+                        viewer.visual_focus_state(window, cx),
+                        viewer.menu_focus(window, cx),
+                    )
+                })
+            };
+
+        let bounds_before = snapshot_bounds(cx);
+        let a11y_before = snapshot_a11y_disabled(cx);
+        let (exec_before, visual_before, menu_before) = snapshot_states(cx);
+        assert!(!exec_before.modal && !visual_before.modal && !menu_before.0.modal);
+        assert!(visual_before.dirty && visual_before.undo && visual_before.back);
+
+        // Open a real modal dialog (Export Images scope dialog).
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::ExportImages, Origin::Toolbar, target, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(
+            cx.read(|cx| view.read(cx).controls.dialog_kind().is_some()),
+            "ExportImages must open a modal dialog on a multi-page PDF"
+        );
+
+        let bounds_modal = snapshot_bounds(cx);
+        let a11y_modal = snapshot_a11y_disabled(cx);
+        let (exec_modal, visual_modal, menu_modal) = snapshot_states(cx);
+
+        // Toolbar bounds must not shift, and no pre-existing toolbar/status-bar/sidebar
+        // control may flip to disabled/greyed behind the modal scrim.
+        assert_eq!(
+            bounds_modal, bounds_before,
+            "opening a modal dialog must not move or drop any toolbar button"
+        );
+        assert!(
+            visual_modal == visual_before,
+            "visual_focus_state must omit modal so toolbar and status bar keep their normal look"
+        );
+        for (label, was_disabled) in &a11y_before {
+            if let Some(now_disabled) = a11y_modal.get(label) {
+                assert_eq!(
+                    now_disabled, was_disabled,
+                    "control {label:?} changed disabled state behind modal overlay ({was_disabled} -> {now_disabled})"
+                );
+            }
+        }
+
+        // Meanwhile, execution truth and native menu bar still know a modal is open
+        // and refuse document commands until the dialog closes.
+        assert!(exec_modal.modal, "focus_state must still report modal");
+        assert!(
+            menu_modal.0.modal,
+            "menu_focus must still report modal so the native menu bar refuses commands"
+        );
+        let page_before = cx.read(|cx| view.read(cx).page);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.dispatch(Action::PreviousPage, Origin::Keyboard, None, window, cx);
+                viewer.dispatch(Action::ZoomOut, Origin::Keyboard, None, window, cx);
+                viewer.dispatch(Action::Draw, Origin::Toolbar, None, window, cx);
+            });
+        });
+        assert_eq!(
+            cx.read(|cx| view.read(cx).page),
+            page_before,
+            "PreviousPage must be refused while modal dialog is open"
+        );
+        assert!(
+            cx.read(|cx| view.read(cx).editor.tool.is_none()),
+            "Draw must be refused while modal dialog is open"
+        );
+
+        // Dismiss the dialog with Escape: modal clears and commands work again.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.read(|cx| view.read(cx).controls.dialog_kind().is_none()));
+        let (exec_after, visual_after, menu_after) = snapshot_states(cx);
+        assert!(!exec_after.modal && !visual_after.modal && !menu_after.0.modal);
+        assert_eq!(snapshot_bounds(cx), bounds_before);
 
         let _ = std::fs::remove_dir_all(dir);
     }

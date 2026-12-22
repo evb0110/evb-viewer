@@ -11,7 +11,7 @@ use evb_djvu::{
 use evb_native_support::job::Host;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     io::{BufWriter, Write},
 };
 
@@ -245,6 +245,18 @@ enum SourceLayout {
         component_indices: BTreeMap<String, usize>,
         page_component_indices: Vec<usize>,
     },
+}
+
+/// Where each authorized component is among the host's inputs, by name.
+pub(crate) type ComponentInputs = HashMap<String, usize>;
+
+/// Input 0 is the document; the components follow in the order of `names`.
+pub(crate) fn component_inputs<'a>(names: impl Iterator<Item = &'a str>) -> ComponentInputs {
+    let mut inputs = ComponentInputs::new();
+    for (index, name) in names.enumerate() {
+        inputs.entry(name.to_owned()).or_insert(index + 1);
+    }
+    inputs
 }
 
 /// An open DjVu source: its index and how to reach each component. A job
@@ -484,7 +496,7 @@ impl DjvuSource {
     fn read_page_size_fast(
         &self,
         host: &impl Host,
-        components: &[String],
+        components: &ComponentInputs,
         page_number: usize,
     ) -> Option<DjvuPageSizeReport> {
         match &self.layout {
@@ -506,8 +518,7 @@ impl DjvuSource {
             }
             SourceLayout::Indirect => {
                 let file = self.doc.page_file(page_number)?;
-                let pos = components.iter().position(|name| name == &file.id)?;
-                let input_index = pos + 1;
+                let input_index = *components.get(&file.id)?;
                 let len = host.input_len(input_index).ok()?;
                 if len == 0 {
                     return None;
@@ -544,7 +555,7 @@ impl DjvuSource {
     pub(crate) fn page(
         &mut self,
         host: &impl Host,
-        components: &[String],
+        components: &ComponentInputs,
         page_number: usize,
     ) -> evb_djvu::Result<&DjVuPage> {
         let (layout, reads) = (&self.layout, &mut self.component_reads);
@@ -556,7 +567,7 @@ impl DjvuSource {
     pub(crate) fn page_size(
         &mut self,
         host: &impl Host,
-        components: &[String],
+        components: &ComponentInputs,
         page_number: usize,
     ) -> Result<DjvuPageSizeReport> {
         if page_number == 0 || page_number > self.doc.page_count {
@@ -581,16 +592,15 @@ impl DjvuSource {
 
 fn read_component_with(
     host: &impl Host,
-    components: &[String],
+    components: &ComponentInputs,
     layout: &SourceLayout,
     id: &str,
 ) -> evb_djvu::Result<Vec<u8>> {
     match layout {
         SourceLayout::Indirect => {
-            let Some(pos) = components.iter().position(|name| name == id) else {
+            let Some(&input_index) = components.get(id) else {
                 return Err(DjvuError::Missing(id.to_owned()));
             };
-            let input_index = pos + 1;
             let len = host.input_len(input_index).map_err(DjvuError::Io)?;
             if len > MAX_COMPONENT_BYTES {
                 return Err(DjvuError::Invalid("DjVu component exceeds size limit"));
@@ -825,7 +835,8 @@ pub fn run(host: &impl Host, options: &DjvuReadOptions, inputs: usize) -> Result
     if components.len() + 1 != inputs {
         return Err("Each DjVu component needs a source".into());
     }
-    DjvuSource::open(host)?.answer(host, components, &options.task)
+    let components = component_inputs(components.iter().map(String::as_str));
+    DjvuSource::open(host)?.answer(host, &components, &options.task)
 }
 
 impl DjvuSource {
@@ -833,7 +844,7 @@ impl DjvuSource {
     pub(crate) fn answer(
         &mut self,
         host: &impl Host,
-        components: &[String],
+        components: &ComponentInputs,
         task: &DjvuReadTask,
     ) -> Result<DjvuReadReport> {
         match task {

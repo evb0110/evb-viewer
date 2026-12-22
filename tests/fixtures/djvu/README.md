@@ -25,6 +25,11 @@ corrupt fixture by the contract tests.
 `sources/browser-boundary-501-pages.djvu` is also the required default Electron
 E2E viewer fixture, keeping DjVu smoke lanes independent of host generator tools.
 
+`sources/indirect-300-pages.djvu` is not part of the corpus either. It is an
+indirect index naming `p0001.djvu` to `p0300.djvu`, made with `djvm -c` and
+`djvmcvt -i`; the engine test copies `sources/indirect/low-dpi.djvu` to each
+of those names.
+
 `search/regex-budget-text-layer.djvu` is not part of the corpus. It is
 `sources/bitonal-faint-pencil.djvu` with page 1's text layer set to 12,000
 `a` characters and a final `!`: `djvused -e 'select 1; set-txt FILE' -s` with

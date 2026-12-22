@@ -27,6 +27,7 @@ mod health;
 mod input;
 mod pages;
 mod reader;
+mod results;
 mod review;
 mod scan;
 mod scrollbar;
@@ -411,7 +412,7 @@ impl Opened {
         let reader = if let Some(reader) = readers.find(&grant, &revision) {
             reader
         } else {
-            let (djvu, pages, catalog, session) = if djvu::is_djvu(&path) {
+            let (djvu, pages, viewport_pages, catalog, session) = if djvu::is_djvu(&path) {
                 let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
                 let (mut view, pages) = Djvu::new(opened.document)?;
                 view.components = opened
@@ -423,8 +424,8 @@ impl Opened {
                         Ok((component, fact))
                     })
                     .collect::<Result<_, Error>>()?;
-                view.outline = Arc::new(opened.outline);
-                (Some(view), pages, None, opened.session)
+                view.outline = opened.outline.map(Arc::new);
+                (Some(view), pages, Arc::from([]), None, opened.session)
             } else {
                 // Single owner for opening geometry: read exact page sizes,
                 // catalog (/OpenAction, /PageLabels), and start the view
@@ -438,18 +439,25 @@ impl Opened {
                     (sizes, catalog.join().ok().flatten(), session.join().ok())
                 });
                 let sizes = sizes?;
+                let viewport_pages: Arc<[u32]> = sizes
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, page)| page.has_viewport.then_some(idx as u32))
+                    .collect();
                 let pages = page_boxes_from_sizes(&sizes);
                 let session = match session {
                     Some(result) => result?,
                     None => Session::open(path.clone(), revision.clone())?,
                 };
-                (None, pages, catalog, session)
+                (None, pages, viewport_pages, catalog, session)
             };
             grant.recheck()?;
             readers.register(
                 grant.clone(),
                 revision.clone(),
                 pages,
+                viewport_pages,
                 catalog,
                 djvu,
                 session,
@@ -705,7 +713,6 @@ pub struct Viewer {
     busy_loading: DelayedLoading,
     notes_loading: DelayedLoading,
     bookmarks_loading: DelayedLoading,
-    search_loading: DelayedLoading,
     review_loading: DelayedLoading,
     scan_loading: DelayedLoading,
 }
@@ -905,7 +912,6 @@ impl Viewer {
             busy_loading: DelayedLoading::default(),
             notes_loading: DelayedLoading::default(),
             bookmarks_loading: DelayedLoading::default(),
-            search_loading: DelayedLoading::default(),
             review_loading: DelayedLoading::default(),
             scan_loading: DelayedLoading::default(),
         };
@@ -1722,6 +1728,12 @@ impl Viewer {
             .map_or(&[], |document| &document.pages)
     }
 
+    fn viewport_pages(&self) -> &[u32] {
+        self.document
+            .as_ref()
+            .map_or(&[], |document| document.reader.viewport_pages())
+    }
+
     fn layout_identity(&self) -> (u64, u64) {
         self.document
             .as_ref()
@@ -1937,7 +1949,9 @@ impl Viewer {
         }
         if let Some(key) = self.history_key(cx) {
             let live = self.live_anchor();
-            self.tab.history.explicit_jump(key, live, count);
+            self.tab
+                .history
+                .explicit_jump(key, live, self.navigation_rows());
         }
         self.page = page.clamp(1, count);
         let anchor = Anchor {
@@ -3873,7 +3887,7 @@ impl Viewer {
                     "bookmarks": metadata.bookmarks.as_deref().map(titles),
                     "labelsDirty": edits.labels_dirty(), "dirty": edits.dirty()})
             }),
-            "outlineSelected": self.tab.sidebar.as_ref().and_then(|s| s.outline.selected.clone()),
+            "outlineSelected": self.tab.sidebar.as_ref().and_then(|s| s.outline.cursor().cloned()),
             "dialog": self.dialog_json(cx),
             "selected": self.selected_json(),
             "choices": self.controls.choices(cx),
@@ -4020,7 +4034,7 @@ impl Viewer {
     }
 
     /// Keeps the shared 300 ms loading-indicator reveal timers synchronized
-    /// across opening, search, and scan preview so fast loads never flash.
+    /// across opening, busy work and scan preview so fast loads never flash.
     pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
         let opening_active = application::pending(cx) > 0
             || matches!(self.status, Status::Opening)
@@ -4034,8 +4048,6 @@ impl Viewer {
         self.opening_delay.active(opening_active, cx);
         let busy_active = self.raw_busy_or_saving(cx);
         self.busy_loading.active(busy_active, cx);
-        let searching = self.found().is_some_and(|f| f.searching);
-        self.search_loading.active(searching, cx);
         let scan_pending = self.scan_preview_pending();
         self.scan_loading.active(scan_pending, cx);
     }
@@ -4545,6 +4557,9 @@ impl Viewer {
         }
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
+        }
+        if let Some(equalize) = self.equalize_toast(tab_id, viewer, cx) {
+            items.push(equalize);
         }
         if let Some(print_warning) = self.print_warning_toast(tab_id, viewer) {
             items.push(print_warning);
@@ -5992,6 +6007,7 @@ mod tests {
             ("failed", None, TextStatus::Unavailable, "unavailable"),
         ];
 
+        cx.simulate_accessibility_activation();
         for (label, payload, expected_status, expected_tag) in cases {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
@@ -6035,7 +6051,8 @@ mod tests {
                 cx.debug_bounds("document-status").is_none(),
                 "{label}: text-status badge must not be painted"
             );
-            if let Some(tree) = cx.update(|window, _| window.debug_a11y_tree_json()) {
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            {
                 for forbidden in [
                     "No selectable text",
                     "Partial text",

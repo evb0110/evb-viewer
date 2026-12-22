@@ -3,7 +3,7 @@
 //! user message it calls EVB's embedded MCP server with the conversation's
 //! token, as a real provider would, and answers with what it saw.
 //! `FAKE_PROVIDER_BEHAVIOR` adds failures: login, malformed, exit, slow,
-//! expose, user-mcp, child. `FAKE_PROVIDER_RECORD` receives one line per
+//! expose, user-mcp, refuse-resume, child. `FAKE_PROVIDER_RECORD` receives one line per
 //! launch with the argument list and the names of the environment variables,
 //! and one line per request that shapes a turn (model, effort, speed tier,
 //! images as type, size and digest, text digest), so a lane can read what
@@ -326,6 +326,9 @@ fn codex(args: &[String]) {
                 note_value(json!({"method": "thread/start", "model": message["params"]["model"]}));
                 reply(json!({"thread": {"id": "thread-1"}}))
             }
+            "thread/resume" if behavior("refuse-resume") => out(json!({
+                "jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "unknown thread"}
+            })),
             "thread/resume" => reply(json!({"thread": {"id": message["params"]["threadId"]}})),
             "turn/start" => {
                 turns += 1;
@@ -340,6 +343,7 @@ fn codex(args: &[String]) {
                     std::process::exit(3);
                 }
                 let params = &message["params"];
+                let thread_id = params["threadId"].clone();
                 let text = params["input"][0]["text"]
                     .as_str()
                     .unwrap_or_default()
@@ -360,25 +364,25 @@ fn codex(args: &[String]) {
                 stop.store(false, Ordering::SeqCst);
                 thread::spawn(move || {
                     out(
-                        json!({"jsonrpc": "2.0", "method": "item/started", "params": {"threadId": "thread-1",
+                        json!({"jsonrpc": "2.0", "method": "item/started", "params": {"threadId": thread_id,
                         "item": {"type": "mcpToolCall", "tool": "evb_workspace_snapshot"}}}),
                     );
                     let full = answer(&url, &token, &text);
                     let finished = stream_reply(&full, &stop, |d| {
                         out(
                             json!({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
-                            "params": {"threadId": "thread-1", "turnId": turn, "delta": d}}),
+                            "params": {"threadId": thread_id, "turnId": turn, "delta": d}}),
                         )
                     });
                     if finished {
                         out(
-                            json!({"jsonrpc": "2.0", "method": "item/completed", "params": {"threadId": "thread-1",
+                            json!({"jsonrpc": "2.0", "method": "item/completed", "params": {"threadId": thread_id,
                             "item": {"type": "agentMessage", "text": full}}}),
                         );
                     }
                     let status = if finished { "completed" } else { "interrupted" };
                     out(json!({"jsonrpc": "2.0", "method": "turn/completed",
-                        "params": {"threadId": "thread-1", "turn": {"id": turn, "status": status}}}));
+                        "params": {"threadId": thread_id, "turn": {"id": turn, "status": status}}}));
                 });
             }
             "turn/interrupt" => {
