@@ -70,6 +70,7 @@ pub struct SegmentedControl<T: Clone + PartialEq + 'static> {
     selected: T,
     variant: SegmentedVariant,
     equal_widths: bool,
+    stacked: bool,
     disabled: bool,
     on_change: Option<ChangeHandler<T>>,
 }
@@ -88,6 +89,7 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
             selected,
             variant: SegmentedVariant::Group,
             equal_widths: false,
+            stacked: false,
             disabled: false,
             on_change: None,
         }
@@ -111,6 +113,12 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
     /// overflow segment borders.
     pub fn equal_widths(mut self, equal_widths: bool) -> Self {
         self.equal_widths = equal_widths;
+        self
+    }
+
+    /// One compact full-width row per option, as Stable's card radio group.
+    pub fn stacked(mut self) -> Self {
+        self.stacked = true;
         self
     }
 
@@ -189,6 +197,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
 
         let equal_widths = self.equal_widths;
         let is_tabs = self.variant == SegmentedVariant::Tabs;
+        let stacked = self.stacked && !is_tabs;
         let choice_selected_border: Hsla = rgba(palette.choice_selected_border).into();
         let mut row = div()
             .id(self.id.clone())
@@ -203,11 +212,18 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             .w_full()
             .min_h(px(CONTROL_HEIGHT_SM * scale))
             .overflow_hidden()
-            .when(!is_tabs, |el| {
+            .when(!is_tabs && !stacked, |el| {
                 el.border_1()
                     .border_color(field_border)
                     .rounded(px(CONTROL_RADIUS))
                     .bg(theme.chrome)
+            })
+            .when(stacked, |el| {
+                el.flex_col()
+                    .flex_nowrap()
+                    .gap(px(SPACE_SM * scale))
+                    .border_0()
+                    .bg(gpui::transparent_black())
             })
             .when(group_disabled, |el| {
                 el.opacity(OPACITY_DISABLED)
@@ -310,6 +326,16 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .whitespace_nowrap()
                 .when(!is_tabs && equal_widths && ix > 0, |el| {
                     el.border_l_1().border_color(field_border)
+                })
+                .when(stacked, |el| {
+                    el.w_full()
+                        .ml(px(0.))
+                        .mt(px(0.))
+                        .min_h(px(tokens::CONTROL_HEIGHT_XS * scale))
+                        .py(px(0.))
+                        .border_1()
+                        .border_color(field_border)
+                        .rounded(px(CONTROL_RADIUS))
                 })
                 .when(!item_disabled, |el| el.cursor_pointer())
                 .when(!is_selected && !item_disabled, |el| {

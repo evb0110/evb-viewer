@@ -317,19 +317,32 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dialog) = self.password_dialog() else {
-            return;
-        };
         if index == CANCEL {
-            self.dismiss(window, cx);
-            cx.notify();
+            if self.password_dialog().is_some() {
+                self.dismiss(window, cx);
+                cx.notify();
+            }
             return;
         }
+        let Some(Dialog {
+            panel: Panel::Password(dialog),
+            selected,
+            focus,
+            ..
+        }) = &mut self.controls.dialog
+        else {
+            return;
+        };
         if dialog.checking {
             return;
         }
         match index {
-            FIELD | OPEN if !dialog.secret.is_empty() => {
+            FIELD => {
+                *selected = FIELD;
+                let focus = focus.clone();
+                window.focus(&focus, cx);
+            }
+            OPEN if !dialog.secret.is_empty() => {
                 dialog.checking = true;
                 dialog.incorrect = false;
                 let secret = dialog.secret.take();
@@ -775,6 +788,139 @@ fn password_dialog_escape_and_cancel_cancel_immediately_while_checking(
         assert!(
             viewer.next_document > gen_before,
             "Cancel while checking must invoke password_cancelled() and invalidate in-flight unlock"
+        );
+    });
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn password_dialog_clicking_field_selects_without_submitting(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("password-field-click", cx);
+    let path = dir.join("locked.pdf");
+
+    let key = |ch: &str| KeyDownEvent {
+        keystroke: gpui::Keystroke {
+            key: ch.to_owned(),
+            key_char: Some(ch.to_owned()),
+            modifiers: gpui::Modifiers::default(),
+        },
+        is_held: false,
+        prefer_character_input: false,
+    };
+
+    // 1. Typing a partial password and clicking/activating FIELD must keep the dialog open,
+    //    select FIELD, keep checking false, and preserve the secret; Enter submits it.
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.close(cx);
+        viewer.clear_error(cx);
+        viewer.show_panel(
+            Panel::Password(PasswordDialog {
+                path: path.clone(),
+                secret: Secret::default(),
+                incorrect: false,
+                checking: false,
+            }),
+            window,
+            cx,
+        );
+        for ch in ["a", "b", "c"] {
+            assert!(viewer.password_key(&key(ch), window, cx));
+        }
+        assert_eq!(
+            viewer.password_rows(),
+            vec![
+                "field:3",
+                "cancel",
+                "open",
+                "incorrect:false",
+                "checking:false"
+            ]
+        );
+
+        // Move selection away, then click/activate the FIELD row.
+        if let Some(dialog) = &mut viewer.controls.dialog {
+            dialog.selected = OPEN;
+        }
+        viewer.activate_row(FIELD, 1, window, cx);
+
+        let dialog = viewer
+            .controls
+            .dialog
+            .as_ref()
+            .expect("clicking FIELD must leave the password dialog open");
+        assert_eq!(dialog.selected, FIELD);
+        assert!(viewer.controls.error.is_none());
+        assert_eq!(
+            viewer.password_rows(),
+            vec![
+                "field:3",
+                "cancel",
+                "open",
+                "incorrect:false",
+                "checking:false"
+            ]
+        );
+
+        // Pressing Enter while on FIELD submits the password.
+        let enter = KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        assert!(viewer.password_key(&enter, window, cx));
+        assert_eq!(
+            viewer.password_rows(),
+            vec![
+                "field:0",
+                "cancel",
+                "open",
+                "incorrect:false",
+                "checking:true"
+            ]
+        );
+    });
+
+    // 2. Activating OPEN directly also submits after a FIELD click left the secret intact.
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.dismiss(window, cx);
+        viewer.clear_error(cx);
+        viewer.show_panel(
+            Panel::Password(PasswordDialog {
+                path: path.clone(),
+                secret: Secret::default(),
+                incorrect: false,
+                checking: false,
+            }),
+            window,
+            cx,
+        );
+        for ch in ["x", "y", "z"] {
+            assert!(viewer.password_key(&key(ch), window, cx));
+        }
+        viewer.activate_row(FIELD, 1, window, cx);
+        assert_eq!(
+            viewer.password_rows(),
+            vec![
+                "field:3",
+                "cancel",
+                "open",
+                "incorrect:false",
+                "checking:false"
+            ]
+        );
+
+        viewer.activate_row(OPEN, 1, window, cx);
+        assert_eq!(
+            viewer.password_rows(),
+            vec![
+                "field:0",
+                "cancel",
+                "open",
+                "incorrect:false",
+                "checking:true"
+            ]
         );
     });
 

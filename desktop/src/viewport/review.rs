@@ -182,6 +182,7 @@ impl Viewer {
     /// One field per paragraph, holding the draft's text; each edit goes to the document's draft.
     fn review_fields(&mut self, page: &Rc<Page>, cx: &mut Context<Self>) -> Vec<Entity<Field>> {
         let draft = self.review_draft(page, cx);
+        let applying = self.review.applying;
         self.review._changes.clear();
         let strings = cx.global::<Settings>().active.strings.clone();
         draft
@@ -199,6 +200,9 @@ impl Viewer {
                         Direction::Rtl => crate::text_layout::BaseDirection::Rtl,
                         Direction::Ltr => crate::text_layout::BaseDirection::Ltr,
                     };
+                    if applying {
+                        field.set_read_only(true, cx);
+                    }
                     field
                 });
                 let index = paragraph.id;
@@ -206,8 +210,23 @@ impl Viewer {
                 self.review
                     ._changes
                     .push(cx.observe(&field, move |viewer, field, cx| {
-                        let text = field.read(cx).text().to_owned();
+                        if viewer.review.applying {
+                            return;
+                        }
+                        let active_changed = viewer.review.active != Some(index);
                         viewer.review.active = Some(index);
+                        let text = field.read(cx).text().to_owned();
+                        if viewer
+                            .review_draft(&page, cx)
+                            .paragraphs
+                            .get(index)
+                            .is_some_and(|paragraph| paragraph.text == text)
+                        {
+                            if active_changed {
+                                cx.notify();
+                            }
+                            return;
+                        }
                         viewer.review_edit(&page, cx, |draft| {
                             let direction = draft.paragraphs[index].direction;
                             draft.edit(index, text, direction);
@@ -218,12 +237,23 @@ impl Viewer {
             .collect()
     }
 
+    fn set_review_read_only(&self, read_only: bool, cx: &mut Context<Self>) {
+        if let State::Ready { fields, .. } = &self.review.state {
+            for field in fields {
+                field.update(cx, |field, cx| field.set_read_only(read_only, cx));
+            }
+        }
+    }
+
     fn review_edit(
         &mut self,
         page: &Page,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Draft),
     ) {
+        if self.review.applying {
+            return;
+        }
         let Some(shared) = self.shared().cloned() else {
             return;
         };
@@ -322,6 +352,9 @@ impl Viewer {
             Tool::Previous if self.page > 1 => self.jump(self.page - 1),
             Tool::Next if self.page < self.pages().len() => self.jump(self.page + 1),
             Tool::Direction | Tool::Reset | Tool::Undo | Tool::Redo => {
+                if self.review.applying {
+                    return;
+                }
                 // A click can leave focus in a paragraph whose field we are
                 // about to replace. Keep keyboard commands on the tool row.
                 if self.review_typing(window, cx)
@@ -385,6 +418,29 @@ impl Viewer {
         cx.notify();
     }
 
+    fn begin_review_apply(&mut self, cx: &mut Context<Self>) {
+        self.review.applying = true;
+        self.set_review_read_only(true, cx);
+    }
+
+    fn finish_review_apply(
+        &mut self,
+        page: Rc<Page>,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.review.applying = false;
+        self.set_review_read_only(false, cx);
+        match result {
+            Ok(()) => {
+                self.review.applied = Some(page);
+                self.review.message = Some(("textReview.applied", false));
+            }
+            Err(_) => self.review.message = Some(("textReview.failed", true)),
+        }
+        cx.notify();
+    }
+
     fn review_apply(&mut self, page: Rc<Page>, cx: &mut Context<Self>) {
         let Some(shared) = self.shared().cloned() else {
             return;
@@ -398,19 +454,11 @@ impl Viewer {
         else {
             return;
         };
-        self.review.applying = true;
+        self.begin_review_apply(cx);
         cx.spawn(async move |viewer, cx| {
             let result = task.await;
             let _ = viewer.update(cx, |viewer, cx| {
-                viewer.review.applying = false;
-                match result {
-                    Ok(()) => {
-                        viewer.review.applied = Some(page);
-                        viewer.review.message = Some(("textReview.applied", false));
-                    }
-                    Err(_) => viewer.review.message = Some(("textReview.failed", true)),
-                }
-                cx.notify();
+                viewer.finish_review_apply(page, result, cx);
             });
         })
         .detach();
@@ -713,5 +761,301 @@ impl Viewer {
             }
         };
         Some(panel.child(body).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ocr::layout::{Layout, Region};
+    use gpui::EntityInputHandler;
+
+    fn sample_page(paragraphs: &[&str]) -> Page {
+        Page {
+            number: 1,
+            text: paragraphs.join("\n"),
+            layout: Some(Layout {
+                regions: vec![Region {
+                    columns: vec![paragraphs.iter().map(|p| (*p).to_owned()).collect()],
+                    direction: Direction::Ltr,
+                    kind: None,
+                    heading_level: None,
+                    table: None,
+                }],
+            }),
+            digest: "review-digest".into(),
+        }
+    }
+
+    fn open_seeded_review(viewer: &mut Viewer, page: Page, cx: &mut Context<Viewer>) {
+        viewer.review.open = true;
+        viewer.review.focus = Some(cx.focus_handle());
+        if let Some(shared) = viewer.shared().cloned() {
+            let document = shared.read(cx);
+            viewer.review.key = Some((viewer.page, document.generation, document.view_path()));
+        }
+        viewer.review_read(Ok(Read::Page(page)), cx);
+    }
+
+    fn paragraph_fields(viewer: &Viewer) -> Vec<Entity<Field>> {
+        match &viewer.review.state {
+            State::Ready { fields, .. } => fields.clone(),
+            _ => panic!("expected review state to be Ready"),
+        }
+    }
+
+    #[gpui::test]
+    fn text_review_blocks_paragraph_edits_while_apply_is_in_flight(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("review-applying-readonly", cx);
+        let page = sample_page(&["Helo World"]);
+
+        view.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx)
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
+        let expected_page = Rc::new(page.clone());
+
+        // Normal editing works before Apply starts.
+        cx.update(|window, cx| {
+            window.focus(&field.focus_handle(cx), cx);
+            field.update(cx, |field, cx| {
+                assert!(!field.is_read_only());
+                assert!(field.accepts_text_input(window, cx));
+                field.replace_text_in_range(Some(0..4), "Hello", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert_eq!(field.read(cx).text(), "Hello World");
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "Hello World"
+            );
+        });
+
+        // Start Apply: fields become read-only and reject typing, IME, editing actions, and stray draft edits.
+        view.update(cx, |viewer, cx| {
+            viewer.begin_review_apply(cx);
+            assert!(viewer.review.applying);
+        });
+        cx.run_until_parked();
+
+        let secondary_x = if cfg!(target_os = "macos") {
+            "cmd-x"
+        } else {
+            "ctrl-x"
+        };
+        let secondary_v = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
+        let secondary_z = if cfg!(target_os = "macos") {
+            "cmd-z"
+        } else {
+            "ctrl-z"
+        };
+        let secondary_shift_z = if cfg!(target_os = "macos") {
+            "cmd-shift-z"
+        } else {
+            "ctrl-shift-z"
+        };
+
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("PASTED".into()));
+            window.focus(&field.focus_handle(cx), cx);
+            field.update(cx, |field, cx| {
+                assert!(field.is_read_only());
+                assert!(!field.accepts_text_input(window, cx));
+                field.replace_text_in_range(None, " EXTRA", window, cx);
+                field.replace_and_mark_text_in_range(None, "IME", None, window, cx);
+                field.select_everything(window, cx);
+            });
+        });
+        cx.simulate_keystrokes(&format!(
+            "backspace delete enter {secondary_x} {secondary_v} {secondary_z} {secondary_shift_z}"
+        ));
+        view.update(cx, |viewer, cx| {
+            viewer.review_edit(&page, cx, |draft| {
+                draft.edit(0, "Stray edit".into(), Choice::Auto);
+            });
+            // Rebuilt fields while applying stay read-only too.
+            let rebuilt = viewer.review_fields(&expected_page, cx);
+            assert!(rebuilt[0].read(cx).is_read_only());
+            viewer.review.state = State::Ready {
+                page: expected_page.clone(),
+                fields: rebuilt,
+            };
+        });
+        cx.run_until_parked();
+
+        let field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
+        view.read_with(cx, |viewer, cx| {
+            assert_eq!(field.read(cx).text(), "Hello World");
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "Hello World"
+            );
+        });
+
+        // Apply error clears read-only, keeps the failure message, and re-enables editing.
+        view.update(cx, |viewer, cx| {
+            viewer.finish_review_apply(expected_page.clone(), Err("engine".into()), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert!(!viewer.review.applying);
+            assert!(!field.read(cx).is_read_only());
+            assert_eq!(viewer.review.message, Some(("textReview.failed", true)));
+        });
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                assert!(field.accepts_text_input(window, cx));
+                field.replace_text_in_range(None, "!", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert_eq!(field.read(cx).text(), "Hello World!");
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "Hello World!"
+            );
+        });
+
+        // Apply success also clears read-only and keeps the applied status message intact.
+        view.update(cx, |viewer, cx| {
+            viewer.begin_review_apply(cx);
+            viewer.finish_review_apply(expected_page.clone(), Ok(()), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert!(!viewer.review.applying);
+            assert!(!field.read(cx).is_read_only());
+            assert_eq!(viewer.review.message, Some(("textReview.applied", false)));
+        });
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn text_review_undo_then_caret_click_preserves_redo(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("review-undo-caret-redo", cx);
+        let page = sample_page(&["original text", "second paragraph"]);
+
+        view.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx)
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // 1. Edit paragraph 0.
+        let field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(0..8), "updated", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "updated text"
+            );
+        });
+
+        // 2. Undo the edit.
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.review_activate(Tool::Undo, window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            let draft = viewer.review_draft(&page, cx);
+            assert_eq!(draft.paragraphs[0].text, "original text");
+            assert_eq!(draft.redo.len(), 1);
+        });
+
+        // 3. Move caret in paragraph 0 (simulating a click that notifies observers)
+        //    and also exercise a no-op Draft::edit directly.
+        let field_after_undo = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
+        cx.update(|window, cx| {
+            field_after_undo.update(cx, |field, cx| {
+                field.set_selected_text_range(3..3, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.update(cx, |viewer, cx| {
+            viewer.review_edit(&page, cx, |draft| {
+                draft.edit(0, "original text".into(), Choice::Auto);
+            });
+        });
+        view.read_with(cx, |viewer, cx| {
+            let draft = viewer.review_draft(&page, cx);
+            assert_eq!(draft.paragraphs[0].text, "original text");
+            assert_eq!(
+                draft.redo.len(),
+                1,
+                "caret move and no-op edit must keep the redo stack intact"
+            );
+        });
+
+        // 4. Moving into paragraph 1 without editing text updates `active` while preserving redo.
+        let second_field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[1].clone());
+        cx.update(|window, cx| {
+            second_field.update(cx, |field, cx| {
+                field.set_selected_text_range(2..2, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert_eq!(
+                viewer.review.active,
+                Some(1),
+                "moving into another paragraph without editing must update active"
+            );
+            assert_eq!(
+                viewer.review_draft(&page, cx).redo.len(),
+                1,
+                "moving into another paragraph without editing must preserve redo"
+            );
+        });
+
+        // 5. Redo restores the edit on paragraph 0.
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.review_activate(Tool::Redo, window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            let draft = viewer.review_draft(&page, cx);
+            assert_eq!(draft.paragraphs[0].text, "updated text");
+            assert!(draft.redo.is_empty());
+            assert_eq!(paragraph_fields(viewer)[0].read(cx).text(), "updated text");
+        });
+
+        // 6. After moving into paragraph 1 without editing, Direction applies to paragraph 1.
+        let second_after_redo = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[1].clone());
+        cx.update(|window, cx| {
+            second_after_redo.update(cx, |field, cx| {
+                field.set_selected_text_range(1..1, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, window, cx| {
+            assert_eq!(viewer.review.active, Some(1));
+            viewer.review_activate(Tool::Direction, window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            let draft = viewer.review_draft(&page, cx);
+            assert_eq!(draft.paragraphs[0].direction, Choice::Auto);
+            assert_eq!(draft.paragraphs[1].direction, Choice::Ltr);
+        });
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

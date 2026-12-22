@@ -719,7 +719,12 @@ impl Inner {
             log::trace!("Handling request for (probably) the clipboard contents.");
             let data = self.selection_of(selection).data.read();
             if let Some(data_list) = &*data {
-                success = match data_list.iter().find(|d| d.format == event.target) {
+                let format = served_format(
+                    event.target,
+                    self.atoms.UTF8_STRING,
+                    [self.atoms.UTF8_MIME_0, self.atoms.UTF8_MIME_1],
+                );
+                success = match data_list.iter().find(|d| d.format == format) {
                     Some(data) => {
                         self.server
                             .conn
@@ -1283,6 +1288,28 @@ impl Error {
     pub(crate) fn unknown<M: Into<String>>(message: M) -> Self {
         Error::Unknown {
             description: message.into(),
+        }
+    }
+}
+
+/// The stored format that answers a request for `target`: the two UTF-8 text types that
+/// `TARGETS` advertises next to `UTF8_STRING` are the same bytes.
+fn served_format(target: Atom, utf8_string: Atom, aliases: [Atom; 2]) -> Atom {
+    if aliases.contains(&target) {
+        utf8_string
+    } else {
+        target
+    }
+}
+
+#[cfg(test)]
+mod served_format_tests {
+    use super::served_format;
+
+    #[test]
+    fn advertised_text_aliases_are_served_from_the_utf8_string() {
+        for (target, stored) in [(1, 1), (2, 1), (3, 1), (4, 4)] {
+            assert_eq!(served_format(target, 1, [2, 3]), stored);
         }
     }
 }

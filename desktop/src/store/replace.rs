@@ -223,8 +223,6 @@ fn read_journal(destination: &Path) -> io::Result<Option<Journal>> {
     let bytes = match fsio::retry_windows(|| fs::read(&path)) {
         Ok(bytes) => bytes,
         Err(error) if fsio::is_missing(&error) => return Ok(None),
-        #[cfg(unix)]
-        Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => return Ok(None),
         Err(error) => return Err(error),
     };
     let invalid = || {
