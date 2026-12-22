@@ -534,12 +534,15 @@ mod tests {
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let frame = HeldFrame {
                 document_id: viewer.document.as_ref().unwrap().id,
+                zoom: 1.0,
+                places: Vec::new(),
                 pages: Vec::new(),
                 images: Vec::new(),
             };
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame: frame.clone(),
+                zoom: false,
                 deadline: None,
             });
 
@@ -558,6 +561,7 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame,
+                zoom: false,
                 deadline: None,
             });
             viewer.close_session_cold(cx);
