@@ -1657,6 +1657,7 @@ impl Viewer {
         drop(document.session);
         document.rotated_stand_ins.clear();
         document.dropped_stand_ins.clear();
+        document.tiles.lost_in_flight(&mut self.ledger);
         let images = document.tiles.release_hidden(&mut self.ledger);
         drop(images);
         self.ledger.set_hidden(true);
@@ -2787,6 +2788,7 @@ impl Viewer {
                     wanted.clone()
                 };
                 document.session.plan(&keep);
+                document.tiles.set_two_neighbour_ahead(!self.continuous);
                 document.tiles.plan_with_rail(
                     viewport_wanted,
                     rail_wanted,
@@ -2980,10 +2982,8 @@ impl Viewer {
             }
         }
 
-        // 3. Additional leading-edge pages up to tier depth (1 / 2 / 4 pages;
-        // O(budget_pages) page lookups). At rest, place the immediate opposite
-        // neighbour right after the primary neighbour so both N+1 and N-1 are
-        // complete within the 2-page read-ahead cap.
+        // 3. Additional leading-edge pages in scroll direction up to tier depth
+        // (1 / 2 / 4 pages; O(budget_pages) page lookups).
         let pages = self.pages();
         if let (Some(first), Some(last)) = (
             placed.iter().map(|p| p.page).min(),
@@ -2991,52 +2991,21 @@ impl Viewer {
         ) {
             let base_scale = self.scale(self.viewport);
             let cache = self.layout_cache.borrow();
-            let mut targets: Vec<(usize, i8)> = Vec::new();
-            let primary: Vec<usize> = if dir_y < 0 {
+            let targets: Vec<usize> = if dir_y < 0 {
                 (first.saturating_sub(budget_pages).max(1)..first)
                     .rev()
                     .collect()
             } else {
                 ((last + 1)..=(last + budget_pages).min(pages.len())).collect()
             };
-            if let Some(&immediate) = primary.first() {
-                let (imm_first, imm_last) = self.view_mode.row_bounds(immediate, pages.len());
-                for p in imm_first..=imm_last {
-                    if !targets.iter().any(|(existing, _)| *existing == p) {
-                        targets.push((p, dir_y));
-                    }
-                }
-            }
-            if !active_motion {
-                let opposite = if dir_y < 0 {
-                    (last < pages.len()).then_some(last + 1)
-                } else {
-                    (first > 1).then_some(first - 1)
-                };
-                if let Some(opp_page) = opposite {
-                    let (opp_first, opp_last) = self.view_mode.row_bounds(opp_page, pages.len());
-                    for p in opp_first..=opp_last {
-                        if !targets.iter().any(|(existing, _)| *existing == p) {
-                            targets.push((p, -dir_y));
-                        }
-                    }
-                }
-            }
-            for &page in primary.iter().skip(1) {
-                if !targets.iter().any(|(existing, _)| *existing == page) {
-                    targets.push((page, dir_y));
-                }
-            }
-            for (page, page_dir) in targets {
+            for page in targets {
                 let (Some(rect), Some(page_box)) =
                     (geometry.page_rects.get(page - 1), pages.get(page - 1))
                 else {
                     continue;
                 };
                 let grid = pixel_grid(rect.width, rect.height, sf);
-                let (min_left, max_left) = geometry.visible_horizontal_bounds(rect.top, None);
-                let target_left = self.scroll.left.max(min_left).min(max_left);
-                let origin_x = ((rect.left - target_left) * sf).round() as i64;
+                let origin_x = ((rect.left - self.scroll.left) * sf).round() as i64;
                 let row_scale = geometry.scale_for_page(self.geometry_page(page), base_scale);
                 let placed_page = Placed {
                     page,
@@ -3056,7 +3025,7 @@ impl Viewer {
                     grid.pixel_height,
                     visible,
                     self.options.tile,
-                    page_dir,
+                    dir_y,
                 ) {
                     if let Some(key) = self.key(&placed_page, tile_rect)
                         && seen.insert(key.clone())
@@ -6164,7 +6133,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn continuous_mode_at_rest_prefetches_both_neighbours_and_constrained_reads_nothing(
+    fn continuous_mode_keeps_leading_edge_read_ahead_and_constrained_reads_nothing(
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
@@ -6187,8 +6156,12 @@ mod tests {
             let ahead_pages: std::collections::BTreeSet<u32> =
                 viewer.ahead.iter().map(|k| k.page).collect();
             assert!(
-                ahead_pages.contains(&11) && ahead_pages.contains(&9),
-                "continuous mode at rest must prefetch both N+1 (11) and N-1 (9), got {ahead_pages:?}"
+                ahead_pages.contains(&11),
+                "continuous mode at rest must prefetch leading-edge next page (11), got {ahead_pages:?}"
+            );
+            assert!(
+                !ahead_pages.contains(&9),
+                "continuous mode must stay on leading-edge read-ahead rather than holding opposite neighbour (9), got {ahead_pages:?}"
             );
 
             // Constrained (<=2 GiB) tier must read nothing ahead in either mode.
@@ -6208,6 +6181,62 @@ mod tests {
             assert!(
                 viewer.ahead.is_empty(),
                 "constrained tier must not prefetch in paged mode"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn close_session_cold_releases_in_flight_viewport_and_rail_leases(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            let viewport_key = TileKey {
+                document: doc.id,
+                revision: Arc::clone(&doc.revision),
+                appearance: 0,
+                page: 1,
+                rotation: 0,
+                scale: 512,
+                raster: (512, 512),
+                rect: [0, 0, 512, 512],
+            };
+            let rail_key = TileKey {
+                document: doc.id,
+                revision: Arc::clone(&doc.revision),
+                appearance: 0,
+                page: 1,
+                rotation: 0,
+                scale: 128,
+                raster: (128, 128),
+                rect: [0, 0, 128, 128],
+            };
+            doc.tiles.plan_with_rail(
+                vec![viewport_key.clone()],
+                vec![rail_key.clone()],
+                Vec::new(),
+                Vec::new(),
+                &mut viewer.ledger,
+            );
+            assert_eq!(
+                doc.tiles.next_visible_request(1, &viewer.ledger),
+                Some(viewport_key)
+            );
+            assert_eq!(
+                doc.tiles.next_rail_request(2, &viewer.ledger),
+                Some(rail_key)
+            );
+            assert!(
+                viewer.ledger.used() > 0,
+                "in-flight viewport and rail requests must hold ledger budget before cold close"
+            );
+
+            viewer.close_session_cold(cx);
+            assert!(
+                viewer.ledger.is_empty(),
+                "close_session_cold must release in-flight viewport and rail leases (used={}, leases={})",
+                viewer.ledger.used(),
+                viewer.ledger.leases()
             );
         });
     }
