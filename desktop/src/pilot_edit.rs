@@ -496,15 +496,19 @@ impl NoteDraft {
     /// Whether this draft represents an unsaved change relative to `saved`:
     /// - a new draft (`saved` is `None`) counts as unsaved only when it has
     ///   non-whitespace text;
-    /// - a draft editing an existing entity counts as unsaved when its text,
-    ///   style, or place differs from `saved` (and text is present to commit).
+    /// - a draft editing an existing sticky note or markup comment counts as
+    ///   unsaved whenever its text (including emptying it to `""`), style, or
+    ///   place differs from `saved`;
+    /// - a draft editing an existing FreeText label counts as unsaved when it
+    ///   has non-whitespace text and its text, style, or place differs from
+    ///   `saved`.
     pub(crate) fn has_unsaved_changes(&self, saved: Option<&Entity>) -> bool {
-        if self.text.trim().is_empty() {
+        let Some(saved) = saved else {
+            return !self.text.trim().is_empty();
+        };
+        if !self.sticky_note() && self.text.trim().is_empty() {
             return false;
         }
-        let Some(saved) = saved else {
-            return true;
-        };
         let base_changed = ["color", "fontSize", "rect", "position"]
             .iter()
             .any(|&key| field_differs(saved.fields.get(key), self.base.fields.get(key), key));

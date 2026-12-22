@@ -507,7 +507,24 @@ impl Field {
     /// Hand one immutable draft to the worker. The engine decides whether
     /// the PDF appearance supports its glyphs, independently of UI fallback.
     pub fn begin_commit(&mut self, cx: &mut Context<Self>) -> Option<String> {
-        if self.mode != Mode::Draft || self.composition.is_some() || self.text.trim().is_empty() {
+        self.begin_commit_with_empty(false, cx)
+    }
+
+    /// Commits a draft that is permitted to save empty text (clearing an
+    /// existing sticky note's or markup comment's contents while keeping it).
+    pub fn begin_commit_allow_empty(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        self.begin_commit_with_empty(true, cx)
+    }
+
+    fn begin_commit_with_empty(
+        &mut self,
+        allow_empty: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.mode != Mode::Draft
+            || self.composition.is_some()
+            || (!allow_empty && self.text.trim().is_empty())
+        {
             return None;
         }
         self.mode = Mode::Pending;

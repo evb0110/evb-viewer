@@ -5575,5 +5575,49 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
         "undoing half-typed text back to original must allow update restart again"
     );
 
+    // 5. Emptying an existing note counts as unsaved on Close, Quit, and Update Restart.
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    cx.simulate_keystrokes(handle.window(), &format!("{select_all} backspace"));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).note_draft(cx).map(|d| d.text)),
+        Some(String::new())
+    );
+    assert!(
+        cx.read(|cx| viewer.read(cx).unsaved(cx)),
+        "emptying an existing note must mark the tab unsaved"
+    );
+    assert!(
+        !cx.read(can_restart),
+        "emptied existing note must hold update restart"
+    );
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close"),
+        "closing window with emptied existing note must prompt"
+    );
+    cx.simulate_keystrokes(handle.window(), "escape");
+    cx.run_until_parked();
+    handle
+        .update(cx, |_, window, cx| {
+            let focus = viewer.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.window(), undo_key);
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| viewer.read(cx).unsaved(cx)));
+    assert!(cx.read(can_restart));
+
     std::fs::remove_dir_all(root).unwrap();
 }
