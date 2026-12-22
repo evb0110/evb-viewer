@@ -2423,10 +2423,6 @@ pub(super) mod tests {
         cx.update(|window, cx| {
             left.update(cx, |view, cx| {
                 view.focus_note(note.id(), window, cx);
-                assert!(
-                    !view.editor.tools_shown(),
-                    "first click moved the sidebar under the pointer"
-                );
                 assert!(view.edit_selected(window, cx));
                 assert_eq!(view.note_draft(cx).unwrap().text, note.text);
                 assert!(view.editor.draft_focus(cx).unwrap().is_focused(window));

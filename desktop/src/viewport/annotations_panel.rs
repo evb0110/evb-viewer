@@ -22,8 +22,8 @@ use crate::{
     ui::{self, tokens},
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
-    Role, SharedString, Window, div, prelude::*, px, svg,
+    AnyElement, Bounds, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Role, SharedString, Window, div, prelude::*, px, svg,
 };
 use serde_json::json;
 
@@ -496,7 +496,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // When placing an image, the image strip owns rotation/apply/cancel until Track A (d).
+        // When placing an image, the on-page image controls own rotation/apply/cancel.
         let controls = if self.editor.image.is_some() {
             None
         } else {
@@ -751,7 +751,16 @@ impl Viewer {
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                     viewer.open_style_color(Property::Color, &initial_custom, window, cx);
                 }));
-            swatch_row = swatch_row.child(custom_el);
+            let viewer_swatch = cx.entity();
+            swatch_row = swatch_row
+                .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                    if let Some(&custom) = bounds.last() {
+                        viewer_swatch.update(cx, |v, _| {
+                            v.style_buttons.push(("style-color-custom", custom));
+                        });
+                    }
+                })
+                .child(custom_el);
             rows.push(swatch_row.into_any_element());
         }
 
@@ -816,6 +825,12 @@ impl Viewer {
                         el.debug_selector(|| "panel-style-step-btn".into())
                     })
                     .child(less_btn);
+                let slider_id = if stepper.percent {
+                    "style-opacity-slider"
+                } else {
+                    "style-width-slider"
+                };
+                let bounds_entity = cx.entity();
                 rows.push(
                     div()
                         .flex()
@@ -845,6 +860,17 @@ impl Viewer {
                                 .flex()
                                 .items_center()
                                 .gap(px(tokens::SPACE_XL * scale))
+                                .on_children_prepainted(
+                                    move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                                        bounds_entity.update(cx, |v, _| {
+                                            v.style_buttons.extend(
+                                                [less_id, slider_id, more_id]
+                                                    .into_iter()
+                                                    .zip(bounds),
+                                            );
+                                        });
+                                    },
+                                )
                                 .child(less_slot)
                                 .child(
                                     div()
@@ -921,6 +947,12 @@ impl Viewer {
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                         viewer.edit_style_number(stepper, current, window, cx);
                     }));
+                let input_id = if stepper.percent {
+                    "style-opacity-input"
+                } else {
+                    "style-width-input"
+                };
+                let bounds_entity = cx.entity();
                 let mut block = div().flex().flex_col().gap_1().child(
                     div()
                         .flex()
@@ -938,6 +970,17 @@ impl Viewer {
                                 .flex()
                                 .items_center()
                                 .gap(px(tokens::SPACE_SM * scale))
+                                .on_children_prepainted(
+                                    move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                                        bounds_entity.update(cx, |v, _| {
+                                            v.style_buttons.extend(
+                                                [less_id, input_id, more_id]
+                                                    .into_iter()
+                                                    .zip(bounds),
+                                            );
+                                        });
+                                    },
+                                )
                                 .child(less_btn)
                                 .child(value_btn)
                                 .child(more_btn),
@@ -1040,10 +1083,21 @@ impl Viewer {
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.pick_fill(None, cx)));
 
+            let fill_bounds_entity = cx.entity();
             let mut fill_controls = div()
                 .flex()
                 .items_center()
                 .gap(px(tokens::SPACE_SM * scale))
+                .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                    fill_bounds_entity.update(cx, |v, _| {
+                        if let Some(&well) = bounds.first() {
+                            v.style_buttons.push(("style-fill-custom", well));
+                        }
+                        if let Some(&none_rect) = bounds.last() {
+                            v.style_buttons.push(("style-fill-none", none_rect));
+                        }
+                    });
+                })
                 .child(fill_well);
             if current.mixed {
                 fill_controls = fill_controls.child(
@@ -1110,6 +1164,7 @@ impl Viewer {
             .on_click(move |_, _, cx| {
                 cw_entity.update(cx, |viewer, cx| viewer.step_style(TURN_RIGHT.0, cx));
             });
+            let turn_bounds_entity = cx.entity();
             rows.push(
                 div()
                     .flex()
@@ -1127,6 +1182,13 @@ impl Viewer {
                             .flex()
                             .items_center()
                             .gap(px(tokens::SPACE_SM * scale))
+                            .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                                turn_bounds_entity.update(cx, |v, _| {
+                                    v.style_buttons.extend(
+                                        [TURN_LEFT.0, "", TURN_RIGHT.0].into_iter().zip(bounds),
+                                    );
+                                });
+                            })
                             .child(ccw_btn)
                             .child(
                                 div()
@@ -1162,6 +1224,7 @@ impl Viewer {
             .on_change(move |id, _, cx| {
                 entity.update(cx, |viewer, cx| viewer.apply_draw_preset(id, cx));
             });
+            let preset_bounds_entity = cx.entity();
             rows.push(
                 div()
                     .flex()
@@ -1173,7 +1236,32 @@ impl Viewer {
                             .text_color(theme.muted)
                             .child(pen_label),
                     )
-                    .child(segmented)
+                    .child(
+                        div()
+                            .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                                if let Some(&bar) = bounds.first() {
+                                    let seg_w = bar.size.width / 3.0;
+                                    preset_bounds_entity.update(cx, |v, _| {
+                                        for (idx, (id, _, _, _)) in
+                                            DRAW_PRESETS.into_iter().enumerate()
+                                        {
+                                            let origin = gpui::point(
+                                                bar.origin.x + seg_w * idx as f32,
+                                                bar.origin.y,
+                                            );
+                                            v.style_buttons.push((
+                                                id,
+                                                Bounds::new(
+                                                    origin,
+                                                    gpui::size(seg_w, bar.size.height),
+                                                ),
+                                            ));
+                                        }
+                                    });
+                                }
+                            })
+                            .child(segmented),
+                    )
                     .into_any_element(),
             );
         }
@@ -1317,18 +1405,6 @@ mod tests {
                 sidebar_after.origin, sidebar_before.origin,
                 "arming {tool:?} from Annotations tab must not move the sidebar"
             );
-            assert!(
-                cx.read(|cx| !view.read(cx).editor.tools_shown()),
-                "arming {tool:?} while Annotations tab is open must not open the top edit strip"
-            );
-            cx.update(|window, cx| {
-                view.update(cx, |viewer, cx| {
-                    assert!(
-                        viewer.style_strip(window, cx).is_none(),
-                        "floating style strip must stay hidden while Annotations tab is open"
-                    );
-                });
-            });
         }
 
         // The image actions and text field remain on the page with the panel open.

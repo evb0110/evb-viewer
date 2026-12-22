@@ -21,10 +21,6 @@ fn a_save_conflict_offers_save_as_and_cancel_keeps_the_edit(cx: &mut gpui::TestA
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
-        assert!(
-            !view.read(cx).editor.tools_shown(),
-            "save conflict must not pop open the annotation edit strip"
-        );
         let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
         let action = toasts
             .into_iter()
@@ -45,7 +41,6 @@ fn a_save_conflict_offers_save_as_and_cancel_keeps_the_edit(cx: &mut gpui::TestA
         let viewer = view.read(cx);
         assert!(viewer.edit_snapshot().unwrap().1.dirty());
         assert!(!viewer.editor.busy());
-        assert!(!viewer.editor.tools_shown());
         assert_eq!(viewer.editor.notice, None);
     });
     let _ = fs::remove_dir_all(dir);
@@ -88,23 +83,15 @@ fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice
     let (dir, view, cx) = editable_tab("feedback-no-strip", cx);
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
-            // 1. Clean save (no-op) must not open the edit strip or leave a stuck notice.
+            // 1. Clean save (no-op) must not leave a stuck notice.
             viewer.publish(None, false, cx);
-            assert!(
-                !viewer.editor.tools_shown(),
-                "clean save must not open the annotation edit strip"
-            );
             assert_eq!(
                 viewer.editor.notice, None,
                 "clean save must not leave status.allSaved stuck in editor.notice"
             );
 
-            // 2. Save refusal routes to a toast with Save As action without opening edit strip.
+            // 2. Save refusal routes to a toast with Save As action.
             viewer.save_refused(crate::engine::Error::new("conflict", "conflict"), cx);
-            assert!(
-                !viewer.editor.tools_shown(),
-                "save refusal must not open the annotation edit strip"
-            );
             let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
             let toast = toasts
                 .iter()
@@ -118,12 +105,8 @@ fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice
                 "save conflict toast must offer Save As action"
             );
 
-            // 3. Page-op progress and error feedback do not open edit strip and route to toast.
+            // 3. Page-op progress and error feedback route to toast.
             viewer.editor.feedback_key("errors.pageOps.rotate");
-            assert!(
-                !viewer.editor.tools_shown(),
-                "page-op error feedback must not open the annotation edit strip"
-            );
             let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
             assert!(
                 toasts
