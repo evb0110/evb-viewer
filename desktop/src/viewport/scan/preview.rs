@@ -3,8 +3,8 @@
 
 use super::super::Viewer;
 use super::{
-    Area, DetailKey, DetailTile, Key, PreviewViewMode, Rendered, Shown, ZoneDragMode, ZoneKind,
-    ZoneToolMode,
+    Area, DetailKey, DetailTile, Key, PreviewViewMode, RawKey, Rendered, Shown, ZoneDragMode,
+    ZoneKind, ZoneToolMode,
     controls::{half_key, short_mode_key},
     overlays::{
         BoxOverlay, CutterLine, OverlayColors, ZoneOverlay, paint_cleaned_overlays,
@@ -155,6 +155,58 @@ pub(super) fn zoomed_bounds(fitted: Bounds<Pixels>, zoom: f32, pan: (f32, f32)) 
     let ox = f32::from(fitted.origin.x) + (fw - zw) * 0.5 + px_off * fw;
     let oy = f32::from(fitted.origin.y) + (fh - zh) * 0.5 + py_off * fh;
     Bounds::new(point(px(ox), px(oy)), size(px(zw), px(zh)))
+}
+
+/// Whether the engine's raw preview stage samples `page` at high DPI (2× display DPI for
+/// B&W / Mixed / Auto) or display DPI (Color / Grayscale / lossless), matching
+/// `native/scan-job/src/convert.rs` (R24.1).
+pub(super) fn raw_uses_high_dpi(
+    options: &Options,
+    page: u32,
+    record: Option<&job::PageRecord>,
+) -> bool {
+    if options.preserve_original_quality {
+        return false;
+    }
+    let own = options.page(page);
+    let configured = own.output_mode_override.unwrap_or(options.output_mode);
+    match configured {
+        OutputMode::Color | OutputMode::Grayscale => false,
+        OutputMode::Bw | OutputMode::Mixed => true,
+        OutputMode::Auto => {
+            let spread_like = matches!(
+                options.layout_mode,
+                crate::scan::settings::LayoutMode::ForceTwoPage
+            ) || record.is_some_and(|r| r.layout == job::Layout::Spread);
+            if spread_like {
+                true
+            } else {
+                !matches!(
+                    record.and_then(|r| r.recommended),
+                    Some(OutputMode::Color | OutputMode::Grayscale)
+                )
+            }
+        }
+    }
+}
+
+/// Builds the raw original cache key from the exact file `basis`, effective sampling policy, and
+/// detection records identity (R2.4, R24.1).
+pub(super) fn raw_cache_key(
+    basis: &job::Basis,
+    options: &Options,
+    records: Option<&job::Records>,
+    page: u32,
+) -> RawKey {
+    let record = records.and_then(|r| r.page(page));
+    RawKey {
+        generation: basis.generation,
+        input: basis.input.clone(),
+        file_revision: basis.file_revision.clone(),
+        page,
+        high_dpi: raw_uses_high_dpi(options, page, record),
+        records: records.map_or(0, |r| r as *const _ as usize),
+    }
 }
 
 /// Resolves the known output mode to send with a detail tile request, matching Stable's
@@ -705,7 +757,7 @@ impl Viewer {
                 document.generation,
             )
         };
-        self.scan.raw_cache.retain(|(gen_, _)| *gen_ == generation);
+        self.scan.raw_cache.retain(|k| k.generation == generation);
         self.scan
             .preview_cache
             .retain(|k| k.generation == generation);
@@ -720,8 +772,6 @@ impl Viewer {
         let options = shared.read(cx).scan.options.clone();
         let review_sig = job::matched_size_signature(&options);
         let owner = shared.read(cx).key;
-        let cached_raw = self.scan.raw_cache.get(&(generation, key.page));
-        let reused_raw = cached_raw.is_some();
         self.scan._preview = Some(cx.spawn(async move |viewer, cx| {
             cx.background_executor().timer(SETTLE).await;
             if stop.stopped() {
@@ -729,9 +779,25 @@ impl Viewer {
             }
             let Some((basis, lease)) = shared.update(cx, |document, _| document.scan_basis())
             else {
+                let _ = viewer.update(cx, |viewer, cx| {
+                    if viewer.scan.pending.as_ref().map(|(k, _)| k) == Some(&key) {
+                        viewer.record(json!({"event": "scan-preview-failed", "page": key.page,
+                            "code": "missing-source"}));
+                        viewer
+                            .scan
+                            .settle_preview_result(&key, Err(Some("missing-source".to_owned())));
+                        cx.notify();
+                    }
+                });
                 return;
             };
             let page = key.page;
+            let raw_key = raw_cache_key(&basis, &options, records.as_deref(), page);
+            let cached_raw = viewer
+                .update(cx, |viewer, _| viewer.scan.raw_cache.get(&raw_key))
+                .ok()
+                .flatten();
+            let reused_raw = cached_raw.is_some();
             let run = stop.clone();
             let rendered = cx
                 .background_executor()
@@ -762,10 +828,23 @@ impl Viewer {
                 }
                 match rendered {
                     Ok((raw, cleaned)) => {
-                        viewer
-                            .scan
-                            .raw_cache
-                            .insert((generation, page), raw.clone());
+                        let edition_changed = viewer.scan.raw_cache.entries.iter().any(|(k, _)| {
+                            k.generation == generation
+                                && (k.input != raw_key.input
+                                    || k.file_revision != raw_key.file_revision)
+                        });
+                        if edition_changed {
+                            viewer.scan.raw_cache.retain(|k| {
+                                k.generation == generation
+                                    && k.input == raw_key.input
+                                    && k.file_revision == raw_key.file_revision
+                            });
+                            viewer
+                                .scan
+                                .preview_cache
+                                .retain(|k| k.generation != generation);
+                        }
+                        viewer.scan.raw_cache.insert(raw_key, raw.clone());
                         if let Some(size_review) = cleaned.matched_size_review {
                             viewer.scan.preview_ui.record_matched_size_review(
                                 generation,
@@ -903,6 +982,13 @@ impl Viewer {
             }
             let Some((basis, lease)) = shared.update(cx, |document, _| document.scan_basis())
             else {
+                let _ = viewer.update(cx, |viewer, cx| {
+                    if viewer.scan.detail_pending.as_ref().map(|(k, _)| k) == Some(&detail_key) {
+                        viewer.scan.detail_pending = None;
+                        viewer.scan.detail_failed = Some(detail_key);
+                        cx.notify();
+                    }
+                });
                 return;
             };
             let run = stop.clone();
@@ -1700,15 +1786,19 @@ impl Viewer {
                         .and_then(|r| r.page(page))
                         .cloned()
                 });
-                let cutter_paint = self
-                    .scan_cutter_x(Some(shown), &own, current_record.as_ref())
-                    .map(|x| {
-                        (
-                            x,
-                            own.manual_split.is_some()
-                                || self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved),
-                        )
-                    });
+                let rotation_matches = shown.rotation == own.rotation_degrees;
+                let cutter_paint = rotation_matches
+                    .then(|| {
+                        self.scan_cutter_x(Some(shown), &own, current_record.as_ref())
+                            .map(|x| {
+                                (
+                                    x,
+                                    own.manual_split.is_some()
+                                        || self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved),
+                                )
+                            })
+                    })
+                    .flatten();
                 let live_zone_area = |kind: ZoneKind, idx: usize, fallback: Area| {
                     self.scan
                         .zone_drag
@@ -1725,60 +1815,68 @@ impl Viewer {
                         .map_or(fallback, zone_drag_area)
                 };
                 let mut zones_paint: Vec<ZoneOverlay> = Vec::new();
-                for (idx, zone) in own.manual_zones.picture.iter().enumerate() {
-                    if let Some((zx, zy, zw, zh)) = zone.polygon.bounds() {
+                if rotation_matches {
+                    for (idx, zone) in own.manual_zones.picture.iter().enumerate() {
+                        if zone.polygon.rotation_degrees != shown.rotation {
+                            continue;
+                        }
+                        if let Some((zx, zy, zw, zh)) = zone.polygon.bounds() {
+                            zones_paint.push(ZoneOverlay {
+                                area: live_zone_area(
+                                    ZoneKind::Picture,
+                                    idx,
+                                    Area {
+                                        x: zx,
+                                        y: zy,
+                                        w: zw,
+                                        h: zh,
+                                    },
+                                ),
+                                kind: ZoneKind::Picture,
+                                is_eraser: zone.layer != PictureZoneLayer::Painter2,
+                                selected: self.scan.selected_zone == Some((ZoneKind::Picture, idx)),
+                                draft: false,
+                            });
+                        }
+                    }
+                    for (idx, poly) in own.manual_zones.fill.iter().enumerate() {
+                        if poly.rotation_degrees != shown.rotation {
+                            continue;
+                        }
+                        if let Some((zx, zy, zw, zh)) = poly.bounds() {
+                            zones_paint.push(ZoneOverlay {
+                                area: live_zone_area(
+                                    ZoneKind::Fill,
+                                    idx,
+                                    Area {
+                                        x: zx,
+                                        y: zy,
+                                        w: zw,
+                                        h: zh,
+                                    },
+                                ),
+                                kind: ZoneKind::Fill,
+                                is_eraser: false,
+                                selected: self.scan.selected_zone == Some((ZoneKind::Fill, idx)),
+                                draft: false,
+                            });
+                        }
+                    }
+                    if let Some(drag) = self
+                        .scan
+                        .zone_drag
+                        .as_ref()
+                        .filter(|d| matches!(d.mode, ZoneDragMode::Draw))
+                    {
                         zones_paint.push(ZoneOverlay {
-                            area: live_zone_area(
-                                ZoneKind::Picture,
-                                idx,
-                                Area {
-                                    x: zx,
-                                    y: zy,
-                                    w: zw,
-                                    h: zh,
-                                },
-                            ),
-                            kind: ZoneKind::Picture,
-                            is_eraser: zone.layer != PictureZoneLayer::Painter2,
-                            selected: self.scan.selected_zone == Some((ZoneKind::Picture, idx)),
-                            draft: false,
+                            area: zone_drag_area(drag),
+                            kind: drag.kind,
+                            is_eraser: drag.kind == ZoneKind::Picture
+                                && self.scan.zone_layer != PictureZoneLayer::Painter2,
+                            selected: true,
+                            draft: true,
                         });
                     }
-                }
-                for (idx, poly) in own.manual_zones.fill.iter().enumerate() {
-                    if let Some((zx, zy, zw, zh)) = poly.bounds() {
-                        zones_paint.push(ZoneOverlay {
-                            area: live_zone_area(
-                                ZoneKind::Fill,
-                                idx,
-                                Area {
-                                    x: zx,
-                                    y: zy,
-                                    w: zw,
-                                    h: zh,
-                                },
-                            ),
-                            kind: ZoneKind::Fill,
-                            is_eraser: false,
-                            selected: self.scan.selected_zone == Some((ZoneKind::Fill, idx)),
-                            draft: false,
-                        });
-                    }
-                }
-                if let Some(drag) = self
-                    .scan
-                    .zone_drag
-                    .as_ref()
-                    .filter(|d| matches!(d.mode, ZoneDragMode::Draw))
-                {
-                    zones_paint.push(ZoneOverlay {
-                        area: zone_drag_area(drag),
-                        kind: drag.kind,
-                        is_eraser: drag.kind == ZoneKind::Picture
-                            && self.scan.zone_layer != PictureZoneLayer::Painter2,
-                        selected: true,
-                        draft: true,
-                    });
                 }
                 let show_original_boxes = options.preserve_original_quality
                     || self.scan.drag.is_some()

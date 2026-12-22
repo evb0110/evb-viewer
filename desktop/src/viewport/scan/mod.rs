@@ -217,6 +217,19 @@ pub(super) struct Key {
     pub(super) generation: u64,
 }
 
+/// Cache key for the unturned raw original raster (R2.4, R24.1): binds the cached image to the
+/// exact file edition (`generation`, `input`, `file_revision`), page, effective sampling policy
+/// (`high_dpi`), and detection records identity (`alternateView`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct RawKey {
+    pub(super) generation: u64,
+    pub(super) input: std::path::PathBuf,
+    pub(super) file_revision: Option<String>,
+    pub(super) page: u32,
+    pub(super) high_dpi: bool,
+    pub(super) records: usize,
+}
+
 /// Identifies a high-DPI detail tile render over a retained base preview (PR-S12).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct DetailKey {
@@ -411,8 +424,8 @@ pub(super) struct Workspace {
     copy_scope: CopyScope,
     /// Shown preview (`Arc` shared with `preview_cache` for zero-copy reuse, PR-S13).
     shown: Option<Arc<Rendered>>,
-    /// Per-page raw original cache keyed by `(generation, page)` across setting changes (PR-S13).
-    raw_cache: LruCache<(u64, u32), Arc<image::RgbaImage>>,
+    /// Per-page raw original cache keyed by file edition and sampling policy (PR-S13, R2.4, R24.1).
+    raw_cache: LruCache<RawKey, Arc<image::RgbaImage>>,
     /// Per-page rendered preview cache across page navigation & undo (PR-S13).
     preview_cache: LruCache<Key, Arc<Rendered>>,
     /// The preview asked for and its stop, while it is waited for or renders.
@@ -3820,6 +3833,129 @@ mod tests {
                         && (b2.2 - 0.3).abs() < 1e-3
                         && (b2.3 - 0.2).abs() < 1e-3,
                     "unexpected moved bounds: {b2:?}"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn rotation_mismatch_blocks_zone_drawing_and_missing_source_settles_to_retryable_error(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-rot-missing-rawkey", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                viewer.scan.zone_editing = true;
+                viewer.scan.zone_mode = ZoneToolMode::Picture;
+                let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
+                viewer.scan.shown = Some(Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation: 0,
+                    },
+                    original: img,
+                    turned: (200, 300),
+                    rotation: 0,
+                    outputs: Vec::new(),
+                    detected: true,
+                }));
+                viewer.scan.image = Some(Bounds::new(
+                    point(px(100.), px(100.)),
+                    size(px(400.), px(400.)),
+                ));
+
+                // R2.5: Rotate page to 90 degrees while retained Original is still 0 degrees.
+                viewer.scan_edit(|o| o.edit_page(1, |p| p.rotation_degrees = 90), cx);
+                let press = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(150.), px(150.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(
+                    !viewer.scan_press(&press, cx),
+                    "must not start drawing a zone on a retained Original with stale rotation"
+                );
+                assert!(viewer.scan.zone_drag.is_none());
+                assert!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .manual_zones
+                        .picture
+                        .is_empty()
+                );
+
+                // R2.4 + R24.1: RawKey separates file editions and Color/Grayscale vs B&W/Auto.
+                let basis_v1 = crate::scan::job::Basis {
+                    input: std::path::PathBuf::from("/tmp/book.pdf"),
+                    file_revision: Some("rev-1".to_owned()),
+                    generation: 1,
+                };
+                let basis_v2 = crate::scan::job::Basis {
+                    file_revision: Some("rev-2".to_owned()),
+                    ..basis_v1.clone()
+                };
+                let mut opts_color = Options::default();
+                opts_color.output_mode = OutputMode::Color;
+                let mut opts_gray = Options::default();
+                opts_gray.output_mode = OutputMode::Grayscale;
+                let mut opts_bw = Options::default();
+                opts_bw.output_mode = OutputMode::Bw;
+                let mut opts_auto = Options::default();
+                opts_auto.output_mode = OutputMode::Auto;
+
+                let k_color_v1 = preview::raw_cache_key(&basis_v1, &opts_color, None, 1);
+                let k_gray_v1 = preview::raw_cache_key(&basis_v1, &opts_gray, None, 1);
+                let k_bw_v1 = preview::raw_cache_key(&basis_v1, &opts_bw, None, 1);
+                let k_auto_v1 = preview::raw_cache_key(&basis_v1, &opts_auto, None, 1);
+                let k_color_v2 = preview::raw_cache_key(&basis_v2, &opts_color, None, 1);
+
+                assert_eq!(
+                    k_color_v1, k_gray_v1,
+                    "Color and Grayscale share display raw DPI"
+                );
+                assert_ne!(
+                    k_color_v1, k_bw_v1,
+                    "B&W must not reuse coarser Color raw image"
+                );
+                assert_ne!(
+                    k_color_v1, k_auto_v1,
+                    "Auto must not reuse coarser Color raw image"
+                );
+                assert_ne!(
+                    k_color_v1, k_color_v2,
+                    "External file replacement must not reuse stale raw image"
+                );
+
+                // R2.6: Missing source (`scan_basis() == None` on uneditable_tab) must settle
+                // `pending` to a retryable `failed` state rather than staying stuck loading.
+                viewer.scan.shown = None;
+                viewer.scan.failed = None;
+                viewer.scan_refresh_preview(cx);
+                assert!(viewer.scan.pending.is_some());
+            });
+        });
+        cx.background_executor
+            .advance_clock(preview::SETTLE + std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                assert!(
+                    viewer.scan.pending.is_none(),
+                    "missing source must clear pending instead of endless loading"
+                );
+                assert_eq!(
+                    viewer.scan.failed.as_ref().map(|(_, code)| code.as_str()),
+                    Some("missing-source"),
+                    "missing source must settle as retryable failure"
                 );
             });
         });

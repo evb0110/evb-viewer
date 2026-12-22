@@ -885,11 +885,22 @@ impl Viewer {
         }
     }
 
+    /// True when no preview is shown yet or the shown preview matches `page`'s current rotation.
+    /// Guards source-relative editing against stale retained previews (R2.5).
+    pub(super) fn scan_rotation_matches(&self, page: &PageOverride) -> bool {
+        self.scan_current_preview()
+            .is_none_or(|sh| sh.rotation == page.rotation_degrees)
+    }
+
     /// Writes `area` as the manual box of `half` on the shown page.
     pub(super) fn scan_commit_box(&mut self, half: Half, area: Area, cx: &mut Context<Self>) {
         let Some(shown) = self.scan_current_preview() else {
             return;
         };
+        let page_num = self.scan.page;
+        if self.scan_options(cx).page(page_num).rotation_degrees != shown.rotation {
+            return;
+        }
         let Some(output) = shown.outputs.iter().find(|o| o.half == half) else {
             return;
         };
@@ -965,6 +976,9 @@ impl Viewer {
     pub(super) fn scan_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
+        if !self.scan_rotation_matches(&page) {
+            return false;
+        }
         let p = event.position;
         if let Some(image) = self.scan.image {
             let (ix, iy) = (f32::from(image.origin.x), f32::from(image.origin.y));
@@ -994,6 +1008,7 @@ impl Viewer {
                             ZoneKind::Fill => page.manual_zones.fill.get(sel_idx),
                         };
                         if let Some(poly) = sel_poly
+                            && poly.rotation_degrees == page.rotation_degrees
                             && let Some((zx, zy, zw, zh)) = poly.bounds()
                         {
                             let corners = [
@@ -1046,46 +1061,53 @@ impl Viewer {
                         }
                     }
                     if inside_image {
-                        let hit_zone =
-                            page.manual_zones
-                                .fill
-                                .iter()
-                                .enumerate()
-                                .rev()
-                                .find_map(|(idx, poly)| {
-                                    let (zx, zy, zw, zh) = poly.bounds()?;
-                                    (nx >= zx && nx <= zx + zw && ny >= zy && ny <= zy + zh)
-                                        .then_some((
-                                            ZoneKind::Fill,
-                                            idx,
-                                            Area {
-                                                x: zx,
-                                                y: zy,
-                                                w: zw,
-                                                h: zh,
-                                            },
-                                            poly.rotation_degrees,
-                                        ))
-                                })
-                                .or_else(|| {
-                                    page.manual_zones.picture.iter().enumerate().rev().find_map(
-                                        |(idx, zone)| {
-                                            let (zx, zy, zw, zh) = zone.polygon.bounds()?;
-                                            (nx >= zx && nx <= zx + zw && ny >= zy && ny <= zy + zh)
-                                                .then_some((
-                                                    ZoneKind::Picture,
-                                                    idx,
-                                                    Area {
-                                                        x: zx,
-                                                        y: zy,
-                                                        w: zw,
-                                                        h: zh,
-                                                    },
-                                                    zone.polygon.rotation_degrees,
-                                                ))
+                        let hit_zone = page
+                            .manual_zones
+                            .fill
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .find_map(|(idx, poly)| {
+                                if poly.rotation_degrees != page.rotation_degrees {
+                                    return None;
+                                }
+                                let (zx, zy, zw, zh) = poly.bounds()?;
+                                (nx >= zx && nx <= zx + zw && ny >= zy && ny <= zy + zh).then_some(
+                                    (
+                                        ZoneKind::Fill,
+                                        idx,
+                                        Area {
+                                            x: zx,
+                                            y: zy,
+                                            w: zw,
+                                            h: zh,
                                         },
-                                    )
-                                });
+                                        poly.rotation_degrees,
+                                    ),
+                                )
+                            })
+                            .or_else(|| {
+                                page.manual_zones.picture.iter().enumerate().rev().find_map(
+                                    |(idx, zone)| {
+                                        if zone.polygon.rotation_degrees != page.rotation_degrees {
+                                            return None;
+                                        }
+                                        let (zx, zy, zw, zh) = zone.polygon.bounds()?;
+                                        (nx >= zx && nx <= zx + zw && ny >= zy && ny <= zy + zh)
+                                            .then_some((
+                                                ZoneKind::Picture,
+                                                idx,
+                                                Area {
+                                                    x: zx,
+                                                    y: zy,
+                                                    w: zw,
+                                                    h: zh,
+                                                },
+                                                zone.polygon.rotation_degrees,
+                                            ))
+                                    },
+                                )
+                            });
                         if let Some((kind, idx, original, rotation)) = hit_zone {
                             self.scan.selected_zone = Some((kind, idx));
                             if kind == ZoneKind::Picture
@@ -1314,7 +1336,13 @@ impl Viewer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let current_page_opt = self.scan_options(cx).page(self.scan.page);
+        let rotation_ok = self.scan_rotation_matches(&current_page_opt);
         if let Some(zone_drag) = self.scan.zone_drag.take() {
+            if !rotation_ok || zone_drag.rotation != current_page_opt.rotation_degrees {
+                cx.notify();
+                return;
+            }
             let area = zone_drag_area(&zone_drag);
             match zone_drag.mode {
                 ZoneDragMode::Draw => {
@@ -1397,7 +1425,11 @@ impl Viewer {
             return;
         }
         if let Some(cutter) = self.scan.cutter_drag.take() {
-            if cutter.moved && (cutter.now_x - cutter.start_x).abs() > 1e-6 {
+            if rotation_ok
+                && cutter.rotation == current_page_opt.rotation_degrees
+                && cutter.moved
+                && (cutter.now_x - cutter.start_x).abs() > 1e-6
+            {
                 let page = self.scan.page;
                 self.scan_edit(
                     |o| {
@@ -1481,6 +1513,9 @@ impl Viewer {
         }
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
+        if !self.scan_rotation_matches(&page) {
+            return false;
+        }
         let record = self.shared().and_then(|shared| {
             let doc = shared.read(cx);
             doc.scan
@@ -1543,7 +1578,12 @@ impl Viewer {
         let Some(cutter) = self.scan.cutter_drag.take() else {
             return false;
         };
-        if cutter.moved && (cutter.now_x - cutter.start_x).abs() > 1e-6 {
+        let current_page_opt = self.scan_options(cx).page(self.scan.page);
+        if self.scan_rotation_matches(&current_page_opt)
+            && cutter.rotation == current_page_opt.rotation_degrees
+            && cutter.moved
+            && (cutter.now_x - cutter.start_x).abs() > 1e-6
+        {
             let page = self.scan.page;
             self.scan_edit(
                 |o| {
