@@ -474,6 +474,9 @@ impl Viewer {
     }
 
     pub(super) fn page_cursor_at(&self, position: Point<Pixels>) -> gpui::CursorStyle {
+        if let Some(cursor) = self.gesture_cursor() {
+            return cursor;
+        }
         let Some(doc) = &self.document else {
             return if self.hand {
                 gpui::CursorStyle::OpenHand
@@ -481,6 +484,12 @@ impl Viewer {
                 gpui::CursorStyle::Arrow
             };
         };
+        // The same order as a press: the frame first, then a note's marker.
+        if (self.editor.image.is_some() || !self.hand)
+            && let Some(cursor) = self.frame_cursor(position)
+        {
+            return cursor;
+        }
         if !self.editor.tool.is_some_and(editor::Tool::markup)
             && doc.note_entity_at(position).is_some()
         {
@@ -496,11 +505,16 @@ impl Viewer {
                 doc.text.cursor(position)
             };
         }
-        if doc
+        if let Some(entity) = doc
             .entity_at_with_selection(position, &self.editor.selected)
-            .is_some_and(|entity| entity.kind == crate::history::annotations::Kind::Shape)
+            .filter(|entity| entity.kind != crate::history::annotations::Kind::TextMarkup)
         {
-            return gpui::CursorStyle::PointingHand;
+            let selected = self.editor.selected.contains(&entity.identity.id);
+            return if selected && crate::pilot_edit::kinds::movable(entity) {
+                gpui::CursorStyle::OpenHand
+            } else {
+                gpui::CursorStyle::PointingHand
+            };
         }
         doc.text.cursor(position)
     }
@@ -511,6 +525,9 @@ impl Viewer {
         let Some(area) = &self.page_hitbox else {
             return;
         };
+        if let Some(cursor) = self.gesture_cursor() {
+            window.set_window_cursor_style(cursor);
+        }
         if self.document.is_none()
             || self.capture.active()
             || self.area_armed

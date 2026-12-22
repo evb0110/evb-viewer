@@ -327,6 +327,11 @@ impl Editor {
         self.notice = (!key.is_empty()).then_some(key);
     }
 
+    /// A tool is dragging out a stroke, a figure or a text box.
+    pub(super) fn drawing(&self) -> bool {
+        self.stroke.is_some() || self.sketch.is_some() || self.placing.is_some()
+    }
+
     pub(super) fn blocked(&self) -> bool {
         self.busy.is_some() || self.composing() || self.image.is_some()
     }
