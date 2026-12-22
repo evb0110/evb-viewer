@@ -340,8 +340,8 @@ impl Viewer {
                     return;
                 }
                 match viewer.drag {
-                    Some(Drag::Thumb(grab)) if event.dragging() => {
-                        viewer.drag_thumb(event.position.y, grab);
+                    Some(Drag::Thumb(axis, grab)) if event.dragging() => {
+                        viewer.drag_thumb(event.position, axis, grab);
                         cx.notify();
                     }
                     Some(Drag::Pan(last, button)) => {

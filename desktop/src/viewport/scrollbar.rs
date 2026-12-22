@@ -1,5 +1,4 @@
-//! The vertical scrollbar overlays the page gutter. Its track covers the
-//! entire document, including rows beyond the browser's physical scroll limit.
+//! Scrollbars overlay the pane without changing page layout.
 use super::{Drag, Viewer};
 use crate::{
     shell::{settings::Settings, theme::Theme},
@@ -16,24 +15,33 @@ const BUBBLE_HEIGHT: f32 = 24.0;
 const BUBBLE_GAP: f32 = 8.0;
 const BUBBLE_MARGIN: f64 = 8.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Axis {
+    Vertical,
+    Horizontal,
+}
+
 struct Bar {
     viewport: f64,
+    track: f64,
     range: f64,
+    offset: f64,
     top: f64,
     length: f64,
 }
 
 impl Bar {
-    fn new(viewport: f64, content: f64, scroll: f64) -> Option<Self> {
-        if content <= viewport || viewport <= MIN_THUMB {
+    fn new(viewport: f64, track: f64, range: f64, scroll: f64) -> Option<Self> {
+        if range <= 0.0 || track <= MIN_THUMB {
             return None;
         }
-        let range = content - viewport;
-        let length = (viewport * viewport / content).max(MIN_THUMB);
-        let top = (viewport - length) * (scroll / range).clamp(0.0, 1.0);
+        let length = (track * viewport / (viewport + range)).max(MIN_THUMB);
+        let top = (track - length) * (scroll / range).clamp(0.0, 1.0);
         Some(Self {
             viewport,
+            track,
             range,
+            offset: scroll,
             top,
             length,
         })
@@ -42,7 +50,7 @@ impl Bar {
     /// Keep the point the user grabbed under the pointer, even on a long
     /// document where the minimum thumb length dominates the ratio.
     fn scroll_at(&self, y: f64, grab: f64) -> f64 {
-        ((y - grab) / (self.viewport - self.length)).clamp(0.0, 1.0) * self.range
+        ((y - grab) / (self.track - self.length)).clamp(0.0, 1.0) * self.range
     }
 
     fn page_delta(&self, y: f64) -> f64 {
@@ -58,38 +66,75 @@ impl Bar {
     /// Vertical top of the floating page bubble centred beside the thumb,
     /// clamped inside the viewport with `BUBBLE_MARGIN` inset.
     fn bubble_top(&self, bubble_height: f64) -> f64 {
-        let max_top = (self.viewport - bubble_height - BUBBLE_MARGIN).max(BUBBLE_MARGIN);
+        let max_top = (self.track - bubble_height - BUBBLE_MARGIN).max(BUBBLE_MARGIN);
         (self.top + self.length / 2.0 - bubble_height / 2.0).clamp(BUBBLE_MARGIN, max_top)
     }
 }
 
 impl Viewer {
-    fn scrollbar(&self) -> Option<Bar> {
+    fn scrollbar(&self, axis: Axis) -> Option<Bar> {
         let g = self.geometry.as_ref()?;
-        Bar::new(g.viewport_height, g.content_height, self.scroll.top)
+        let vertical_range = g.content_height - g.viewport_height;
+        match axis {
+            Axis::Vertical => Bar::new(
+                g.viewport_height,
+                g.viewport_height,
+                vertical_range,
+                self.scroll.top,
+            ),
+            Axis::Horizontal => {
+                let (min, max) = g.visible_horizontal_bounds(self.scroll.top, None);
+                let track = if vertical_range > 0.0 && g.viewport_height > MIN_THUMB {
+                    g.viewport_width - f64::from(WIDTH)
+                } else {
+                    g.viewport_width
+                };
+                Bar::new(g.viewport_width, track, max - min, self.scroll.left - min)
+            }
+        }
     }
 
     pub(super) fn scrollbar_down(&mut self, position: Point<Pixels>) -> bool {
-        if f32::from(position.x) < self.origin.0 + self.viewport.0 as f32 - WIDTH {
-            return false;
-        }
-        let Some(bar) = self.scrollbar() else {
-            return false;
-        };
+        let x = f64::from(f32::from(position.x) - self.origin.0);
         let y = f64::from(f32::from(position.y) - self.origin.1);
-        let delta = bar.page_delta(y);
-        if delta == 0.0 {
-            self.drag = Some(Drag::Thumb(y - bar.top));
-        } else {
-            self.scroll_by(0.0, delta);
+        for (axis, along, across, edge) in [
+            (Axis::Vertical, y, x, self.viewport.0),
+            (Axis::Horizontal, x, y, self.viewport.1),
+        ] {
+            if across < edge - f64::from(WIDTH) || across >= edge {
+                continue;
+            }
+            let Some(bar) = self.scrollbar(axis) else {
+                continue;
+            };
+            if !(0.0..bar.track).contains(&along) {
+                continue;
+            }
+            let delta = bar.page_delta(along);
+            if delta == 0.0 {
+                self.drag = Some(Drag::Thumb(axis, along - bar.top));
+            } else {
+                match axis {
+                    Axis::Vertical => self.scroll_by(0.0, delta),
+                    Axis::Horizontal => self.scroll_by(delta, 0.0),
+                }
+            }
+            return true;
         }
-        true
+        false
     }
 
-    pub(super) fn drag_thumb(&mut self, y: Pixels, grab: f64) {
-        if let Some(bar) = self.scrollbar() {
-            let top = bar.scroll_at(f64::from(f32::from(y) - self.origin.1), grab);
-            self.scroll_by(0.0, top - self.scroll.top);
+    pub(super) fn drag_thumb(&mut self, position: Point<Pixels>, axis: Axis, grab: f64) {
+        if let Some(bar) = self.scrollbar(axis) {
+            let (position, origin) = match axis {
+                Axis::Vertical => (position.y, self.origin.1),
+                Axis::Horizontal => (position.x, self.origin.0),
+            };
+            let delta = bar.scroll_at(f64::from(f32::from(position) - origin), grab) - bar.offset;
+            match axis {
+                Axis::Vertical => self.scroll_by(0.0, delta),
+                Axis::Horizontal => self.scroll_by(delta, 0.0),
+            }
         }
     }
 
@@ -97,10 +142,10 @@ impl Viewer {
     /// scrollbar thumb (D44 item 1). Resolves the live page directly from
     /// `self.scroll` so the readout stays zero-frame-lag during fast drags.
     pub(super) fn scrollbar_bubble(&self, cx: &App) -> Option<(String, f32)> {
-        if !matches!(self.drag, Some(Drag::Thumb(_))) || self.capture.active() {
+        if !matches!(self.drag, Some(Drag::Thumb(Axis::Vertical, _))) || self.capture.active() {
             return None;
         }
-        let bar = self.scrollbar()?;
+        let bar = self.scrollbar(Axis::Vertical)?;
         let total = self.pages().len();
         if total == 0 {
             return None;
@@ -175,20 +220,46 @@ impl Viewer {
         theme: Theme,
         window: &mut Window,
     ) {
-        let Some(bar) = self.scrollbar() else { return };
-        let origin = point(bounds.right() - px(WIDTH), bounds.top());
-        let track = Bounds::new(origin, size(px(WIDTH), bounds.size.height));
-        let thumb = Bounds::new(
-            origin + point(px(3.0), px(bar.top as f32)),
-            size(px(WIDTH - 6.0), px(bar.length as f32)),
-        );
-        let color = if matches!(self.drag, Some(Drag::Thumb(_))) {
-            theme.primary
-        } else {
-            theme.muted.opacity(0.65)
-        };
-        window.paint_quad(fill(track, theme.chrome.opacity(0.68)));
-        window.paint_quad(fill(thumb, color).corner_radii(px(4.0)));
+        for axis in [Axis::Vertical, Axis::Horizontal] {
+            let Some(bar) = self.scrollbar(axis) else {
+                continue;
+            };
+            let width = px(WIDTH);
+            let inset = px(3.0);
+            let start = px(bar.top as f32);
+            let length = px(bar.length as f32);
+            let span = px(bar.track as f32);
+            let (track, thumb) = match axis {
+                Axis::Vertical => {
+                    let origin = point(bounds.right() - width, bounds.top());
+                    (
+                        Bounds::new(origin, size(width, span)),
+                        Bounds::new(
+                            origin + point(inset, start),
+                            size(width - inset * 2., length),
+                        ),
+                    )
+                }
+                Axis::Horizontal => {
+                    let origin = point(bounds.left(), bounds.bottom() - width);
+                    (
+                        Bounds::new(origin, size(span, width)),
+                        Bounds::new(
+                            origin + point(start, inset),
+                            size(length, width - inset * 2.),
+                        ),
+                    )
+                }
+            };
+            let color = if matches!(self.drag, Some(Drag::Thumb(drag_axis, _)) if drag_axis == axis)
+            {
+                theme.primary
+            } else {
+                theme.muted.opacity(0.65)
+            };
+            window.paint_quad(fill(track, theme.chrome.opacity(0.68)));
+            window.paint_quad(fill(thumb, color).corner_radii(px(4.0)));
+        }
     }
 }
 
@@ -199,8 +270,8 @@ mod tests {
 
     #[test]
     fn thumb_covers_the_visible_fraction_and_track_clicks_page() {
-        assert!(Bar::new(800.0, 800.0, 0.0).is_none());
-        let bar = Bar::new(800.0, 3200.0, 800.0).unwrap();
+        assert!(Bar::new(800.0, 800.0, 0.0, 0.0).is_none());
+        let bar = Bar::new(800.0, 800.0, 2400.0, 800.0).unwrap();
         assert_eq!((bar.top, bar.length), (200.0, 200.0));
         assert_eq!(bar.page_delta(199.0), -800.0);
         assert_eq!(bar.page_delta(200.0), 0.0);
@@ -213,7 +284,7 @@ mod tests {
         let height = 826.0;
         let content = 21601.0 * 1680.0;
         let middle = (content - height) / 2.0;
-        let bar = Bar::new(height, content, middle).unwrap();
+        let bar = Bar::new(height, height, content - height, middle).unwrap();
         assert_eq!(bar.length, MIN_THUMB);
         let grab = 7.0;
         assert_eq!(bar.scroll_at(bar.top + grab, grab), middle);
@@ -225,14 +296,56 @@ mod tests {
     fn bubble_top_tracks_thumb_center_and_clamps_to_viewport_edges() {
         let height = 800.0;
         let content = 2280.0 * 1000.0;
-        let top_bar = Bar::new(height, content, 0.0).unwrap();
+        let top_bar = Bar::new(height, height, content - height, 0.0).unwrap();
         assert_eq!(top_bar.bubble_top(24.0), BUBBLE_MARGIN);
 
-        let mid_bar = Bar::new(height, content, (content - height) / 2.0).unwrap();
+        let mid_bar = Bar::new(height, height, content - height, (content - height) / 2.0).unwrap();
         assert!((mid_bar.bubble_top(24.0) - (height / 2.0 - 12.0)).abs() < 1e-6);
 
-        let bottom_bar = Bar::new(height, content, content - height).unwrap();
+        let bottom_bar = Bar::new(height, height, content - height, content - height).unwrap();
         assert_eq!(bottom_bar.bubble_top(24.0), height - 24.0 - BUBBLE_MARGIN);
+    }
+
+    #[gpui::test]
+    fn horizontal_thumb_tracks_visible_bounds_and_drags_to_both_ends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(100.), px(40.)), size(px(400.), px(350.)));
+            viewer.zoom = super::super::Zoom::FitWidth;
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(viewer.scrollbar(Axis::Horizontal).is_none());
+
+            viewer.zoom = super::super::Zoom::Manual(2.4);
+            viewer.prepare(bounds, 1.0, false, cx);
+            let geometry = viewer.geometry.as_ref().unwrap();
+            let (left, right) = geometry.visible_horizontal_bounds(viewer.scroll.top, None);
+            assert!(right > left);
+            let bar = viewer.scrollbar(Axis::Horizontal).unwrap();
+            assert_eq!(bar.track, 400. - f64::from(WIDTH));
+            assert!(viewer.scrollbar_down(point(px(499.), px(389.))));
+            assert!(!matches!(
+                viewer.drag,
+                Some(Drag::Thumb(Axis::Horizontal, _))
+            ));
+
+            viewer.scroll_by(left - viewer.scroll.left, 0.);
+            let bar = viewer.scrollbar(Axis::Horizontal).unwrap();
+            assert_eq!(bar.top, 0.);
+            assert!(viewer.scrollbar_down(point(px(105.), px(389.))));
+            let Some(Drag::Thumb(axis @ Axis::Horizontal, grab)) = viewer.drag else {
+                panic!("expected horizontal thumb drag");
+            };
+            viewer.drag_thumb(point(px(500.), px(389.)), axis, grab);
+            assert!((viewer.scroll.left - right).abs() < 1e-6);
+            let bar = viewer.scrollbar(Axis::Horizontal).unwrap();
+            assert!((bar.top + bar.length - bar.track).abs() < 1e-6);
+            viewer.drag_thumb(point(px(100.), px(389.)), axis, grab);
+            assert!((viewer.scroll.left - left).abs() < 1e-6);
+            viewer.drag = None;
+            assert!(viewer.scrollbar_down(point(px(480.), px(389.))));
+            assert_eq!(viewer.scroll.left, (left + 400.).min(right));
+        });
     }
 
     #[gpui::test]
@@ -267,10 +380,10 @@ mod tests {
 
             // Drag to the middle of the track: label updates immediately from
             // `scroll` even before the next `prepare()` frame runs.
-            let Some(Drag::Thumb(grab)) = viewer.drag else {
+            let Some(Drag::Thumb(axis, grab)) = viewer.drag else {
                 panic!("expected Drag::Thumb");
             };
-            viewer.drag_thumb(px(400.0), grab);
+            viewer.drag_thumb(point(px(1195.), px(400.0)), axis, grab);
             let (label_mid, top_mid) = viewer
                 .scrollbar_bubble(cx)
                 .expect("bubble visible mid-drag");
@@ -281,7 +394,7 @@ mod tests {
             assert!(top_mid > 350.0 && top_mid < 450.0, "got top {top_mid}");
 
             // Drag near the bottom of the track.
-            viewer.drag_thumb(px(795.0), grab);
+            viewer.drag_thumb(point(px(1195.), px(795.0)), axis, grab);
             let (label_end, top_end) = viewer
                 .scrollbar_bubble(cx)
                 .expect("bubble visible near bottom");
