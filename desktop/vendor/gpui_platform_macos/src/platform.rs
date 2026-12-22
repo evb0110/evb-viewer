@@ -44,6 +44,7 @@ use objc2_foundation::{
     NSActivityOptions, NSArray, NSBundle, NSError, NSInteger, NSProcessInfo, NSString, NSUInteger,
     NSURL, NSUTF8StringEncoding,
 };
+use objc2_uniform_type_identifiers::UTType;
 use parking_lot::Mutex;
 use semver::Version;
 use std::{
@@ -1019,6 +1020,7 @@ impl Platform for MacPlatform {
         suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
         let url = NSURL::from_directory_path(directory);
+        let content_type = suggested_name.and_then(suggested_content_type);
         let suggested_name = suggested_name.map(NSString::from_str);
         let (done_tx, done_rx) = oneshot::channel();
         self.foreground_executor()
@@ -1037,6 +1039,12 @@ impl Platform for MacPlatform {
                 };
                 panel.setDirectoryURL(url.as_deref());
 
+                // With an allowed type AppKit appends a missing extension itself, before it
+                // asks about replacing a file. Without one macOS 15 may add a second one.
+                if let Some(content_type) = content_type {
+                    panel.setAllowedContentTypes(&NSArray::from_retained_slice(&[content_type]));
+                }
+
                 if let Some(suggested_name) = suggested_name {
                     panel.setNameFieldStringValue(&suggested_name);
                 }
@@ -1050,35 +1058,12 @@ impl Platform for MacPlatform {
                         };
 
                         let result = if response == NSModalResponseOK {
+                            // Exactly the name the panel confirmed: any change here would
+                            // write to a path AppKit never asked about replacing.
                             panel
                                 .URL()
                                 .filter(|url| url.isFileURL())
                                 .and_then(|url| url.to_file_path())
-                                .map(|mut path| {
-                                    let Some(filename) = path.file_name() else {
-                                        return path;
-                                    };
-                                    let chunks = filename
-                                        .as_bytes()
-                                        .split(|&b| b == b'.')
-                                        .collect::<Vec<_>>();
-
-                                    // https://github.com/zed-industries/zed/issues/16969
-                                    // Workaround a bug in macOS Sequoia that adds an extra file-extension
-                                    // sometimes. e.g. `a.sql` becomes `a.sql.s` or `a.txtx` becomes `a.txtx.txt`
-                                    //
-                                    // This is conditional on OS version because I'd like to get rid of it, so that
-                                    // you can manually create a file called `a.sql.s`. That said it seems better
-                                    // to break that use-case than breaking `a.sql`.
-                                    if let &[_, second, third] = chunks.as_slice()
-                                        && second.starts_with(third)
-                                        && Self::os_version() >= Version::new(15, 0, 0)
-                                    {
-                                        path.set_extension("");
-                                    }
-
-                                    path
-                                })
                         } else {
                             None
                         };
@@ -1889,6 +1874,43 @@ unsafe extern "C" {
     pub(super) static kTISPropertyInputSourceIsASCIICapable: CFStringRef;
     pub(super) static kTISPropertyInputSourceType: CFStringRef;
     pub(super) static kTISTypeKeyboardInputMode: CFStringRef;
+}
+
+/// The type a save panel must enforce for a suggested file name, or none when the name has no
+/// extension.
+fn suggested_content_type(suggested_name: &str) -> Option<Retained<UTType>> {
+    let extension = Path::new(suggested_name).extension()?.to_str()?;
+    UTType::typeWithFilenameExtension(&NSString::from_str(extension))
+}
+
+#[cfg(test)]
+mod save_panel_tests {
+    use super::suggested_content_type;
+
+    #[test]
+    fn a_suggested_name_gives_the_type_of_its_last_extension() {
+        for (name, extension) in [
+            ("scan.pdf", "pdf"),
+            ("scan.pdf.pdf", "pdf"),
+            ("page.png", "png"),
+            ("notes.docx", "docx"),
+            ("notes.txt", "txt"),
+            ("book.djvu", "djvu"),
+        ] {
+            let content_type = suggested_content_type(name).expect(name);
+            let preferred = content_type.preferredFilenameExtension().expect(name);
+            assert_eq!(preferred.to_string(), extension, "{name}");
+        }
+        assert_eq!(
+            suggested_content_type("page.tif")
+                .and_then(|content_type| content_type.preferredFilenameExtension())
+                .map(|extension| extension.to_string()),
+            Some("tiff".into())
+        );
+        for name in ["scan", ".hidden", ""] {
+            assert!(suggested_content_type(name).is_none(), "{name}");
+        }
+    }
 }
 
 #[cfg(test)]
