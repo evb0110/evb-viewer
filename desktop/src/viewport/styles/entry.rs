@@ -36,7 +36,7 @@ pub(in crate::viewport) struct StyleNumberField {
     pub(super) field: &'static str,
     pub(super) entity: Entity<ui::NumberField>,
     target: Option<NumberTarget>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 /// Active colour picker mounted inside its anchored `ui::Popover`.
@@ -185,11 +185,17 @@ impl Viewer {
                 }
             },
         );
+        // The inspector can disappear on the same click that blurs its input.
+        // Commit before a render can remove the field and its subscription.
+        let on_blur = cx.on_blur(&focus_handle, window, {
+            let entity = entity.clone();
+            move |_, window, cx| entity.update(cx, |field, cx| field.commit(window, cx))
+        });
         self.editor.style_numbers.push(StyleNumberField {
             field: stepper.field,
             entity: entity.clone(),
             target: None,
-            _subscriptions: [on_focus, committed],
+            _subscriptions: [on_focus, on_blur, committed],
         });
         entity
     }
