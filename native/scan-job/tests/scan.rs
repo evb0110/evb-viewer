@@ -2117,8 +2117,11 @@ fn page_resolution_stays_independent_and_preserves_vector_text_without_enlarging
     );
 
     // 2. Large 92%-area 72-dpi image + visible vector text outside it in margin -> 300 dpi (1200x1500).
-    let margin_text_stream =
-        "q 288 0 0 332 0 28 cm /Im0 Do Q\nBT /F1 8 Tf 0 0 0 rg 36 10 Td (Margin caption 247) Tj ET";
+    // The caption counts however much text stands inside the image before it.
+    let margin_text_stream = format!(
+        "q 288 0 0 332 0 28 cm /Im0 Do Q\nBT /F1 8 Tf 0 0 0 rg 36 100 Td {}0 -90 Td (Margin caption 247) Tj ET",
+        "(a) Tj ".repeat(1100)
+    );
     let margin_text_pdf = write_pdf_objects(
         &[
             (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),

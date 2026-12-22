@@ -1239,7 +1239,6 @@ where
                         && self.in_soft_mask_group_depth == 0
                         && !matches!(state.text_rendering_mode, 3 | 7)
                         && text_op_has_glyphs(&operation.operator, &operation.operands)
-                        && self.visible_text_origins.len() < 1024
                     {
                         let (x, y) = state.matrix.transform(text_matrix.e, text_matrix.f);
                         if x.is_finite() && y.is_finite() {
