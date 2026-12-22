@@ -124,6 +124,8 @@ pub struct Dialog {
     keyboard: bool,
     panel_layout: bool,
     header_border: bool,
+    scrollbar_gutter: bool,
+    body_vertical_padding: Option<(f32, f32)>,
     close_ring: bool,
     width: f32,
     close_label: Option<SharedString>,
@@ -148,6 +150,8 @@ impl Dialog {
             keyboard: true,
             panel_layout: false,
             header_border: true,
+            scrollbar_gutter: true,
+            body_vertical_padding: None,
             close_ring: true,
             width: tokens::MODAL_MAX_WIDTH,
             close_label: None,
@@ -190,6 +194,20 @@ impl Dialog {
     /// Show or hide the hairline border below the header (default on).
     pub fn header_border(mut self, show: bool) -> Self {
         self.header_border = show;
+        self
+    }
+
+    /// Reserve a balanced scrollbar gutter on the dialog's inline edges (default on).
+    /// Set to `false` for dialogs matching Stable's `scrollbar-gutter: auto` (`OcrPopup.vue`).
+    pub fn scrollbar_gutter(mut self, show: bool) -> Self {
+        self.scrollbar_gutter = show;
+        self
+    }
+
+    /// Override the body's top and bottom padding before UI scale (e.g. `(0.0, SPACE_3XL)`
+    /// for dialogs whose first child draws its own top hairline).
+    pub fn body_vertical_padding(mut self, top: f32, bottom: f32) -> Self {
+        self.body_vertical_padding = Some((top, bottom));
         self
     }
 
@@ -313,6 +331,8 @@ impl RenderOnce for Dialog {
         };
         let inline = if self.panel_layout {
             tokens::SPACE_16XL
+        } else if !self.scrollbar_gutter {
+            padding
         } else {
             padding + tokens::SCROLLBAR_SIZE
         };
@@ -326,6 +346,9 @@ impl RenderOnce for Dialog {
         } else {
             padding
         };
+        let (body_top, body_bottom) = self
+            .body_vertical_padding
+            .unwrap_or((body_padding, body_padding));
         let buttons = Rc::new(self.buttons);
         let selected = self.selected;
 
@@ -426,7 +449,8 @@ impl RenderOnce for Dialog {
             .gap(pad(tokens::SPACE_3XL))
             .overflow_y_scroll()
             .px(pad(inline))
-            .py(pad(body_padding))
+            .pt(pad(body_top))
+            .pb(pad(body_bottom))
             .text_size(pad(tokens::FONT_SIZE_SM))
             .children(self.body);
 

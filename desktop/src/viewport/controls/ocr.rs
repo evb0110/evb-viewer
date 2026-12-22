@@ -866,6 +866,12 @@ impl Viewer {
         cx: &Context<Self>,
     ) -> AnyElement {
         let pad = |v: f32| px(v * scale);
+        let palette = if cx.global::<Settings>().active.dark {
+            tokens::DARK
+        } else {
+            tokens::LIGHT
+        };
+        let subtle_hover: gpui::Hsla = rgba(palette.chrome_subtle_hover).into();
         let name = SharedString::from(format!("{label} {value}"));
         let Some((_, select)) = ocr.choices.iter().find(|(choice, _)| *choice == act) else {
             return div().into_any_element();
@@ -890,8 +896,7 @@ impl Viewer {
                     .justify_between()
                     .gap(pad(tokens::SPACE_6XL))
                     .min_h(pad(tokens::COMPACT_LIST_ROW_HEIGHT))
-                    .py(pad(tokens::SPACE_3XL))
-                    .rounded(pad(tokens::RADIUS_SM))
+                    .hover(move |s| s.bg(subtle_hover))
                     .when(selected, |s| {
                         s.shadow(inset_focus_ring(
                             theme.primary,
@@ -909,15 +914,15 @@ impl Viewer {
                     )
                     .child(
                         div()
-                            .w(relative(0.62))
                             .max_w(relative(0.69))
-                            .flex_none()
-                            .child(ui::select(select, act.id(), name, cx)),
+                            .min_w_0()
+                            .child(ui::select(select, act.id(), name, cx).borderless()),
                     ),
             )
             .when_some(help, |s, help| {
                 s.child(
                     div()
+                        .mt(pad(-tokens::SPACE_SM))
                         .pb(pad(tokens::SPACE_12XL))
                         .text_size(pad(tokens::TEXT_SIZE_META))
                         .line_height(relative(tokens::LINE_HEIGHT_BASE))
@@ -1950,6 +1955,8 @@ impl Viewer {
         let mut modal = ui::Dialog::new(&dialog.focus, title)
             .width(tokens::OCR_DIALOG_MAX_WIDTH)
             .header_border(false)
+            .scrollbar_gutter(false)
+            .body_vertical_padding(0.0, tokens::SPACE_3XL)
             .close_ring(false)
             .keyboard(false)
             .selected(footer_selected)

@@ -7,9 +7,10 @@
 //! `gpui_component::select` or `Input`, keeping `gdiplus.dll` out of the
 //! Windows executable).
 use super::tokens::{
-    self, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, FOCUS_RING_WIDTH,
-    FONT_SIZE_XS, OPACITY_DISABLED, SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_LG,
-    SPACE_SM, TEXT_SIZE_BODY_SM,
+    self, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS,
+    DROP_INDICATOR_HEIGHT, FOCUS_RING_WIDTH, FONT_SIZE_XS, ICON_SIZE_SM, OPACITY_DISABLED,
+    SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY,
+    TEXT_SIZE_BODY_SM,
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
@@ -240,6 +241,7 @@ pub fn select<T: Clone + PartialEq + 'static>(
         placeholder: None,
         disabled: false,
         compact: false,
+        borderless: false,
     }
 }
 
@@ -252,12 +254,21 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
     placeholder: Option<SharedString>,
     disabled: bool,
     compact: bool,
+    borderless: bool,
 }
 
 impl<T: Clone + PartialEq + 'static> SelectElement<T> {
     /// Stable's `size="xs"` trigger, for dense sidebar forms.
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    /// Borderless, right-aligned inline trigger (`OcrSettingRow.vue`'s `.ocr-choice`):
+    /// transparent surface, no box border, muted caret at the trailing edge, and
+    /// hover/focus cues that never shift layout.
+    pub fn borderless(mut self) -> Self {
+        self.borderless = true;
         self
     }
 
@@ -311,6 +322,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             ),
         };
 
+        let borderless = self.borderless;
+        let subtle_hover: gpui::Hsla = rgba(palette.chrome_subtle_hover).into();
         let mut trigger = div()
             .id(self.id.clone())
             .role(Role::ComboBox)
@@ -320,36 +333,66 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             .relative()
             .flex()
             .items_center()
-            .w_full()
-            .min_h(px(if self.compact {
-                CONTROL_HEIGHT_XS * scale
-            } else {
-                CONTROL_HEIGHT_SM * scale
-            }))
-            .px(px(SPACE_6XL * scale))
-            .py(px(if self.compact { 0. } else { SPACE_SM * scale }))
-            .gap(px(SPACE_3XL * scale))
-            .rounded(px(CONTROL_RADIUS))
-            .bg(theme.chrome)
-            .border_1()
-            .border_color(if focused || is_open {
-                theme.primary
-            } else {
-                theme.strong_border
-            })
-            .when(focused && !disabled, |el| {
-                el.shadow(vec![BoxShadow {
-                    color: theme.primary.opacity(0.25),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(FOCUS_RING_WIDTH),
-                    inset: false,
-                }])
-            })
+            .when_else(
+                borderless,
+                |el| {
+                    el.justify_end()
+                        .min_h(px(CONTROL_HEIGHT_SM * scale))
+                        .px(px(0.))
+                        .py(px(SPACE_3XL * scale))
+                        .gap(px(SPACE_9XL * scale))
+                        .rounded(px(CONTROL_RADIUS))
+                        .bg(if is_open {
+                            subtle_hover
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .when(focused && !disabled, |el| {
+                            el.shadow(vec![BoxShadow {
+                                color: theme.primary,
+                                offset: point(px(0.), px(0.)),
+                                blur_radius: px(0.),
+                                spread_radius: px(DROP_INDICATOR_HEIGHT * scale),
+                                inset: true,
+                            }])
+                        })
+                        .when(!disabled, |el| {
+                            el.cursor_pointer().hover(move |s| s.bg(subtle_hover))
+                        })
+                },
+                |el| {
+                    el.w_full()
+                        .min_h(px(if self.compact {
+                            CONTROL_HEIGHT_XS * scale
+                        } else {
+                            CONTROL_HEIGHT_SM * scale
+                        }))
+                        .px(px(SPACE_6XL * scale))
+                        .py(px(if self.compact { 0. } else { SPACE_SM * scale }))
+                        .gap(px(SPACE_3XL * scale))
+                        .rounded(px(CONTROL_RADIUS))
+                        .bg(theme.chrome)
+                        .border_1()
+                        .border_color(if focused || is_open {
+                            theme.primary
+                        } else {
+                            theme.strong_border
+                        })
+                        .when(focused && !disabled, |el| {
+                            el.shadow(vec![BoxShadow {
+                                color: theme.primary.opacity(0.25),
+                                offset: point(px(0.), px(0.)),
+                                blur_radius: px(0.),
+                                spread_radius: px(FOCUS_RING_WIDTH),
+                                inset: false,
+                            }])
+                        })
+                        .when(!disabled, |el| {
+                            el.cursor_pointer().hover(move |s| s.bg(elevated))
+                        })
+                },
+            )
             .when(disabled, |el| el.opacity(OPACITY_DISABLED))
-            .when(!disabled, |el| {
-                el.cursor_pointer().hover(move |s| s.bg(elevated))
-            })
             .on_click(move |_, window, cx| {
                 if disabled {
                     return;
@@ -376,10 +419,20 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
         trigger = trigger
             .child(
                 div()
-                    .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(TEXT_SIZE_BODY_SM * scale))
+                    .when_else(
+                        borderless,
+                        |el| {
+                            el.text_right()
+                                .whitespace_normal()
+                                .text_size(px(TEXT_SIZE_BODY * scale))
+                        },
+                        |el| {
+                            el.flex_1()
+                                .truncate()
+                                .text_size(px(TEXT_SIZE_BODY_SM * scale))
+                        },
+                    )
                     .text_color(if is_placeholder {
                         theme.dimmed
                     } else {
@@ -390,9 +443,17 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             .child(
                 svg()
                     .path("ph:caret-down")
-                    .size(px(CONTROL_ICON_SM * scale))
+                    .size(px(if borderless {
+                        ICON_SIZE_SM * scale
+                    } else {
+                        CONTROL_ICON_SM * scale
+                    }))
                     .flex_none()
-                    .text_color(theme.dimmed),
+                    .text_color(if borderless {
+                        theme.muted
+                    } else {
+                        theme.dimmed
+                    }),
             )
             .child(
                 canvas(
@@ -403,7 +464,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 .inset_0(),
             );
 
-        let mut wrapper = div().relative().w_full().child(trigger);
+        let mut wrapper = div()
+            .relative()
+            .when(!borderless, |el| el.w_full())
+            .child(trigger);
 
         if is_open {
             let popup_width = trigger_bounds.size.width.max(px(160. * scale));
@@ -580,15 +644,28 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 list = list.child(row);
             }
 
-            let anchor_pos = point(
-                trigger_bounds.origin.x,
-                trigger_bounds.bottom() + px(SPACE_LG * scale),
-            );
+            let (anchor_pos, anchor_corner) = if borderless {
+                (
+                    point(
+                        trigger_bounds.right(),
+                        trigger_bounds.bottom() + px(SPACE_LG * scale),
+                    ),
+                    Anchor::TopRight,
+                )
+            } else {
+                (
+                    point(
+                        trigger_bounds.origin.x,
+                        trigger_bounds.bottom() + px(SPACE_LG * scale),
+                    ),
+                    Anchor::TopLeft,
+                )
+            };
             wrapper = wrapper.child(
                 deferred(
                     anchored()
                         .position(anchor_pos)
-                        .anchor(Anchor::TopLeft)
+                        .anchor(anchor_corner)
                         .snap_to_window_with_margin(px(POPOVER_MARGIN))
                         .child(list),
                 )
@@ -1036,6 +1113,63 @@ mod tests {
         cx.update(|_, cx| {
             Settings::set_preference(PreferenceEdit::UiScale(2), cx);
         });
+    }
+
+    #[gpui::test]
+    fn borderless_select_keeps_bounds_stable_and_selects_option(cx: &mut TestAppContext) {
+        struct BorderlessHarness {
+            select: Entity<Select<&'static str>>,
+        }
+        impl Render for BorderlessHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(24.))
+                    .child("Mode")
+                    .child(select(&self.select, "borderless-mode", "Mode", cx).borderless())
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let select_entity = cx.update(|cx| {
+            Select::new(
+                vec![
+                    SelectOption::new("balanced", "Balanced"),
+                    SelectOption::new("accurate", "High accuracy"),
+                ],
+                Some("balanced"),
+                cx,
+            )
+        });
+        let select_for_view = select_entity.clone();
+        let handle = cx.open_window(size(px(420.), px(280.)), move |_, _| BorderlessHarness {
+            select: select_for_view,
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let resting = select_entity.read_with(&cx, |s, _| s.trigger_bounds.get());
+        assert!(resting.size.width > px(0.) && resting.size.height > px(0.));
+
+        // Focus + open must not shift the borderless trigger's origin or size.
+        cx.update(|window, cx| {
+            select_entity.update(cx, |s, cx| s.open(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        let opened = select_entity.read_with(&cx, |s, _| s.trigger_bounds.get());
+        assert_eq!(resting, opened, "borderless trigger shifted when opened");
+
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(
+            select_entity.read_with(&cx, |s, _| *s.selected().unwrap()),
+            "accurate"
+        );
     }
 
     #[test]
