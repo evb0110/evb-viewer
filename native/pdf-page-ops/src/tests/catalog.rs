@@ -1404,6 +1404,55 @@ fn final_overlay_records_the_run_provenance_stamp_and_keeps_other_info() {
 }
 
 #[test]
+fn final_overlay_preserves_source_title_and_author_without_copying_other_info() {
+    let mut source = create_overlay_source_document();
+    let source_info = source.add_object(dictionary! {
+        "Title" => Object::string_literal("Atlas of bounded test fixtures"),
+        "Author" => Object::string_literal("Paper Author"),
+        "Creator" => Object::string_literal("Source Creator"),
+        "ModDate" => Object::string_literal("D:20260101000000Z"),
+    });
+    source.trailer.set("Info", source_info);
+
+    let mut target = create_overlay_source_document();
+    let instructions = TextLayerFile {
+        provenance_stamp_hex: Some("72756e".to_owned()),
+        pages: vec![TextLayerInstruction {
+            source_page_index: 0,
+            output_page_index: 0,
+            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            filter_to_output_page: false,
+            normalize_greek_micro_sign: false,
+            link_only: true,
+            unmapped_geometry: false,
+            source_region: None,
+        }],
+    };
+    finalize_cleanup_copy(&mut target, &source, &instructions);
+
+    let info = target
+        .dereference(target.trailer.get(b"Info").unwrap())
+        .unwrap()
+        .1
+        .as_dict()
+        .unwrap();
+    assert_eq!(
+        pdf_string_to_text(info.get(b"Title").unwrap()).as_deref(),
+        Some("Atlas of bounded test fixtures")
+    );
+    assert_eq!(
+        pdf_string_to_text(info.get(b"Author").unwrap()).as_deref(),
+        Some("Paper Author")
+    );
+    assert_eq!(
+        info.get(b"EVBScanCleanup").unwrap().as_str().unwrap(),
+        b"72756e"
+    );
+    assert!(info.get(b"Creator").is_err(), "Creator must not be copied");
+    assert!(info.get(b"ModDate").is_err(), "ModDate must not be copied");
+}
+
+#[test]
 fn cleanup_overlay_preserves_notes_replies_and_markup_at_affine_positions() {
     let mut source = create_overlay_source_document();
     let source_page = *source.get_pages().get(&1).unwrap();
