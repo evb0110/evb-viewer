@@ -2567,6 +2567,7 @@ export default {
         rangePlaceholder: 'e.g. 1-3, 7, 10-12',
         invalidRange: 'Enter a valid page range.',
         selectionTooLarge: 'This partial selection is too large to export safely. Narrow the page range and try again.',
+        format: 'Image format',
         exportImagesAction: 'Export Images',
         exportTiffAction: 'Export TIFF',
         dialogDescription: 'Choose which pages to export and in what scope.',
