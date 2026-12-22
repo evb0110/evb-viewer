@@ -547,7 +547,12 @@ impl AssistantSettingsState {
         let Some(detail) = &mut self.detail else {
             return;
         };
-        if args_configured(&detail.seen, cx) {
+        // Until it was read, a secret may have a value.
+        let unread = detail.seen.launch_args_secret
+            && cx
+                .try_global::<Assistant>()
+                .is_none_or(|a| !a.launch_args.contains_key(&detail.seen.id));
+        if unread || args_configured(&detail.seen, cx) {
             return;
         }
         let secret = !detail.secret_args;

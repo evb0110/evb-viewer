@@ -68,14 +68,13 @@ pub(super) fn prepare_on_open(cx: &mut App) {
     if cx.global::<Settings>().active.assistant {
         runtime::probe_enabled(cx);
     }
-    let first_with_secrets = cx
+    let first = cx
         .global::<Assistant>()
         .instances
         .as_ref()
         .and_then(|list| list.first())
-        .filter(|inst| inst.environment.iter().any(|entry| entry.secret))
         .map(|inst| inst.id.clone());
-    if let Some(id) = first_with_secrets {
+    if let Some(id) = first {
         runtime::refresh_secrets(&id, cx);
     }
 }
@@ -378,9 +377,7 @@ fn refresh_single_provider(instance: Instance, cx: &mut App) {
         return;
     }
     runtime::load_instances(cx);
-    if instance.environment.iter().any(|entry| entry.secret) {
-        runtime::refresh_secrets(&instance.id, cx);
-    }
+    runtime::refresh_secrets(&instance.id, cx);
     if instance.enabled {
         {
             let assistant = cx.global_mut::<Assistant>();
@@ -406,11 +403,7 @@ fn refresh_all_providers(selected_id: Option<String>, cx: &mut App) {
         .instances
         .clone()
         .unwrap_or_default();
-    if let Some(id) = selected_id.or_else(|| instances.first().map(|inst| inst.id.clone()))
-        && instances
-            .iter()
-            .any(|inst| inst.id == id && inst.environment.iter().any(|entry| entry.secret))
-    {
+    if let Some(id) = selected_id.or_else(|| instances.first().map(|inst| inst.id.clone())) {
         runtime::refresh_secrets(&id, cx);
     }
     for instance in instances {
@@ -4040,6 +4033,71 @@ mod tests {
         kept(&rig);
         assert_eq!(value(&rig, "SECOND"), None);
         assert_eq!(value(&rig, "THIRD").as_deref(), Some("3"));
+    }
+
+    /// The lock of a provider that is off, so that nothing but Settings reads its secrets.
+    #[gpui::test]
+    fn the_lock_keeps_secret_launch_arguments_it_does_not_know(cx: &mut TestAppContext) {
+        use crate::assistant::{
+            providers::store,
+            secrets::{Store, double::Memory},
+        };
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let secrets = Store::open(rig.profile.path(), Box::new(Memory::new()));
+        let secret = vec![(store::LAUNCH_ARGS.to_owned(), "--synthetic".to_owned())];
+        store::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
+            i.enabled = false;
+            i.launch_args_secret = true;
+        })
+        .unwrap();
+        cx.update(|_, cx| runtime::load_instances(cx));
+        draw(cx);
+        let state = rig.state(cx);
+        let toggle = |cx: &mut VisualTestContext| {
+            state.update(cx, |s, cx| s.toggle_secret_args(cx));
+            draw(cx);
+        };
+        let shown =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| args_configured(&instances(cx)[0], cx));
+        let forget = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let assistant = cx.global_mut::<Assistant>();
+                assistant.launch_args.clear();
+                // As after a start with every provider off: the panel reads none.
+                assistant.selected = None;
+            });
+        };
+        let kept = |rig: &Rig| {
+            assert_eq!(rig.record("codex")["launchArgsSecret"], true);
+            let secret = secrets.get("codex", store::LAUNCH_ARGS, false);
+            assert!(matches!(secret, Secret::Value(_)), "the secret is gone");
+        };
+        forget(cx);
+        assert!(!shown(cx), "not read yet");
+        toggle(cx);
+        kept(&rig);
+
+        let codex = cx.update(|_, cx| instances(cx)[0].clone());
+        let reads: [&dyn Fn(&mut App); 3] = [
+            &prepare_on_open,
+            &|cx| refresh_single_provider(codex.clone(), cx),
+            &|cx| refresh_all_providers(None, cx),
+        ];
+        for (case, read) in reads.into_iter().enumerate() {
+            forget(cx);
+            cx.update(|_, cx| read(cx));
+            assert!(shown(cx), "case {case}");
+            toggle(cx);
+            kept(&rig);
+        }
+
+        // Known to have no value: the lock opens it.
+        secrets.revoke("codex", store::LAUNCH_ARGS).unwrap();
+        cx.update(|_, cx| prepare_on_open(cx));
+        draw(cx);
+        toggle(cx);
+        assert!(rig.record("codex")["launchArgsSecret"].is_null());
     }
 
     #[gpui::test]
