@@ -832,3 +832,184 @@ fn a_turned_label_recovers_if_its_painted_frame_is_on_the_page() {
         .is_err()
     );
 }
+
+/// A second edit can be open before the first was ever written to PDF.
+/// N5 records both values in one entity/editor pair owned by a Next tab.
+#[test]
+fn reopened_unsaved_notes_restore_the_commit_and_the_field_in_their_own_views() {
+    let root = scratch("open-second-edit");
+    let source = crate::whiteboard::create_whiteboard_file(&root).unwrap();
+    let original = fs::read(&source).unwrap();
+    let store = Store::open(&root.join("document-store")).unwrap();
+    let page = PageBox {
+        view_box: [
+            0.,
+            0.,
+            crate::whiteboard::A4_PORTRAIT_WIDTH.into(),
+            crate::whiteboard::A4_PORTRAIT_HEIGHT.into(),
+        ],
+        ..square_page()
+    };
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let mut sticky = NoteDraft::sticky(0, page, [38., 150.], "#ffc400").unwrap();
+    sticky.text = "First note".into();
+    edits.accept_sticky(sticky.clone()).unwrap();
+    let label = NoteDraft::new(0, page, [12., 72., 178., 105.], 14.).unwrap();
+    let mut row = (*label.base).clone();
+    row.fields["text"] = json!("First label");
+    edits.push(row).unwrap();
+    let stroke = edits
+        .ink(0, &[vec![[0.1, 0.1], [0.3, 0.3]]], "#123456", 2., 1.)
+        .unwrap();
+    let pending = |id, text: &str| {
+        let mut draft = NoteDraft::editing(edits.get(id).unwrap()).unwrap();
+        draft.text = text.into();
+        draft
+    };
+    let notes = NoteDrafts::from([
+        ("left".into(), pending(sticky.id(), "Second note")),
+        ("right".into(), pending(label.id(), "Second label")),
+    ]);
+    let permit = Arc::new(());
+    edits
+        .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
+        .unwrap();
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (mut restored, mut notes) =
+        PilotEdit::recover(source.clone(), &store, directory, "left", |_| Some(page)).unwrap();
+    restored.import(vec![], &revision).unwrap();
+    assert_eq!(notes["left"].text, "Second note");
+    assert_eq!(notes["right"].text, "Second label");
+    assert_eq!(
+        restored.get(sticky.id()).unwrap().fields["contents"],
+        "First note"
+    );
+    assert_eq!(
+        restored.get(label.id()).unwrap().fields["text"],
+        "First label"
+    );
+    assert!(restored.get(&stroke).is_some());
+    assert!(!restored.can_undo());
+    restored
+        .accept_sticky(notes.remove("left").unwrap())
+        .unwrap();
+    assert_eq!(
+        restored.get(sticky.id()).unwrap().fields["contents"],
+        "Second note"
+    );
+    assert!(restored.undo() && !restored.can_undo());
+    assert_eq!(
+        restored.get(sticky.id()).unwrap().fields["contents"],
+        "First note"
+    );
+    // Cancel the other field and interrupt again. Both first versions remain.
+    restored
+        .store_drafts(&revision, &NoteDrafts::new(), &Arc::downgrade(&permit))
+        .unwrap();
+    drop(restored);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (restored, notes) =
+        PilotEdit::recover(source.clone(), &store, directory, "left", |_| Some(page)).unwrap();
+    assert!(notes.is_empty());
+    assert_eq!(
+        restored.get(label.id()).unwrap().fields["text"],
+        "First label"
+    );
+    assert_eq!(
+        restored.get(sticky.id()).unwrap().fields["contents"],
+        "First note"
+    );
+    assert!(restored.get(&stroke).is_some());
+    assert_eq!(fs::read(&source).unwrap(), original);
+    drop(restored);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reopened_unsaved_bad_editor_keeps_the_committed_text_and_other_edits() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    let page = square_page();
+    let mut note = NoteDraft::sticky(0, page, [38., 150.], "#ffc400").unwrap();
+    note.text = "First note".into();
+    edits.accept_sticky(note.clone()).unwrap();
+    let mut draft = NoteDraft::editing(edits.get(note.id()).unwrap()).unwrap();
+    draft.text = "Typing".into();
+    let other = NoteDraft::new(0, page, [12., 72., 178., 105.], 14.).unwrap();
+    let notes = NoteDrafts::from([("left".into(), draft), ("right".into(), other)]);
+    for (key, bad) in [
+        ("text", json!(false)),
+        ("canonicalRevision", json!(44)),
+        ("kind", json!("text-box")),
+        ("ownerTabId", json!(" ")),
+        (
+            "geometry",
+            json!({"left":0.1,"top":0.1,"width":0.3,"height":0.2}),
+        ),
+        ("generation", json!(MAX_SAFE + 1)),
+    ] {
+        let mut data = encode(&edits, &notes, "book", 2).unwrap();
+        data["annotationRecovery"]["payload"]["drafts"][0][key] = bad;
+        let read = decode(&data, &directory(), &manifest(), "left", |_| Some(page)).unwrap();
+        assert_eq!(read.entities, [edits.get(note.id()).unwrap().clone()]);
+        assert_eq!(read.notes.len(), 1);
+        assert_eq!(read.notes["right"].id(), notes["right"].id());
+    }
+}
+
+#[test]
+fn reopened_unsaved_label_keeps_its_first_style_when_the_draft_paint_is_invalid() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    let note = NoteDraft::new(0, square_page(), [12., 72., 178., 105.], 14.).unwrap();
+    let mut label = (*note.base).clone();
+    label.fields["text"] = json!("Before");
+    edits.push(label.clone()).unwrap();
+    let mut draft = NoteDraft::editing(&label).unwrap();
+    draft.text = "After".into();
+    draft.restyle_label("fontSize", json!(19.));
+    draft.restyle_label("color", json!("#123456"));
+    let mut data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2).unwrap();
+    let read = |data: &Value| {
+        let mut read = decode(data, &directory(), &manifest(), "tab", |_| {
+            Some(square_page())
+        })
+        .unwrap();
+        assert_eq!(read.entities, [label.clone()]);
+        let draft = read.notes.remove("tab").unwrap();
+        assert_eq!(draft.text, "After");
+        draft
+    };
+    assert_eq!(read(&data).label_field("fontSize"), Some(&json!(19.)));
+    let style = &mut data["annotationRecovery"]["payload"]["drafts"][0]["style"];
+    style["fontSize"] = json!(-1);
+    assert_eq!(read(&data).label_field("fontSize"), Some(&json!(14.)));
+    assert_eq!(read(&data).label_field("color"), Some(&json!("#123456")));
+    data["annotationRecovery"]["payload"]["drafts"][0]["style"] = json!("malformed");
+    assert!(read(&data).style.is_empty());
+}
+
+#[test]
+fn reopening_a_changed_saved_label_restores_the_unsaved_revision_over_the_pdf() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    edits
+        .update("anno_t1", Map::from_iter([("text".into(), json!("First"))]))
+        .unwrap();
+    let mut draft = NoteDraft::editing(edits.get("anno_t1").unwrap()).unwrap();
+    draft.text = "Second".into();
+    let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2).unwrap();
+    let read = decode(&data, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    assert_eq!(read.notes["tab"].text, "Second");
+    let mut restored = PilotEdit::new("unused.pdf".into(), None);
+    restored.history.recover(read.entities);
+    restored.import(read_of_the_same_bytes(), "2").unwrap();
+    assert_eq!(restored.get("anno_t1").unwrap().fields["text"], "First");
+    assert!(restored.dirty());
+    assert!(!restored.can_undo());
+}
