@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     engine::Error,
-    pilot_edit::{PilotEdit, recovery},
+    pilot_edit::{PilotEdit, Unrecovered, recovery},
     store::{Store, directory::DocumentDirectory},
     viewport::{Opened, Options},
 };
@@ -238,6 +238,8 @@ pub struct Session {
     restarting: Option<Restarting>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
+    /// One-time Stable-to-Next profile import state from startup.
+    stable_import: Option<crate::stable_import::SyncOutcome>,
     pub options: Options,
     pub size: (f32, f32),
 }
@@ -285,10 +287,16 @@ pub fn install(
         quitting: None,
         restarting: None,
         front: None,
+        stable_import: None,
         options,
         size,
     });
     super::actions::install(cx);
+}
+
+/// Records the synchronous Stable-to-Next profile import outcome for startup notice delivery.
+pub fn set_stable_import(outcome: crate::stable_import::SyncOutcome, cx: &mut App) {
+    cx.global_mut::<Session>().stable_import = Some(outcome);
 }
 
 /// Calls `callback` once the start-up claim has inspected the session; at once when it already has.
@@ -1172,7 +1180,7 @@ struct Recovered {
 
 struct Restore {
     claim: Claim,
-    recovered: BTreeMap<String, Result<Recovered, String>>,
+    recovered: BTreeMap<String, Result<Recovered, Unrecovered>>,
     /// Kept-original copies produced while settling interrupted publishes at startup (ED-24).
     kept_originals: Vec<(PathBuf, PathBuf)>,
 }
@@ -1180,7 +1188,7 @@ struct Restore {
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
-    checkpoints.remove_unedited_prepared();
+    checkpoints.remove_leftovers();
     let claim = checkpoints.plan_claim()?;
     let mut recovered = BTreeMap::new();
     let mut kept_originals = Vec::new();
@@ -1194,7 +1202,7 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                 continue;
             }
             let reopened = DocumentDirectory::open(store, directory)
-                .map_err(|error| error.to_string())
+                .map_err(|error| Unrecovered::from(error.to_string()))
                 .and_then(|mut document| {
                     kept_originals.extend(document.take_kept_originals());
                     let state = document.state();
@@ -1434,6 +1442,56 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
             }
         });
     }
+    finish_stable_import(cx);
+}
+
+fn deliver_stable_import_summary(summary: crate::stable_import::ImportSummary, cx: &mut App) {
+    if summary.is_empty() {
+        return;
+    }
+    log(
+        json!({"event": "stable-import-notice-shown", "parts": summary.copied}),
+        cx,
+    );
+    let target = front(cx).or_else(|| workspaces(cx).into_iter().next());
+    if let Some(handle) = target {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.show_stable_import_notice(&summary, cx);
+        });
+    }
+}
+
+fn finish_stable_import(cx: &mut AsyncApp) {
+    let (outcome, next_dir) = cx.update(|cx| {
+        let outcome = cx.global_mut::<Session>().stable_import.take();
+        let next_dir = profile(cx);
+        (outcome, next_dir)
+    });
+    let Some(outcome) = outcome else {
+        return;
+    };
+    if outcome.ocr_pending
+        && let (Some(stable_dir), Some(next_dir)) = (outcome.stable_dir, next_dir)
+    {
+        let copied_sync = outcome.copied;
+        let task = cx.background_executor().spawn(async move {
+            crate::stable_import::run_ocr_background(&stable_dir, &next_dir, copied_sync)
+        });
+        cx.spawn(async move |cx| {
+            let summary = task.await;
+            cx.update(|cx| deliver_stable_import_summary(summary, cx));
+        })
+        .detach();
+        return;
+    }
+    cx.update(|cx| {
+        deliver_stable_import_summary(
+            crate::stable_import::ImportSummary {
+                copied: outcome.copied,
+            },
+            cx,
+        )
+    });
 }
 
 fn restore_windows(
@@ -1448,26 +1506,41 @@ fn restore_windows(
         kept_originals: _,
     } = restore;
     let mut shared: BTreeMap<String, Entity<SharedDocument>> = BTreeMap::new();
-    let mut lost = BTreeSet::new();
+    let mut lost = false;
+    let mut notices = BTreeMap::new();
     for (directory, result) in recovered {
         match result {
             Ok(recovered) => {
+                if recovered.edits.changed_since_crash() {
+                    notices.insert(
+                        directory.clone(),
+                        "errors.workspace.changedWhileClosedDescription",
+                    );
+                }
                 let document =
                     document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
                 shared.insert(directory, document);
             }
             Err(error) => {
                 log(
-                    json!({"event": "working-copy-lost", "directory": directory, "error": error}),
+                    json!({"event": "working-copy-lost", "directory": directory,
+                    "error": format!("{error:?}")}),
                     cx,
                 );
-                lost.insert(directory);
+                lost = true;
+                notices.insert(
+                    directory,
+                    match error {
+                        Unrecovered::OtherPages => "errors.workspace.changesDoNotFitDescription",
+                        Unrecovered::Failed(_) => "errors.workspace.workingCopyLostDescription",
+                    },
+                );
             }
         }
     }
     let mut windows = Vec::with_capacity(claim.windows.len());
     let mut durable = true;
-    if lost.is_empty() && claim.unreadable.is_empty() {
+    if !lost && claim.unreadable.is_empty() {
         cx.global_mut::<Session>().inspection = Some(Inspection {
             documents: claim.documents(),
             pending: claim
@@ -1481,7 +1554,7 @@ fn restore_windows(
         });
     }
     for stored in claim.windows {
-        let seeds = window::seeds(&stored, &shared, &lost, cx);
+        let seeds = window::seeds(&stored, &shared, &notices, cx);
         log(
             json!({"event": "restore-window", "tabs": seeds.len(),
             "notReopened": stored.workspace.not_reopened.as_ref().map_or(0, Vec::len)}),

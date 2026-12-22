@@ -2543,6 +2543,7 @@ pub(super) mod tests {
         note.text.push_str(" newest");
         let permit = Arc::new(());
         edits
+            .clone()
             .store_drafts(
                 &revision,
                 &[("right".into(), note.clone())].into(),
@@ -2613,6 +2614,7 @@ pub(super) mod tests {
         let edits = PilotEdit::new(path.clone(), Some(store.clone()));
         let permit = Arc::new(());
         edits
+            .clone()
             .store_drafts(
                 &revision,
                 &[("tab".into(), note.clone())].into(),
@@ -2622,7 +2624,7 @@ pub(super) mod tests {
         let id = edits.directory_id().unwrap();
         drop(edits);
         let directory = DocumentDirectory::open(&store, &id).unwrap();
-        let original = directory.state().drafts.unwrap();
+        let original = directory.drafts().unwrap().unwrap();
         let (edits, notes) =
             PilotEdit::recover(path.clone(), &store, directory, "tab", |_| Some(PAGE)).unwrap();
         install(cx, Some(dir.clone()), Some(store.clone()));
@@ -2644,7 +2646,7 @@ pub(super) mod tests {
         cx.run_until_parked();
         drop(shared);
         let directory = DocumentDirectory::open(&store, &id).unwrap();
-        assert_eq!(directory.state().drafts, Some(original));
+        assert_eq!(directory.drafts().unwrap(), Some(original));
         fs::remove_dir_all(dir).unwrap();
     }
 
