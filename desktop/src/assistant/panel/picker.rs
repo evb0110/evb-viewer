@@ -677,6 +677,7 @@ fn ensure_focus_handles(owner: &DocumentTab, snapshot: &PickerSnapshot, cx: &mut
 pub(super) fn render_picker_control(
     owner: &DocumentTab,
     popover_entity: &Entity<Popover>,
+    max_width: gpui::Pixels,
     theme: Theme,
     window: &mut Window,
     cx: &mut App,
@@ -775,7 +776,7 @@ pub(super) fn render_picker_control(
         .flex()
         .items_center()
         .min_w_0()
-        .max_w_full()
+        .max_w(max_width)
         .gap(px(tokens::SPACE_LG))
         .px(px(tokens::SPACE_3XL))
         .py(px(tokens::SPACE_SM))
@@ -985,7 +986,7 @@ fn render_picker_content(
                             .child(
                                 svg()
                                     .path("ph:star-fill")
-                                    .size(px(16.0))
+                                    .size(px(20.0))
                                     .text_color(theme.text),
                             )
                             .on_click(move |_: &ClickEvent, window, cx| {

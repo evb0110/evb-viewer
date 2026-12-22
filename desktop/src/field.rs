@@ -356,8 +356,8 @@ impl Field {
         field.bare = true;
         field.font_size = tokens::TEXT_SIZE_BODY;
         field.line_height = (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_BODY).round();
-        field.visible_lines = 2;
-        field.min_visible_lines = 2;
+        field.visible_lines = 1;
+        field.min_visible_lines = 1;
         field.max_visible_lines = Some(8);
         field.font_family = Some(crate::ui::FONT);
         field
@@ -402,7 +402,6 @@ impl Field {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn layout_width(&self) -> f32 {
         self.width
     }
@@ -2685,6 +2684,29 @@ mod tests {
         let light = colors(Theme::new(false));
         assert_eq!(light.background, rgba(0xfcfbf8ff).into());
         assert_eq!(light.caret, rgba(0x222321ff).into());
+    }
+
+    #[gpui::test]
+    fn composer_grows_from_one_line_to_eight(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            install(cx);
+            cx.set_global(Settings::load(None));
+        });
+        let (field, cx) = cx.add_window_view(|_, cx| Field::composer(280.0, cx));
+        for (input, height) in [
+            ("", 20.0),
+            ("one\ntwo\nthree", 60.0),
+            (&"line\n".repeat(12), 160.0),
+        ] {
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| field.set_text(input, window, cx));
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                cx.update(|_, cx| field.read(cx).bounds.unwrap().size.height),
+                px(height),
+            );
+        }
     }
 
     #[gpui::test]

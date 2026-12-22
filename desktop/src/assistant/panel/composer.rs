@@ -314,6 +314,11 @@ pub(super) fn render_presets(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
+    let palette = if cx.global::<Settings>().active.dark {
+        tokens::DARK
+    } else {
+        tokens::LIGHT
+    };
     let mut row = div()
         .id("assistant-presets")
         .flex()
@@ -336,11 +341,11 @@ pub(super) fn render_presets(
                 .items_center()
                 .gap(px(tokens::SPACE_SM))
                 .px(px(tokens::SPACE_3XL))
-                .py(px(tokens::SPACE_SM))
+                .h(px(tokens::CONTROL_HEIGHT_XS))
                 .rounded(px(tokens::RADIUS_SM))
                 .border_1()
-                .border_color(theme.border)
-                .bg(theme.chrome)
+                .border_color(theme.strong_border)
+                .bg(rgba(palette.bg))
                 .text_size(px(tokens::TEXT_SIZE_KICKER))
                 .text_color(theme.text)
                 .when(disabled, |el| {
@@ -367,7 +372,7 @@ pub(super) fn render_presets(
                         .path(*icon)
                         .size(px(tokens::ICON_SIZE_XS))
                         .flex_none()
-                        .text_color(theme.muted),
+                        .text_color(theme.text),
                 )
                 .child(label),
         );
@@ -415,6 +420,11 @@ pub(super) fn render_composer(
     let field_read = field.read(cx);
     let draft_empty = field_read.entry().is_none_or(|t| t.trim().is_empty());
     let field_empty = field_read.text().is_empty() && !field_read.is_composing();
+    let footer_padding = tokens::SPACE_3XL;
+    let footer_gap = tokens::SPACE_3XL;
+    let picker_width = field_read.layout_width() + 2.0 * (tokens::SPACE_9XL - footer_padding)
+        - tokens::CONTROL_HEIGHT_SM
+        - footer_gap;
     let field_focused = field_read.focus_handle(cx).is_focused(window);
     let field_focus_handle = field_read.focus_handle(cx);
 
@@ -611,7 +621,8 @@ pub(super) fn render_composer(
         );
     }
 
-    let picker_control = picker::render_picker_control(owner, &popover_entity, theme, window, cx);
+    let picker_control =
+        picker::render_picker_control(owner, &popover_entity, px(picker_width), theme, window, cx);
     let send_target = target.clone();
     let paste_owner = owner.clone();
     let presets_el = (has_document && has_messages)
@@ -685,10 +696,10 @@ pub(super) fn render_composer(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(tokens::SPACE_3XL))
-                .px(px(tokens::SPACE_3XL))
-                .pb(px(tokens::SPACE_3XL))
-                .child(div().flex_1().min_w_0().child(picker_control))
+                .gap(px(footer_gap))
+                .px(px(footer_padding))
+                .pb(px(footer_padding))
+                .child(picker_control)
                 .child(action_button),
         )
         .capture_action(move |_: &crate::field::Paste, _, cx| {

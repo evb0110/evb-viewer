@@ -450,6 +450,20 @@ fn ending_the_process_keeps_the_waiting_message_and_the_next_one_resumes() {
 }
 
 #[test]
+fn provider_error_keeps_its_original_text() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let generation = rig.chats.open(&key, Driver::Codex).generation;
+    let detail = "Codex could not start: executable unavailable.";
+    assert!(rig.chats.apply(Tagged {
+        key: key.clone(),
+        generation,
+        event: Ok(Event::Failed(detail.into())),
+    }));
+    assert_eq!(rig.last(&key), detail);
+}
+
+#[test]
 fn provider_failures_are_reported_and_leave_no_process() {
     let _ = fake_provider();
     let cases: &[(Driver, &str, &str)] = &[

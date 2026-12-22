@@ -54,28 +54,35 @@ pub enum Role {
     Notice,
 }
 
-/// A status line in the transcript, shown in the reader's language. Every
-/// key exists in the nine catalogs; `text` keeps the English form.
+/// A localized transcript status or a provider's own error message.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Notice {
-    pub key: &'static str,
-    pub params: Vec<(&'static str, String)>,
+pub enum Notice {
+    Localized {
+        key: &'static str,
+        params: Vec<(&'static str, String)>,
+    },
+    ProviderError(String),
 }
 
 impl Notice {
     pub fn new(key: &'static str, params: &[(&'static str, &str)]) -> Self {
-        Self {
+        Self::Localized {
             key,
             params: params.iter().map(|(k, v)| (*k, (*v).to_owned())).collect(),
         }
     }
 
     pub fn render(&self, strings: &crate::shell::catalog::Strings) -> String {
-        let mut text = strings.text(self.key).to_owned();
-        for (name, value) in &self.params {
-            text = text.replace(&format!("{{{name}}}"), value);
+        match self {
+            Self::Localized { key, params } => {
+                let mut text = strings.text(key).to_owned();
+                for (name, value) in params {
+                    text = text.replace(&format!("{{{name}}}"), value);
+                }
+                text
+            }
+            Self::ProviderError(detail) => detail.clone(),
         }
-        text
     }
 
     pub(super) fn missing_node(driver: Driver) -> Self {
@@ -997,10 +1004,9 @@ impl Chats {
             Ok(Event::Failed(detail)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
                 conversation.status = Status::Idle;
-                conversation.messages.push(Message::notice(Notice::new(
-                    "dialogs.agentAssistant.providerReported",
-                    &[("provider", provider), ("detail", &detail)],
-                )));
+                conversation
+                    .messages
+                    .push(Message::notice(Notice::ProviderError(detail)));
             }
             Ok(Event::Exited(reason)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
@@ -1081,7 +1087,7 @@ fn start(
         },
         send,
     )
-    .map_err(reported)?;
+    .map_err(Notice::ProviderError)?;
     thread::spawn(move || {
         while let Ok(event) = receive.recv() {
             let exit = matches!(event, Event::Exited(_));
