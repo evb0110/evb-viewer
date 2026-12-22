@@ -11,11 +11,12 @@ use super::{Placed, Source, Viewer, pages::Selection};
 use crate::{
     shell::{commands::Action, settings::Settings, theme::Theme},
     tiles::{self, TileKey},
+    ui::{TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Corners, KeyDownEvent, MouseButton,
+    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Corners, Hsla, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString,
-    Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, size, svg,
+    Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, rgba, size, svg,
 };
 use std::{
     path::PathBuf,
@@ -48,6 +49,10 @@ const MIN_INLINE_PREVIEW_WIDTH: f64 = 24.0;
 const CHECKBOX_TARGET_SIZE: f32 = 32.0;
 /// Width/height of the visible checkbox square (`--app-control-icon-sm`).
 const CHECKBOX_BOX_SIZE: f32 = 16.0;
+/// Stable's `@container (max-width: 4.5rem)` threshold (`DocumentThumbnailList.vue`):
+/// at or below `4.5rem` (72 px at 1x UI scale), hide the localized `"Page "` prefix
+/// so multi-digit ordinals remain distinguishable on narrow rails.
+const NARROW_LABEL_MAX_WIDTH: f32 = 72.0;
 /// Left active indicator width on the current page row (`--app-focus-ring-width`).
 const CURRENT_BAR_WIDTH: f32 = 2.0;
 /// Width reserved on the right edge for the rail scrollbar when overflowing (SB-T8).
@@ -188,6 +193,76 @@ pub(super) fn inline_preview_width(rail_width: f64, rail_height: f64, aspect_rat
         .max(MIN_INLINE_PREVIEW_WIDTH)
 }
 
+/// Available width for the middle label column inside a horizontal inline thumbnail row.
+pub(super) fn inline_label_width(row_width: f32, thumb_width: f32) -> f32 {
+    (row_width - ROW_CHROME_X - thumb_width - CHECKBOX_TARGET_SIZE - 2.0 * INLINE_COL_GAP).max(0.0)
+}
+
+/// Whether the inline thumbnail row has enough room to show the localized `"Page "` prefix
+/// alongside the physical page number (`DocumentThumbnailList.vue` `@container (max-width: 4.5rem)`).
+pub(super) fn show_page_prefix(label_width: f32, ui_scale: f32) -> bool {
+    label_width > NARROW_LABEL_MAX_WIDTH * ui_scale
+}
+
+/// Visible text for a thumbnail row's page number, omitting the prefix on narrow rails while
+/// keeping the digits readable.
+pub(super) fn visible_page_label(
+    page_word: &str,
+    page: usize,
+    label_width: f32,
+    ui_scale: f32,
+) -> String {
+    if show_page_prefix(label_width, ui_scale) {
+        format!("{page_word} {page}")
+    } else {
+        page.to_string()
+    }
+}
+
+/// Cached page-to-section lookup matching Stable's `createDocumentSectionLookup`.
+/// As in the outline tree, the last bookmark in document order wins ties at a page,
+/// and pages before the first bookmark destination have no section.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct SectionIndex {
+    entries: Vec<(usize, String)>,
+}
+
+impl SectionIndex {
+    pub(super) fn from_outline(items: &[serde_json::Value]) -> Self {
+        use std::collections::BTreeMap;
+
+        fn walk(items: &[serde_json::Value], titles: &mut BTreeMap<usize, String>) {
+            for item in items {
+                if let Some(page_index) = item["pageIndex"].as_u64() {
+                    let page = page_index as usize + 1;
+                    if let Some(raw) = item["title"].as_str() {
+                        let title = raw.trim();
+                        if !title.is_empty() {
+                            titles.insert(page, title.to_owned());
+                        }
+                    }
+                }
+                if let Some(children) = item["items"].as_array() {
+                    walk(children, titles);
+                }
+            }
+        }
+
+        let mut titles = BTreeMap::new();
+        walk(items, &mut titles);
+        Self {
+            entries: titles.into_iter().collect(),
+        }
+    }
+
+    pub(super) fn title_for_page(&self, page: usize) -> Option<&str> {
+        let pos = self.entries.partition_point(|(start, _)| *start <= page);
+        pos.checked_sub(1)
+            .and_then(|idx| self.entries.get(idx))
+            .map(|(_, title)| title.as_str())
+    }
+}
+
 #[derive(Clone)]
 struct Item {
     page: usize,
@@ -254,6 +329,8 @@ pub(super) struct Rail {
     settled_bucket_w: Option<u32>,
     /// Visible rows that painted without any thumbnail or stand-in bitmap on the last frame.
     blank_rows: usize,
+    /// Cached `(document_id, edits_generation)` and section index for inline thumbnail rows.
+    section_cache: Option<((u64, u64), SectionIndex)>,
 }
 
 impl Rail {
@@ -1047,14 +1124,76 @@ impl Viewer {
         )
     }
 
+    /// Synchronizes the cached section-name index against the active document's outline.
+    pub(super) fn sync_rail_sections(&mut self) {
+        let Some(document) = &self.document else {
+            self.rail.section_cache = None;
+            return;
+        };
+        let (key, items): ((u64, u64), Option<&[serde_json::Value]>) = match &document.source {
+            Source::Djvu(view) => ((document.id, 0), Some(view.outline.as_slice())),
+            Source::Pdf(_) => {
+                let Some(edits) = document.edits.as_ref() else {
+                    self.rail.section_cache = None;
+                    return;
+                };
+                (
+                    (document.id, edits.generation()),
+                    edits.metadata().bookmarks.as_deref(),
+                )
+            }
+        };
+        let Some(items) = items else {
+            self.rail.section_cache = None;
+            return;
+        };
+        if self
+            .rail
+            .section_cache
+            .as_ref()
+            .is_some_and(|(cached_key, _)| *cached_key == key)
+        {
+            return;
+        }
+        self.rail.section_cache = Some((key, SectionIndex::from_outline(items)));
+    }
+
+    /// The nearest preceding outline section name for a 1-based page number.
+    pub(super) fn rail_section_title(&self, page: usize) -> Option<&str> {
+        self.rail
+            .section_cache
+            .as_ref()
+            .and_then(|(_, index)| index.title_for_page(page))
+    }
+
+    /// The 1-based configured opening page of the open PDF document, if any.
+    pub(super) fn rail_opening_page(&self) -> Option<usize> {
+        let document = self.document.as_ref()?;
+        let count = document.pages.len();
+        document
+            .edits
+            .as_ref()
+            .and_then(|edits| edits.metadata().opening.as_ref().and_then(|o| o.0))
+            .map(|zero_based| zero_based as usize + 1)
+            .filter(|page| *page >= 1 && *page <= count)
+    }
+
     /// The thumbnails of the open document, as the sidebar's page list.
-    pub(super) fn rail_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn rail_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.sync_rail_sections();
         let document = self.document.as_ref()?;
         let focus = self.tab.sidebar.as_ref()?.focuses.rail.clone();
         let count = self.pages().len();
         let entity = cx.entity();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
+        let ui_scale = active.scale();
+        let primary_fg: Hsla = rgba(if active.dark {
+            tokens::DARK.primary_fg
+        } else {
+            tokens::LIGHT.primary_fg
+        })
+        .into();
         let page_word = active.strings.text("annotations.page").to_owned();
         let page_label_tpl = active.strings.text("sidebar.pageLabel").to_owned();
         let selected_word = active.strings.text("pageOps.selectPageTooltip").to_owned();
@@ -1062,8 +1201,13 @@ impl Viewer {
             .strings
             .text("pageOps.deselectPageTooltip")
             .to_owned();
+        let opening_badge_label = active
+            .strings
+            .text("pageNumbering.openingPageBadge")
+            .to_owned();
         let retry_word = active.strings.text("common.retry").to_owned();
         let label = active.strings.text("sidebar.pages").to_owned();
+        let opening_page = self.rail_opening_page();
         let selection_bar = self.selection_bar_element(cx);
 
         // One accessible, clickable compact horizontal inline row per virtualized page
@@ -1076,16 +1220,34 @@ impl Viewer {
                 let page = item.page;
                 let is_selected = self.rail.selection.pages.contains(&page);
                 let is_current = page == self.page;
+                let is_opening = opening_page == Some(page);
                 let printed_detail = document
                     .labels
                     .label(page)
                     .filter(|printed| *printed != page.to_string())
                     .map(|printed| page_label_tpl.replace("{label}", &printed));
-                let primary_label = format!("{page_word} {page}");
+                let section_detail = self.rail_section_title(page).map(str::to_owned);
+                let label_width = inline_label_width(
+                    f32::from(item.row_bounds.size.width),
+                    f32::from(item.bounds.size.width),
+                );
+                let accessible_page = format!("{page_word} {page}");
+                let visible_page = visible_page_label(&page_word, page, label_width, ui_scale);
                 let name = match &printed_detail {
-                    Some(detail) => format!("{primary_label}, {detail}"),
-                    None => primary_label.clone(),
+                    Some(detail) => format!("{accessible_page}, {detail}"),
+                    None => accessible_page,
                 };
+                let mut desc_parts: Vec<&str> = Vec::new();
+                if let Some(section) = section_detail.as_deref() {
+                    desc_parts.push(section);
+                }
+                if is_opening {
+                    desc_parts.push(opening_badge_label.as_str());
+                }
+                if is_selected {
+                    desc_parts.push(selected_word.as_str());
+                }
+                let description = desc_parts.join(", ");
                 let at = item.row_bounds.origin - self.rail.origin;
                 let failed = item
                     .key
@@ -1115,7 +1277,7 @@ impl Viewer {
                     .h(item.row_bounds.size.height)
                     .px(px(ROW_PAD_X + ROW_BORDER))
                     .py(px(ROW_PAD_Y + ROW_BORDER))
-                    .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
+                    .rounded(px(tokens::CONTROL_RADIUS))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1128,11 +1290,7 @@ impl Viewer {
                             s.bg(theme.text.opacity(0.04))
                         }
                     })
-                    .aria_description(if is_selected {
-                        selected_word.clone()
-                    } else {
-                        String::new()
-                    })
+                    .aria_description(description)
                     // The rail takes the keys after a click.
                     .on_mouse_down(MouseButton::Left, {
                         let focus = focus.clone();
@@ -1210,7 +1368,8 @@ impl Viewer {
                                 )
                             }),
                     )
-                    // Middle column: localized "Page N" plus optional printed label detail.
+                    // Middle column: localized "Page N" (or digits-only on narrow rails)
+                    // plus optional printed label and outline section name.
                     .child(
                         div()
                             .id(("thumb-label", page))
@@ -1230,7 +1389,7 @@ impl Viewer {
                                         theme.text
                                     })
                                     .truncate()
-                                    .child(primary_label),
+                                    .child(visible_page),
                             )
                             .when_some(printed_detail, |el, detail| {
                                 el.child(
@@ -1239,6 +1398,16 @@ impl Viewer {
                                         .text_color(theme.muted)
                                         .truncate()
                                         .child(detail),
+                                )
+                            })
+                            .when_some(section_detail, |el, section| {
+                                el.child(
+                                    div()
+                                        .id(("thumb-section", page))
+                                        .text_xs()
+                                        .text_color(theme.muted)
+                                        .truncate()
+                                        .child(format!("\u{2068}{section}\u{2069}")),
                                 )
                             }),
                     )
@@ -1302,6 +1471,34 @@ impl Viewer {
                                     }),
                             ),
                     )
+                    // Opening-page badge (PdfThumbnails.vue + PdfThumbnails.css):
+                    // shown on the configured opening page independently of the current page.
+                    .when(is_opening, |row| {
+                        row.child(
+                            div()
+                                .id(("thumb-opening", page))
+                                .role(Role::Image)
+                                .aria_label(opening_badge_label.clone())
+                                .app_tooltip(opening_badge_label.clone(), "")
+                                .absolute()
+                                .top(px(tokens::SPACE_SM))
+                                .left(px(tokens::SPACE_SM))
+                                .size(px(tokens::CONTROL_HEIGHT_XS))
+                                .rounded(px(tokens::RADIUS_XS))
+                                .border_1()
+                                .border_color(theme.primary)
+                                .bg(theme.primary)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    svg()
+                                        .path("ph:book-open")
+                                        .size(px(tokens::ICON_SIZE_SM))
+                                        .text_color(primary_fg),
+                                ),
+                        )
+                    })
             })
             .collect();
 
@@ -1574,8 +1771,10 @@ impl Viewer {
                 .min_h_0()
                 .w_full()
                 .gap_1()
-                .children(selection_bar)
+                // Selection actions live in the footer below the rail so checking page 1
+                // never shifts thumbnail rows downward under the pointer (`PdfSidebar.vue`).
                 .child(rail)
+                .children(selection_bar)
                 .into_any_element(),
         )
     }
@@ -2024,6 +2223,268 @@ mod tests {
                 viewer.sidebar_summary(Panel::Pages, &strings).as_deref(),
                 Some("1 page")
             );
+        });
+    }
+
+    /// R19.2: on narrow Pages rails (`<= 4.5rem` label width), hide the localized `"Page "`
+    /// prefix so multi-digit ordinals remain distinguishable while preserving the full
+    /// `"Page N"` accessible name.
+    #[gpui::test]
+    fn narrow_rail_drops_page_prefix_while_keeping_full_accessible_name(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            layout::PageBox,
+            shell::settings::{PreferenceEdit, Settings},
+            viewport::tab::tests::editable_tab,
+        };
+
+        // Concrete 220 px sidebar scrolling geometry: 177 px row, 64 px thumb -> 43 px label.
+        let narrow_w = inline_label_width(177.0, 64.0);
+        assert!((narrow_w - 43.0).abs() < 0.01);
+        assert!(!show_page_prefix(narrow_w, 1.0));
+        assert_eq!(visible_page_label("Page", 127, narrow_w, 1.0), "127");
+
+        // Wide 272 px sidebar non-scrolling row: 239 px row, 83 px thumb -> 86 px label.
+        let wide_w = inline_label_width(239.0, 83.0);
+        assert!((wide_w - 86.0).abs() < 0.01);
+        assert!(show_page_prefix(wide_w, 1.0));
+        assert_eq!(visible_page_label("Page", 127, wide_w, 1.0), "Page 127");
+        // At 1.25x UI scale (`4.5rem` = 90 px), 86 px also switches to digits-only.
+        assert!(!show_page_prefix(wide_w, 1.25));
+        assert_eq!(visible_page_label("Page", 127, wide_w, 1.25), "127");
+
+        let (_dir, view, cx) = editable_tab("narrow-rail-prefix", cx);
+        cx.update(|window, cx| {
+            Settings::set_preference(PreferenceEdit::SidebarWidth(220.0), cx);
+            view.update(cx, |viewer, cx| {
+                let page = PageBox {
+                    view_box: [0.0, 0.0, 612.0, 792.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page; 130];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.toggle_sidebar(window, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+            view.update(cx, |viewer, cx| {
+                viewer.sidebar_jump(127, cx);
+            });
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+            let viewer = view.read(cx);
+            let item127 = viewer
+                .rail
+                .items
+                .iter()
+                .find(|item| item.page == 127)
+                .expect("page 127 should be mounted after auto-follow");
+            let label_w = inline_label_width(
+                f32::from(item127.row_bounds.size.width),
+                f32::from(item127.bounds.size.width),
+            );
+            assert!(
+                !show_page_prefix(label_w, cx.global::<Settings>().active.scale()),
+                "220 px narrow scrolling rail should omit prefix (label width {label_w})"
+            );
+            assert_eq!(
+                visible_page_label("Page", 127, label_w, cx.global::<Settings>().active.scale()),
+                "127"
+            );
+            if let Some(tree_json) = window.debug_a11y_tree_json() {
+                let parsed: serde_json::Value =
+                    serde_json::from_str(&tree_json).expect("valid a11y json");
+                let nodes = parsed["nodes"].as_array().expect("nodes array");
+                let has_page_127 = nodes.iter().any(|n| {
+                    n["role"].as_str() == Some("ListItem")
+                        && n["label"].as_str() == Some("Page 127")
+                });
+                assert!(
+                    has_page_127,
+                    "narrow rail must keep full 'Page 127' accessible name: {tree_json}"
+                );
+            }
+        });
+    }
+
+    /// R19.3: `SectionIndex` matches Stable's `createDocumentSectionLookup` rules.
+    #[test]
+    fn section_index_matches_stable_create_document_section_lookup() {
+        use serde_json::json;
+
+        let items = vec![
+            json!({
+                "title": "   ",
+                "pageIndex": 0,
+                "items": [
+                    {"title": "Preface", "pageIndex": 0, "items": []}
+                ]
+            }),
+            json!({
+                "title": "Unresolved",
+                "pageIndex": null,
+                "items": [
+                    {"title": "Appendix", "pageIndex": 1, "items": []}
+                ]
+            }),
+        ];
+        let index = SectionIndex::from_outline(&items);
+        assert_eq!(index.title_for_page(1), Some("Preface"));
+        assert_eq!(index.title_for_page(2), Some("Appendix"));
+        assert_eq!(index.title_for_page(3), Some("Appendix"));
+
+        // Tie-breaking at the same page: last bookmark in document order wins,
+        // and pages before the first bookmark have no section.
+        let tied = vec![json!({
+            "title": "Chapter 1",
+            "pageIndex": 2,
+            "items": [
+                {"title": "1.1 Intro", "pageIndex": 2, "items": []}
+            ]
+        })];
+        let tied_index = SectionIndex::from_outline(&tied);
+        assert_eq!(tied_index.title_for_page(1), None);
+        assert_eq!(tied_index.title_for_page(2), None);
+        assert_eq!(tied_index.title_for_page(3), Some("1.1 Intro"));
+        assert_eq!(tied_index.title_for_page(5), Some("1.1 Intro"));
+    }
+
+    /// R19.3: compact thumbnail rows show the opening-page badge independently of the
+    /// active page, resolve outline section names per page, and mount the selection bar
+    /// below the rail so checking page 1 does not shift thumbnails under the pointer.
+    #[gpui::test]
+    fn opening_page_badge_section_names_and_footer_selection_bar(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            history::metadata::{Metadata, Opening},
+            layout::PageBox,
+            viewport::tab::tests::editable_tab,
+        };
+        use serde_json::json;
+
+        let (_dir, view, cx) = editable_tab("rail-opening-section-footer", cx);
+        cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                shared
+                    .edits
+                    .as_mut()
+                    .expect("edits")
+                    .import_metadata(Metadata {
+                        bookmarks: Some(vec![
+                            json!({"title": "Preface", "pageIndex": 0, "items": []}),
+                            json!({"title": "Appendix", "pageIndex": 1, "items": []}),
+                        ]),
+                        opening: Some(Opening(Some(1))),
+                        ..Default::default()
+                    });
+                cx.notify();
+            });
+            view.update(cx, |viewer, cx| {
+                let a4 = PageBox {
+                    view_box: [0.0, 0.0, 595.0, 842.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![a4, a4, a4];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                // Active page is 1 while configured opening page is 2.
+                viewer.page = 1;
+                viewer.toggle_sidebar(window, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        let row1_top_before = cx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+            let viewer = view.read(cx);
+            assert_eq!(viewer.page, 1);
+            assert_eq!(viewer.rail_opening_page(), Some(2));
+            assert_eq!(viewer.rail_section_title(1), Some("Preface"));
+            assert_eq!(viewer.rail_section_title(2), Some("Appendix"));
+            assert_eq!(viewer.rail_section_title(3), Some("Appendix"));
+
+            if let Some(tree_json) = window.debug_a11y_tree_json() {
+                let parsed: serde_json::Value =
+                    serde_json::from_str(&tree_json).expect("valid a11y json");
+                let nodes = parsed["nodes"].as_array().expect("nodes array");
+                let opening_badges: Vec<_> = nodes
+                    .iter()
+                    .filter(|n| {
+                        n["role"].as_str() == Some("Image")
+                            && n["label"].as_str() == Some("Opens on this page")
+                    })
+                    .collect();
+                assert_eq!(
+                    opening_badges.len(),
+                    1,
+                    "exactly one opening-page badge should render (on page 2): {tree_json}"
+                );
+                let row_desc = |label: &str| {
+                    nodes
+                        .iter()
+                        .find(|n| {
+                            n["role"].as_str() == Some("ListItem")
+                                && n["label"].as_str() == Some(label)
+                        })
+                        .and_then(|n| n["description"].as_str())
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                assert!(row_desc("Page 1").contains("Preface"));
+                assert!(!row_desc("Page 1").contains("Opens on this page"));
+                assert!(row_desc("Page 2").contains("Appendix"));
+                assert!(row_desc("Page 2").contains("Opens on this page"));
+                assert!(row_desc("Page 3").contains("Appendix"));
+                assert!(!row_desc("Page 3").contains("Opens on this page"));
+            }
+
+            viewer.rail.items[0].row_bounds.origin.y
+        });
+
+        // Checking page 1 mounts the selection bar in the footer, below the rail,
+        // so page 1's top coordinate must not shift downward.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.rail.selection.toggle(1);
+                cx.notify();
+            });
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+            let viewer = view.read(cx);
+            assert_eq!(
+                viewer.rail.items[0].row_bounds.origin.y, row1_top_before,
+                "footer selection bar must not shift page 1 row downward"
+            );
+            if let Some(tree_json) = window.debug_a11y_tree_json() {
+                assert!(
+                    tree_json.contains("1 selected"),
+                    "selection bar should mount in footer when a page is selected: {tree_json}"
+                );
+            }
         });
     }
 }
