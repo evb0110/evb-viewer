@@ -152,6 +152,10 @@ fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
+fn custom_range_invalid(settings: &Choice, total: u32) -> bool {
+    settings.page_range == PageRange::Custom && chooser::custom_problem(&settings.custom, total)
+}
+
 impl Viewer {
     fn ocr_document(&self) -> Option<Entity<SharedDocument>> {
         self.shared().cloned()
@@ -533,7 +537,8 @@ impl Viewer {
                 } else {
                     "ocr.languagePicker.startWithoutDownload"
                 };
-                let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len());
+                let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
+                    && !custom_range_invalid(form, total);
                 items.push(row(
                     Act::Start,
                     t(start),
@@ -903,6 +908,9 @@ impl Viewer {
             // The current page and the selection are where this view shows them (T3).
             if document.current(shown).is_err() {
                 return Some("errors.pageOps.changed");
+            }
+            if custom_range_invalid(&document.ocr.settings, total) {
+                return Some("errors.ocr.noValidPages");
             }
             let Some(pages) = document.ocr.settings.pages(current, total) else {
                 return Some("errors.ocr.noValidPages");
@@ -1460,6 +1468,99 @@ mod tests {
         });
         press("escape", cx);
         cx.read(|cx| assert!(view.read(cx).ocr_dialog().is_none()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn start_is_disabled_and_refused_while_custom_range_is_invalid(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-invalid-custom-range", cx);
+        open(&view, cx);
+        let total = cx.read(|cx| view.read(cx).pages().len() as u32);
+        assert!(total >= 1);
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(
+                viewer.ocr_targets(cx).contains(&Act::Start),
+                "Start should be enabled for All pages"
+            );
+        });
+
+        // Switch page range to Custom (initially empty -> invalid).
+        press("enter", cx);
+        press("end enter", cx);
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(
+                !viewer.ocr_targets(cx).contains(&Act::Start),
+                "Start must be disabled when custom range is empty"
+            );
+        });
+
+        // Out-of-bounds comma list ("1,<total+1>") and out-of-bounds span ("1-<total+2>")
+        // must both keep Start disabled (unreachable by keyboard) and refuse start_ocr.
+        for bad in [format!("1,{}", total + 1), format!("1-{}", total + 2)] {
+            cx.update(|window, cx| {
+                let field = view.read(cx).ocr_dialog().unwrap().custom.clone();
+                field.update(cx, |field, cx| field.clear_text(cx));
+                window.focus(&field.focus_handle(cx), cx);
+                window.draw(cx).clear(cx);
+            });
+            cx.simulate_input(&bad);
+            cx.run_until_parked();
+            press("escape", cx);
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert!(
+                    !viewer.ocr_targets(cx).contains(&Act::Start),
+                    "Start must be disabled for invalid custom range {bad:?}"
+                );
+            });
+            // Walking every keyboard target never lands on Start.
+            let target_count = cx.read(|cx| view.read(cx).ocr_targets(cx).len());
+            for _ in 0..target_count {
+                press("tab", cx);
+                cx.read(|cx| {
+                    let viewer = view.read(cx);
+                    let selected = viewer.controls.dialog.as_ref().unwrap().selected;
+                    assert_ne!(
+                        viewer.ocr_targets(cx).get(selected),
+                        Some(&Act::Start),
+                        "keyboard must not reach Start for {bad:?}"
+                    );
+                });
+            }
+            // Even a direct Start invocation refuses and leaves OCR idle.
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.ocr_activate(Act::Start, window, cx))
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let doc = viewer.ocr_document().unwrap();
+                assert_eq!(doc.read(cx).ocr.status, Status::Idle);
+                assert_eq!(
+                    viewer.ocr_dialog().unwrap().refusal,
+                    Some("errors.ocr.noValidPages")
+                );
+            });
+        }
+
+        // Entering a valid custom range re-enables Start.
+        cx.update(|window, cx| {
+            let field = view.read(cx).ocr_dialog().unwrap().custom.clone();
+            field.update(cx, |field, cx| field.clear_text(cx));
+            window.focus(&field.focus_handle(cx), cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_input("1");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(
+                viewer.ocr_targets(cx).contains(&Act::Start),
+                "Start should re-enable once custom range is valid"
+            );
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }

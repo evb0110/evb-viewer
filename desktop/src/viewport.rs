@@ -3928,13 +3928,6 @@ impl Render for Viewer {
             cx.refresh_windows();
         }
         self.resume_if_cold(cx);
-        if self.converting() {
-            return div()
-                .id("viewer")
-                .size_full()
-                .on_key_down(cx.listener(Self::on_key))
-                .child(self.conversion_dialog(cx));
-        }
         let entity = cx.entity();
         let settings = &cx.global::<Settings>().active;
         let theme = Theme::new(settings.dark);
@@ -3988,11 +3981,15 @@ impl Render for Viewer {
         ));
         let links = Rc::new(Cell::new(Vec::new()));
         let reading = self.document.is_some() && scan.is_none();
+        // A conversion's dialog holds the focus while it covers the view.
+        let conversion = self.conversion_dialog(cx);
         let area = div()
             .id("pages")
             .role(Role::Document)
             .aria_label(pages)
-            .when(reading, |area| area.track_focus(&self.focus))
+            .when(reading && conversion.is_none(), |area| {
+                area.track_focus(&self.focus)
+            })
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
@@ -4187,7 +4184,7 @@ impl Render for Viewer {
             .children(self.note_window(cx));
         div()
             .id("viewer")
-            .when(!reading, |view| {
+            .when(!reading && conversion.is_none(), |view| {
                 view.role(Role::Group)
                     .aria_label(if scan.is_some() {
                         cx.global::<Settings>()
@@ -4318,6 +4315,7 @@ impl Render for Viewer {
             .children(status_bar)
             .children(hint)
             .children(modal)
+            .children(conversion)
             .children(
                 (!zen)
                     .then(|| self.zoom_popover_layer(window, cx))
