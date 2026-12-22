@@ -124,6 +124,17 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:download-simple" => include_bytes!("../../assets/phosphor/download-simple.svg"),
         "ph:cursor" => include_bytes!("../../assets/phosphor/cursor.svg"),
         "ph:sliders-horizontal" => include_bytes!("../../assets/phosphor/sliders-horizontal.svg"),
+        "ph:play" => include_bytes!("../../assets/phosphor/play.svg"),
+        "ph:eye" => include_bytes!("../../assets/phosphor/eye.svg"),
+        "ph:eye-slash" => include_bytes!("../../assets/phosphor/eye-slash.svg"),
+        "ph:bounding-box" => include_bytes!("../../assets/phosphor/bounding-box.svg"),
+        "ph:link-simple" => include_bytes!("../../assets/phosphor/link-simple.svg"),
+        "ph:link-simple-break" => include_bytes!("../../assets/phosphor/link-simple-break.svg"),
+        "ph:arrow-up-left" => include_bytes!("../../assets/phosphor/arrow-up-left.svg"),
+        "ph:arrow-down-left" => include_bytes!("../../assets/phosphor/arrow-down-left.svg"),
+        "ph:arrow-down-right" => include_bytes!("../../assets/phosphor/arrow-down-right.svg"),
+        "ph:dot-outline" => include_bytes!("../../assets/phosphor/dot-outline.svg"),
+        "ph:text-align-center" => include_bytes!("../../assets/phosphor/text-align-center.svg"),
         _ => return None,
     })
 }

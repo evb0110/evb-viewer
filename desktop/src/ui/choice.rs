@@ -1,16 +1,722 @@
-//! Controlled choices. The caller keeps both the checked value and the keyboard
-//! cursor. gpui-component's Radio paints a checkmark and tracks a separate focus
-//! handle, so build Stable's dot on its layout and theme primitives instead.
+//! Controlled choices, badges, and radio cards (Stable's `AppRadioGroup` and `AppBadge`).
+//!
+//! - [`ChoiceRow`] + [`RadioGroup`] keep caller-owned keyboard cursor for dialog lists.
+//! - [`RadioCardGroup`] + [`RadioCard`] render Stable's `variant="card"` and `variant="table"`
+//!   radio cards with title, description, optional [`Badge`], trailing size/metadata text in
+//!   fixed-width digits, roving focus, arrow-key navigation, and zero-shift borders/rings.
 
 use super::tokens;
-use crate::shell::settings::Settings;
+use crate::shell::{settings::Settings, theme::Theme};
 use accesskit::Toggled;
 use gpui::{
-    App, BoxShadow, Div, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px, relative, rgba,
+    App, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, font, prelude::FluentBuilder, px, relative,
+    rgba, svg,
 };
 use gpui_component::{ActiveTheme, h_flex, v_flex};
+use std::rc::Rc;
+
+/// Colour tone matching Stable's `AppBadge`.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BadgeTone {
+    #[default]
+    Primary,
+    Neutral,
+    Success,
+    Info,
+    Warning,
+    Error,
+}
+
+/// Visual treatment matching Stable's `AppBadge`.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BadgeVariant {
+    #[default]
+    Subtle,
+    Soft,
+    Solid,
+    Outline,
+}
+
+/// Compactness matching Stable's `AppBadge` (`xs`, `sm`, `md`).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BadgeSize {
+    #[default]
+    Xs,
+    Sm,
+    Md,
+}
+
+/// Stable's `AppBadge`: compact pill/tag for radio cards, disclosures, and status rows.
+#[allow(dead_code)]
+#[derive(Clone, Debug, IntoElement)]
+pub struct Badge {
+    label: SharedString,
+    tone: BadgeTone,
+    variant: BadgeVariant,
+    size: BadgeSize,
+}
+
+#[allow(dead_code)]
+impl Badge {
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            tone: BadgeTone::Primary,
+            variant: BadgeVariant::Subtle,
+            size: BadgeSize::Xs,
+        }
+    }
+
+    pub fn tone(mut self, tone: BadgeTone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    pub fn variant(mut self, variant: BadgeVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub fn size(mut self, size: BadgeSize) -> Self {
+        self.size = size;
+        self
+    }
+}
+
+impl RenderOnce for Badge {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (dark, scale) = cx
+            .try_global::<Settings>()
+            .map_or((false, 1.0), |settings| {
+                (settings.active.dark, settings.active.scale())
+            });
+        let theme = Theme::new(dark);
+        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let s = |v: f32| px(v * scale);
+
+        let tone_color: Hsla = match self.tone {
+            BadgeTone::Primary => theme.primary,
+            BadgeTone::Neutral => theme.text,
+            BadgeTone::Success => theme.success,
+            BadgeTone::Info => theme.info,
+            BadgeTone::Warning => rgba(palette.warning).into(),
+            BadgeTone::Error => theme.error,
+        };
+
+        let (bg, fg, border): (Hsla, Hsla, Hsla) = if self.tone == BadgeTone::Neutral {
+            match self.variant {
+                BadgeVariant::Solid => (
+                    rgba(palette.bg_inverted).into(),
+                    rgba(palette.text_inverted).into(),
+                    gpui::transparent_black(),
+                ),
+                BadgeVariant::Outline => (theme.chrome, theme.text, theme.strong_border),
+                BadgeVariant::Soft => (theme.elevated, theme.text, gpui::transparent_black()),
+                BadgeVariant::Subtle => (theme.elevated, theme.text, theme.strong_border),
+            }
+        } else {
+            match self.variant {
+                BadgeVariant::Solid => (
+                    tone_color,
+                    rgba(palette.text_inverted).into(),
+                    gpui::transparent_black(),
+                ),
+                BadgeVariant::Outline => (
+                    gpui::transparent_black(),
+                    tone_color,
+                    tone_color.opacity(0.50),
+                ),
+                BadgeVariant::Soft => (
+                    tone_color.opacity(0.10),
+                    tone_color,
+                    gpui::transparent_black(),
+                ),
+                BadgeVariant::Subtle => (
+                    tone_color.opacity(0.10),
+                    tone_color,
+                    tone_color.opacity(0.25),
+                ),
+            }
+        };
+
+        let (py, px_pad, radius, font_size) = match self.size {
+            BadgeSize::Xs => (
+                tokens::SPACE_3XS,
+                tokens::SPACE_SM,
+                tokens::RADIUS_XS,
+                tokens::TEXT_SIZE_BADGE,
+            ),
+            BadgeSize::Sm => (
+                tokens::SPACE_SM,
+                tokens::SPACE_LG,
+                tokens::RADIUS_XS,
+                tokens::TEXT_SIZE_CAPTION,
+            ),
+            BadgeSize::Md => (
+                tokens::SPACE_SM,
+                tokens::SPACE_3XL,
+                tokens::RADIUS_MD,
+                tokens::FONT_SIZE_XS,
+            ),
+        };
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .px(s(px_pad))
+            .py(s(py))
+            .rounded(s(radius))
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .text_color(fg)
+            .text_size(s(font_size))
+            .line_height(relative(tokens::LINE_HEIGHT_SNUG))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .child(self.label)
+    }
+}
+
+/// Visual layout for [`RadioCardGroup`], matching Stable's `AppRadioGroup` variants.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RadioCardVariant {
+    /// Separate rounded cards with spacing between options (`variant="card"`).
+    Card,
+    /// Contiguous hairline-bordered stack (`variant="table"` in Optimize and DjVu dialogs).
+    #[default]
+    Table,
+}
+
+/// Whether each [`RadioCard`] renders a leading radio circle.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RadioIndicator {
+    #[default]
+    Start,
+    Hidden,
+}
+
+/// One option inside [`RadioCardGroup<T>`].
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct RadioCard<T> {
+    pub value: T,
+    pub title: SharedString,
+    pub description: Option<SharedString>,
+    pub badge: Option<Badge>,
+    /// Trailing fixed-width metadata such as estimated size (`~1.2 MB`) or DPI (`300 DPI`).
+    pub size_text: Option<SharedString>,
+    pub icon: Option<&'static str>,
+    pub disabled: bool,
+    pub disabled_reason: Option<SharedString>,
+}
+
+#[allow(dead_code)]
+impl<T> RadioCard<T> {
+    pub fn new(value: T, title: impl Into<SharedString>) -> Self {
+        Self {
+            value,
+            title: title.into(),
+            description: None,
+            badge: None,
+            size_text: None,
+            icon: None,
+            disabled: false,
+            disabled_reason: None,
+        }
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn badge(mut self, badge: Badge) -> Self {
+        self.badge = Some(badge);
+        self
+    }
+
+    pub fn size_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.size_text = Some(text.into());
+        self
+    }
+
+    pub fn icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn disabled_reason(mut self, reason: impl Into<SharedString>) -> Self {
+        self.disabled_reason = Some(reason.into());
+        self
+    }
+}
+
+type CardChangeHandler<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
+
+/// Stable's framed radio card / table group (`AppRadioGroup variant="card" | "table"`).
+///
+/// Stateless `RenderOnce` control with roving focus, Up/Down/Left/Right/Home/End/Space/Enter
+/// navigation, permanent 1 px borders, inset focus rings, and fixed-width trailing size text.
+#[allow(dead_code)]
+#[derive(IntoElement)]
+pub struct RadioCardGroup<T: Clone + PartialEq + 'static> {
+    id: ElementId,
+    legend: SharedString,
+    hide_legend: bool,
+    options: Vec<RadioCard<T>>,
+    selected: Option<T>,
+    variant: RadioCardVariant,
+    indicator: RadioIndicator,
+    compact: bool,
+    disabled: bool,
+    on_change: Option<CardChangeHandler<T>>,
+}
+
+#[allow(dead_code)]
+impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
+    pub fn new(
+        id: impl Into<ElementId>,
+        legend: impl Into<SharedString>,
+        options: Vec<RadioCard<T>>,
+        selected: Option<T>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            legend: legend.into(),
+            hide_legend: false,
+            options,
+            selected,
+            variant: RadioCardVariant::Table,
+            indicator: RadioIndicator::Start,
+            compact: false,
+            disabled: false,
+            on_change: None,
+        }
+    }
+
+    pub fn hide_legend(mut self, hide: bool) -> Self {
+        self.hide_legend = hide;
+        self
+    }
+
+    pub fn variant(mut self, variant: RadioCardVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub fn indicator(mut self, indicator: RadioIndicator) -> Self {
+        self.indicator = indicator;
+        self
+    }
+
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_change(mut self, handler: impl Fn(T, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+#[allow(dead_code)]
+fn next_enabled_card<T>(
+    options: &[RadioCard<T>],
+    current: usize,
+    delta: isize,
+    group_disabled: bool,
+) -> Option<usize> {
+    if group_disabled || options.is_empty() {
+        return None;
+    }
+    let len = options.len();
+    for step in 1..=len {
+        let idx = ((current as isize + delta * step as isize).rem_euclid(len as isize)) as usize;
+        if !options[idx].disabled {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+fn edge_enabled_card<T>(
+    options: &[RadioCard<T>],
+    last: bool,
+    group_disabled: bool,
+) -> Option<usize> {
+    if group_disabled {
+        return None;
+    }
+    if last {
+        options.iter().rposition(|o| !o.disabled)
+    } else {
+        options.iter().position(|o| !o.disabled)
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (dark, scale) = cx
+            .try_global::<Settings>()
+            .map_or((false, 1.0), |settings| {
+                (settings.active.dark, settings.active.scale())
+            });
+        let theme = Theme::new(dark);
+        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let s = |v: f32| px(v * scale);
+
+        let field_border: Hsla = rgba(palette.field_border).into();
+        let selected_bg: Hsla = rgba(palette.choice_selected_bg).into();
+        let selected_border: Hsla = rgba(palette.choice_selected_border).into();
+        let hover_bg: Hsla = match self.variant {
+            RadioCardVariant::Table => rgba(palette.toolbar_control_hover_bg).into(),
+            RadioCardVariant::Card => Hsla::from(rgba(palette.bg_elevated)).opacity(0.5),
+        };
+        let group_disabled = self.disabled;
+        let selected_ix = self
+            .selected
+            .as_ref()
+            .and_then(|sel| self.options.iter().position(|o| &o.value == sel))
+            .or_else(|| self.options.iter().position(|o| !o.disabled))
+            .unwrap_or(0);
+
+        let handles: Vec<FocusHandle> = (0..self.options.len())
+            .map(|ix| {
+                let key = (self.id.clone(), SharedString::from(format!("card-{ix}")));
+                let is_tab_stop =
+                    !group_disabled && !self.options[ix].disabled && ix == selected_ix;
+                window
+                    .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
+                    .read(cx)
+                    .clone()
+                    .tab_stop(is_tab_stop)
+            })
+            .collect();
+
+        let is_table = self.variant == RadioCardVariant::Table;
+        let pad_block = if self.compact {
+            tokens::SPACE_6XL
+        } else if is_table {
+            tokens::SPACE_9XL
+        } else {
+            tokens::SPACE_10XL
+        };
+        let dot_size = if self.compact {
+            tokens::ICON_SIZE_XS
+        } else {
+            tokens::CONTROL_ICON_SM
+        };
+        let inner_dot = if self.compact {
+            tokens::SPACE_SM
+        } else {
+            tokens::SPACE_LG
+        };
+
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .when(!is_table, |el| el.gap(s(tokens::SPACE_3XL)));
+
+        let count = self.options.len();
+        let all_options = self.options;
+        for (ix, opt) in all_options.iter().enumerate() {
+            let is_selected = self.selected.as_ref() == Some(&opt.value);
+            let item_disabled = group_disabled || opt.disabled;
+            let handle = handles[ix].clone();
+            let focused = handle.is_focused(window);
+            let value = opt.value.clone();
+            let on_click = self.on_change.clone();
+            let on_key = self.on_change.clone();
+            let nav_options = all_options.clone();
+            let nav_handles = handles.clone();
+            let click_focus = handle.clone();
+
+            let (bg, border) = if is_selected {
+                (
+                    selected_bg,
+                    if is_table {
+                        field_border
+                    } else {
+                        selected_border
+                    },
+                )
+            } else {
+                (
+                    theme.chrome,
+                    if is_table { field_border } else { theme.border },
+                )
+            };
+
+            let mut a11y_desc_parts = Vec::new();
+            if let Some(desc) = &opt.description {
+                a11y_desc_parts.push(desc.as_ref());
+            }
+            if let Some(size_text) = &opt.size_text {
+                a11y_desc_parts.push(size_text.as_ref());
+            }
+            if item_disabled && let Some(reason) = &opt.disabled_reason {
+                a11y_desc_parts.push(reason.as_ref());
+            }
+            let a11y_desc = (!a11y_desc_parts.is_empty()).then(|| a11y_desc_parts.join(". "));
+
+            let mut card = div()
+                .id((self.id.clone(), SharedString::from(ix.to_string())))
+                .debug_selector(|| format!("{}-{ix}", self.id))
+                .role(Role::RadioButton)
+                .aria_label(opt.title.clone())
+                .aria_selected(is_selected)
+                .aria_toggled(if is_selected {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .when_some(a11y_desc, |el, desc| el.aria_description(desc))
+                .track_focus(&handle)
+                .relative()
+                .flex()
+                .items_start()
+                .w_full()
+                .min_w_0()
+                .p(s(pad_block))
+                .gap(s(tokens::SPACE_3XL))
+                .border_1()
+                .border_color(border)
+                .bg(bg)
+                .when(is_table && ix > 0, |el| el.mt(px(-1.)))
+                .when(is_table && ix == 0, |el| {
+                    el.rounded_t(s(tokens::CONTROL_RADIUS))
+                })
+                .when(is_table && ix + 1 == count, |el| {
+                    el.rounded_b(s(tokens::CONTROL_RADIUS))
+                })
+                .when(!is_table, |el| el.rounded(s(tokens::RADIUS_2XL)))
+                .when(item_disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
+                .when(!item_disabled, |el| el.cursor_pointer())
+                .when(!item_disabled && !is_selected, |el| {
+                    let hover_border = if is_table {
+                        field_border
+                    } else {
+                        theme.strong_border
+                    };
+                    el.hover(move |st| st.bg(hover_bg).border_color(hover_border))
+                })
+                .when(focused && !item_disabled, |el| {
+                    el.shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), theme.primary)
+                            .spread_radius(s(tokens::DROP_INDICATOR_HEIGHT))
+                            .inset(),
+                    ])
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, window, cx| {
+                    if item_disabled {
+                        return;
+                    }
+                    window.focus(&click_focus, cx);
+                    if !is_selected && let Some(handler) = &on_click {
+                        handler(value.clone(), window, cx);
+                    }
+                })
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if group_disabled {
+                        return;
+                    }
+                    let target = match event.keystroke.key.as_str() {
+                        "down" | "right" => next_enabled_card(&nav_options, ix, 1, group_disabled),
+                        "up" | "left" => next_enabled_card(&nav_options, ix, -1, group_disabled),
+                        "home" => edge_enabled_card(&nav_options, false, group_disabled),
+                        "end" => edge_enabled_card(&nav_options, true, group_disabled),
+                        "space" | "enter" if !item_disabled => Some(ix),
+                        _ => None,
+                    };
+                    if let Some(next_ix) = target {
+                        cx.stop_propagation();
+                        window.focus(&nav_handles[next_ix], cx);
+                        if let Some(handler) = &on_key {
+                            handler(nav_options[next_ix].value.clone(), window, cx);
+                        }
+                    }
+                });
+
+            if self.indicator == RadioIndicator::Start {
+                let circle = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(s(dot_size))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if is_selected {
+                        theme.primary
+                    } else {
+                        theme.strong_border
+                    })
+                    .bg(if is_selected {
+                        theme.primary
+                    } else {
+                        rgba(palette.surface_overlay).into()
+                    })
+                    .when(is_selected, |el| {
+                        el.child(div().size(s(inner_dot)).rounded_full().bg(rgba(palette.bg)))
+                    });
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(s(tokens::CONTROL_ICON_MD))
+                        .child(circle),
+                );
+            }
+
+            let mut header = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .min_w_0()
+                .gap(s(tokens::SPACE_SM));
+
+            let mut title_group = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .flex_1()
+                .min_w_0()
+                .gap(s(tokens::SPACE_SM));
+
+            if let Some(icon) = opt.icon {
+                title_group = title_group.child(
+                    svg()
+                        .path(icon)
+                        .size(s(tokens::CONTROL_ICON_SM))
+                        .flex_none()
+                        .text_color(if is_selected {
+                            theme.strong
+                        } else {
+                            theme.text
+                        }),
+                );
+            }
+
+            title_group = title_group.child(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                    .line_height(relative(tokens::LINE_HEIGHT_SM))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if item_disabled {
+                        theme.muted
+                    } else if is_selected {
+                        theme.strong
+                    } else {
+                        theme.text
+                    })
+                    .child(opt.title.clone()),
+            );
+
+            if let Some(badge) = opt.badge.clone() {
+                title_group = title_group.child(badge);
+            }
+
+            header = header.child(title_group);
+
+            if let Some(size_text) = &opt.size_text {
+                header = header.child(
+                    div()
+                        .flex_none()
+                        .font(font(tokens::FONT_MONO[0]))
+                        .text_size(s(tokens::TEXT_SIZE_KICKER))
+                        .line_height(relative(tokens::LINE_HEIGHT_SM))
+                        .text_color(theme.muted)
+                        .whitespace_nowrap()
+                        .child(size_text.clone()),
+                );
+            }
+
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(s(tokens::SPACE_3XS))
+                .child(header);
+
+            if let Some(desc) = &opt.description {
+                body = body.child(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_size(s(tokens::TEXT_SIZE_KICKER))
+                        .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                        .text_color(theme.muted)
+                        .child(desc.clone()),
+                );
+            }
+
+            if item_disabled && let Some(reason) = &opt.disabled_reason {
+                body = body.child(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                        .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                        .text_color(theme.dimmed)
+                        .child(reason.clone()),
+                );
+            }
+
+            card = card.child(body);
+            list = list.child(card);
+        }
+
+        div()
+            .id(self.id)
+            .role(Role::RadioGroup)
+            .aria_label(self.legend.clone())
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(s(tokens::SPACE_SM))
+            .when(!self.hide_legend, |el| {
+                el.child(
+                    div()
+                        .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                        .line_height(relative(tokens::LINE_HEIGHT_SM))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .child(self.legend),
+                )
+            })
+            .child(list)
+    }
+}
 
 type Press = Box<dyn Fn(&mut Window, &mut App)>;
 
@@ -316,5 +1022,86 @@ mod tests {
         cx.simulate_click(button.center(), Modifiers::none());
         cx.run_until_parked();
         assert_eq!(*cx.read(|cx| host.read(cx).0.clone()).borrow(), [0, 1, 2]);
+    }
+
+    #[gpui::test]
+    fn radio_card_group_navigates_with_keys_and_never_shifts_bounds(cx: &mut TestAppContext) {
+        use super::{Badge, BadgeTone, RadioCard, RadioCardGroup, RadioCardVariant};
+        use gpui::VisualTestContext;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Preset {
+            Balanced,
+            Compact,
+            Lossless,
+        }
+
+        struct CardHost {
+            selected: Preset,
+        }
+
+        impl Render for CardHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let view = cx.entity();
+                div().p(px(12.)).w(px(360.)).child(
+                    RadioCardGroup::new(
+                        "presets",
+                        "Optimization preset",
+                        vec![
+                            RadioCard::new(Preset::Balanced, "Balanced")
+                                .description("Good quality at smaller size")
+                                .badge(Badge::new("Recommended").tone(BadgeTone::Primary))
+                                .size_text("~1.4 MB"),
+                            RadioCard::new(Preset::Compact, "Compact")
+                                .description("Smaller file for sharing")
+                                .size_text("~680 KB"),
+                            RadioCard::new(Preset::Lossless, "Lossless")
+                                .description("No image recompression")
+                                .disabled(true)
+                                .disabled_reason("Already minimal"),
+                        ],
+                        Some(self.selected),
+                    )
+                    .variant(RadioCardVariant::Table)
+                    .on_change(move |next, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.selected = next;
+                            cx.notify();
+                        });
+                    }),
+                )
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            ui::install(cx);
+        });
+        let handle = cx.open_window(size(px(400.), px(320.)), |_, _| CardHost {
+            selected: Preset::Balanced,
+        });
+        let view = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let first = cx.debug_bounds("presets-0").unwrap();
+        let second = cx.debug_bounds("presets-1").unwrap();
+
+        // Click selects Compact without shifting either card.
+        cx.simulate_click(second.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |h, _| h.selected), Preset::Compact);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("presets-0").unwrap(), first);
+        assert_eq!(cx.debug_bounds("presets-1").unwrap(), second);
+
+        // Down skips the disabled Lossless card and wraps back to Balanced.
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |h, _| h.selected), Preset::Balanced);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("presets-0").unwrap(), first);
+        assert_eq!(cx.debug_bounds("presets-1").unwrap(), second);
     }
 }

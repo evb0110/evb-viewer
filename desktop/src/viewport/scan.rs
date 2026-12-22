@@ -5321,9 +5321,6 @@ impl Viewer {
         } else {
             ToastLifetime::Default
         });
-        if warning {
-            item = item.details(line.clone()).copy_text(line);
-        }
         let weak = shared.downgrade();
         item = item.on_dismiss(move |_, cx| {
             let _ = weak.update(cx, |document, cx| {

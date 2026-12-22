@@ -492,6 +492,28 @@ impl Field {
         field
     }
 
+    /// A frameless single-line numeric input for `ui::NumberField`, using the
+    /// monospace face so stepping digits never shifts surrounding layout.
+    #[allow(dead_code)]
+    pub(crate) fn inline_number(
+        text: &str,
+        label: String,
+        centered: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut field = Self::search(text, cx).with_inline_style();
+        field.label = Some(label);
+        field.font_size = tokens::TEXT_SIZE_BODY_SM;
+        field.line_height = tokens::CONTROL_LINE_HEIGHT_SM;
+        field.font_family = Some(tokens::FONT_MONO[0]);
+        field.align = if centered {
+            TextAlign::Center
+        } else {
+            TextAlign::Left
+        };
+        field
+    }
+
     /// Switches an existing single-line field (such as `Field::range` or
     /// `Field::search`) to the frameless 14 px / 20 px inline style used by
     /// `ui::SearchField` and `ui::text_field`.
