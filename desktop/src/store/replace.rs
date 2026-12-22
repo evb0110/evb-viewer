@@ -469,12 +469,18 @@ fn retry_before_displacement(
     })
 }
 
-/// `atomicReplace`: installs `temp` at `destination`. With `backup`, the replaced file is kept there.
+pub enum Target<'a> {
+    Any,
+    Missing,
+    BackUp(&'a Path),
+}
+
+/// `atomicReplace`: installs `temp` at `destination`. `BackUp` retains the replaced file.
 /// `assert_current` runs after the staged bytes are durable and before anything is displaced.
 pub fn atomic_replace(
     temp: &Path,
     destination: &Path,
-    backup: Option<&Path>,
+    target: Target<'_>,
     assert_current: &mut dyn FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
     fsio::assert_no_symlink(temp)?;
@@ -485,7 +491,15 @@ pub fn atomic_replace(
     prepare(temp, destination)?;
     assert_current()?;
     drill::point("s4-checked")?;
-    if let Some(backup) = backup {
+    if matches!(target, Target::Missing) {
+        match fsio::move_to_missing(temp, destination, false) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(changed()),
+            result => result?,
+        }
+        fsio::sync_parent(destination);
+        return Ok(());
+    }
+    if let Target::BackUp(backup) = target {
         fsio::assert_no_symlink(backup)?;
         if !cfg!(windows) && drill::point("s4-exchange").is_ok() && exchange(temp, destination) {
             drill::point("s4-exchanged")?;
@@ -622,7 +636,7 @@ mod tests {
             let temp = dir.join(format!(".staged-{total_len}.tmp"));
             let payload = format!("payload-{total_len}");
             fs::write(&temp, payload.as_bytes()).unwrap();
-            atomic_replace(&temp, &dest, None, &mut || Ok(()))
+            atomic_replace(&temp, &dest, Target::Any, &mut || Ok(()))
                 .unwrap_or_else(|err| panic!("len {total_len} failed: {err}"));
             assert_eq!(fs::read(&dest).unwrap(), payload.as_bytes());
         }

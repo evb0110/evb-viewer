@@ -158,6 +158,7 @@ pub struct SaveOptions<'a> {
     pub commit: Option<Mutation<'a>>,
     /// A new destination: Save As.
     pub save_as: Option<&'a Path>,
+    pub save_as_expected: publication::Expected,
 }
 
 #[derive(Default)]
@@ -651,7 +652,7 @@ impl DocumentDirectory {
             Vec::new()
         };
         let baseline = revision.witness.clone().or(manifest.baseline.clone());
-        self.commit_with(
+        if let Err(error) = self.commit_with(
             Manifest {
                 next: id + 1,
                 current: Some(revision.clone()),
@@ -662,7 +663,15 @@ impl DocumentDirectory {
                 ..manifest
             },
             false,
-        )?;
+        ) {
+            if self.manifest.current.as_ref() != Some(&revision) {
+                return Err(error);
+            }
+            log::warn!(
+                "Document revision {} committed with a sync error: {error}",
+                revision.id
+            );
+        }
         Ok(MutationResult::Committed(revision))
     }
 
@@ -993,6 +1002,7 @@ impl DocumentDirectory {
             byte_revision,
             commit,
             save_as,
+            save_as_expected,
         } = options;
         // S0: refusals that need no effect come first, so a refused Save leaves the edits where they were.
         let resolved_target = match save_as {
@@ -1044,10 +1054,7 @@ impl DocumentDirectory {
                     && !witness::same(pre.witness.as_deref(), manifest.baseline.as_deref())
             });
             let mut unsettled = manifest.unsettled.clone().unwrap_or_default();
-            unsettled.push(PendingPublish {
-                baseline: None,
-                ..pre
-            });
+            unsettled.push(pre);
             let current = manifest.current.clone().map(|current| {
                 if clear_staged {
                     Revision {
@@ -1091,7 +1098,11 @@ impl DocumentDirectory {
             return Ok(saved_result(Some(current)));
         }
         self.keep_destination_revision()?;
-        let expected = if save_as.is_none() { baseline } else { None };
+        let expected = if save_as.is_some() {
+            save_as_expected
+        } else {
+            baseline.map_or(publication::Expected::Any, publication::Expected::Version)
+        };
         let result = self.publish_revision(
             current,
             PathBuf::from(destination),
@@ -1162,13 +1173,13 @@ impl DocumentDirectory {
         Ok(())
     }
 
-    /// S3 to S5: publishes `current` to `destination`, checked against `expected` unless `None`, and
+    /// S3 to S5: publishes `current` to `destination`, checked against `expected`, and
     /// acknowledges the result. The pending publish records the staging file, then the staged witness.
     fn publish_revision(
         &mut self,
         current: Revision,
         destination: PathBuf,
-        expected: Option<String>,
+        expected: publication::Expected,
         save_as: bool,
     ) -> Result<SaveResult, StoreError> {
         struct Progress {
@@ -1196,7 +1207,7 @@ impl DocumentDirectory {
                 let mut unsettled = manifest.unsettled.clone();
                 if let Some(earlier) = earlier {
                     unsettled.get_or_insert_with(Vec::new).push(PendingPublish {
-                        baseline: manifest.baseline.clone(),
+                        baseline: earlier.baseline.or(manifest.baseline.clone()),
                         ..earlier
                     });
                 }
@@ -1215,13 +1226,14 @@ impl DocumentDirectory {
                     path: &source_path,
                     length: current.length,
                 },
-                expected.as_deref(),
+                &expected,
                 publication::Journal {
                     reserve: &mut |temp| {
                         record(
                             PendingPublish {
                                 destination: destination_text.clone(),
                                 temp: Some(temp.to_string_lossy().into_owned()),
+                                baseline: expected.version().map(str::to_owned),
                                 ..PendingPublish::default()
                             },
                             current.clone(),

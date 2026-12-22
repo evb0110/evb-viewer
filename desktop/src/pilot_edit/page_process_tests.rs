@@ -375,6 +375,40 @@ fn page_operation_reports_the_new_order_when_pruning_old_revisions_fails() {
     assert_eq!(numbers(&current(&check)), ["3"]);
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn page_operation_keeps_view_and_store_in_step_after_directory_sync_fails() {
+    use crate::store::directory::DocumentDirectory;
+    use crate::store::drill::{Forced, testing};
+
+    let mut check = check("page-directory-sync", 4);
+    run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+    testing::on("atomic-directory-sync", || {
+        Err(std::io::Error::other(Forced))
+    });
+    let moved = run(
+        &mut check,
+        PageOp::Move {
+            pages: vec![2],
+            insert_at: 0,
+        },
+    );
+    testing::clear();
+
+    assert!(matches!(moved.unwrap(), Paged::Done));
+    assert_eq!(numbers(&current(&check)), ["4", "2", "3"]);
+    let view_map = check.edits.moved().unwrap();
+    assert_eq!(view_map.map(2), Some(0));
+
+    run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+    assert_eq!(numbers(&current(&check)), ["2", "3"]);
+    let store = check.edits.document.store.clone().unwrap();
+    let id = check.edits.directory_id().unwrap();
+    drop(check);
+    let reopened = DocumentDirectory::open(&store, &id).unwrap();
+    assert_eq!(numbers(&reopened.lease_current().unwrap().path), ["2", "3"]);
+}
+
 /// Section 9.2's page-index control: rotation indices are zero-based, extraction pages one-based. On
 /// three visibly numbered pages, page 1 is index 0 and page 3 index 2; the unaffected pages stay.
 #[test]
