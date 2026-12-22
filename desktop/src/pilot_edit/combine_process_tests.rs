@@ -293,7 +293,7 @@ fn images_insert_as_pages_in_their_order_and_undo_removes_them() {
 #[test]
 #[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR, qpdf and pdftotext"]
 fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
-    let (docs, _store) = root("optimize");
+    let (docs, store) = root("optimize");
     let supervisor = jobs::app().unwrap();
     let stop = jobs::Stop::default();
     // A scan-like PDF: two large photographic pages, losslessly compressed.
@@ -326,9 +326,26 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
     assert!(candidate.optimized < candidate.original && candidate.pages == 2);
     assert_eq!(candidate.original, original.len() as u64);
     // Save Copy never writes the document's own file, and writes a new one whole.
-    assert!(optimize::save_copy(&candidate.output.path, &source, &source).is_err());
+    let strings = crate::shell::catalog::Strings::default();
+    assert!(
+        crate::output::optimize::Copy::select(
+            source.clone(),
+            &[source.as_path()],
+            store.root(),
+            &strings
+        )
+        .is_err()
+    );
     let copy = docs.join(optimize::copy_name(&source));
-    optimize::save_copy(&candidate.output.path, &copy, &source).unwrap();
+    crate::output::optimize::Copy::select(
+        copy.clone(),
+        &[source.as_path()],
+        store.root(),
+        &strings,
+    )
+    .unwrap()
+    .write(&candidate.output.path, &strings)
+    .unwrap();
     assert!(qpdf_check(&copy));
     assert_eq!(engine::read_page_sizes(&copy).unwrap().pages.len(), 2);
     assert_eq!(fs::metadata(&copy).unwrap().len(), candidate.optimized);
@@ -522,7 +539,7 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
 #[test]
 #[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR, qpdf and pdftotext"]
 fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
-    let (docs, _store) = root("optimize-control");
+    let (docs, store) = root("optimize-control");
     let supervisor = jobs::app().unwrap();
     let stop = jobs::Stop::default();
     // P04's control with compressible areas and image content (section 18 fixtures).
@@ -650,8 +667,18 @@ fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
     assert!(matches!(stopped, Err(None)), "a stop during the run wins");
 
     // A destination that cannot be written writes nothing and leaves the source.
+    let strings = crate::shell::catalog::Strings::default();
     let missing = docs.join("missing-folder").join("copy.pdf");
-    assert!(optimize::save_copy(copy, &missing, &source).is_err());
+    assert!(
+        crate::output::optimize::Copy::select(
+            missing.clone(),
+            &[source.as_path()],
+            store.root(),
+            &strings
+        )
+        .and_then(|target| target.write(copy, &strings))
+        .is_err()
+    );
     assert!(!missing.exists());
     assert_eq!(
         fs::read(&source).unwrap(),
