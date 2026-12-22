@@ -17,7 +17,7 @@ use crate::{
     ocr::session::fill,
     scan::{
         findings, job,
-        settings::{Half, Options, OutputMode, PageOverride, PictureZoneLayer},
+        settings::{Half, Options, OutputMode, PageOverride, PictureZoneLayer, ReadingOrder},
     },
     shell::{settings::Settings, theme::Theme},
     ui::{
@@ -506,6 +506,19 @@ pub(super) fn fit_with_shared_scale(
         ),
         size(px(w), px(h)),
     )
+}
+
+/// Returns Cleaned outputs in display order: physical order (`[Left, Right]`) for LTR and
+/// reversed (`[Right, Left]`) for RTL spreads (`PreviewShell.vue:2172`). Original stays physical.
+pub(super) fn ordered_cleaned_outputs(
+    outputs: &[Shown],
+    reading_order: ReadingOrder,
+) -> Vec<&Shown> {
+    if reading_order == ReadingOrder::Rtl && outputs.len() > 1 {
+        outputs.iter().rev().collect()
+    } else {
+        outputs.iter().collect()
+    }
 }
 
 /// Fits 1 cleaned output or a 2-half spread as separate sheets in equal half-columns separated by a
@@ -1992,13 +2005,15 @@ impl Viewer {
                     active_alignment: crate::scan::settings::Alignment,
                 }
 
-                let mut canvas_sizes: Vec<(f32, f32)> = Vec::with_capacity(shown.outputs.len());
-                let mut output_halves: Vec<Half> = Vec::with_capacity(shown.outputs.len());
+                let ordered_outputs =
+                    ordered_cleaned_outputs(&shown.outputs, options.reading_order);
+                let mut canvas_sizes: Vec<(f32, f32)> = Vec::with_capacity(ordered_outputs.len());
+                let mut output_halves: Vec<Half> = Vec::with_capacity(ordered_outputs.len());
                 let mut paint_outputs: Vec<CleanedOutputPaint> =
-                    Vec::with_capacity(shown.outputs.len());
-                let mut labels: Vec<String> = Vec::with_capacity(shown.outputs.len());
+                    Vec::with_capacity(ordered_outputs.len());
+                let mut labels: Vec<String> = Vec::with_capacity(ordered_outputs.len());
 
-                for output in &shown.outputs {
+                for output in ordered_outputs {
                     let half = output.half;
                     canvas_sizes.push(output.canvas_size);
                     output_halves.push(half);
@@ -2059,12 +2074,18 @@ impl Viewer {
                     options.crop && !options.preserve_original_quality && !self.scan.zone_editing;
                 let margin_guide = self.scan.margin_boundary_visible;
                 let cutter_dragging = self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved);
+                let cutter_sign =
+                    if options.reading_order == ReadingOrder::Rtl && shown.outputs.len() > 1 {
+                        -1.0_f32
+                    } else {
+                        1.0_f32
+                    };
                 let cutter_drag_offset = self
                     .scan
                     .cutter_drag
                     .as_ref()
                     .filter(|d| d.moved)
-                    .map(|d| (d.now_x - d.start_x) as f32);
+                    .map(|d| (d.now_x - d.start_x) as f32 * cutter_sign);
                 let zoom = self.scan.zoom;
                 let pan = self.scan.pan;
                 let entity_clean = entity.clone();

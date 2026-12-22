@@ -3961,4 +3961,152 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn rtl_cleaned_view_shows_right_half_first_and_mirrors_cleaned_cutter_drag(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-rtl-cleaned-order", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
+                let make_half = |half: Half, rx: f64| Shown {
+                    half,
+                    image: img.clone(),
+                    canvas_size: (200.0, 300.0),
+                    mode: OutputMode::Bw,
+                    region: Area {
+                        x: rx,
+                        y: 0.0,
+                        w: 0.5,
+                        h: 1.0,
+                    },
+                    content: Some(Area {
+                        x: rx + 0.05,
+                        y: 0.1,
+                        w: 0.4,
+                        h: 0.8,
+                    }),
+                    canvas_content: Area {
+                        x: 0.1,
+                        y: 0.1,
+                        w: 0.8,
+                        h: 0.8,
+                    },
+                    fold_clip: (0.0, 0.0),
+                };
+                let outputs = vec![make_half(Half::Left, 0.0), make_half(Half::Right, 0.5)];
+                assert_eq!(
+                    preview::ordered_cleaned_outputs(&outputs, crate::scan::settings::ReadingOrder::Ltr)
+                        .iter()
+                        .map(|o| o.half)
+                        .collect::<Vec<_>>(),
+                    vec![Half::Left, Half::Right]
+                );
+                assert_eq!(
+                    preview::ordered_cleaned_outputs(&outputs, crate::scan::settings::ReadingOrder::Rtl)
+                        .iter()
+                        .map(|o| o.half)
+                        .collect::<Vec<_>>(),
+                    vec![Half::Right, Half::Left]
+                );
+
+                viewer.scan.shown = Some(Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation: 0,
+                    },
+                    original: img,
+                    turned: (400, 300),
+                    rotation: 0,
+                    outputs,
+                    detected: true,
+                }));
+
+                // Switch to RTL reading order and verify Cleaned layout places Right left of Left.
+                viewer.scan_edit(
+                    |o| o.reading_order = crate::scan::settings::ReadingOrder::Rtl,
+                    cx,
+                );
+                let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(500.)));
+                let (halves, sizes): (Vec<Half>, Vec<(f32, f32)>) = {
+                    let ordered = preview::ordered_cleaned_outputs(
+                        &viewer.scan.shown.as_ref().unwrap().outputs,
+                        viewer.scan_options(cx).reading_order,
+                    );
+                    (
+                        ordered.iter().map(|o| o.half).collect(),
+                        ordered.iter().map(|o| o.canvas_size).collect(),
+                    )
+                };
+                let (_, _, rects) = preview::fit_cleaned_spread(stage, &sizes, 1.0, (0.0, 0.0));
+                viewer.scan.output_bounds.clear();
+                for (&half, &r) in halves.iter().zip(rects.iter()) {
+                    viewer.scan_output_painted(half, r);
+                }
+                let right_rect = viewer
+                    .scan
+                    .output_bounds
+                    .iter()
+                    .find(|(h, _)| *h == Half::Right)
+                    .unwrap()
+                    .1;
+                let left_rect = viewer
+                    .scan
+                    .output_bounds
+                    .iter()
+                    .find(|(h, _)| *h == Half::Left)
+                    .unwrap()
+                    .1;
+                assert!(
+                    right_rect.right() < left_rect.left(),
+                    "RTL Cleaned view must place Right sheet left of Left sheet: right={right_rect:?} left={left_rect:?}"
+                );
+                assert_eq!(
+                    viewer.scan_cleaned_half_at(right_rect.center()),
+                    Some(Half::Right),
+                    "hit testing left slot in RTL must still resolve Half::Right"
+                );
+
+                // Dragging the Cleaned divider rightward in RTL widens the Right sheet (on the
+                // left side of screen), so physical `manual_split` must decrease below 0.5.
+                let cutter = overlays::CutterLine::for_cleaned_spread(rects[0], rects[1], None).unwrap();
+                viewer.scan.preview_ui.stage_bounds = Some(stage);
+                viewer.scan.preview_ui.cleaned_cutter = Some(cutter);
+                let press = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(cutter.x, cutter.top + px(50.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(viewer.scan_cleaned_cutter_press(&press, false, cx));
+                let drag_px = f32::from(cutter.span_width) * 0.10;
+                assert!(viewer.scan_cleaned_cutter_move(
+                    &gpui::MouseMoveEvent {
+                        position: point(cutter.x + px(drag_px), cutter.top + px(50.)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: gpui::Modifiers::none(),
+                    },
+                    cx,
+                ));
+                assert!(viewer.scan_cleaned_cutter_release(cx));
+                let split = viewer
+                    .scan_options(cx)
+                    .page(1)
+                    .manual_split
+                    .expect("expected manual split after RTL Cleaned divider drag")
+                    .x_normalized;
+                assert!(
+                    (split - 0.4).abs() < 1e-3,
+                    "dragging Cleaned divider right by 10% in RTL should set split ~0.40, got {split}"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

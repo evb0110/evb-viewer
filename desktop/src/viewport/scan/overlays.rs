@@ -9,8 +9,8 @@ use crate::scan::{
     findings,
     job::{self, Layout},
     settings::{
-        Alignment, Half, PageLayout, PageOverride, PictureZone, PictureZoneLayer, Rect, Split,
-        ZonePolygon,
+        Alignment, Half, PageLayout, PageOverride, PictureZone, PictureZoneLayer, ReadingOrder,
+        Rect, Split, ZonePolygon,
     },
 };
 use crate::ui::tokens;
@@ -1548,6 +1548,11 @@ impl Viewer {
         let Some(line) = self.scan.preview_ui.cleaned_cutter else {
             return false;
         };
+        let rtl_spread = self.scan_options(cx).reading_order == ReadingOrder::Rtl
+            && self
+                .scan_current_preview()
+                .is_some_and(|sh| sh.outputs.len() > 1);
+        let sign = if rtl_spread { -1.0 } else { 1.0 };
         let Some(cutter) = &mut self.scan.cutter_drag else {
             return false;
         };
@@ -1560,7 +1565,7 @@ impl Viewer {
         cutter.moved = true;
         let cw = f32::from(line.span_width).max(1.0);
         let dx = f64::from(delta_px / cw);
-        let next_x = clamp_split_x(start_x + dx);
+        let next_x = clamp_split_x(start_x + sign * dx);
         let changed = (next_x - cutter.now_x).abs() > 1e-6;
         if changed {
             cutter.now_x = next_x;
