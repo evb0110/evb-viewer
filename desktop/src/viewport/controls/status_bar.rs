@@ -457,6 +457,7 @@ impl Viewer {
 
         div()
             .id("status-bar")
+            .debug_selector(|| "status-bar".to_owned())
             .role(Role::Status)
             .flex_none()
             .flex()

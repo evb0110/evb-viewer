@@ -4116,10 +4116,39 @@ fn an_xfa_form_is_announced_once_until_its_notice_is_closed(cx: &mut gpui::TestA
     });
     assert_eq!(item.description.as_deref(), Some(description.as_str()));
 
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_window_decorations_change(
+        handle.window(),
+        gpui::Decorations::Client {
+            tiling: gpui::Tiling::default(),
+        },
+    );
+    view.update(|window, cx| {
+        cx.global_mut::<Settings>()
+            .active
+            .set_scale_override_for_test(Some(1.25));
+        window.draw(cx).clear(cx);
+    });
+    let toast = view.debug_bounds("toast-stack").unwrap();
+    let status = view.debug_bounds("status-bar").unwrap();
+    let toolbar = view.debug_bounds("reader-toolbar").unwrap();
+    assert!(
+        toast.bottom() < status.top(),
+        "{toast:?} overlaps {status:?}"
+    );
+    assert!(
+        toast.top() > toolbar.bottom(),
+        "{toast:?} overlaps {toolbar:?}"
+    );
+
     let dismiss = item.on_dismiss.expect("the notice can be closed");
     handle
-        .update(cx, |_, window, cx| dismiss(window, cx))
+        .update(&mut view, |_, window, cx| dismiss(window, cx))
         .unwrap();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds("toast-stack").is_none());
+    assert_eq!(view.debug_bounds("status-bar"), Some(status));
+    assert_eq!(view.debug_bounds("reader-toolbar"), Some(toolbar));
     assert!(notice(cx).is_none(), "a closed notice stays closed");
 }
 
