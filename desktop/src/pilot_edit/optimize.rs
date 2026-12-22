@@ -32,6 +32,19 @@ pub const PRESETS: [(&str, &str); 5] = [
     ("blackAndWhite", "optimizePdf.presets.blackAndWhite.label"),
 ];
 
+/// Translation key for a preset's description (`optimizePdf.presets.*.description`).
+#[allow(dead_code)]
+pub fn preset_description(index: usize) -> &'static str {
+    match PRESETS.get(index).map(|(id, _)| *id) {
+        Some("lossless") => "optimizePdf.presets.lossless.description",
+        Some("highQuality") => "optimizePdf.presets.highQuality.description",
+        Some("balancedScanned") => "optimizePdf.presets.balancedScanned.description",
+        Some("smallScanned") => "optimizePdf.presets.smallScanned.description",
+        Some("blackAndWhite") => "optimizePdf.presets.blackAndWhite.description",
+        _ => "optimizePdf.presets.lossless.description",
+    }
+}
+
 /// `PDF_OPTIMIZE_DPI_BOUNDS` and `PDF_OPTIMIZE_QUALITY_BOUNDS`.
 pub const DPI_BOUNDS: (u32, u32) = (72, 600);
 pub const QUALITY_BOUNDS: (u8, u8) = (30, 95);
@@ -353,6 +366,102 @@ pub fn difference(a: &image::RgbaImage, b: &image::RgbaImage) -> Option<f64> {
     Some(total as f64 / (u64::from(a.width()) * u64::from(a.height()) * 3) as f64)
 }
 
+/// Per-operation counts reported by the engine for a ready copy (`IPdfOptimizeDiagnostics`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Diagnostics {
+    pub replaced_pages: u32,
+    pub recompressed_images: u32,
+    pub flate_converted_images: u32,
+    pub lossless_jpeg_stripped: u32,
+    pub lossless_bilevel_reencoded: u32,
+    pub thumbnails_stripped: u32,
+}
+
+impl Diagnostics {
+    pub fn from_value(value: &Value) -> Self {
+        let count = |key: &str| value[key].as_u64().unwrap_or_default() as u32;
+        Self {
+            replaced_pages: count("replacedPages"),
+            recompressed_images: count("recompressedImages"),
+            flate_converted_images: count("flateConvertedImages"),
+            lossless_jpeg_stripped: count("losslessJpegStripped"),
+            lossless_bilevel_reencoded: count("losslessBilevelReencoded"),
+            thumbnails_stripped: count("thumbnailsStripped"),
+        }
+    }
+
+    /// Pages were replaced or images recompressed (`lossyWorkDone`).
+    pub fn lossy_work(self) -> bool {
+        self.replaced_pages > 0 || self.recompressed_images > 0 || self.flate_converted_images > 0
+    }
+
+    /// Combined lossless image optimizations (`losslessJpegStripped + losslessBilevelReencoded`).
+    pub fn lossless_images(self) -> u32 {
+        self.lossless_jpeg_stripped
+            .saturating_add(self.lossless_bilevel_reencoded)
+    }
+
+    /// Diagnostic chips matching `PdfOptimizeDialog.vue::diagnosticChips`.
+    #[allow(dead_code)]
+    pub fn chips(
+        self,
+        strings: &crate::shell::catalog::Strings,
+        optimized_pages: u32,
+        pdfa_removed: bool,
+    ) -> Vec<(&'static str, String)> {
+        let mut chips = Vec::new();
+        if optimized_pages > 0 {
+            chips.push((
+                "pagesOptimized",
+                strings
+                    .count("optimizePdf.ready.pagesOptimized", optimized_pages as usize)
+                    .replace(
+                        &optimized_pages.to_string(),
+                        &strings.format_uint(u64::from(optimized_pages)),
+                    ),
+            ));
+        }
+        if pdfa_removed {
+            chips.push((
+                "pdfaRemoved",
+                strings.text("optimizePdf.ready.pdfaRemoved").to_owned(),
+            ));
+        }
+        for (id, key, count) in [
+            (
+                "imagesRecompressed",
+                "optimizePdf.ready.imagesRecompressed",
+                self.recompressed_images,
+            ),
+            (
+                "flateConverted",
+                "optimizePdf.ready.flateConverted",
+                self.flate_converted_images,
+            ),
+            (
+                "losslessOptimized",
+                "optimizePdf.ready.losslessOptimized",
+                self.lossless_images(),
+            ),
+            (
+                "thumbnailsRemoved",
+                "optimizePdf.ready.thumbnailsRemoved",
+                self.thumbnails_stripped,
+            ),
+        ] {
+            if count > 0 {
+                chips.push((
+                    id,
+                    strings
+                        .count(key, count as usize)
+                        .replace(&count.to_string(), &strings.format_uint(u64::from(count))),
+                ));
+            }
+        }
+        chips
+    }
+}
+
 /// A valid copy smaller than its input, in scratch until it is saved or dropped.
 pub struct Candidate {
     pub output: jobs::Output,
@@ -362,8 +471,8 @@ pub struct Candidate {
     pub pages: u32,
     /// What made it.
     pub choice: Choice,
-    /// Pages were replaced or images recompressed (`lossyWorkDone`).
-    pub lossy_work: bool,
+    /// Per-operation counts reported by the engine for diagnostic chips and preview defaults.
+    pub diagnostics: Diagnostics,
     /// The pages the run changed (`changedPageNumbers`), 1-based.
     pub changed_pages: Vec<u32>,
 }
@@ -372,9 +481,27 @@ impl Candidate {
     /// A lossy run that changed no image and saved under 2% (`minimalLossySavings`).
     pub fn minimal_savings(&self) -> bool {
         self.choice.settings().lossy
-            && !self.lossy_work
+            && !self.diagnostics.lossy_work()
             && self.original > 0
             && self.optimized as f64 / self.original as f64 > 0.98
+    }
+
+    /// Whether the sample-page comparison opens automatically (`syncCandidateState` in Stable):
+    /// non-lossless runs that replaced pages or recompressed/converted images.
+    #[allow(dead_code)]
+    pub fn lossy_changed(&self) -> bool {
+        !matches!(self.choice, Choice::Preset(0)) && self.diagnostics.lossy_work()
+    }
+
+    /// Diagnostic chips matching `PdfOptimizeDialog.vue::diagnosticChips`.
+    #[allow(dead_code)]
+    pub fn diagnostic_chips(
+        &self,
+        strings: &crate::shell::catalog::Strings,
+        pdfa_removed: bool,
+    ) -> Vec<(&'static str, String)> {
+        self.diagnostics
+            .chips(strings, self.optimized_pages, pdfa_removed)
     }
 
     /// The pages a comparison offers: the sample page first, then the changed ones, else every page up to
@@ -476,13 +603,7 @@ pub fn optimize(
                 optimized_pages: number("optimizedPages").unwrap_or_default() as u32,
                 pages,
                 choice: choice.clone(),
-                lossy_work: [
-                    "replacedPages",
-                    "recompressedImages",
-                    "flateConvertedImages",
-                ]
-                .iter()
-                .any(|key| report["diagnostics"][*key].as_u64().unwrap_or_default() > 0),
+                diagnostics: Diagnostics::from_value(&report["diagnostics"]),
                 changed_pages: report["diagnostics"]["changedPageNumbers"]
                     .as_array()
                     .map(|pages| {
@@ -568,6 +689,24 @@ pub fn reduction(original: u64, optimized: u64) -> String {
     }
 }
 
+/// Locale-formatted reduction (`0%`, `<1%`, `N%`) matching the active interface language.
+#[allow(dead_code)]
+pub fn reduction_localized(
+    strings: &crate::shell::catalog::Strings,
+    original: u64,
+    optimized: u64,
+) -> String {
+    if original == 0 || optimized >= original {
+        return strings.format_percent(0);
+    }
+    let percent = (1. - optimized as f64 / original as f64) * 100.;
+    if percent < 1. {
+        format!("<{}", strings.format_percent(1))
+    } else {
+        strings.format_percent((percent.round() as i64).min(99))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,5 +739,44 @@ mod tests {
             copy_name(Path::new("/books/Scan.PDF")),
             "Scan-optimized.pdf"
         );
+    }
+
+    #[test]
+    fn diagnostics_parse_engine_fields_and_build_localized_chips() {
+        use crate::shell::catalog::{Strings, language};
+        let raw = json!({
+            "replacedPages": 0,
+            "recompressedImages": 12,
+            "flateConvertedImages": 3,
+            "losslessJpegStripped": 2,
+            "losslessBilevelReencoded": 4,
+            "thumbnailsStripped": 1,
+        });
+        let diagnostics = Diagnostics::from_value(&raw);
+        assert!(diagnostics.lossy_work());
+        assert_eq!(diagnostics.lossless_images(), 6);
+        let en = Strings::default();
+        let chips = diagnostics.chips(&en, 1_234, true);
+        let ids: Vec<&str> = chips.iter().map(|(id, _)| *id).collect();
+        assert_eq!(
+            ids,
+            [
+                "pagesOptimized",
+                "pdfaRemoved",
+                "imagesRecompressed",
+                "flateConverted",
+                "losslessOptimized",
+                "thumbnailsRemoved",
+            ]
+        );
+        assert!(chips[0].1.contains("1,234"));
+        let de = Strings::new(language("de"));
+        let de_chips = diagnostics.chips(&de, 1_234, false);
+        assert!(de_chips[0].1.contains("1.234"));
+        assert!(!de_chips.iter().any(|(id, _)| *id == "pdfaRemoved"));
+        assert_eq!(reduction_localized(&de, 1000, 300), "70\u{a0}%");
+        assert_eq!(reduction_localized(&de, 1000, 995), "<1\u{a0}%");
+        assert_eq!(reduction_localized(&de, 1000, 1000), "0\u{a0}%");
+        assert!(!Diagnostics::default().lossy_work());
     }
 }
