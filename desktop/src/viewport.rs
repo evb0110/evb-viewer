@@ -72,6 +72,7 @@ use gpui::{
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
+    collections::BTreeMap,
     fs,
     path::PathBuf,
     rc::Rc,
@@ -561,6 +562,8 @@ struct Frame {
     /// page's geometry (marks, annotations, notices) waits for its picture.
     /// A held zoom leaves this unset: its marks are placed on the shown picture.
     held: bool,
+    /// Stretched pictures fading out over their sharp pages, with opacity.
+    fading: Vec<(f32, StretchedImages)>,
     /// The zoom-to-area rectangle being dragged.
     area: Option<Bounds<Pixels>>,
 }
@@ -609,6 +612,34 @@ fn paint_shell_page_label(
         visible.origin.y + (visible.size.height - line_height) * 0.5,
     );
     let _ = shaped.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx);
+}
+
+/// The images as one element, as GPUI fades elements but not single images.
+fn fading_picture(
+    opacity: f32,
+    images: StretchedImages,
+    area: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> gpui::AnyElement {
+    let mut picture = div()
+        .size_full()
+        .opacity(opacity)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    for (bounds, image) in images {
+                        let _ =
+                            window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element();
+    picture.prepaint_as_root(area.origin, area.size.into(), window, cx);
+    picture
 }
 
 /// One scripted command. The script stands in for a user where no input
@@ -786,6 +817,9 @@ pub struct Viewer {
     /// The picture before a page turn, zoom or view mode change, shown until
     /// the new view is complete, cannot be drawn, or the hold's limit passes.
     page_turn_hold: Option<PageTurnHold>,
+    /// Pages shown stretched to another scale, until the sharp picture has
+    /// faded in.
+    stretched: BTreeMap<usize, Stretched>,
     /// Search marks the last paint drew.
     #[cfg(test)]
     painted_marks: usize,
@@ -809,6 +843,19 @@ struct PageTurnHold {
     pressed: bool,
     /// Started by the first paint of the hold; dropping the hold cancels it.
     deadline: Option<Task<()>>,
+}
+
+/// How long the sharp picture takes to replace a stretched one.
+const SHARPEN_FADE: Duration = Duration::from_millis(120);
+
+type StretchedImages = Vec<(Bounds<Pixels>, Arc<RenderImage>)>;
+
+struct Stretched {
+    page: Bounds<Pixels>,
+    images: StretchedImages,
+    sharp: bool,
+    /// Set by the first frame that is sharp in the same place.
+    since: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -1024,6 +1071,7 @@ impl Viewer {
             scan_loading: DelayedLoading::default(),
             last_complete_frame: None,
             page_turn_hold: None,
+            stretched: BTreeMap::new(),
             #[cfg(test)]
             painted_marks: 0,
         };
@@ -2141,6 +2189,9 @@ impl Viewer {
     fn clear_page_turn_hold(&mut self) {
         self.last_complete_frame = None;
         self.end_page_turn_hold();
+        for stretched in std::mem::take(&mut self.stretched).into_values() {
+            self.retire_unowned(stretched.images);
+        }
     }
 
     fn end_page_turn_hold(&mut self) {
@@ -2149,13 +2200,43 @@ impl Viewer {
         };
         // An image only the hold still owns was evicted meanwhile and painted
         // back into the window's atlas: it has to leave it again.
+        self.retire_unowned(hold.frame.images);
+    }
+
+    fn retire_unowned(&mut self, images: StretchedImages) {
         self.retired_stand_ins.extend(
-            hold.frame
-                .images
+            images
                 .into_iter()
                 .map(|(_, image)| image)
                 .filter(|image| Arc::strong_count(image) == 1),
         );
+    }
+
+    /// Fades each stretched picture out over the sharp one that replaced it
+    /// in the same place. Moved, held and unready pages do not fade.
+    fn fade_stretched(&mut self, placed: &[Placed], frame: &mut Frame, cx: &gpui::App) {
+        let now = cx.background_executor().now();
+        let instant = cx.reduce_motion() || self.page_turn_hold.is_some();
+        let [x1, y1, x2, y2] = crate::ui::tokens::EASE_OUT;
+        let ease = gpui_component::animation::cubic_bezier(x1, y1, x2, y2);
+        for (page, mut stretched) in std::mem::take(&mut self.stretched) {
+            let shown = !instant
+                && placed.iter().any(|placed| placed.page == page)
+                && frame.pages.contains(&stretched.page);
+            if shown && !stretched.sharp {
+                self.stretched.insert(page, stretched);
+                continue;
+            }
+            let since = *stretched.since.get_or_insert(now);
+            let elapsed = now.duration_since(since);
+            if shown && elapsed < SHARPEN_FADE {
+                let opacity = 1.0 - ease(elapsed.div_duration_f32(SHARPEN_FADE));
+                frame.fading.push((opacity, stretched.images.clone()));
+                self.stretched.insert(page, stretched);
+            } else {
+                self.retire_unowned(stretched.images);
+            }
+        }
     }
 
     fn start_page_turn_deadline(&mut self, cx: &mut Context<Self>) {
@@ -2965,8 +3046,9 @@ impl Viewer {
             self.plan(&placed, viewport, scale_factor, cx);
             self.send_requests(cx);
         }
-        let frame = self.frame(&placed, bounds, scale_factor);
+        let mut frame = self.frame(&placed, bounds, scale_factor);
         self.start_page_turn_deadline(cx);
+        self.fade_stretched(&placed, &mut frame, cx);
         if self.page_turn_hold.is_none() {
             if holding {
                 self.place_text(&places, bounds, read_notes);
@@ -4002,6 +4084,7 @@ impl Viewer {
             .retain(|page| page_plans.iter().any(|(placed, _, _)| placed.page == *page));
         let mut all_complete = !page_plans.is_empty();
         let mut cannot_draw = false;
+        let mut replaced = Vec::new();
         for (page, probe, page_keys) in page_plans {
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             let page_bounds = to_logical(x, y, f64::from(page.raster.0), f64::from(page.raster.1));
@@ -4076,8 +4159,13 @@ impl Viewer {
             {
                 document.page_settled(probe.page, generation);
             }
+            let first_image = frame.images.len();
+            let mut enlarged = false;
             match resolved {
                 Resolved::Complete(sharp) => {
+                    if let Some(stretched) = self.stretched.get_mut(&page.page) {
+                        stretched.sharp = true;
+                    }
                     for (key, image) in sharp {
                         let [tx, ty, tw, th] = key.rect.map(f64::from);
                         frame
@@ -4086,6 +4174,9 @@ impl Viewer {
                     }
                 }
                 Resolved::StandIns(stand_ins) => {
+                    enlarged = stand_ins.iter().all(|(key, _)| {
+                        key.scale != probe.scale && !document.tiles.is_thumbnail(key)
+                    });
                     for (key, image) in stand_ins {
                         let delta_rot = (360 + page.rotation - key.rotation) % 360;
                         let (rect, (rw, rh)) = tiles::rotate_rect(key.rect, key.raster, delta_rot);
@@ -4120,7 +4211,23 @@ impl Viewer {
                     frame.shell_labels.push((page_bounds, label));
                 }
             }
+            if enlarged {
+                let before = self.stretched.insert(
+                    page.page,
+                    Stretched {
+                        page: page_bounds,
+                        images: frame.images[first_image..]
+                            .iter()
+                            .map(|(bounds, image, _)| (*bounds, Arc::clone(image)))
+                            .collect(),
+                        sharp: false,
+                        since: None,
+                    },
+                );
+                replaced.extend(before.into_iter().flat_map(|before| before.images));
+            }
         }
+        self.retire_unowned(replaced);
         let pressed = self
             .page_turn_hold
             .as_ref()
@@ -4185,6 +4292,14 @@ impl Viewer {
             dropped.extend(document.tiles.frame_painted(&mut self.ledger));
             dropped.append(&mut document.dropped_stand_ins);
         }
+        // A picture still fading out leaves the atlas when its fade ends.
+        dropped.retain(|image| {
+            !self.stretched.values().any(|page| {
+                page.images
+                    .iter()
+                    .any(|(_, shown)| Arc::ptr_eq(shown, image))
+            })
+        });
         dropped.append(&mut self.retired_stand_ins);
         for tiles in &mut self.closing {
             dropped.extend(tiles.frame_painted(&mut self.ledger));
@@ -4743,7 +4858,7 @@ impl Render for Viewer {
                             entity.update(cx, |viewer, cx| {
                                 viewer.page_hitbox = Some(page);
                                 viewer.scroll_selection(bounds, window);
-                                let frame = viewer.prepare(
+                                let mut frame = viewer.prepare(
                                     bounds,
                                     scale_factor,
                                     window.is_a11y_active(),
@@ -4768,11 +4883,17 @@ impl Render for Viewer {
                                 } else {
                                     viewer.page_notices(&frame, bounds, window, cx)
                                 };
-                                (frame, notices)
+                                let fading = std::mem::take(&mut frame.fading)
+                                    .into_iter()
+                                    .map(|(opacity, images)| {
+                                        fading_picture(opacity, images, bounds, window, cx)
+                                    })
+                                    .collect::<Vec<_>>();
+                                (frame, fading, notices)
                             })
                         }
                     },
-                    move |_area, (frame, notices), window, cx| {
+                    move |_area, (frame, mut fading, notices), window, cx| {
                         // The paper shadow of the Electron reader, offset and
                         // blur scaled with the page (#2516).
                         let shadow = [BoxShadow {
@@ -4805,6 +4926,9 @@ impl Render for Viewer {
                                 Err(_) if entity.read(cx).pilot.is_some() => std::process::exit(74),
                                 Err(error) => failures.push(format!("{error:#}")),
                             }
+                        }
+                        for picture in &mut fading {
+                            picture.paint(window, cx);
                         }
                         if let Some(area) = frame.area {
                             window.paint_quad(
@@ -4895,7 +5019,7 @@ impl Render for Viewer {
                         if had_dropped && !busy {
                             tiles::trim_allocator();
                         }
-                        if busy {
+                        if busy || !fading.is_empty() {
                             window.request_animation_frame();
                         }
                     },
@@ -7905,6 +8029,75 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         assert!(!zoom(1.2, ZOOM_GRACE, cx), "a pinch follows the fingers");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_stretched_picture_fades_into_the_sharp_one_and_then_asks_for_no_frames(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("sharpen-fade", cx);
+        let mut generation = 1000;
+        // Paints one frame and returns the opacity of each fading picture.
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                view.update(cx, |viewer, cx| {
+                    let bounds = viewer.page_hitbox.as_ref().unwrap().bounds;
+                    let frame = viewer.prepare(bounds, viewer.scale_factor, false, cx);
+                    frame.fading.iter().map(|(at, _)| *at).collect::<Vec<_>>()
+                })
+            })
+        };
+        let pinch = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |viewer, cx| {
+                let at = viewer.page_hitbox.as_ref().unwrap().bounds.center();
+                viewer.zoom_by(1.2, at, ZOOM_GRACE, cx);
+                viewer.zoom_settles = None;
+            });
+        };
+        view.update(cx, |viewer, _| viewer.zoom = Zoom::Manual(1.0));
+        draw(cx);
+        view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+        assert!(draw(cx).is_empty(), "a first picture does not fade");
+
+        pinch(cx);
+        assert!(draw(cx).is_empty(), "nothing sharp to fade to yet");
+        view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+        let start = draw(cx);
+        assert!(!start.is_empty() && start.iter().all(|at| *at == 1.0));
+        cx.executor().advance_clock(SHARPEN_FADE / 2);
+        let half = draw(cx);
+        assert_eq!(half.len(), start.len());
+        assert!(half.iter().all(|at| *at > 0.0 && *at < 0.5), "{half:?}");
+        cx.executor().advance_clock(SHARPEN_FADE / 2);
+        assert!(draw(cx).is_empty());
+        view.update(cx, |viewer, _| assert!(viewer.stretched.is_empty()));
+        // The fade's last request is spent; the settled view makes no other.
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+        cx.update(|window, cx| assert_eq!(window.simulate_next_frame(cx), 0));
+
+        // Scrolling away ends a fade at once.
+        pinch(cx);
+        draw(cx);
+        view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+        assert!(!draw(cx).is_empty());
+        view.update(cx, |viewer, _| viewer.scroll_by(0.0, 10.0));
+        assert!(draw(cx).is_empty());
+
+        // Reduced motion swaps at once.
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+        draw(cx);
+        pinch(cx);
+        draw(cx);
+        view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+        assert!(draw(cx).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
