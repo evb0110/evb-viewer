@@ -149,8 +149,9 @@ extension Viewer {
     let stickyUndone = try await event("undo", after: afterSticky.end)
     let readyForTextBox = try await event("rest", after: stickyUndone.end)
 
-    // The visible Annotate menu owns Text. There is no separate edit strip.
-    try await pressButton("Annotate")
+    // The application menu keeps all the tools when the toolbar folds.
+    try await pressButton("Menu")
+    try await pressButton("Annotate", role: "AXMenuItem")
     try await pressButton("Text", role: "AXMenuItem")
     let textTool = try await event("tool", after: readyForTextBox.end)
     try require(textTool.item["tool"] as? String == "Some(Text)", "text-box tool not armed")
@@ -240,8 +241,7 @@ extension Milestone {
     var names: [String: String] = [:]
     var current = source
     do {
-      // Keep the Annotate button visible above the toolbar's compact breakpoint.
-      let viewer = try Viewer(self, source, log: "edit", options: ["--size", "1180x780"])
+      let viewer = try Viewer(self, source, log: "edit")
       defer { viewer.finish() }
       try await viewer.input()
       for (index, step) in cases.enumerated() {
