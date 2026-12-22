@@ -181,7 +181,7 @@ impl Viewer {
         sidebar_width: f32,
         scale: f32,
         theme: Theme,
-        _palette: &'static tokens::Palette,
+        palette: &'static tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -216,7 +216,7 @@ impl Viewer {
                     .radius(button_radius)
                     .selected(is_active)
                     .disabled(disabled)
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, window, cx| {
                         entity.update(cx, |viewer, cx| {
                             if let Some(t) = tool {
                                 viewer.arm(t, cx);
@@ -228,6 +228,8 @@ impl Viewer {
                                 viewer.record(json!({"event": "tool", "tool": "None"}));
                                 cx.notify();
                             }
+                            let target = viewer.focus_handle(cx);
+                            window.focus(&target, cx);
                         });
                     });
                 let btn_slot = div()
@@ -265,6 +267,7 @@ impl Viewer {
             keep_active_disabled,
             scale,
             theme,
+            palette,
             cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                 if !keep_active_disabled {
                     Settings::set_preference(
@@ -294,6 +297,7 @@ impl Viewer {
             false,
             scale,
             theme,
+            palette,
             cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                 Settings::set_preference(PreferenceEdit::PenTabletMode(pen_tablet_next), cx);
                 viewer.record(json!({
@@ -360,10 +364,12 @@ impl Viewer {
         disabled: bool,
         scale: f32,
         theme: Theme,
+        palette: &'static tokens::Palette,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> AnyElement {
-        let box_size = px(14.0 * scale);
-        let check_size = px(10.0 * scale);
+        let box_size = px(tokens::ICON_SIZE_XS * scale);
+        let check_size = px(tokens::CONTROL_ICON_2XS * scale);
+        let unchecked_border: Hsla = gpui::rgba(palette.border_accented).into();
         div()
             .id(id)
             .role(Role::CheckBox)
@@ -406,9 +412,13 @@ impl Viewer {
                 div()
                     .flex_none()
                     .size(box_size)
-                    .rounded(px(3.0))
+                    .rounded(px(tokens::RADIUS_XS * scale))
                     .border_1()
-                    .border_color(if checked { theme.primary } else { theme.border })
+                    .border_color(if checked {
+                        theme.primary
+                    } else {
+                        unchecked_border
+                    })
                     .when(checked, |b| b.bg(theme.primary))
                     .flex()
                     .items_center()
@@ -1190,7 +1200,7 @@ mod tests {
         styles::{Property, Target},
         tab::{Panel, tests::editable_tab},
     };
-    use gpui::{px, size};
+    use gpui::{Focusable, px, size};
     use serde_json::json;
     use std::fs;
 
@@ -1759,6 +1769,38 @@ mod tests {
         assert!(
             cx.debug_bounds("panel-swatch-custom-active").is_some(),
             "active custom colour outside the presets must render as a selected end swatch"
+        );
+
+        // Opening Annotations tab must not steal keyboard focus into "Search annotations...",
+        // so single-key shortcuts and Escape continue to work immediately.
+        let search_focused = cx.update(|window, cx| {
+            view.read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .and_then(|s| s.notes_query.as_ref())
+                .is_some_and(|q| q.read(cx).field().focus_handle(cx).is_focused(window))
+        });
+        assert!(
+            !search_focused,
+            "opening Annotations panel must not autofocus Search annotations field"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).editor.tool),
+            None,
+            "Escape after opening Annotations panel must disarm the active tool"
+        );
+
+        // Shared sidebar panel heading matches Stable --app-text-size-title-lg (21.6 px, line-height 1.25).
+        let title_bounds = cx
+            .debug_bounds("sidebar-header-title")
+            .expect("sidebar header title bounds");
+        assert!(
+            f32::from(title_bounds.size.height) >= 24.0,
+            "sidebar heading must use Stable title-lg (21.6 px), got height {:?}",
+            title_bounds.size.height
         );
 
         let _ = fs::remove_dir_all(dir);
