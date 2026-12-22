@@ -981,6 +981,41 @@ mod tests {
                 top,
                 body
             );
+            // Wheel scrolling over the middle body scrolls the content while header and footer stay fixed.
+            cx.simulate_event(gpui::ScrollEvent {
+                position: body.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-160.))),
+                modifiers: gpui::Modifiers::none(),
+                touch_phase: gpui::TouchPhase::Moved,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            let top_after = cx.debug_bounds("tall-top").unwrap();
+            let header_after = cx.debug_bounds("dialog-header").unwrap();
+            let apply_after = cx.debug_bounds("dialog-button-1").unwrap();
+            assert!(
+                top_after.top() < top.top() - px(40.),
+                "{w}x{h}: wheel scroll must scroll dialog-body (before={:?}, after={:?})",
+                top.top(),
+                top_after.top()
+            );
+            assert_eq!(
+                header_after, header,
+                "{w}x{h}: header must stay fixed on scroll"
+            );
+            assert_eq!(
+                apply_after, apply,
+                "{w}x{h}: footer must stay fixed on scroll"
+            );
+            // Scroll back to top before the next resize assertion.
+            cx.simulate_event(gpui::ScrollEvent {
+                position: body.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(240.))),
+                modifiers: gpui::Modifiers::none(),
+                touch_phase: gpui::TouchPhase::Moved,
+                ..Default::default()
+            });
+            cx.run_until_parked();
         }
     }
 }

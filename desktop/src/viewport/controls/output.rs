@@ -2423,8 +2423,30 @@ mod tests {
             assert!(out.rows().contains(&Row::Range));
         });
 
-        // Header and footer remain inside viewport on low (960x460) and narrow (480x640 at 125%)
-        // windows across all 9 locales, never cut off by the lower edge.
+        // Header and footer remain inside viewport on normal (1120x820), low (960x460), and
+        // narrow (480x640 at 125%) windows, and wheel scrolling inside dialog-body moves content.
+        cx.simulate_resize(size(px(1120.), px(820.)));
+        cx.run_until_parked();
+        let norm_body = cx.debug_bounds("dialog-body").expect("normal body");
+        let norm_meta_before = cx.debug_bounds("djvu-convert-meta").expect("normal meta");
+        cx.simulate_event(gpui::ScrollEvent {
+            position: norm_body.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-140.))),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let norm_meta_after = cx
+            .debug_bounds("djvu-convert-meta")
+            .expect("normal meta after scroll");
+        assert!(
+            norm_meta_after.top() < norm_meta_before.top() - px(20.),
+            "1120x820 dialog-body must scroll on wheel (before={:?}, after={:?})",
+            norm_meta_before.top(),
+            norm_meta_after.top()
+        );
+
         cx.simulate_resize(size(px(960.), px(460.)));
         cx.run_until_parked();
         let low_header = cx.debug_bounds("dialog-header").expect("low header");
