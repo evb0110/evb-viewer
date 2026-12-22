@@ -1,7 +1,5 @@
-//! Task Manager sampling engine, stable sorting state, and local plain-text report builder.
-//!
-//! Sampling runs exclusively off the UI thread while the Task Manager page is open and visible.
-//! When closed, no `Sampler`, timer, or background thread exists.
+//! Task Manager sampling, stable sorting and the plain-text report. The page owns the `Sampler`
+//! and calls it off the UI thread.
 
 pub mod sys;
 
@@ -10,27 +8,14 @@ use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
     fmt::Write as _,
-    sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
+    path::PathBuf,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
-use sys::{MemoryMetric, SystemSnapshot};
+use sys::SystemSnapshot;
 
 /// Minimum interval between automatic reorders while sorting by live numeric columns.
 pub const REORDER_COOLDOWN: Duration = Duration::from_secs(3);
-
-/// Live count of instantiated `Sampler` instances; must be zero whenever Task Manager is closed.
-static ACTIVE_SAMPLERS: AtomicUsize = AtomicUsize::new(0);
-
-/// Returns how many `Sampler` instances currently exist in the process.
-pub fn active_sampler_count() -> usize {
-    ACTIVE_SAMPLERS.load(AtomicOrdering::Relaxed)
-}
-
-#[cfg(test)]
-pub(crate) fn sampler_test_guard() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// High-level category for a Task Manager table row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,10 +26,8 @@ pub enum ProcessKind {
     ScanCleanupJob,
     OptimizeJob,
     ExportJob,
-    PrintJob,
     CombineJob,
-    SearchJob,
-    DocumentMutationJob,
+    DocumentReadJob,
     AssistantProgram,
     AssistantServer,
 }
@@ -56,14 +39,8 @@ pub enum EndAction {
     RestartReader { document_key: u64 },
     /// Cancels a durable background job via `jobs::Supervisor::cancel`.
     CancelJob { job_id: u64 },
-    /// Stops an active document text-search worker.
-    CancelSearch { document_key: u64 },
-    /// Stops an assistant provider CLI process tree while keeping chat history.
-    StopAssistantProgram {
-        instance: String,
-        tab: String,
-        document: Option<u64>,
-    },
+    /// Stops an assistant provider's process tree and keeps the chat.
+    StopAssistantProgram(crate::assistant::chat::Key),
 }
 
 /// UI-thread descriptor handed to the off-thread sampler on each tick.
@@ -72,7 +49,7 @@ pub struct RowDescriptor {
     /// Stable row identifier used to preserve row placement across ticks.
     pub id: String,
     pub kind: ProcessKind,
-    /// Localized plain-word primary title.
+    /// The plain-word title without the document's name: the report prints it.
     pub label: String,
     /// Optional localized plain-word subtitle.
     pub subtitle: String,
@@ -85,11 +62,20 @@ pub struct RowDescriptor {
     pub in_process: bool,
     /// Plain-word description of current work shown in the Activity column.
     pub activity: String,
-    /// Technical activity detail used in the plain-text diagnostic report (falls back to `activity`).
-    pub report_activity: Option<String>,
     /// Strictly `false` for the main app, assistant servers, and anything that could lose edits.
     pub can_end: bool,
     pub end_action: Option<EndAction>,
+}
+
+impl RowDescriptor {
+    /// The title on screen, which names the document.
+    pub fn title(&self) -> String {
+        match (&self.document_name, self.kind) {
+            (Some(name), ProcessKind::PageReader) => name.clone(),
+            (Some(name), _) => format!("{}: {name}", self.label),
+            (None, _) => self.label.clone(),
+        }
+    }
 }
 
 /// Environment and document-aggregate metadata included in the plain-text diagnostic report.
@@ -98,20 +84,29 @@ pub struct ReportContext {
     pub app_name: String,
     pub app_version: String,
     pub app_commit: String,
-    pub engine_version: Option<String>,
     pub screen_scale: f32,
     pub ui_scale: f32,
     pub gpu_device: Option<String>,
     pub gpu_driver: Option<String>,
     pub open_document_count: usize,
     pub open_document_pages: usize,
-    pub open_document_bytes: u64,
 }
 
-/// Probes `evb-engine --version` once off the UI thread. Never called while Task Manager is closed.
-pub fn probe_engine_version() -> Option<String> {
+/// What `evb-engine --version` prints, asked once. Off the UI thread.
+fn engine_version() -> Option<&'static str> {
+    static VERSION: OnceLock<Option<String>> = OnceLock::new();
+    VERSION.get_or_init(probe_engine_version).as_deref()
+}
+
+fn probe_engine_version() -> Option<String> {
     let engine = crate::engine::engine_path().ok()?;
-    let output = std::process::Command::new(engine)
+    let mut command = std::process::Command::new(engine);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut command,
+        windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
+    );
+    let output = command
         .arg("--version")
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -162,8 +157,6 @@ pub fn gpu_info(window: &gpui::Window) -> (Option<String>, Option<String>) {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowSample {
     pub descriptor: RowDescriptor,
-    /// Exact OS PIDs attributed to this row (root + descendants, pairwise disjoint across rows).
-    pub pids: Vec<u32>,
     /// Private/proportional memory in bytes, or `None` for queued jobs and in-process servers.
     pub memory_bytes: Option<u64>,
     /// Processor usage in percent (100% = one logical core) between the previous and current sample.
@@ -193,8 +186,6 @@ pub struct CacheSummary {
 /// One complete off-thread sample ready to display in the UI.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
-    pub sampled_at: Instant,
-    pub metric: MemoryMetric,
     pub rows: Vec<RowSample>,
     /// Honest sum of all numeric rows (distinct process trees, no double-counting).
     pub total_memory_bytes: u64,
@@ -202,188 +193,83 @@ pub struct Snapshot {
     pub total_cpu_percent: Option<f64>,
     pub total_process_count: usize,
     pub caches: CacheSummary,
+    pub engine_version: Option<&'static str>,
+    /// Size on disk of the open documents.
+    pub open_document_bytes: u64,
 }
 
-/// Stateful per-open-view sampler that tracks prior CPU times to compute deltas between ticks.
-/// Dropping it frees all state and decrements `ACTIVE_SAMPLERS` to zero.
+/// Keeps the last processor times, so the next sample can tell the use in between.
+#[derive(Default)]
 pub struct Sampler {
     previous_cpu_ns: HashMap<u32, u128>,
     previous_at: Option<Instant>,
 }
 
-impl Default for Sampler {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Sampler {
-    pub fn new() -> Self {
-        ACTIVE_SAMPLERS.fetch_add(1, AtomicOrdering::Relaxed);
-        Self {
-            previous_cpu_ns: HashMap::new(),
-            previous_at: None,
-        }
-    }
-
-    /// Samples all descriptors using live OS metrics. Intended to run on a background thread.
+    /// Reads every row's process tree and the size of the open `files`. Off the UI thread.
     pub fn sample(
         &mut self,
-        self_pid: u32,
         descriptors: Vec<RowDescriptor>,
         caches: CacheSummary,
+        files: &[PathBuf],
     ) -> Snapshot {
-        let mut roots = Vec::with_capacity(descriptors.len() + 1);
-        if self_pid != 0 {
-            roots.push(self_pid);
-        }
-        for desc in &descriptors {
-            if let Some(pid) = desc.root_pid
-                && pid != 0
-            {
-                roots.push(pid);
-            }
-        }
-        let sys_snap = SystemSnapshot::capture(&roots);
-        self.compute_snapshot(self_pid, descriptors, caches, &sys_snap, Instant::now())
-    }
+        let system = SystemSnapshot::capture(descriptors.iter().filter_map(|row| row.root_pid));
+        let now = Instant::now();
+        let elapsed = self.previous_at.replace(now).map(|at| now - at);
 
-    fn compute_snapshot(
-        &mut self,
-        self_pid: u32,
-        descriptors: Vec<RowDescriptor>,
-        caches: CacheSummary,
-        sys_snap: &SystemSnapshot,
-        now: Instant,
-    ) -> Snapshot {
-        let elapsed_ns = self
-            .previous_at
-            .and_then(|prev| now.checked_duration_since(prev))
-            .map(|d| d.as_nanos())
-            .filter(|&ns| ns > 0);
-
-        // All non-App tracked root PIDs so every tracked child owns its own subtree cleanly
-        // and the App row claims only itself plus untracked descendants.
-        let mut child_roots: HashSet<u32> = HashSet::new();
-        for desc in &descriptors {
-            if desc.kind != ProcessKind::App
-                && let Some(pid) = desc.root_pid
-                && pid != 0
-            {
-                child_roots.insert(pid);
-            }
-        }
-
-        // First collect subtrees for tracked non-App rows, keeping PIDs strictly disjoint.
-        let mut claimed_by_children: HashSet<u32> = HashSet::new();
-        let mut row_pids: Vec<Vec<u32>> = vec![Vec::new(); descriptors.len()];
-        for (idx, desc) in descriptors.iter().enumerate() {
-            if desc.kind == ProcessKind::App || desc.in_process {
-                continue;
-            }
-            let Some(root) = desc.root_pid.filter(|&p| p != 0) else {
-                continue;
-            };
-            let mut stop_at = child_roots.clone();
-            stop_at.remove(&root);
-            stop_at.extend(&claimed_by_children);
-            let pids = sys_snap.collect_subtree(root, &stop_at);
-            claimed_by_children.extend(&pids);
-            row_pids[idx] = pids;
-        }
-
-        // Next collect the App row's subtree: self + any unclaimed descendants.
-        for (idx, desc) in descriptors.iter().enumerate() {
-            if desc.kind == ProcessKind::App {
-                let root = desc.root_pid.unwrap_or(self_pid);
-                row_pids[idx] = sys_snap.collect_subtree(root, &claimed_by_children);
-            }
-        }
-
-        let mut next_cpu_ns: HashMap<u32, u128> = HashMap::new();
-        let mut metric = MemoryMetric::platform_default();
-        let mut saw_metric = false;
-        let mut rows = Vec::with_capacity(descriptors.len());
-        let mut total_memory_bytes = 0u64;
-        let mut total_cpu_sum = 0.0f64;
-        let mut any_cpu = false;
-        let mut total_process_count = 0usize;
-
-        for (desc, pids) in descriptors.into_iter().zip(row_pids) {
-            if desc.in_process || pids.is_empty() {
-                rows.push(RowSample {
-                    descriptor: desc,
-                    pids: Vec::new(),
-                    memory_bytes: None,
-                    cpu_percent: None,
-                });
-                continue;
-            }
-            let mut mem_sum = 0u64;
-            let mut any_mem = false;
-            let mut delta_cpu_ns = 0u128;
-            let mut any_delta = false;
-            let mut alive_count = 0usize;
-
-            for &pid in &pids {
-                let Some(reading) = sys_snap.reading(pid) else {
+        // Every other row's process belongs to that row. The app's row takes what is left.
+        let row_roots: HashSet<u32> = descriptors
+            .iter()
+            .filter(|row| row.kind != ProcessKind::App)
+            .filter_map(|row| row.root_pid)
+            .collect();
+        let mut cpu_ns = HashMap::new();
+        let mut snapshot = Snapshot {
+            rows: Vec::with_capacity(descriptors.len()),
+            total_memory_bytes: 0,
+            total_cpu_percent: None,
+            total_process_count: 0,
+            caches,
+            engine_version: engine_version(),
+            open_document_bytes: files
+                .iter()
+                .filter_map(|path| std::fs::metadata(path).ok())
+                .map(|file| file.len())
+                .sum(),
+        };
+        for descriptor in descriptors {
+            let mut memory_bytes = None;
+            let mut used_ns = None;
+            let pids = descriptor
+                .root_pid
+                .map(|root| system.collect_subtree(root, &row_roots))
+                .unwrap_or_default();
+            for pid in pids {
+                let Some(reading) = system.reading(pid) else {
                     continue;
                 };
-                alive_count += 1;
-                if !saw_metric {
-                    metric = reading.metric;
-                    saw_metric = true;
-                }
-                mem_sum = mem_sum.saturating_add(reading.memory_bytes);
-                any_mem = true;
-                next_cpu_ns.insert(pid, reading.cpu_time_ns);
-                if let Some(&prev_ns) = self.previous_cpu_ns.get(&pid) {
-                    delta_cpu_ns =
-                        delta_cpu_ns.saturating_add(reading.cpu_time_ns.saturating_sub(prev_ns));
-                    any_delta = true;
+                *memory_bytes.get_or_insert(0) += reading.memory_bytes;
+                snapshot.total_process_count += 1;
+                cpu_ns.insert(pid, reading.cpu_time_ns);
+                if let Some(before) = self.previous_cpu_ns.get(&pid) {
+                    *used_ns.get_or_insert(0) += reading.cpu_time_ns.saturating_sub(*before);
                 }
             }
-
-            let memory_bytes = any_mem.then_some(mem_sum);
-            let cpu_percent = match (elapsed_ns, any_delta) {
-                (Some(wall_ns), true) => Some((delta_cpu_ns as f64 / wall_ns as f64) * 100.0),
-                _ => None,
-            };
-            if let Some(mem) = memory_bytes {
-                total_memory_bytes = total_memory_bytes.saturating_add(mem);
-            }
+            let cpu_percent = used_ns
+                .zip(elapsed)
+                .map(|(used, elapsed)| used as f64 / elapsed.as_nanos().max(1) as f64 * 100.0);
+            snapshot.total_memory_bytes += memory_bytes.unwrap_or(0);
             if let Some(cpu) = cpu_percent {
-                total_cpu_sum += cpu;
-                any_cpu = true;
+                *snapshot.total_cpu_percent.get_or_insert(0.0) += cpu;
             }
-            total_process_count += alive_count;
-
-            rows.push(RowSample {
-                descriptor: desc,
-                pids,
+            snapshot.rows.push(RowSample {
+                descriptor,
                 memory_bytes,
                 cpu_percent,
             });
         }
-
-        self.previous_cpu_ns = next_cpu_ns;
-        self.previous_at = Some(now);
-
-        Snapshot {
-            sampled_at: now,
-            metric,
-            rows,
-            total_memory_bytes,
-            total_cpu_percent: any_cpu.then_some(total_cpu_sum),
-            total_process_count,
-            caches,
-        }
-    }
-}
-
-impl Drop for Sampler {
-    fn drop(&mut self) {
-        ACTIVE_SAMPLERS.fetch_sub(1, AtomicOrdering::Relaxed);
+        self.previous_cpu_ns = cpu_ns;
+        snapshot
     }
 }
 
@@ -476,30 +362,10 @@ impl SortState {
 
 fn compare_rows(a: &RowSample, b: &RowSample, column: SortColumn, descending: bool) -> Ordering {
     let primary = match column {
-        SortColumn::Name => a
-            .descriptor
-            .kind
-            .cmp(&b.descriptor.kind)
-            .then_with(|| {
-                a.descriptor
-                    .label
-                    .to_lowercase()
-                    .cmp(&b.descriptor.label.to_lowercase())
-            })
-            .then_with(|| {
-                a.descriptor
-                    .document_name
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .cmp(
-                        &b.descriptor
-                            .document_name
-                            .as_deref()
-                            .unwrap_or("")
-                            .to_lowercase(),
-                    )
-            }),
+        SortColumn::Name => a.descriptor.kind.cmp(&b.descriptor.kind).then_with(|| {
+            let title = |row: &RowSample| row.descriptor.title().to_lowercase();
+            title(a).cmp(&title(b))
+        }),
         SortColumn::Memory => a.memory_bytes.cmp(&b.memory_bytes),
         SortColumn::Cpu => match (a.cpu_percent, b.cpu_percent) {
             (Some(x), Some(y)) => x.total_cmp(&y),
@@ -535,7 +401,7 @@ pub fn format_report(
         ctx.app_name, ctx.app_version, ctx.app_commit
     );
     let _ = writeln!(out, "Document names omitted for privacy.");
-    let engine = ctx.engine_version.as_deref().unwrap_or("unknown");
+    let engine = snapshot.engine_version.unwrap_or("unknown");
     let _ = writeln!(out, "Engine: {engine}");
     let _ = writeln!(
         out,
@@ -558,9 +424,9 @@ pub fn format_report(
         "Open documents: {} ({} pages, {} total)",
         ctx.open_document_count,
         ctx.open_document_pages,
-        format_bytes(ctx.open_document_bytes)
+        format_bytes(snapshot.open_document_bytes)
     );
-    let _ = writeln!(out, "Memory metric: {}", snapshot.metric.as_str());
+    let _ = writeln!(out, "Memory metric: {}", sys::MEMORY_METRIC);
     let host_total = snapshot
         .caches
         .host_total_memory_bytes
@@ -593,28 +459,20 @@ pub fn format_report(
         snapshot.total_process_count
     );
 
-    let mut anonymized: HashMap<String, usize> = HashMap::new();
-    let mut next_doc = 1usize;
+    let mut documents: Vec<&str> = Vec::new();
 
     for row in &snapshot.rows {
-        let name = match &row.descriptor.document_name {
-            Some(doc) => {
-                let n = *anonymized.entry(doc.clone()).or_insert_with(|| {
-                    let current = next_doc;
-                    next_doc += 1;
-                    current
+        let label = &row.descriptor.label;
+        let name = match row.descriptor.document_name.as_deref() {
+            Some(document) => {
+                let known = documents.iter().position(|name| *name == document);
+                let index = known.unwrap_or_else(|| {
+                    documents.push(document);
+                    documents.len() - 1
                 });
-                let base = if row.descriptor.label == *doc {
-                    match row.descriptor.kind {
-                        ProcessKind::PageReader => "Page reader",
-                        _ => "Document",
-                    }
-                } else {
-                    row.descriptor.label.as_str()
-                };
-                format!("{base} (Document {n})")
+                format!("{label} (Document {})", index + 1)
             }
-            None => row.descriptor.label.clone(),
+            None => label.clone(),
         };
         let mem = if row.descriptor.in_process {
             "in the app".into()
@@ -630,11 +488,7 @@ pub fn format_report(
                 .map(|v| format!("{v:.1}%"))
                 .unwrap_or_else(|| "-".into())
         };
-        let activity = row
-            .descriptor
-            .report_activity
-            .as_deref()
-            .unwrap_or(&row.descriptor.activity);
+        let activity = &row.descriptor.activity;
         let _ = writeln!(out, "  {name} | Memory: {mem} | CPU: {cpu} | {activity}");
     }
     let total_cpu = snapshot
@@ -699,98 +553,44 @@ mod tests {
                 root_pid: None,
                 in_process: mem.is_none(),
                 activity: "Idle".into(),
-                report_activity: None,
                 can_end: kind != ProcessKind::App
-                    && kind != ProcessKind::DocumentMutationJob
+                    && kind != ProcessKind::DocumentReadJob
                     && kind != ProcessKind::AssistantServer,
                 end_action: None,
             },
-            pids: Vec::new(),
             memory_bytes: mem,
             cpu_percent: cpu,
         }
     }
 
     #[test]
-    fn sampler_lifecycle_has_zero_active_samplers_when_dropped() {
-        let _guard = sampler_test_guard();
-        let before = active_sampler_count();
-        {
-            let mut sampler = Sampler::new();
-            assert_eq!(active_sampler_count(), before + 1);
-            let self_pid = std::process::id();
-            let first = sampler.sample(
-                self_pid,
-                vec![
-                    RowDescriptor {
-                        id: "app".into(),
-                        kind: ProcessKind::App,
-                        label: "EVB Viewer Next".into(),
-                        subtitle: String::new(),
-                        document_name: None,
-                        root_pid: Some(self_pid),
-                        in_process: false,
-                        activity: "Idle".into(),
-                        report_activity: None,
-                        can_end: false,
-                        end_action: None,
-                    },
-                    RowDescriptor {
-                        id: "mcp:embedded".into(),
-                        kind: ProcessKind::AssistantServer,
-                        label: "Assistant server".into(),
-                        subtitle: String::new(),
-                        document_name: None,
-                        root_pid: None,
-                        in_process: true,
-                        activity: "Active".into(),
-                        report_activity: Some("MCP 127.0.0.1:54321".into()),
-                        can_end: false,
-                        end_action: None,
-                    },
-                ],
-                CacheSummary::default(),
-            );
-            assert_eq!(first.rows.len(), 2);
-            assert!(first.rows[0].memory_bytes.unwrap_or(0) > 0);
-            assert_eq!(
-                first.rows[0].cpu_percent, None,
-                "first sample has no CPU delta yet"
-            );
-            assert_eq!(
-                first.rows[1].memory_bytes, None,
-                "in-process server is not double-counted"
-            );
-            assert_eq!(
-                first.total_memory_bytes,
-                first.rows[0].memory_bytes.unwrap()
-            );
-
-            std::thread::sleep(Duration::from_millis(20));
-            let second = sampler.sample(
-                self_pid,
-                vec![RowDescriptor {
-                    id: "app".into(),
-                    kind: ProcessKind::App,
-                    label: "EVB Viewer Next".into(),
-                    subtitle: String::new(),
-                    document_name: None,
-                    root_pid: Some(self_pid),
-                    in_process: false,
-                    activity: "Idle".into(),
-                    report_activity: None,
-                    can_end: false,
-                    end_action: None,
-                }],
-                CacheSummary::default(),
-            );
-            assert!(
-                second.rows[0].cpu_percent.is_some(),
-                "second sample computes CPU delta"
-            );
-            assert_eq!(second.total_cpu_percent, second.rows[0].cpu_percent);
-        }
-        assert_eq!(active_sampler_count(), before);
+    fn a_row_owns_its_processes_and_the_second_sample_tells_their_use() {
+        let app = RowDescriptor {
+            root_pid: Some(std::process::id()),
+            in_process: false,
+            ..row("app", ProcessKind::App, "App", None, None, None).descriptor
+        };
+        let server = row(
+            "server",
+            ProcessKind::AssistantServer,
+            "Server",
+            None,
+            None,
+            None,
+        );
+        let rows = vec![app, server.descriptor];
+        let mut sampler = Sampler::default();
+        let first = sampler.sample(rows.clone(), CacheSummary::default(), &[]);
+        assert!(first.rows[0].memory_bytes.unwrap() > 0);
+        assert_eq!(first.rows[0].cpu_percent, None);
+        assert_eq!(first.rows[1].memory_bytes, None);
+        assert_eq!(
+            first.total_memory_bytes,
+            first.rows[0].memory_bytes.unwrap()
+        );
+        let second = sampler.sample(rows, CacheSummary::default(), &[]);
+        assert!(second.rows[0].cpu_percent.is_some());
+        assert_eq!(second.total_cpu_percent, second.rows[0].cpu_percent);
     }
 
     #[test]
@@ -857,8 +657,6 @@ mod tests {
     #[test]
     fn report_always_omits_document_names_and_includes_environment_metadata() {
         let snap = Snapshot {
-            sampled_at: Instant::now(),
-            metric: MemoryMetric::Pss,
             rows: vec![
                 row(
                     "app",
@@ -871,7 +669,7 @@ mod tests {
                 row(
                     "doc1",
                     ProcessKind::PageReader,
-                    "SecretTaxReturn.pdf",
+                    "Page reader",
                     Some("SecretTaxReturn.pdf"),
                     Some(2 * 1024 * 1024),
                     Some(0.4),
@@ -902,19 +700,20 @@ mod tests {
                 logical_cpus: 8,
                 ..CacheSummary::default()
             },
+            engine_version: Some("evb-engine 0.1.0"),
+            open_document_bytes: 987_654,
         };
+        assert_eq!(snap.rows[2].descriptor.title(), "OCR: SecretTaxReturn.pdf");
         let ctx = ReportContext {
             app_name: "EVB Viewer Next".into(),
             app_version: "0.1.0".into(),
             app_commit: "abc123def456".into(),
-            engine_version: Some("evb-engine 0.1.0".into()),
             screen_scale: 2.0,
             ui_scale: 1.0,
             gpu_device: Some("Test GPU".into()),
             gpu_driver: Some("Vulkan 1.3".into()),
             open_document_count: 1,
             open_document_pages: 42,
-            open_document_bytes: 987_654,
         };
         let fmt = |b: u64| format!("{b} B");
         let report = format_report(&snap, &ctx, fmt);

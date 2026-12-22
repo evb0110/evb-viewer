@@ -26,14 +26,11 @@ pub const THUMBNAIL_MAX_ATTEMPTS: u8 = 3;
 /// Per-thumbnail render timeout matching Stable's thumbnail scheduler (SB-T4).
 pub const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// CPU and GPU byte totals split between page rasters and rail thumbnails.
+/// CPU bytes split between page rasters and rail thumbnails.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct TileMemoryBreakdown {
     pub page_cpu_bytes: u64,
-    pub page_gpu_bytes: u64,
     pub thumbnail_cpu_bytes: u64,
-    pub thumbnail_gpu_bytes: u64,
 }
 
 /// The pixels of a tile are a function of exactly these fields.
@@ -1128,17 +1125,14 @@ impl<I> Tiles<I> {
         }
     }
 
-    /// Live CPU and GPU bytes split between page tiles and rail thumbnails.
-    #[allow(dead_code)]
+    /// Live CPU bytes split between page tiles and rail thumbnails.
     pub fn memory_breakdown(&self) -> TileMemoryBreakdown {
         let mut out = TileMemoryBreakdown::default();
         for entry in self.entries.values() {
             if entry.thumbnail {
-                out.thumbnail_cpu_bytes = out.thumbnail_cpu_bytes.saturating_add(entry.lease.cpu());
-                out.thumbnail_gpu_bytes = out.thumbnail_gpu_bytes.saturating_add(entry.lease.gpu());
+                out.thumbnail_cpu_bytes += entry.lease.cpu();
             } else {
-                out.page_cpu_bytes = out.page_cpu_bytes.saturating_add(entry.lease.cpu());
-                out.page_gpu_bytes = out.page_gpu_bytes.saturating_add(entry.lease.gpu());
+                out.page_cpu_bytes += entry.lease.cpu();
             }
         }
         out
@@ -3522,7 +3516,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_breakdown_splits_page_and_thumbnail_cpu_and_gpu_bytes() {
+    fn memory_breakdown_splits_page_and_thumbnail_bytes() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 * 1024 * 1024 * 1024)));
         let mut tiles = Tiles::<u32>::default();
         let page = TileKey {
@@ -3564,16 +3558,10 @@ mod tests {
 
         let breakdown = tiles.memory_breakdown();
         assert_eq!(breakdown.page_cpu_bytes, page.bytes());
-        assert_eq!(breakdown.page_gpu_bytes, page.bytes());
         assert_eq!(breakdown.thumbnail_cpu_bytes, thumb.bytes());
-        assert_eq!(breakdown.thumbnail_gpu_bytes, thumb.bytes());
         assert_eq!(
             breakdown.page_cpu_bytes + breakdown.thumbnail_cpu_bytes,
             ledger.cpu()
-        );
-        assert_eq!(
-            breakdown.page_gpu_bytes + breakdown.thumbnail_gpu_bytes,
-            ledger.gpu()
         );
 
         tiles.close(&mut ledger);

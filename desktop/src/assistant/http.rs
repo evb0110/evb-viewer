@@ -140,7 +140,6 @@ impl Server {
         self.address.port()
     }
 
-    #[allow(dead_code)]
     pub fn active_requests(&self) -> usize {
         self.shared.connections.load(Ordering::Relaxed)
     }

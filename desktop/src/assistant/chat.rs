@@ -208,13 +208,18 @@ impl Conversation {
             .collect()
     }
 
-    #[allow(dead_code)]
+    #[cfg(all(test, unix))]
     pub fn process_id(&self) -> Option<u32> {
         self.process
             .lock()
             .unwrap()
             .as_ref()
             .and_then(|s| s.process_id())
+    }
+
+    /// The provider's process, or `None` while a worker talks to it. Never waits.
+    pub fn idle_process_id(&self) -> Option<u32> {
+        self.process.try_lock().ok()?.as_ref()?.process_id()
     }
 }
 
@@ -540,24 +545,22 @@ impl Chats {
         }
     }
 
-    /// Stops a running or idle provider process while keeping the conversation
-    /// transcript and resumable session ID so the user can continue later.
+    /// Ends the provider's process and keeps the conversation: the next message starts a process
+    /// that resumes it.
     pub fn stop_provider_process(&mut self, key: &Key) {
+        // The turn's grant ends, and a message still waiting stays in the transcript.
+        self.stop(key);
         let Some(conversation) = self.conversations.get_mut(key) else {
             return;
         };
-        conversation
-            .cancel
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Some(turn) = conversation.turn.take() {
-            self.scopes.unbind(&conversation.session_key, turn);
-        }
-        conversation.queued = None;
+        conversation.turn = None;
         conversation.tool = None;
         conversation.status = Status::Idle;
         let process = conversation.process.clone();
         thread::spawn(move || {
-            if let Some(mut session) = process.lock().unwrap().take() {
+            // Not held while the process ends: the UI thread takes this lock too.
+            let session = process.lock().unwrap().take();
+            if let Some(mut session) = session {
                 session.stop();
             }
         });

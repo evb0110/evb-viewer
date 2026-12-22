@@ -137,14 +137,15 @@ pub(crate) struct PoolSnapshot {
     pub tier: Option<Tier>,
 }
 
-pub(crate) fn pool_snapshot(cx: &gpui::App) -> Option<PoolSnapshot> {
-    let pool = &cx.try_global::<MemoryPool>()?.0;
-    Some(PoolSnapshot {
+/// The first viewer installed the pool.
+pub(crate) fn pool_snapshot(cx: &gpui::App) -> PoolSnapshot {
+    let pool = &cx.global::<MemoryPool>().0;
+    PoolSnapshot {
         policy: pool.policy(),
         gpu_bytes: pool.totals().1,
         gpu_peak_bytes: pool.peak().1,
         tier: pool.tier(),
-    })
+    }
 }
 
 /// Summary of one open document view for Task Manager sampling.
@@ -155,13 +156,12 @@ pub(crate) struct TaskManagerDocInfo {
     pub is_djvu: bool,
     pub page_count: usize,
     pub current_page: usize,
-    pub file_bytes: u64,
+    pub path: PathBuf,
     pub reader_pid: Option<u32>,
     pub reader_active_requests: usize,
     pub mutating: bool,
     pub tile_breakdown: crate::tiles::TileMemoryBreakdown,
     pub preview_memory_bytes: u64,
-    pub preview_memory_budget_bytes: u64,
     pub preview_disk_bytes: u64,
 }
 
@@ -1046,26 +1046,19 @@ impl Viewer {
         let document_key = shared.as_ref().map_or(document.id, |s| s.key);
         let mutating = shared
             .as_ref()
-            .is_some_and(|s| s.saving || s.paging || s.correcting);
-        let file_bytes = std::fs::metadata(&document.path).map_or(0, |m| m.len());
-        let preview_memory_budget_bytes = if document.preview_cache.is_some() {
-            crate::preview_cache::MAX_IN_MEMORY_BYTES as u64
-        } else {
-            0
-        };
+            .is_some_and(|s| s.saving || s.paging || s.correcting || s.ocr.active());
         Some(TaskManagerDocInfo {
             document_key,
             name: document.name.clone(),
             is_djvu: matches!(document.source, Source::Djvu(_)),
             page_count: document.pages.len(),
             current_page: self.page,
-            file_bytes,
+            path: document.path.clone(),
             reader_pid: document.reader.pid(),
             reader_active_requests: document.reader.active_requests(),
             mutating,
             tile_breakdown: document.tiles.memory_breakdown(),
             preview_memory_bytes: document.preview_cached_jpeg_bytes as u64,
-            preview_memory_budget_bytes,
             preview_disk_bytes: document
                 .preview_cache
                 .as_ref()
@@ -1073,25 +1066,12 @@ impl Viewer {
         })
     }
 
-    /// Restarts this viewer's `evb-engine view` process cleanly while preserving page,
-    /// scroll position, zoom, and unsaved edits. Pass `restart_process = false` on linked
-    /// sibling views that share the same `Reader` so the process restarts once.
-    pub(crate) fn restart_page_reader(&mut self, restart_process: bool, cx: &mut Context<Self>) {
-        let Some(document) = self.document.as_mut() else {
-            return;
-        };
-        if restart_process {
+    /// Replaces the document's `evb-engine view` process. It only draws: the pictures on screen, the
+    /// page, the zoom and the edits stay as they are.
+    pub(crate) fn restart_page_reader(&self) {
+        if let Some(document) = &self.document {
             document.reader.restart();
         }
-        let dropped = if self.pane_visible {
-            document.tiles.discard_settled(&mut self.ledger)
-        } else {
-            document.tiles.release_hidden(&mut self.ledger)
-        };
-        document.dropped_stand_ins.extend(dropped);
-        self.planned.clear();
-        self.rested = false;
-        cx.notify();
     }
 
     /// Empties rebuildable page tiles, thumbnails, stand-ins, and preview caches without

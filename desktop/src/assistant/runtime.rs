@@ -165,87 +165,65 @@ pub fn enabled(cx: &App) -> bool {
 }
 
 /// Read-only snapshot of running assistant programs and servers for Task Manager.
-#[derive(Clone, Debug)]
+#[derive(Default)]
 pub struct TaskManagerAssistantInfo {
     pub programs: Vec<AssistantProgramInfo>,
     pub external_server: Option<AssistantServerInfo>,
     pub embedded_server: Option<AssistantServerInfo>,
 }
 
-#[derive(Clone, Debug)]
 pub struct AssistantProgramInfo {
-    pub instance: String,
-    pub tab: String,
-    pub document: Option<u64>,
+    pub key: super::chat::Key,
     pub driver_label: &'static str,
     pub pid: u32,
     pub status: super::chat::Status,
     pub tool: Option<String>,
 }
 
-#[derive(Clone, Debug)]
 pub struct AssistantServerInfo {
     pub port: u16,
     pub active_requests: usize,
 }
 
+/// Never waits for a worker that starts or stops a provider or a server.
 pub fn task_manager_info(cx: &App) -> TaskManagerAssistantInfo {
     let Some(assistant) = cx.try_global::<Assistant>() else {
-        return TaskManagerAssistantInfo {
-            programs: Vec::new(),
-            external_server: None,
-            embedded_server: None,
-        };
+        return TaskManagerAssistantInfo::default();
     };
-    let mut programs = Vec::new();
-    if let Some(chats) = &assistant.chats {
-        for (key, conv) in &chats.conversations {
-            if let Some(pid) = conv.process_id() {
-                programs.push(AssistantProgramInfo {
-                    instance: key.instance.clone(),
-                    tab: key.owner.tab.clone(),
-                    document: key.owner.document,
-                    driver_label: conv.driver.label(),
-                    pid,
-                    status: conv.status.clone(),
-                    tool: conv.tool.clone(),
-                });
-            }
-        }
-    }
-    programs.sort_by(|a, b| a.instance.cmp(&b.instance).then_with(|| a.tab.cmp(&b.tab)));
-    let external_server = assistant
-        .external
-        .as_ref()
-        .map(|running| AssistantServerInfo {
-            port: running.server.port(),
-            active_requests: running.server.active_requests(),
-        });
-    let embedded_server = assistant.embedded.lock().ok().and_then(|guard| {
-        guard.as_ref().map(|running| AssistantServerInfo {
-            port: running.server.port(),
-            active_requests: running.server.active_requests(),
+    let chats = assistant.chats.iter().flat_map(|c| &c.conversations);
+    let mut programs: Vec<_> = chats
+        .filter_map(|(key, conversation)| {
+            Some(AssistantProgramInfo {
+                key: key.clone(),
+                driver_label: conversation.driver.label(),
+                pid: conversation.idle_process_id()?,
+                status: conversation.status.clone(),
+                tool: conversation.tool.clone(),
+            })
         })
+        .collect();
+    programs.sort_by(|a, b| {
+        (&a.key.instance, &a.key.owner.tab).cmp(&(&b.key.instance, &b.key.owner.tab))
     });
+    let info = |running: &server::Running| AssistantServerInfo {
+        port: running.server.port(),
+        active_requests: running.server.active_requests(),
+    };
     TaskManagerAssistantInfo {
         programs,
-        external_server,
-        embedded_server,
+        external_server: assistant.external.as_ref().map(info),
+        embedded_server: assistant
+            .embedded
+            .try_lock()
+            .ok()
+            .and_then(|running| running.as_ref().map(info)),
     }
 }
 
-/// Stops one running assistant provider CLI process while preserving its conversation transcript.
-pub fn stop_provider(instance: String, tab: String, document: Option<u64>, cx: &mut App) {
-    if !cx.has_global::<Assistant>() {
-        return;
-    }
-    let assistant = cx.global_mut::<Assistant>();
-    let key = super::chat::Key {
-        instance,
-        owner: super::chat::DocumentTab { tab, document },
-    };
-    if let Some(chats) = assistant.chats.as_mut() {
-        chats.stop_provider_process(&key);
+/// Ends one provider's process and keeps its conversation.
+pub fn stop_provider(key: &super::chat::Key, cx: &mut App) {
+    if let Some(chats) = &mut cx.global_mut::<Assistant>().chats {
+        chats.stop_provider_process(key);
     }
     cx.refresh_windows();
 }

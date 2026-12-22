@@ -254,12 +254,9 @@ pub enum Phase {
 
 /// Snapshot of one active or queued job for Task Manager sampling.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct JobSummary {
     pub id: JobId,
-    pub owner: OwnerId,
     pub kind: String,
-    pub operation: Option<String>,
     pub input: Option<PathBuf>,
     pub phase: Phase,
     pub engine_pid: Option<u32>,
@@ -484,38 +481,19 @@ impl Supervisor {
     }
 
     /// Snapshot of every queued, running, or stopping job for Task Manager sampling.
-    #[allow(dead_code)]
     pub fn active_jobs(&self) -> Vec<JobSummary> {
         let state = self.shared.lock();
         let mut out: Vec<JobSummary> = state
             .jobs
             .iter()
             .filter(|(_, job)| job.phase != Phase::Ended)
-            .map(|(&id, job)| {
-                let kind = job
-                    .spec
-                    .job
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("job")
-                    .to_owned();
-                let operation = job
-                    .spec
-                    .job
-                    .get("options")
-                    .and_then(|opts| opts.get("operation"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                JobSummary {
-                    id,
-                    owner: job.spec.owner,
-                    kind,
-                    operation,
-                    input: job.spec.inputs.first().cloned(),
-                    phase: job.phase,
-                    engine_pid: job.engine_pid,
-                    progress: job.progress,
-                }
+            .map(|(&id, job)| JobSummary {
+                id,
+                kind: job.spec.job["kind"].as_str().unwrap_or_default().to_owned(),
+                input: job.spec.inputs.first().cloned(),
+                phase: job.phase,
+                engine_pid: job.engine_pid,
+                progress: job.progress,
             })
             .collect();
         out.sort_by_key(|j| j.id);

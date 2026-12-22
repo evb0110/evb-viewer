@@ -67,7 +67,6 @@ impl DocCache {
         self.disk_bytes.load(Ordering::Relaxed) >= self.max_bytes
     }
 
-    #[allow(dead_code)]
     pub(crate) fn disk_bytes(&self) -> u64 {
         self.disk_bytes.load(Ordering::Relaxed)
     }

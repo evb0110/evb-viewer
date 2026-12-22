@@ -1,14 +1,12 @@
 //! Task Manager tab-like page (`Help > Task Manager` and More tools search).
 //!
-//! Samples live OS memory and processor usage once per second off the UI thread
-//! strictly while open and visible. Closing the page or switching to another tab
-//! stops sampling and drops all sampler state immediately (zero threads, timers,
-//! or allocations when closed).
+//! Drawing the page asks for the next sample, once a second and off the UI thread. A closed page,
+//! a hidden tab or a window that draws no frames therefore samples nothing.
 
 use super::{Viewer, settings_page, status_bar::settings_page_vertical_insets};
 use crate::{
     assistant, jobs,
-    ledger::{Tier, host_available_memory, host_memory},
+    ledger::{host_available_memory, host_memory},
     shell::{
         catalog::Strings,
         commands::Action,
@@ -17,18 +15,18 @@ use crate::{
     },
     task_manager::{
         self, CacheSummary, EndAction, ProcessKind, ReportContext, RowDescriptor, RowSample,
-        Sampler, Snapshot, SortColumn, SortState, sys::MemoryMetric,
+        Sampler, Snapshot, SortColumn, SortState,
     },
     ui::{self, ProgressBar, TooltipExt as _, tokens},
     workspace::session,
 };
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, FontWeight, KeyDownEvent, Role, ScrollHandle,
-    SharedString, Task, Window, div, prelude::*, px, rgba, svg,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight, KeyDownEvent, Role,
+    ScrollHandle, SharedString, Task, Window, div, prelude::*, px, rgba, svg,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex},
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -37,13 +35,14 @@ const NOTICE_LIFETIME: Duration = Duration::from_secs(4);
 const PAGE_MAX_WIDTH: f32 = 1040.0;
 const NARROW_LAYOUT_WIDTH: f32 = 640.0;
 
+#[derive(Default)]
 pub(super) struct TaskManagerPage {
     scroll: ScrollHandle,
-    sampler: Option<Arc<Mutex<Sampler>>>,
+    /// The last sample's processor times, taken by the sample that runs.
+    sampler: Sampler,
+    /// The next sample, waiting or running.
     sample_task: Option<Task<()>>,
     snapshot: Option<Snapshot>,
-    engine_version: Option<String>,
-    engine_probed: bool,
     report_context: ReportContext,
     sort: SortState,
     pointer_over_table: bool,
@@ -54,47 +53,9 @@ pub(super) struct TaskManagerPage {
 }
 
 impl TaskManagerPage {
-    fn new() -> Self {
-        Self {
-            scroll: ScrollHandle::new(),
-            sampler: None,
-            sample_task: None,
-            snapshot: None,
-            engine_version: None,
-            engine_probed: false,
-            report_context: ReportContext::default(),
-            sort: SortState::default(),
-            pointer_over_table: false,
-            selected_row: None,
-            notice: None,
-            #[cfg(test)]
-            sample_ticks: 0,
-        }
-    }
-
-    pub(super) fn pause_sampling(&mut self) {
-        self.sample_task = None;
-        self.sampler = None;
-    }
-
     fn current_notice(&self) -> Option<&str> {
         let (msg, at) = self.notice.as_ref()?;
         (at.elapsed() < NOTICE_LIFETIME).then_some(msg.as_str())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_sampling(&self) -> bool {
-        self.sample_task.is_some() && self.sampler.is_some()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn sample_ticks(&self) -> usize {
-        self.sample_ticks
-    }
-
-    #[cfg(test)]
-    pub(crate) fn snapshot(&self) -> Option<&Snapshot> {
-        self.snapshot.as_ref()
     }
 }
 
@@ -110,16 +71,13 @@ fn fill_placeholders(template: &str, pairs: &[(&str, String)]) -> String {
     out
 }
 
-fn memory_tooltip(metric: MemoryMetric, strings: &Strings) -> String {
-    let key = match metric {
-        MemoryMetric::PhysFootprint => "taskManager.memoryTooltipMac",
-        MemoryMetric::PrivateWorkingSet => "taskManager.memoryTooltipWindows",
-        MemoryMetric::PrivateBytes => "taskManager.memoryTooltipWindowsFallback",
-        MemoryMetric::Pss => "taskManager.memoryTooltipLinuxPss",
-        MemoryMetric::RssMinusShared => "taskManager.memoryTooltipLinuxRss",
-    };
-    strings.text(key).to_owned()
-}
+const MEMORY_TOOLTIP: &str = if cfg!(target_os = "macos") {
+    "taskManager.memoryTooltipMac"
+} else if cfg!(windows) {
+    "taskManager.memoryTooltipWindows"
+} else {
+    "taskManager.memoryTooltipLinuxPss"
+};
 
 fn processor_tooltip(logical_cpus: usize, strings: &Strings) -> String {
     fill_placeholders(
@@ -146,17 +104,16 @@ fn row_icon(kind: ProcessKind) -> &'static str {
         ProcessKind::ScanCleanupJob => "ph:scan",
         ProcessKind::OptimizeJob => "ph:sliders-horizontal",
         ProcessKind::ExportJob => "ph:export",
-        ProcessKind::PrintJob => "ph:printer",
         ProcessKind::CombineJob => "ph:stack",
-        ProcessKind::SearchJob => "ph:magnifying-glass",
-        ProcessKind::DocumentMutationJob => "ph:floppy-disk",
+        ProcessKind::DocumentReadJob => "ph:file-pdf",
         ProcessKind::AssistantProgram => "ph:sparkle",
         ProcessKind::AssistantServer => "ph:wrench",
     }
 }
 
-fn classify_job(job: &jobs::JobSummary) -> (ProcessKind, &'static str, bool) {
-    match job.kind.as_str() {
+/// The row, its title and whether `End` may stop it.
+fn classify_job(kind: &str) -> (ProcessKind, &'static str, bool) {
+    match kind {
         "ocr" => (ProcessKind::OcrJob, "taskManager.jobOcr", true),
         "scan-detect" | "scan-convert" => (
             ProcessKind::ScanCleanupJob,
@@ -164,26 +121,15 @@ fn classify_job(job: &jobs::JobSummary) -> (ProcessKind, &'static str, bool) {
             true,
         ),
         "optimize" => (ProcessKind::OptimizeJob, "taskManager.jobOptimize", true),
-        "image-export" | "djvu-to-pdf" => (ProcessKind::ExportJob, "taskManager.jobExport", true),
+        // The last one makes an exported PDF smaller.
+        "image-export" | "djvu-to-pdf" | "pdf-structure" => {
+            (ProcessKind::ExportJob, "taskManager.jobExport", true)
+        }
         "images-to-pdf" => (ProcessKind::CombineJob, "taskManager.jobCombine", true),
-        "search" => (ProcessKind::SearchJob, "taskManager.jobSearch", true),
-        "pdf-structure" => (
-            ProcessKind::DocumentMutationJob,
-            "taskManager.jobSaving",
-            false,
-        ),
-        "pdf-operation" => match job.operation.as_deref() {
-            Some("printLayoutFile") => (ProcessKind::PrintJob, "taskManager.jobPrint", true),
-            Some("extractPages") => (ProcessKind::ExportJob, "taskManager.jobExport", true),
-            _ => (
-                ProcessKind::DocumentMutationJob,
-                "taskManager.jobSaving",
-                false,
-            ),
-        },
+        // Reads the annotations of an opened document: editing waits for them.
         _ => (
-            ProcessKind::DocumentMutationJob,
-            "taskManager.jobSaving",
+            ProcessKind::DocumentReadJob,
+            "taskManager.jobReading",
             false,
         ),
     }
@@ -197,18 +143,17 @@ fn all_workspaces(cx: &App) -> Vec<crate::workspace::window::WorkspaceHandle> {
     }
 }
 
-/// Collects lightweight descriptors + cache stats on the UI thread before dispatching
-/// OS process sampling to `background_executor()`.
+/// What the sampler needs from the UI thread, and the paths of the open files.
 ///
-/// Must be called from a top-level `cx.update(|cx| ...)` (outside `update_window`),
-/// where no `Workspace` root entity is mutably borrowed, so every open window's tabs
-/// are readable without re-entrancy.
+/// Call it outside `update_window`: it reads every window's `Workspace`.
 fn collect_sampling_inputs(
-    screen_scale: f32,
-    gpu_device: Option<String>,
-    gpu_driver: Option<String>,
     cx: &App,
-) -> (Vec<RowDescriptor>, CacheSummary, ReportContext) {
+) -> (
+    Vec<RowDescriptor>,
+    CacheSummary,
+    ReportContext,
+    Vec<PathBuf>,
+) {
     let settings = &cx.global::<Settings>().active;
     let strings = &settings.strings;
     let workspaces = all_workspaces(cx);
@@ -222,7 +167,6 @@ fn collect_sampling_inputs(
     let mut docs_by_key: BTreeMap<u64, AggDoc> = BTreeMap::new();
     let mut total_page_cpu = 0u64;
     let mut total_thumb_cpu = 0u64;
-    let mut total_thumb_gpu = 0u64;
     let mut total_preview_ram = 0u64;
     let mut total_preview_ram_cap = 0u64;
     let mut total_preview_disk = 0u64;
@@ -237,11 +181,8 @@ fn collect_sampling_inputs(
             total_page_cpu = total_page_cpu.saturating_add(info.tile_breakdown.page_cpu_bytes);
             total_thumb_cpu =
                 total_thumb_cpu.saturating_add(info.tile_breakdown.thumbnail_cpu_bytes);
-            total_thumb_gpu =
-                total_thumb_gpu.saturating_add(info.tile_breakdown.thumbnail_gpu_bytes);
             total_preview_ram = total_preview_ram.saturating_add(info.preview_memory_bytes);
-            total_preview_ram_cap =
-                total_preview_ram_cap.saturating_add(info.preview_memory_budget_bytes);
+            total_preview_ram_cap += crate::preview_cache::MAX_IN_MEMORY_BYTES as u64;
 
             docs_by_key
                 .entry(info.document_key)
@@ -268,7 +209,7 @@ fn collect_sampling_inputs(
 
     let open_doc_count = docs_by_key.len();
     let open_doc_pages: usize = docs_by_key.values().map(|a| a.doc.page_count).sum();
-    let open_doc_bytes: u64 = docs_by_key.values().map(|a| a.doc.file_bytes).sum();
+    let open_files = docs_by_key.values().map(|a| a.doc.path.clone()).collect();
 
     let mut descriptors = Vec::new();
 
@@ -301,22 +242,18 @@ fn collect_sampling_inputs(
         root_pid: Some(std::process::id()),
         in_process: false,
         activity: app_activity,
-        report_activity: None,
         can_end: false,
         end_action: None,
     });
 
     // 2. Open document page readers (deduplicated per reader PID / document_key).
-    let mut seen_reader_pids: HashMap<u32, usize> = HashMap::new();
+    let mut seen_reader_pids: HashSet<u32> = HashSet::new();
     for (&doc_key, agg) in &docs_by_key {
         let doc = &agg.doc;
         if let Some(pid) = doc.reader_pid
-            && seen_reader_pids.contains_key(&pid)
+            && !seen_reader_pids.insert(pid)
         {
             continue;
-        }
-        if let Some(pid) = doc.reader_pid {
-            seen_reader_pids.insert(pid, descriptors.len());
         }
         let base_sub = if doc.is_djvu {
             strings.text("taskManager.pageReaderSubtitleDjvu")
@@ -349,13 +286,12 @@ fn collect_sampling_inputs(
         descriptors.push(RowDescriptor {
             id: format!("reader:{doc_key}"),
             kind: ProcessKind::PageReader,
-            label: doc.name.clone(),
+            label: "Page reader".into(),
             subtitle,
             document_name: Some(doc.name.clone()),
             root_pid: doc.reader_pid,
             in_process: false,
             activity,
-            report_activity: None,
             can_end: !doc.mutating && doc.reader_pid.is_some(),
             end_action: Some(EndAction::RestartReader {
                 document_key: doc_key,
@@ -363,24 +299,15 @@ fn collect_sampling_inputs(
         });
     }
 
-    // 3. Active background jobs (OCR, scan cleanup, optimize, export, print, combine;
-    //    save/mutation jobs appear ONLY while running and never offer End).
+    // 3. Active background jobs.
     if let Some(supervisor) = jobs::existing_app() {
         for job in supervisor.active_jobs() {
-            let (kind, title_key, cancellable) = classify_job(&job);
-            if kind == ProcessKind::DocumentMutationJob && job.phase != jobs::Phase::Running {
-                continue;
-            }
+            let (kind, title_key, cancellable) = classify_job(&job.kind);
             let doc_name = job
                 .input
                 .as_ref()
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned());
-            let base_label = strings.text(title_key);
-            let label = match &doc_name {
-                Some(name) => format!("{base_label}: {name}"),
-                None => base_label.to_owned(),
-            };
             let activity = match job.phase {
                 jobs::Phase::Queued => strings.text("taskManager.jobQueued").to_owned(),
                 jobs::Phase::Stopping => strings.text("taskManager.jobStopping").to_owned(),
@@ -402,13 +329,12 @@ fn collect_sampling_inputs(
             descriptors.push(RowDescriptor {
                 id: format!("job:{}", job.id),
                 kind,
-                label,
+                label: strings.text(title_key).to_owned(),
                 subtitle: strings.text("taskManager.jobSubtitle").to_owned(),
                 document_name: doc_name,
                 root_pid: job.engine_pid,
                 in_process: false,
                 activity,
-                report_activity: None,
                 can_end: cancellable && job.phase != jobs::Phase::Stopping,
                 end_action: cancellable.then_some(EndAction::CancelJob { job_id: job.id }),
             });
@@ -441,7 +367,7 @@ fn collect_sampling_inputs(
             &[("provider", prog.driver_label.to_owned())],
         );
         descriptors.push(RowDescriptor {
-            id: format!("assistant:{}:{}", prog.instance, prog.tab),
+            id: format!("assistant:{}:{}", prog.key.instance, prog.key.owner.tab),
             kind: ProcessKind::AssistantProgram,
             label,
             subtitle: strings
@@ -451,101 +377,61 @@ fn collect_sampling_inputs(
             root_pid: Some(prog.pid),
             in_process: false,
             activity,
-            report_activity: None,
             can_end: true,
-            end_action: Some(EndAction::StopAssistantProgram {
-                instance: prog.instance,
-                tab: prog.tab,
-                document: prog.document,
-            }),
+            end_action: Some(EndAction::StopAssistantProgram(prog.key)),
         });
     }
-    if let Some(ext) = assistant_info.external_server {
-        let activity = if ext.active_requests > 0 {
+    let servers = [
+        (
+            "assistant-server:external",
+            assistant_info.external_server,
+            "taskManager.assistantServerExternal",
+            "taskManager.assistantServerExternalSubtitle",
+        ),
+        (
+            "assistant-server:embedded",
+            assistant_info.embedded_server,
+            "taskManager.assistantServerEmbedded",
+            "taskManager.assistantServerEmbeddedSubtitle",
+        ),
+    ];
+    for (id, server, label, subtitle) in servers {
+        let Some(server) = server else { continue };
+        let activity = if server.active_requests > 0 {
             fill_placeholders(
                 strings.text("taskManager.assistantServerHandling"),
-                &[("count", ext.active_requests.to_string())],
+                &[("count", server.active_requests.to_string())],
             )
         } else {
             fill_placeholders(
                 strings.text("taskManager.assistantServerListening"),
-                &[("port", ext.port.to_string())],
+                &[("port", server.port.to_string())],
             )
         };
         descriptors.push(RowDescriptor {
-            id: "assistant-server:external".into(),
+            id: id.into(),
             kind: ProcessKind::AssistantServer,
-            label: strings
-                .text("taskManager.assistantServerExternal")
-                .to_owned(),
-            subtitle: strings
-                .text("taskManager.assistantServerExternalSubtitle")
-                .to_owned(),
+            label: strings.text(label).to_owned(),
+            subtitle: strings.text(subtitle).to_owned(),
             document_name: None,
             root_pid: None,
             in_process: true,
             activity,
-            report_activity: Some(format!(
-                "External MCP loopback 127.0.0.1:{} ({} active requests)",
-                ext.port, ext.active_requests
-            )),
-            can_end: false,
-            end_action: None,
-        });
-    }
-    if let Some(emb) = assistant_info.embedded_server {
-        let activity = if emb.active_requests > 0 {
-            fill_placeholders(
-                strings.text("taskManager.assistantServerHandling"),
-                &[("count", emb.active_requests.to_string())],
-            )
-        } else {
-            fill_placeholders(
-                strings.text("taskManager.assistantServerListening"),
-                &[("port", emb.port.to_string())],
-            )
-        };
-        descriptors.push(RowDescriptor {
-            id: "assistant-server:embedded".into(),
-            kind: ProcessKind::AssistantServer,
-            label: strings
-                .text("taskManager.assistantServerEmbedded")
-                .to_owned(),
-            subtitle: strings
-                .text("taskManager.assistantServerEmbeddedSubtitle")
-                .to_owned(),
-            document_name: None,
-            root_pid: None,
-            in_process: true,
-            activity,
-            report_activity: Some(format!(
-                "Embedded MCP loopback 127.0.0.1:{} ({} active requests)",
-                emb.port, emb.active_requests
-            )),
             can_end: false,
             end_action: None,
         });
     }
 
     // 5. Internal caches, graphics memory, host RAM, and performance mode.
-    let pool = crate::viewport::pool_snapshot(cx).unwrap_or_else(|| {
-        let mem = host_memory();
-        crate::viewport::PoolSnapshot {
-            policy: crate::ledger::Policy::for_memory(mem),
-            gpu_bytes: 0,
-            gpu_peak_bytes: 0,
-            tier: Some(Tier::for_memory(mem)),
-        }
-    });
+    let pool = crate::viewport::pool_snapshot(cx);
     let logical_cpus = std::thread::available_parallelism().map_or(1, usize::from);
     let caches = CacheSummary {
         page_tiles_cpu_bytes: total_page_cpu,
         page_tiles_cpu_budget_bytes: pool.policy.cpu_bytes,
-        thumbnails_bytes: total_thumb_cpu.saturating_add(total_thumb_gpu),
-        thumbnails_budget_bytes: pool.policy.pool_bytes(),
+        thumbnails_bytes: total_thumb_cpu,
+        thumbnails_budget_bytes: pool.policy.cpu_bytes,
         previews_memory_bytes: total_preview_ram,
-        previews_memory_budget_bytes: total_preview_ram_cap
-            .max(crate::preview_cache::MAX_IN_MEMORY_BYTES as u64),
+        previews_memory_budget_bytes: total_preview_ram_cap,
         previews_disk_bytes: total_preview_disk,
         gpu_bytes: pool.gpu_bytes,
         gpu_budget_bytes: pool.policy.gpu_bytes,
@@ -563,17 +449,15 @@ fn collect_sampling_inputs(
         app_commit: option_env!("EVB_BUILD_COMMIT")
             .unwrap_or("unknown")
             .to_owned(),
-        engine_version: None,
-        screen_scale,
+        screen_scale: 0.0,
         ui_scale: settings.scale(),
-        gpu_device,
-        gpu_driver,
+        gpu_device: None,
+        gpu_driver: None,
         open_document_count: open_doc_count,
         open_document_pages: open_doc_pages,
-        open_document_bytes: open_doc_bytes,
     };
 
-    (descriptors, caches, report_ctx)
+    (descriptors, caches, report_ctx, open_files)
 }
 
 impl Viewer {
@@ -583,7 +467,7 @@ impl Viewer {
 
     pub(crate) fn pause_task_manager_sampling(&mut self) {
         if let Some(page) = self.controls.task_manager_page.as_mut() {
-            page.pause_sampling();
+            page.sample_task = None;
         }
     }
 
@@ -593,9 +477,8 @@ impl Viewer {
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         if self.controls.task_manager_page.is_none() {
-            self.controls.task_manager_page = Some(TaskManagerPage::new());
+            self.controls.task_manager_page = Some(TaskManagerPage::default());
         }
-        self.ensure_task_manager_sampling(window, cx);
         cx.notify();
     }
 
@@ -606,99 +489,48 @@ impl Viewer {
         }
     }
 
-    /// Starts the 1-second off-UI-thread sampling loop if open and visible.
-    fn ensure_task_manager_sampling(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.pane_visible {
-            self.pause_task_manager_sampling();
-            return;
-        }
+    /// Asks for the next sample. Drawing the page calls it, so each sample needs a frame of the last.
+    fn request_task_manager_sample(&mut self, cx: &mut Context<Self>) {
         let Some(page) = self.controls.task_manager_page.as_mut() else {
             return;
         };
-        if page.sample_task.is_some() {
+        if !self.pane_visible || page.sample_task.is_some() {
             return;
         }
-        let sampler = page
-            .sampler
-            .get_or_insert_with(|| Arc::new(Mutex::new(Sampler::new())))
-            .clone();
-        let needs_engine_probe = !page.engine_probed;
-        let window_handle = window.window_handle();
-
+        let first = page.snapshot.is_none();
         page.sample_task = Some(cx.spawn(async move |this, cx| {
-            let mut probe_engine = needs_engine_probe;
-            loop {
-                // Step 1: check visibility and read window-level scale/GPU metadata inside
-                // `update_window` without reading `Workspace` entities (which `update_window`
-                // borrows mutably for the current window).
-                let window_meta = cx.update_window(window_handle, |_, window, cx| {
-                    let visible = this
-                        .read_with(cx, |v, _| {
-                            v.pane_visible && v.controls.task_manager_page.is_some()
-                        })
-                        .unwrap_or(false);
-                    visible.then(|| (window.scale_factor(), task_manager::gpu_info(window)))
-                });
-                let (screen_scale, (gpu_device, gpu_driver)) = match window_meta {
-                    Ok(Some(meta)) => meta,
-                    _ => return,
-                };
-                // Step 2: once `update_window` releases the root `Workspace` borrow, read all
-                // open workspaces, document page readers, jobs, assistant processes, and caches.
-                let (descriptors, caches, mut report_ctx) = cx
-                    .update(|cx| collect_sampling_inputs(screen_scale, gpu_device, gpu_driver, cx));
-                let sampler_bg = sampler.clone();
-                let do_probe = probe_engine;
-                probe_engine = false;
-                let self_pid = std::process::id();
-                let (snapshot, engine_ver) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let ver = if do_probe {
-                            task_manager::probe_engine_version()
-                        } else {
-                            None
-                        };
-                        let snap = sampler_bg
-                            .lock()
-                            .unwrap()
-                            .sample(self_pid, descriptors, caches);
-                        (snap, ver)
-                    })
-                    .await;
-
-                let keep_going = this
-                    .update(cx, |viewer, cx| {
-                        let Some(page) = viewer.controls.task_manager_page.as_mut() else {
-                            return false;
-                        };
-                        if !viewer.pane_visible {
-                            page.pause_sampling();
-                            return false;
-                        }
-                        if do_probe {
-                            page.engine_probed = true;
-                            if let Some(ver) = engine_ver {
-                                page.engine_version = Some(ver);
-                            }
-                        }
-                        report_ctx.engine_version = page.engine_version.clone();
-                        page.report_context = report_ctx;
-                        page.snapshot = Some(snapshot);
-                        #[cfg(test)]
-                        {
-                            page.sample_ticks += 1;
-                        }
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-
-                if !keep_going {
-                    return;
-                }
+            if !first {
                 cx.background_executor().timer(SAMPLE_INTERVAL).await;
             }
+            let (descriptors, caches, report_context, files) =
+                cx.update(|cx| collect_sampling_inputs(cx));
+            let Ok(Some(mut sampler)) = this.update(cx, |viewer, _| {
+                let page = viewer.controls.task_manager_page.as_mut()?;
+                Some(std::mem::take(&mut page.sampler))
+            }) else {
+                return;
+            };
+            let (sampler, snapshot) = cx
+                .background_executor()
+                .spawn(async move {
+                    let snapshot = sampler.sample(descriptors, caches, &files);
+                    (sampler, snapshot)
+                })
+                .await;
+            let _ = this.update(cx, |viewer, cx| {
+                let Some(page) = viewer.controls.task_manager_page.as_mut() else {
+                    return;
+                };
+                page.sampler = sampler;
+                page.report_context = report_context;
+                page.snapshot = Some(snapshot);
+                page.sample_task = None;
+                #[cfg(test)]
+                {
+                    page.sample_ticks += 1;
+                }
+                cx.notify();
+            });
         }));
     }
 
@@ -754,57 +586,33 @@ impl Viewer {
     }
 
     fn execute_end_action(&mut self, action: EndAction, cx: &mut Context<Self>) {
-        let self_id = cx.entity_id();
         match action {
             EndAction::RestartReader { document_key } => {
-                // Defer out of `Window::update` so `cx.windows()` includes the active window.
-                cx.spawn(async move |this, cx| {
-                    cx.update(|cx| {
-                        let mut restarted_process = false;
-                        for ws_handle in all_workspaces(cx) {
-                            let Ok(ws) = ws_handle.read(cx) else { continue };
-                            let viewers: Vec<_> = ws
-                                .agent_tabs()
-                                .1
-                                .into_iter()
-                                .map(|(_, _, _, v)| v.clone())
-                                .collect();
-                            for viewer in viewers {
-                                if viewer.entity_id() == self_id {
-                                    continue;
-                                }
-                                let matches = viewer
-                                    .read(cx)
-                                    .task_manager_doc_info(cx)
-                                    .is_some_and(|info| {
-                                        info.document_key == document_key && !info.mutating
-                                    });
-                                if matches {
-                                    let restart_proc = !restarted_process;
-                                    restarted_process = true;
-                                    viewer.update(cx, |v, cx| {
-                                        v.restart_page_reader(restart_proc, cx)
-                                    });
-                                }
-                            }
-                        }
+                // Deferred: this window's `Workspace` is borrowed until the click ends.
+                cx.defer(move |cx| {
+                    // Views of one document share the reader, so the first one is enough.
+                    let shown = all_workspaces(cx).into_iter().find_map(|workspace| {
+                        let tabs = workspace.read(cx).ok()?.agent_tabs().1;
+                        tabs.into_iter()
+                            .map(|(_, _, _, viewer)| viewer.read(cx))
+                            .find(|viewer| {
+                                viewer.task_manager_doc_info(cx).is_some_and(|info| {
+                                    info.document_key == document_key && !info.mutating
+                                })
+                            })
                     });
-                    let _ = this.update(cx, |_, cx| cx.notify());
-                })
-                .detach();
+                    if let Some(viewer) = shown {
+                        viewer.restart_page_reader();
+                    }
+                });
             }
             EndAction::CancelJob { job_id } => {
                 if let Some(supervisor) = jobs::existing_app() {
                     supervisor.cancel(job_id);
                 }
             }
-            EndAction::CancelSearch { .. } => {}
-            EndAction::StopAssistantProgram {
-                instance,
-                tab,
-                document,
-            } => {
-                assistant::runtime::stop_provider(instance, tab, document, cx);
+            EndAction::StopAssistantProgram(key) => {
+                assistant::runtime::stop_provider(&key, cx);
             }
         }
         cx.notify();
@@ -861,6 +669,7 @@ impl Viewer {
         };
         let mut ctx = page.report_context.clone();
         ctx.screen_scale = window.scale_factor();
+        (ctx.gpu_device, ctx.gpu_driver) = task_manager::gpu_info(window);
         let report = task_manager::format_report(snapshot, &ctx, |b| strings.format_bytes(b));
         cx.write_to_clipboard(ClipboardItem::new_string(report));
         page.notice = Some((
@@ -877,9 +686,7 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.pane_visible {
-            self.ensure_task_manager_sampling(window, cx);
-        }
+        self.request_task_manager_sample(cx);
         let dark = cx.global::<Settings>().active.dark;
         let strings = cx.global::<Settings>().active.strings.clone();
         let pane_width = self.effective_pane_width(window);
@@ -924,14 +731,11 @@ impl Viewer {
             )
         };
 
-        let metric = snapshot_opt
-            .as_ref()
-            .map_or_else(MemoryMetric::platform_default, |snap| snap.metric);
         let logical_cpus = snapshot_opt.as_ref().map_or_else(
             || std::thread::available_parallelism().map_or(1, usize::from),
             |snap| snap.caches.logical_cpus,
         );
-        let mem_tip = memory_tooltip(metric, &strings);
+        let mem_tip = strings.text(MEMORY_TOOLTIP).to_owned();
         let cpu_tip = processor_tooltip(logical_cpus, &strings);
 
         // Header: display title + Free memory + Copy report (two buttons only; no subtitle).
@@ -1236,7 +1040,7 @@ impl Viewer {
                             .id(btn_id.clone())
                             .debug_selector(move || btn_id.to_string())
                             .role(Role::Button)
-                            .aria_label(format!("{btn_label}: {}", row.descriptor.label))
+                            .aria_label(format!("{btn_label}: {}", row.descriptor.title()))
                             .when(enabled, |b| b.keyboard_control(theme))
                             .h(s(26.0))
                             .px(s(10.0))
@@ -1266,8 +1070,11 @@ impl Viewer {
                             .child(btn_label)
                             .app_tooltip(SharedString::from(tip), "");
                         if enabled {
-                            el.on_click(cx.listener(move |viewer, _, _, cx| {
-                                viewer.execute_end_action(end_action.clone(), cx);
+                            el.on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                                // The rows can move under the pointer between two quick clicks.
+                                if event.click_count() < 2 {
+                                    viewer.execute_end_action(end_action.clone(), cx);
+                                }
                             }))
                             .into_any_element()
                         } else {
@@ -1276,7 +1083,7 @@ impl Viewer {
                     });
 
                 let row_el_id = SharedString::from(format!("tm-row-{row_id}"));
-                let select_id = row_id.clone();
+                let select_id = row_id;
                 let subtitle_line = if narrow && !row.descriptor.activity.is_empty() {
                     if row.descriptor.subtitle.is_empty() {
                         row.descriptor.activity.clone()
@@ -1331,7 +1138,7 @@ impl Viewer {
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.strong)
                                             .truncate()
-                                            .child(row.descriptor.label.clone()),
+                                            .child(row.descriptor.title()),
                                     )
                                     .when(!subtitle_line.is_empty(), |el| {
                                         el.child(
@@ -1763,7 +1570,6 @@ mod tests {
             "taskManager.columnMemory",
             "taskManager.columnProcessor",
             "taskManager.columnActivity",
-            "taskManager.columnActions",
             "taskManager.inTheApp",
             "taskManager.end",
             "taskManager.restart",
@@ -1797,9 +1603,7 @@ mod tests {
         let tooltip_keys = [
             "taskManager.memoryTooltipMac",
             "taskManager.memoryTooltipWindows",
-            "taskManager.memoryTooltipWindowsFallback",
             "taskManager.memoryTooltipLinuxPss",
-            "taskManager.memoryTooltipLinuxRss",
             "taskManager.processorTooltip",
             "taskManager.memoryInfoLabel",
             "taskManager.processorInfoLabel",
@@ -1846,88 +1650,51 @@ mod tests {
     }
 
     #[gpui::test]
-    fn task_manager_zero_cost_when_closed_or_hidden_and_samples_when_visible(
-        cx: &mut TestAppContext,
-    ) {
-        let _guard = task_manager::sampler_test_guard();
+    fn only_an_open_visible_page_samples(cx: &mut TestAppContext) {
         install_test_app(cx);
-        let baseline = task_manager::active_sampler_count();
         let handle = cx.open_window(size(px(900.), px(640.)), |window, cx| {
             Viewer::new(test_options(), "tm-test-1".into(), window, cx)
         });
         let viewer = handle.entity(cx).unwrap();
         let mut cx = VisualTestContext::from_window(handle.into(), cx);
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-
-        // Closed: zero samplers, zero page state.
-        assert!(!viewer.read_with(&cx, |v, _| v.is_task_manager_page()));
-        assert_eq!(task_manager::active_sampler_count(), baseline);
-
-        // Open and visible: starts sampling off the UI thread.
+        // The samples so far, and whether another one is due.
+        let state = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            viewer.read_with(cx, |v, _| {
+                let page = v.controls.task_manager_page.as_ref().unwrap();
+                (page.sample_ticks, page.sample_task.is_some())
+            })
+        };
         cx.update(|window, cx| {
             viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
         });
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-        assert!(viewer.read_with(&cx, |v, _| v.is_task_manager_page()));
-        assert_eq!(task_manager::active_sampler_count(), baseline + 1);
-        let (sampling, has_snap, ticks_while_open) = viewer.read_with(&cx, |v, _| {
-            let page = v.controls.task_manager_page.as_ref().unwrap();
-            (
-                page.is_sampling(),
-                page.snapshot().is_some(),
-                page.sample_ticks(),
-            )
-        });
-        assert!(sampling);
-        assert!(
-            has_snap,
-            "first sample must populate while open and visible"
-        );
-        assert!(ticks_while_open >= 1);
+        assert_eq!(state(&mut cx), (1, true));
+        cx.executor().advance_clock(SAMPLE_INTERVAL);
+        assert_eq!(state(&mut cx), (2, true));
 
-        // Hidden tab (pane_visible = false): immediately pauses and drops sampler.
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, _| v.set_pane_visible(false));
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            task_manager::active_sampler_count(),
-            baseline,
-            "hidden tab must drop sampler"
-        );
-        assert!(!viewer.read_with(&cx, |v, _| {
-            v.controls.task_manager_page.as_ref().unwrap().is_sampling()
-        }));
+        cx.update(|_, cx| viewer.update(cx, |v, _| v.set_pane_visible(false)));
+        cx.executor().advance_clock(SAMPLE_INTERVAL * 5);
+        assert_eq!(state(&mut cx), (2, false), "a hidden tab samples nothing");
 
-        // Visible again: resumes sampling.
         cx.update(|_, cx| {
             viewer.update(cx, |v, cx| {
                 v.set_pane_visible(true);
                 cx.notify();
             });
         });
-        cx.refresh().unwrap();
         cx.run_until_parked();
-        assert_eq!(task_manager::active_sampler_count(), baseline + 1);
+        cx.executor().advance_clock(SAMPLE_INTERVAL);
+        assert_eq!(state(&mut cx), (3, true));
 
-        // Closed: drops everything back to baseline zero.
+        // Closing drops the page with its timer.
         cx.update(|window, cx| {
             viewer.update(cx, |v, cx| v.close_task_manager_page(window, cx));
         });
-        cx.run_until_parked();
         assert!(!viewer.read_with(&cx, |v, _| v.is_task_manager_page()));
-        assert_eq!(
-            task_manager::active_sampler_count(),
-            baseline,
-            "closed Task Manager must leave zero active samplers"
-        );
     }
 
     #[gpui::test]
     fn copy_report_and_free_memory_and_narrow_dark_mode_work(cx: &mut TestAppContext) {
-        let _guard = task_manager::sampler_test_guard();
         install_test_app(cx);
         // Open in narrow window (500 px) in dark mode to exercise responsive stacking.
         let handle = cx.open_window(size(px(500.), px(640.)), |window, cx| {
@@ -1950,7 +1717,7 @@ mod tests {
             v.controls
                 .task_manager_page
                 .as_ref()
-                .and_then(TaskManagerPage::snapshot)
+                .and_then(|page| page.snapshot.as_ref())
                 .is_some()
         }));
         assert!(cx.debug_bounds("task-manager-page").is_some());

@@ -208,7 +208,6 @@ impl Reader {
     }
 
     /// Live OS process ID of the backing `evb-engine view` process, if active.
-    #[allow(dead_code)]
     pub(crate) fn pid(&self) -> Option<u32> {
         let pid = self.pid.load(Ordering::Acquire);
         (pid != 0).then_some(pid)
@@ -349,6 +348,17 @@ impl Queue {
         let demand = batch.demand.clone();
         self.active.push_back(batch);
         Some(demand)
+    }
+
+    /// The process that had the active requests is gone: the next one answers those still wanted.
+    fn requeue_active(&mut self) {
+        for batch in self.active.drain(..).rev() {
+            if batch.wanted() {
+                self.pending.push_front(batch);
+            } else {
+                batch.views.iter().for_each(Interest::cancel);
+            }
+        }
     }
 
     /// Never revive an abandoned decode, even if a view goes back to the
@@ -634,32 +644,32 @@ fn run(
     let mut in_flight: VecDeque<InFlight> = VecDeque::new();
     while wake.recv().is_ok() {
         loop {
-            if restart_requested.swap(false, Ordering::AcqRel) {
+            // Only a file that is still the one opened can be opened again.
+            // Otherwise the running process and what it drew stay.
+            if restart_requested.swap(false, Ordering::AcqRel)
+                && match &djvu_restart {
+                    None => grant.recheck(),
+                    Some(djvu) => recheck_djvu(grant, &djvu.components),
+                }
+                .is_ok()
+            {
                 let restarted = match &djvu_restart {
-                    None => grant.recheck().and_then(|()| session.restart()).is_ok(),
-                    Some(djvu) => restart_djvu(&mut session, grant, djvu).is_ok(),
+                    None => session.restart(),
+                    Some(djvu) => restart_djvu(&mut session, grant, djvu),
                 };
-                if !restarted {
+                in_flight.clear();
+                let mut guard = queue.lock().unwrap();
+                let q = &mut *guard;
+                if let Err(error) = restarted {
                     drop(session);
                     pid.store(0, Ordering::Release);
-                    in_flight.clear();
-                    let error = Error::new("restart-failed", "Could not restart page reader");
-                    let mut guard = queue.lock().unwrap();
-                    let q = &mut *guard;
                     for batch in q.active.drain(..).chain(q.pending.drain(..)) {
                         deliver(batch.views, Err(error.clone()), None);
                     }
                     return;
                 }
                 pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
-                in_flight.clear();
-                let mut guard = queue.lock().unwrap();
-                let active: Vec<Batch> = guard.active.drain(..).collect();
-                for batch in active.into_iter().rev() {
-                    if batch.wanted() {
-                        guard.pending.push_front(batch);
-                    }
-                }
+                q.requeue_active();
             }
             // Fill the pipeline with eligible tile requests up to max_in_flight.
             let mut send_error: Option<Error> = None;
@@ -1159,6 +1169,84 @@ mod tests {
         let error = recheck_djvu(&grant, &components).unwrap_err();
         assert_eq!(error.code, "stale-revision");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_restart_asks_again_in_order_and_answers_every_abandoned_request() {
+        let mut queue = Queue::default();
+        let (first, _first) = interest(1);
+        let (gone, gone_replies) = interest(2);
+        let (last, _last) = interest(3);
+        let gone_view = gone.sender.clone();
+        for (page, view) in [(1, first), (2, gone), (3, last)] {
+            let mut demand = demand();
+            demand.key.as_mut().unwrap().page = page;
+            queue.submit(demand, view);
+            queue.next();
+        }
+        queue.withdraw(&gone_view, None);
+        queue.requeue_active();
+        assert!(queue.active.is_empty());
+        let pages: Vec<u32> = queue
+            .pending
+            .iter()
+            .map(|batch| batch.demand.key.as_ref().unwrap().page)
+            .collect();
+        assert_eq!(pages, [1, 3]);
+        // Its view holds the tile's memory until this answer.
+        assert!(gone_replies.try_recv().is_ok());
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn real_engine_restart_draws_the_same_page_and_spares_the_reader_of_a_changed_file() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/release/packaged-core-smoke.pdf");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("restart.pdf");
+        std::fs::copy(fixture, &path).unwrap();
+        let opened =
+            crate::viewport::Opened::open(path.clone(), None, Readers::default(), None).unwrap();
+        let reader = opened.reader.clone();
+        let (client, replies) = reader.subscribe();
+        let draw = |generation| {
+            let mut key = key(1);
+            (key.page, key.rect) = (1, [0, 0, 612, 792]);
+            let Work::Pdf(tile, _) = demand().work else {
+                unreachable!()
+            };
+            let tile = TileRequest {
+                generation,
+                page: 1,
+                width: 612,
+                height: 792,
+                ..tile
+            };
+            client.render(key, tile, Vec::new()).unwrap();
+            let message = replies.recv_timeout(Duration::from_secs(30)).unwrap();
+            let Reply::Tile(tile) = message.reply.unwrap() else {
+                panic!("expected the page")
+            };
+            tile.pixels
+        };
+        let before = draw(1);
+        let first = reader.pid();
+        reader.restart();
+        assert!(
+            before == draw(2),
+            "the page looks different after a restart"
+        );
+        let second = reader.pid();
+        assert_ne!(first, second);
+
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, b"% changed"))
+            .unwrap();
+        reader.restart();
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(reader.pid(), second);
     }
 
     #[test]

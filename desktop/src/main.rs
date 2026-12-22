@@ -65,7 +65,6 @@ mod shell;
 #[cfg_attr(not(test), allow(dead_code))]
 mod stable_import;
 mod store;
-#[allow(dead_code)]
 mod task_manager;
 mod text_layout;
 mod tiles;

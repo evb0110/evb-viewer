@@ -1,136 +1,61 @@
-//! Cross-platform OS process-tree memory and CPU sampling.
+//! Memory and processor use of the app's own process tree. Nothing here signals a process.
 //!
-//! - macOS: `proc_pid_rusage(..., RUSAGE_INFO_V2, ...)` (`ri_phys_footprint`, matching
-//!   Activity Monitor's Memory column, plus Mach timebase user+system CPU time) and
-//!   `proc_listchildpids` for descendant discovery.
-//! - Linux: `/proc/<pid>/smaps_rollup` (`Pss:`, matching `smem`) with `/proc/<pid>/statm`
-//!   (`resident - shared`) fallback, `/proc/<pid>/stat` (`utime + stime`) for CPU time,
-//!   and `/proc/<pid>/task/*/children` (with `/proc/*/stat` PPID fallback) for descendants.
-//! - Windows: `K32GetProcessMemoryInfo` with `PROCESS_MEMORY_COUNTERS_EX2::PrivateWorkingSetSize`
-//!   (matching Task Manager's Private Working Set), falling back to `K32QueryWorkingSet`
-//!   non-shared page count on older Windows 10 builds and `PrivateUsage` if VM read is denied;
-//!   `GetProcessTimes` for CPU time; `CreateToolhelp32Snapshot` filtered by creation time
-//!   for descendants.
-//!
-//! No threads, timers, or global state live here: callers invoke `sample_pids` only while
-//! the Task Manager view is open and visible.
+//! - macOS: `proc_pid_rusage` (`ri_phys_footprint`, as Activity Monitor) and `proc_listchildpids`.
+//! - Linux: `/proc/<pid>/smaps_rollup` (`Pss`, as `smem`), `stat` and `task/*/children`.
+//! - Windows: private working set (as Task Manager), `GetProcessTimes` and a toolhelp snapshot.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
-/// The exact OS memory metric reported in the Memory column tooltip and plain-text report.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum MemoryMetric {
-    /// macOS `rusage_info_v2.ri_phys_footprint` (Activity Monitor Memory).
-    PhysFootprint,
-    /// Windows Private Working Set (Task Manager Memory).
-    PrivateWorkingSet,
-    /// Windows fallback when VM read is unavailable (`PrivateUsage`).
-    PrivateBytes,
-    /// Linux `/proc/<pid>/smaps_rollup` Proportional Set Size (`Pss`).
-    Pss,
-    /// Linux fallback `/proc/<pid>/statm` (`resident - shared`).
-    RssMinusShared,
-}
-
-impl MemoryMetric {
-    /// Stable identifier used in diagnostic reports and localization key routing.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PhysFootprint => "phys_footprint",
-            Self::PrivateWorkingSet => "private_working_set",
-            Self::PrivateBytes => "private_bytes",
-            Self::Pss => "pss",
-            Self::RssMinusShared => "rss_minus_shared",
-        }
-    }
-
-    pub const fn platform_default() -> Self {
-        #[cfg(target_os = "macos")]
-        {
-            Self::PhysFootprint
-        }
-        #[cfg(windows)]
-        {
-            Self::PrivateWorkingSet
-        }
-        #[cfg(target_os = "linux")]
-        {
-            Self::Pss
-        }
-        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-        {
-            Self::RssMinusShared
-        }
-    }
-}
+/// What the Memory column shows, for the report.
+pub const MEMORY_METRIC: &str = if cfg!(target_os = "macos") {
+    "phys_footprint"
+} else if cfg!(windows) {
+    "private_working_set"
+} else {
+    "pss"
+};
 
 /// Raw measurement for one OS process at a point in time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PidReading {
     pub memory_bytes: u64,
     pub cpu_time_ns: u128,
-    pub metric: MemoryMetric,
 }
 
-/// Captures descendant PIDs of `roots` and samples every discovered process once.
+/// The processes below some roots, each read once. A process that ended meanwhile has no reading.
 pub struct SystemSnapshot {
-    children_by_parent: HashMap<u32, Vec<u32>>,
+    children: HashMap<u32, Vec<u32>>,
     readings: HashMap<u32, PidReading>,
 }
 
 impl SystemSnapshot {
-    /// Samples `roots` and all of their descendants. Each PID is queried at most once.
-    pub fn capture(roots: &[u32]) -> Self {
-        let children_by_parent = discover_children(roots);
-        let mut all_pids = HashSet::new();
-        let mut queue = VecDeque::new();
-        for &root in roots {
-            if root != 0 && all_pids.insert(root) {
-                queue.push_back(root);
+    pub fn capture(roots: impl Iterator<Item = u32>) -> Self {
+        let mut children_of = os::children();
+        let mut children = HashMap::new();
+        let mut readings = HashMap::new();
+        let mut queue: Vec<u32> = roots.collect();
+        while let Some(pid) = queue.pop() {
+            if children.contains_key(&pid) {
+                continue;
             }
-        }
-        while let Some(pid) = queue.pop_front() {
-            if let Some(children) = children_by_parent.get(&pid) {
-                for &child in children {
-                    if child != 0 && all_pids.insert(child) {
-                        queue.push_back(child);
-                    }
-                }
-            }
-        }
-        let mut readings = HashMap::with_capacity(all_pids.len());
-        for pid in all_pids {
-            if let Some(reading) = read_pid(pid) {
+            if let Some(reading) = os::read_pid(pid) {
                 readings.insert(pid, reading);
             }
+            let found = children_of(pid);
+            queue.extend(&found);
+            children.insert(pid, found);
         }
-        Self {
-            children_by_parent,
-            readings,
-        }
+        Self { children, readings }
     }
 
-    /// Collects `root` plus all reachable descendants not in `stop_at`, preserving
-    /// disjoint ownership when another tracked row owns a child subtree.
-    pub fn collect_subtree(&self, root: u32, stop_at: &HashSet<u32>) -> Vec<u32> {
-        if root == 0 {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
-        let mut queue = VecDeque::new();
-        if seen.insert(root) {
-            queue.push_back(root);
-        }
-        while let Some(pid) = queue.pop_front() {
-            out.push(pid);
-            if let Some(children) = self.children_by_parent.get(&pid) {
-                for &child in children {
-                    if child != 0 && !stop_at.contains(&child) && seen.insert(child) {
-                        queue.push_back(child);
-                    }
-                }
+    /// `root` and its descendants, without the subtrees of `stop_at`: other rows own those.
+    pub fn collect_subtree(&self, root: u32, stop_at: &HashSet<u32>) -> HashSet<u32> {
+        let mut out = HashSet::new();
+        let mut queue = vec![root];
+        while let Some(pid) = queue.pop() {
+            if out.insert(pid) {
+                let children = self.children.get(&pid).into_iter().flatten();
+                queue.extend(children.filter(|child| !stop_at.contains(child)));
             }
         }
         out
@@ -141,371 +66,141 @@ impl SystemSnapshot {
     }
 }
 
-/// Platform-specific direct child discovery starting from `roots`.
-fn discover_children(roots: &[u32]) -> HashMap<u32, Vec<u32>> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::discover_children(roots)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux::discover_children(roots)
-    }
-    #[cfg(windows)]
-    {
-        windows::discover_children(roots)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    {
-        let _ = roots;
-        HashMap::new()
-    }
-}
-
-/// Platform-specific single-PID memory and cumulative CPU time measurement.
-pub fn read_pid(pid: u32) -> Option<PidReading> {
-    if pid == 0 {
-        return None;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        macos::read_pid(pid)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux::read_pid(pid)
-    }
-    #[cfg(windows)]
-    {
-        windows::read_pid(pid)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    {
-        let _ = pid;
-        None
-    }
-}
-
 #[cfg(target_os = "macos")]
-mod macos {
-    use super::{MemoryMetric, PidReading};
-    use std::{
-        collections::{HashMap, HashSet, VecDeque},
-        mem::{size_of, zeroed},
-        sync::OnceLock,
-    };
+mod os {
+    use super::PidReading;
+    use std::{mem::zeroed, sync::OnceLock};
 
-    #[repr(C)]
-    struct MachTimebaseInfo {
-        numer: u32,
-        denom: u32,
-    }
-
-    unsafe extern "C" {
-        fn mach_timebase_info(info: *mut MachTimebaseInfo) -> libc::c_int;
-        fn proc_pid_rusage(
-            pid: libc::c_int,
-            flavor: libc::c_int,
-            buffer: *mut libc::c_void,
-        ) -> libc::c_int;
-        fn proc_listchildpids(
-            ppid: libc::pid_t,
-            buffer: *mut libc::c_void,
-            buffersize: libc::c_int,
-        ) -> libc::c_int;
-    }
-
+    /// Mach ticks to nanoseconds, as numerator and denominator.
+    #[allow(deprecated)] // libc points at the `mach2` crate for this one call.
     fn timebase() -> (u128, u128) {
         static TIMEBASE: OnceLock<(u128, u128)> = OnceLock::new();
         *TIMEBASE.get_or_init(|| {
-            let mut info = MachTimebaseInfo { numer: 1, denom: 1 };
-            // SAFETY: `info` is a valid aligned pointer to `MachTimebaseInfo`.
-            let rc = unsafe { mach_timebase_info(&raw mut info) };
-            if rc == 0 && info.denom > 0 {
-                (u128::from(info.numer), u128::from(info.denom))
-            } else {
-                (1, 1)
-            }
+            let mut info = libc::mach_timebase_info { numer: 1, denom: 1 };
+            // SAFETY: `info` is a valid pointer. The call cannot fail for one.
+            unsafe { libc::mach_timebase_info(&raw mut info) };
+            (info.numer.into(), info.denom.into())
         })
     }
 
-    fn direct_children(ppid: u32) -> Vec<u32> {
-        let Ok(ppid_t) = libc::pid_t::try_from(ppid) else {
-            return Vec::new();
-        };
-        // First call with NULL buffer returns the current number of direct children.
-        // SAFETY: NULL buffer with size 0 queries the count per libproc.h.
-        let count_hint = unsafe { proc_listchildpids(ppid_t, std::ptr::null_mut(), 0) };
-        if count_hint <= 0 {
-            return Vec::new();
-        }
-        let capacity = (count_hint as usize).saturating_add(16);
-        let mut buf: Vec<libc::pid_t> = vec![0; capacity];
-        let buf_bytes =
-            match libc::c_int::try_from(buf.len().saturating_mul(size_of::<libc::pid_t>())) {
-                Ok(bytes) => bytes,
-                Err(_) => return Vec::new(),
+    pub(super) fn children() -> impl FnMut(u32) -> Vec<u32> {
+        |parent| {
+            let Ok(parent) = libc::pid_t::try_from(parent) else {
+                return Vec::new();
             };
-        // SAFETY: `buf` is writable for `buf_bytes` bytes.
-        let written_count =
-            unsafe { proc_listchildpids(ppid_t, buf.as_mut_ptr().cast(), buf_bytes) };
-        if written_count <= 0 {
-            return Vec::new();
+            // SAFETY: a null buffer asks for the number of children.
+            let hint = unsafe { libc::proc_listchildpids(parent, std::ptr::null_mut(), 0) };
+            // Room for children started between the two calls.
+            let mut pids: Vec<libc::pid_t> = vec![0; usize::try_from(hint).unwrap_or(0) + 16];
+            // SAFETY: `pids` is writable for the length given.
+            let count = unsafe {
+                libc::proc_listchildpids(
+                    parent,
+                    pids.as_mut_ptr().cast(),
+                    size_of_val(pids.as_slice()) as libc::c_int,
+                )
+            };
+            pids.truncate(usize::try_from(count).unwrap_or(0));
+            pids.into_iter()
+                .filter_map(|pid| u32::try_from(pid).ok())
+                .collect()
         }
-        let len = (written_count as usize).min(buf.len());
-        buf[..len]
-            .iter()
-            .copied()
-            .filter_map(|pid| u32::try_from(pid).ok().filter(|&p| p > 0 && p != ppid))
-            .collect()
-    }
-
-    pub(super) fn discover_children(roots: &[u32]) -> HashMap<u32, Vec<u32>> {
-        let mut map = HashMap::new();
-        let mut seen = HashSet::new();
-        let mut queue = VecDeque::new();
-        for &root in roots {
-            if root != 0 && seen.insert(root) {
-                queue.push_back(root);
-            }
-        }
-        while let Some(pid) = queue.pop_front() {
-            let children = direct_children(pid);
-            for &child in &children {
-                if seen.insert(child) {
-                    queue.push_back(child);
-                }
-            }
-            if !children.is_empty() {
-                map.insert(pid, children);
-            }
-        }
-        map
     }
 
     pub(super) fn read_pid(pid: u32) -> Option<PidReading> {
-        let pid_i = libc::c_int::try_from(pid).ok()?;
-        // SAFETY: `rusage_info_v2` is plain old data; zeroing initializes all fields.
+        let pid = libc::c_int::try_from(pid).ok()?;
+        // SAFETY: `rusage_info_v2` is plain old data.
         let mut info: libc::rusage_info_v2 = unsafe { zeroed() };
-        // SAFETY: `info` matches `RUSAGE_INFO_V2` layout.
-        let rc = unsafe {
-            proc_pid_rusage(
-                pid_i,
-                libc::RUSAGE_INFO_V2,
-                (&raw mut info).cast::<libc::c_void>(),
-            )
+        // SAFETY: `info` has the layout `RUSAGE_INFO_V2` asks for.
+        let failed = unsafe {
+            libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&raw mut info).cast()) != 0
         };
-        if rc != 0 {
+        if failed {
             return None;
         }
         let (numer, denom) = timebase();
-        let ticks = u128::from(info.ri_user_time).saturating_add(u128::from(info.ri_system_time));
-        let cpu_time_ns = ticks.saturating_mul(numer) / denom;
+        let ticks = u128::from(info.ri_user_time) + u128::from(info.ri_system_time);
         Some(PidReading {
             memory_bytes: info.ri_phys_footprint,
-            cpu_time_ns,
-            metric: MemoryMetric::PhysFootprint,
+            cpu_time_ns: ticks * numer / denom,
         })
     }
 }
 
 #[cfg(target_os = "linux")]
-mod linux {
-    use super::{MemoryMetric, PidReading};
-    use std::{
-        collections::{HashMap, HashSet, VecDeque},
-        fs,
-        sync::OnceLock,
-    };
+mod os {
+    use super::PidReading;
+    use std::fs;
 
-    fn page_size() -> u64 {
-        static PAGE_SIZE: OnceLock<u64> = OnceLock::new();
-        *PAGE_SIZE.get_or_init(|| {
-            // SAFETY: `sysconf(_SC_PAGESIZE)` has no preconditions.
-            let val = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-            u64::try_from(val).ok().filter(|&v| v > 0).unwrap_or(4096)
-        })
-    }
-
-    fn clk_tck() -> u128 {
-        static CLK_TCK: OnceLock<u128> = OnceLock::new();
-        *CLK_TCK.get_or_init(|| {
-            // SAFETY: `sysconf(_SC_CLK_TCK)` has no preconditions.
-            let val = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-            u128::try_from(val).ok().filter(|&v| v > 0).unwrap_or(100)
-        })
-    }
-
-    /// Reads direct children from `/proc/<pid>/task/*/children`. Returns `None` if
-    /// the kernel does not expose `children` files (`CONFIG_PROC_CHILDREN=n`).
-    fn direct_children_fast(pid: u32) -> Option<Vec<u32>> {
-        let tasks = fs::read_dir(format!("/proc/{pid}/task")).ok()?;
-        let mut children = Vec::new();
-        let mut saw_children_file = false;
-        for entry in tasks.flatten() {
-            let path = entry.path().join("children");
-            match fs::read_to_string(&path) {
-                Ok(text) => {
-                    saw_children_file = true;
-                    for token in text.split_whitespace() {
-                        if let Ok(child) = token.parse::<u32>()
-                            && child != 0
-                            && child != pid
-                        {
-                            children.push(child);
-                        }
-                    }
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => continue,
-            }
-        }
-        saw_children_file.then_some(children)
-    }
-
-    /// Fallback: builds the full PPID -> children map by scanning `/proc/[0-9]*/stat`.
-    fn scan_all_ppids() -> HashMap<u32, Vec<u32>> {
-        let mut map: HashMap<u32, Vec<u32>> = HashMap::new();
-        let Ok(entries) = fs::read_dir("/proc") else {
-            return map;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
-                continue;
+    /// Each thread lists the children it started.
+    pub(super) fn children() -> impl FnMut(u32) -> Vec<u32> {
+        |parent| {
+            let Ok(tasks) = fs::read_dir(format!("/proc/{parent}/task")) else {
+                return Vec::new();
             };
-            let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
-                continue;
-            };
-            if let Some(ppid) = parse_stat_ppid(&stat)
-                && ppid != 0
-                && ppid != pid
-            {
-                map.entry(ppid).or_default().push(pid);
-            }
+            tasks
+                .flatten()
+                .filter_map(|task| fs::read_to_string(task.path().join("children")).ok())
+                .flat_map(|text| {
+                    text.split_whitespace()
+                        .filter_map(|pid| pid.parse().ok())
+                        .collect::<Vec<u32>>()
+                })
+                .collect()
         }
-        map
     }
 
-    pub(super) fn discover_children(roots: &[u32]) -> HashMap<u32, Vec<u32>> {
-        let mut map = HashMap::new();
-        let mut seen = HashSet::new();
-        let mut queue = VecDeque::new();
-        for &root in roots {
-            if root != 0 && seen.insert(root) {
-                queue.push_back(root);
-            }
-        }
-        while let Some(pid) = queue.pop_front() {
-            match direct_children_fast(pid) {
-                Some(children) => {
-                    for &child in &children {
-                        if seen.insert(child) {
-                            queue.push_back(child);
-                        }
-                    }
-                    if !children.is_empty() {
-                        map.insert(pid, children);
-                    }
-                }
-                None => {
-                    // Kernel lacks /proc/<pid>/task/*/children; fall back to one /proc scan.
-                    return scan_all_ppids();
-                }
-            }
-        }
-        map
+    fn parse_pss(rollup: &str) -> Option<u64> {
+        let pss = rollup.lines().find_map(|line| line.strip_prefix("Pss:"))?;
+        let kib: u64 = pss.split_whitespace().next()?.parse().ok()?;
+        Some(kib * 1024)
     }
 
-    pub(super) fn parse_smaps_rollup_pss(text: &str) -> Option<u64> {
-        for line in text.lines() {
-            if let Some(rest) = line.strip_prefix("Pss:") {
-                let kib: u64 = rest.split_whitespace().next()?.parse().ok()?;
-                return Some(kib.saturating_mul(1024));
-            }
-        }
-        None
-    }
-
-    pub(super) fn parse_statm_private(text: &str, page_size: u64) -> Option<u64> {
-        let mut fields = text.split_whitespace();
-        let _size: u64 = fields.next()?.parse().ok()?;
-        let resident: u64 = fields.next()?.parse().ok()?;
-        let shared: u64 = fields.next()?.parse().ok()?;
-        Some(resident.saturating_sub(shared).saturating_mul(page_size))
-    }
-
-    pub(super) fn parse_stat_ppid(stat: &str) -> Option<u32> {
-        let after_comm = stat.rsplit_once(')')?.1;
-        // Fields after `)`: 0=state, 1=ppid
-        after_comm.split_whitespace().nth(1)?.parse().ok()
-    }
-
-    pub(super) fn parse_stat_cpu_ticks(stat: &str) -> Option<u64> {
-        let after_comm = stat.rsplit_once(')')?.1;
-        // Fields after `)`: 0=state, ..., 11=utime (field 14), 12=stime (field 15).
-        let mut fields = after_comm.split_whitespace();
-        let utime: u64 = fields.nth(11)?.parse().ok()?;
-        let stime: u64 = fields.next()?.parse().ok()?;
-        Some(utime.saturating_add(stime))
+    /// `utime + stime`. The process name before the last `)` may hold spaces and parentheses.
+    fn parse_cpu_ticks(stat: &str) -> Option<u64> {
+        let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+        let user: u64 = fields.next()?.parse().ok()?;
+        let system: u64 = fields.next()?.parse().ok()?;
+        Some(user + system)
     }
 
     pub(super) fn read_pid(pid: u32) -> Option<PidReading> {
-        let (memory_bytes, metric) = fs::read_to_string(format!("/proc/{pid}/smaps_rollup"))
-            .ok()
-            .and_then(|text| parse_smaps_rollup_pss(&text).map(|b| (b, MemoryMetric::Pss)))
-            .or_else(|| {
-                let text = fs::read_to_string(format!("/proc/{pid}/statm")).ok()?;
-                let bytes = parse_statm_private(&text, page_size())?;
-                Some((bytes, MemoryMetric::RssMinusShared))
-            })?;
+        let rollup = fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let ticks = parse_stat_cpu_ticks(&stat)?;
-        let cpu_time_ns = u128::from(ticks).saturating_mul(1_000_000_000) / clk_tck();
+        // SAFETY: `sysconf` has no preconditions.
+        let hertz = u128::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
         Some(PidReading {
-            memory_bytes,
-            cpu_time_ns,
-            metric,
+            memory_bytes: parse_pss(&rollup)?,
+            cpu_time_ns: u128::from(parse_cpu_ticks(&stat)?) * 1_000_000_000 / hertz,
         })
     }
 
-    #[cfg(test)]
-    pub(super) mod parse_tests {
-        use super::*;
-
-        #[test]
-        fn parses_smaps_rollup_statm_and_stat_with_parens_in_comm() {
-            let smaps = "55c8-7fff ---p 00000000 00:00 0 [rollup]\nRss:               12340 kB\nPss:                9120 kB\n";
-            assert_eq!(parse_smaps_rollup_pss(smaps), Some(9120 * 1024));
-            assert_eq!(
-                parse_statm_private("1000 500 120 1 0 300 0", 4096),
-                Some(380 * 4096)
-            );
-            let stat = "4242 (evb (viewer) 1) S 100 4242 100 0 -1 4194304 10 0 0 0 150 45 0 0 20 0 4 0 999";
-            assert_eq!(parse_stat_ppid(stat), Some(100));
-            assert_eq!(parse_stat_cpu_ticks(stat), Some(195));
-        }
+    #[test]
+    fn parses_smaps_rollup_and_stat_with_parens_in_the_name() {
+        let rollup = "55c8-7fff ---p 00000000 00:00 0 [rollup]\nRss:               12340 kB\nPss:                9120 kB\nPss_Dirty:          1 kB\n";
+        assert_eq!(parse_pss(rollup), Some(9120 * 1024));
+        let stat =
+            "4242 (evb (viewer) 1) S 100 4242 100 0 -1 4194304 10 0 0 0 150 45 0 0 20 0 4 0 999";
+        assert_eq!(parse_cpu_ticks(stat), Some(195));
     }
 }
 
 #[cfg(windows)]
-mod windows {
-    use super::{MemoryMetric, PidReading};
+mod os {
+    use super::PidReading;
     use std::{
-        collections::{HashMap, HashSet, VecDeque},
-        mem::{size_of, zeroed},
-        sync::OnceLock,
+        collections::HashMap,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     };
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE},
+        Foundation::{FILETIME, INVALID_HANDLE_VALUE},
         System::{
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
                 TH32CS_SNAPPROCESS,
             },
             ProcessStatus::{
-                K32GetProcessMemoryInfo, K32QueryWorkingSet, PROCESS_MEMORY_COUNTERS,
-                PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
+                K32GetProcessMemoryInfo, K32QueryWorkingSet, PROCESS_MEMORY_COUNTERS_EX2,
             },
             SystemInformation::{GetSystemInfo, SYSTEM_INFO},
             Threading::{
@@ -515,241 +210,118 @@ mod windows {
         },
     };
 
-    struct OwnedHandle(HANDLE);
-
-    impl Drop for OwnedHandle {
-        fn drop(&mut self) {
-            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
-                // SAFETY: `self.0` is an owned Win32 handle.
-                unsafe {
-                    CloseHandle(self.0);
-                }
-            }
-        }
-    }
-
     fn open_process(pid: u32, access: u32) -> Option<OwnedHandle> {
-        // SAFETY: `OpenProcess` takes plain flags and returns NULL on failure.
+        // SAFETY: plain values in, a null handle on failure.
         let handle = unsafe { OpenProcess(access, 0, pid) };
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            None
-        } else {
-            Some(OwnedHandle(handle))
-        }
+        // SAFETY: a fresh handle that nothing else owns.
+        (!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) })
     }
 
-    fn filetime_to_u64(ft: FILETIME) -> u64 {
-        (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
+    /// When the process started and the processor time it used, in 100 ns.
+    fn times(process: &OwnedHandle) -> Option<(u64, u64)> {
+        let mut times = [FILETIME::default(); 4];
+        let [created, exited, kernel, user] = &mut times;
+        // SAFETY: an open handle and four valid pointers.
+        let ok = unsafe { GetProcessTimes(process.as_raw_handle(), created, exited, kernel, user) };
+        let [created, _, kernel, user] =
+            times.map(|t| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime));
+        (ok != 0).then_some((created, kernel + user))
     }
 
-    fn page_size() -> u64 {
-        static PAGE_SIZE: OnceLock<u64> = OnceLock::new();
-        *PAGE_SIZE.get_or_init(|| {
-            // SAFETY: `SYSTEM_INFO` is POD.
-            let mut info: SYSTEM_INFO = unsafe { zeroed() };
-            // SAFETY: valid pointer to `SYSTEM_INFO`.
-            unsafe { GetSystemInfo(&raw mut info) };
-            u64::from(info.dwPageSize).max(4096)
-        })
-    }
-
-    fn process_creation_time(pid: u32) -> Option<u64> {
-        let handle = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
-        let (mut creation, mut exit, mut kernel, mut user) = (
-            FILETIME::default(),
-            FILETIME::default(),
-            FILETIME::default(),
-            FILETIME::default(),
-        );
-        // SAFETY: valid handle and aligned `FILETIME` pointers.
-        let ok = unsafe {
-            GetProcessTimes(
-                handle.0,
-                &raw mut creation,
-                &raw mut exit,
-                &raw mut kernel,
-                &raw mut user,
-            )
-        };
-        (ok != 0).then(|| filetime_to_u64(creation))
-    }
-
-    pub(super) fn discover_children(roots: &[u32]) -> HashMap<u32, Vec<u32>> {
-        // SAFETY: `TH32CS_SNAPPROCESS` with pid 0 snapshots all processes.
+    /// Every process by the parent id it was started with.
+    fn by_parent() -> HashMap<u32, Vec<u32>> {
+        let mut found: HashMap<u32, Vec<u32>> = HashMap::new();
+        // SAFETY: process id 0 asks for every process.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-        if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
-            return HashMap::new();
+        if snapshot == INVALID_HANDLE_VALUE {
+            return found;
         }
-        let _guard = OwnedHandle(snapshot);
+        // SAFETY: a fresh handle that nothing else owns.
+        let _close = unsafe { OwnedHandle::from_raw_handle(snapshot) };
         let mut entry = PROCESSENTRY32W {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
-        let mut raw: HashMap<u32, Vec<u32>> = HashMap::new();
-        // SAFETY: `entry.dwSize` is initialized as required by Win32.
-        if unsafe { Process32FirstW(snapshot, &raw mut entry) } != 0 {
-            loop {
-                if entry.th32ProcessID != 0
-                    && entry.th32ParentProcessID != 0
-                    && entry.th32ProcessID != entry.th32ParentProcessID
-                {
-                    raw.entry(entry.th32ParentProcessID)
-                        .or_default()
-                        .push(entry.th32ProcessID);
-                }
-                if unsafe { Process32NextW(snapshot, &raw mut entry) } == 0 {
-                    break;
-                }
-            }
+        // SAFETY: `entry.dwSize` is set, as both calls require.
+        let mut more = unsafe { Process32FirstW(snapshot, &raw mut entry) };
+        while more != 0 {
+            found
+                .entry(entry.th32ParentProcessID)
+                .or_default()
+                .push(entry.th32ProcessID);
+            // SAFETY: as above.
+            more = unsafe { Process32NextW(snapshot, &raw mut entry) };
         }
-        // Only verify creation times along subtrees rooted at `roots`, avoiding opening
-        // hundreds of unrelated system processes on every 1-second tick.
-        let mut created: HashMap<u32, Option<u64>> = HashMap::new();
-        let mut map: HashMap<u32, Vec<u32>> = HashMap::new();
-        let mut seen = HashSet::new();
-        let mut queue = VecDeque::new();
-        for &root in roots {
-            if root != 0 && seen.insert(root) {
-                queue.push_back(root);
-            }
-        }
-        while let Some(ppid) = queue.pop_front() {
-            let Some(children) = raw.get(&ppid) else {
-                continue;
-            };
-            let parent_t = *created
-                .entry(ppid)
-                .or_insert_with(|| process_creation_time(ppid));
-            let mut verified = Vec::new();
-            for &pid in children {
-                // Guard against Windows PID reuse: a true child cannot predate its parent.
-                let child_t = *created
-                    .entry(pid)
-                    .or_insert_with(|| process_creation_time(pid));
-                if let (Some(pt), Some(ct)) = (parent_t, child_t)
-                    && ct < pt
-                {
-                    continue;
-                }
-                verified.push(pid);
-                if seen.insert(pid) {
-                    queue.push_back(pid);
-                }
-            }
-            if !verified.is_empty() {
-                map.insert(ppid, verified);
-            }
-        }
-        map
+        found
     }
 
-    /// Queries Private Working Set via `K32QueryWorkingSet` for older Windows 10 builds
-    /// that do not yet recognize `PROCESS_MEMORY_COUNTERS_EX2`.
-    fn query_private_working_set_fallback(pid: u32) -> Option<u64> {
-        let handle = open_process(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
-        // First buffer starts at 16,384 pages (~64 MiB working set) and grows if needed.
-        let mut entries_cap: usize = 16_384;
+    pub(super) fn children() -> impl FnMut(u32) -> Vec<u32> {
+        let mut all = by_parent();
+        move |parent| {
+            let created = |pid| {
+                let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+                Some(times(&process)?.0)
+            };
+            let (Some(mut pids), Some(started)) = (all.remove(&parent), created(parent)) else {
+                return Vec::new();
+            };
+            // Windows reuses process ids: a real child is not older than its parent.
+            pids.retain(|&pid| created(pid).is_some_and(|child| child >= started));
+            pids
+        }
+    }
+
+    /// Counts the private pages, for Windows 10 builds without `PROCESS_MEMORY_COUNTERS_EX2`.
+    fn count_private_pages(pid: u32) -> Option<u64> {
+        let process = open_process(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
+        // `PSAPI_WORKING_SET_INFORMATION`: the number of entries, then one word for each page.
+        let mut buffer = vec![0usize; 16_384];
+        // The working set can grow between the calls.
         for _ in 0..5 {
-            // Layout of `PSAPI_WORKING_SET_INFORMATION`: `NumberOfEntries: usize` followed by
-            // `WorkingSetInfo: [usize; N]`, where bit 8 (`0x100`) is the `Shared` bit.
-            let mut buf = vec![0usize; 1 + entries_cap];
-            let bytes = u32::try_from(buf.len().saturating_mul(size_of::<usize>())).ok()?;
-            // SAFETY: `buf` is writable for `bytes` bytes.
-            let ok = unsafe { K32QueryWorkingSet(handle.0, buf.as_mut_ptr().cast(), bytes) };
-            let count = buf[0];
+            let bytes = u32::try_from(size_of_val(buffer.as_slice())).ok()?;
+            // SAFETY: `buffer` is writable for `bytes` bytes.
+            let ok = unsafe {
+                K32QueryWorkingSet(process.as_raw_handle(), buffer.as_mut_ptr().cast(), bytes)
+            };
+            let count = buffer[0];
             if ok != 0 {
-                let len = count.min(entries_cap);
-                let private_pages = buf[1..=len]
-                    .iter()
-                    .filter(|&&flags| (flags & 0x100) == 0)
-                    .count() as u64;
-                return Some(private_pages.saturating_mul(page_size()));
+                const SHARED: usize = 1 << 8;
+                let pages = buffer[1..].iter().take(count);
+                let private = pages.filter(|&&page| page & SHARED == 0).count();
+                let mut system = SYSTEM_INFO::default();
+                // SAFETY: a valid pointer.
+                unsafe { GetSystemInfo(&raw mut system) };
+                return Some(private as u64 * u64::from(system.dwPageSize));
             }
-            if count > entries_cap {
-                entries_cap = count.saturating_add(4096);
-            } else {
+            if count < buffer.len() {
                 return None;
             }
+            buffer.resize(count + 4096, 0);
         }
         None
     }
 
     pub(super) fn read_pid(pid: u32) -> Option<PidReading> {
-        let handle = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
-        let (mut creation, mut exit, mut kernel, mut user) = (
-            FILETIME::default(),
-            FILETIME::default(),
-            FILETIME::default(),
-            FILETIME::default(),
-        );
-        // SAFETY: valid handle and aligned `FILETIME` pointers.
-        if unsafe {
-            GetProcessTimes(
-                handle.0,
-                &raw mut creation,
-                &raw mut exit,
-                &raw mut kernel,
-                &raw mut user,
-            )
-        } == 0
-        {
-            return None;
-        }
-        let cpu_100ns =
-            u128::from(filetime_to_u64(kernel)).saturating_add(u128::from(filetime_to_u64(user)));
-        let cpu_time_ns = cpu_100ns.saturating_mul(100);
-
-        // Preferred: Windows 10 22H2 / Windows 11 `PROCESS_MEMORY_COUNTERS_EX2::PrivateWorkingSetSize`.
-        let mut ex2 = PROCESS_MEMORY_COUNTERS_EX2 {
+        let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let (_, cpu) = times(&process)?;
+        let mut memory = PROCESS_MEMORY_COUNTERS_EX2 {
             cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
             ..Default::default()
         };
-        // SAFETY: `ex2.cb` identifies `PROCESS_MEMORY_COUNTERS_EX2` to `K32GetProcessMemoryInfo`.
-        if unsafe {
-            K32GetProcessMemoryInfo(
-                handle.0,
-                (&raw mut ex2).cast::<PROCESS_MEMORY_COUNTERS>(),
-                ex2.cb,
-            )
-        } != 0
-        {
-            return Some(PidReading {
-                memory_bytes: ex2.PrivateWorkingSetSize as u64,
-                cpu_time_ns,
-                metric: MemoryMetric::PrivateWorkingSet,
-            });
-        }
-
-        // Older Windows 10 fallback: exact private working set via `K32QueryWorkingSet`.
-        if let Some(pws) = query_private_working_set_fallback(pid) {
-            return Some(PidReading {
-                memory_bytes: pws,
-                cpu_time_ns,
-                metric: MemoryMetric::PrivateWorkingSet,
-            });
-        }
-
-        // Last-resort fallback when VM read is denied: `PrivateUsage` (private commit bytes).
-        let mut ex = PROCESS_MEMORY_COUNTERS_EX {
-            cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-            ..Default::default()
+        // SAFETY: `memory.cb` names the structure given.
+        let ok = unsafe {
+            K32GetProcessMemoryInfo(process.as_raw_handle(), (&raw mut memory).cast(), memory.cb)
         };
-        // SAFETY: `ex.cb` identifies `PROCESS_MEMORY_COUNTERS_EX`.
-        if unsafe {
-            K32GetProcessMemoryInfo(
-                handle.0,
-                (&raw mut ex).cast::<PROCESS_MEMORY_COUNTERS>(),
-                ex.cb,
-            )
-        } != 0
-        {
-            return Some(PidReading {
-                memory_bytes: ex.PrivateUsage as u64,
-                cpu_time_ns,
-                metric: MemoryMetric::PrivateBytes,
-            });
-        }
-        None
+        // An older build may accept the larger structure and leave its new fields empty.
+        let memory_bytes = if ok != 0 && memory.PrivateWorkingSetSize != 0 {
+            memory.PrivateWorkingSetSize as u64
+        } else {
+            count_private_pages(pid)?
+        };
+        Some(PidReading {
+            memory_bytes,
+            cpu_time_ns: u128::from(cpu) * 100,
+        })
     }
 }
 
@@ -760,7 +332,7 @@ mod tests {
     #[test]
     fn reads_current_process_memory_and_cpu() {
         let pid = std::process::id();
-        let reading = read_pid(pid).expect("current process must be readable");
+        let reading = os::read_pid(pid).expect("current process must be readable");
         assert!(
             reading.memory_bytes > 0,
             "current process footprint must be positive"
@@ -771,7 +343,7 @@ mod tests {
             acc = acc.wrapping_add(i.wrapping_mul(31));
         }
         std::hint::black_box(acc);
-        let second = read_pid(pid).expect("second reading");
+        let second = os::read_pid(pid).expect("second reading");
         assert!(second.cpu_time_ns >= reading.cpu_time_ns);
     }
 
@@ -797,7 +369,7 @@ mod tests {
         let grandchild_pid: u32 = line.trim().parse().expect("grandchild pid");
 
         let self_pid = std::process::id();
-        let snapshot = SystemSnapshot::capture(&[self_pid, child_pid]);
+        let snapshot = SystemSnapshot::capture([self_pid, child_pid].into_iter());
 
         let child_tree = snapshot.collect_subtree(child_pid, &HashSet::new());
         assert!(
@@ -821,5 +393,8 @@ mod tests {
         }
         let _ = child.kill();
         let _ = child.wait();
+
+        let ended = SystemSnapshot::capture([child_pid].into_iter());
+        assert_eq!(ended.reading(child_pid), None);
     }
 }
