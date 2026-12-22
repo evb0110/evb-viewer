@@ -1377,12 +1377,14 @@ impl Viewer {
                             .is_some_and(|targets| targets.contains(&(page as u32 - 1))),
                         |row| row.opacity(DRAG_SOURCE_OPACITY),
                     )
-                    .hover(move |s| {
-                        if is_current || is_selected {
-                            s.bg(theme.text.opacity(0.03))
-                        } else {
-                            s.bg(theme.text.opacity(0.04))
-                        }
+                    .when(drag_targets.is_none(), |row| {
+                        row.hover(move |s| {
+                            if is_current || is_selected {
+                                s.bg(theme.text.opacity(0.03))
+                            } else {
+                                s.bg(theme.text.opacity(0.04))
+                            }
+                        })
                     })
                     .aria_description(description)
                     // The rail takes the keys after a click.
