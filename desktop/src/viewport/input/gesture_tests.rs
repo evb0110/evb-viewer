@@ -316,6 +316,24 @@ fn undo_removing_a_rectangle_ends_its_held_resize(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
+fn scrollbar_strip_takes_cursor_precedence_over_a_resize_handle(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("resize-under-scrollbar", cx);
+    let handle = saved_square(&view, cx);
+    cx.simulate_click(handle, Modifiers::none());
+    view.update_in(cx, |viewer, _, _| {
+        assert_eq!(
+            viewer.frame_cursor(handle),
+            Some(gpui::CursorStyle::ResizeLeftRight)
+        );
+        // Put the right edge of the viewport just past the painted handle.
+        viewer.viewport.0 = f64::from(f32::from(handle.x) - viewer.origin.0) + 2.;
+        assert_eq!(viewer.page_cursor_at(handle), gpui::CursorStyle::Arrow);
+        assert!(viewer.scrollbar_down(handle));
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn every_resize_handle_moves_its_edges_and_keeps_the_opposite_fixed(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("resize-grips", cx);
     let p = saved_square(&view, cx);

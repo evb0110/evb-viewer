@@ -489,6 +489,9 @@ impl Viewer {
                 gpui::CursorStyle::Arrow
             };
         };
+        if self.scrollbar_at(position).is_some() {
+            return gpui::CursorStyle::Arrow;
+        }
         // The same order as a press: the frame first, then a note's marker.
         // A hovering pen draws over a frame.
         let inks = self.editor.pen_hover.is_some()
