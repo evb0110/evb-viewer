@@ -453,6 +453,27 @@ impl OptimizeDialog {
         }
     }
 
+    /// A new run replaces the copy the sample page shows. Its pictures, page, layout and zoom
+    /// stay for the next copy; only a picture of the old copy still being drawn is dropped.
+    fn set_preview_aside(&mut self) {
+        if let Some(preview) = &mut self.preview {
+            preview.content.cancel_pending();
+        }
+    }
+
+    /// Shows the sample page of a finished copy, the way the reader last had it.
+    fn show_preview(&mut self, pages: Vec<u32>, strings: &Strings, cx: &mut App) {
+        let preview = self.preview.get_or_insert_with(|| Preview::new(Vec::new()));
+        preview.at = preview
+            .pages
+            .get(preview.at)
+            .and_then(|shown| pages.iter().position(|page| page == shown))
+            .unwrap_or(0);
+        let current = pages[preview.at];
+        preview.pages.clone_from(&pages);
+        self.sync_preview_select(&pages, current, strings, cx);
+    }
+
     fn sync_preview_select(
         &self,
         pages: &[u32],
@@ -843,7 +864,7 @@ impl Viewer {
         dialog.preset = preset_index;
         dialog.custom = None;
         dialog.custom_dpi_chosen = false;
-        dialog.preview = None;
+        dialog.set_preview_aside();
         dialog.save_error = None;
         let values = Values::of_preset(preset_index);
         dialog.sync_controls(&values, Some(window), cx);
@@ -869,9 +890,7 @@ impl Viewer {
         if pages.is_empty() {
             return;
         }
-        let first_page = pages[0];
-        dialog.sync_preview_select(&pages, first_page, &strings, cx);
-        dialog.preview = Some(Preview::new(pages));
+        dialog.show_preview(pages, &strings, cx);
         self.optimize_preview(cx);
         cx.notify();
     }
@@ -1162,7 +1181,7 @@ impl Viewer {
         let stop = Stop::default();
         dialog.state = State::Running(Run::new(stop.clone()));
         dialog.edit_generation = edit_generation;
-        dialog.preview = None;
+        dialog.set_preview_aside();
         dialog.save_error = None;
         *selected = 0;
         let preset = match &choice {
@@ -1380,9 +1399,7 @@ impl Viewer {
         dialog.state = state;
         dialog.save_error = None;
         if let Some(pages) = auto_preview {
-            let first = pages[0];
-            dialog.sync_preview_select(&pages, first, &strings, cx);
-            dialog.preview = Some(Preview::new(pages));
+            dialog.show_preview(pages, &strings, cx);
             self.optimize_preview(cx);
         } else {
             dialog.preview = None;
@@ -4660,6 +4677,81 @@ mod tests {
                 assert!(viewer.optimize_dialog().is_none());
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn another_preset_keeps_the_sample_pictures_until_its_own_are_drawn(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("optimize-preset-sample", cx);
+        let source = cx.read(|cx| view.read(cx).shared().unwrap().read(cx).destination());
+        let copies = [dir.join("first.pdf"), dir.join("second.pdf")];
+        for copy in &copies {
+            std::fs::copy(&source, copy).unwrap();
+        }
+        let ready = |viewer: &mut Viewer, copy: &PathBuf, preset, cx: &mut Context<Viewer>| {
+            let generation = viewer.shared().unwrap().read(cx).generation;
+            let choice = Choice::Preset(preset);
+            let made = Arc::into_inner(test_candidate(copy.clone(), choice.clone(), 3)).unwrap();
+            viewer.optimize_ran(Ok(Optimized::Ready(made)), choice, generation, cx);
+        };
+        let selectors = [
+            "optimize-preview-image-before",
+            "optimize-preview-image-after",
+        ];
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_open(window, cx);
+                let edits = viewer.shared().unwrap().read(cx).edits.as_ref();
+                let edit_generation = edits.map(PilotEdit::generation);
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.edit_generation = edit_generation;
+                let found = Inspection {
+                    file_bytes: 2_000_000,
+                    page_count: 3,
+                    ..Inspection::default()
+                };
+                dialog.inspection.set_ready(source.clone(), Some(found));
+                ready(viewer, &copies[0], 2, cx);
+                viewer.optimize_step_preview_page(1, cx);
+                let img = image_of(image::RgbaImage::new(4, 4));
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                let preview = dialog.preview.as_mut().unwrap();
+                preview.zoom = PreviewZoom::Actual;
+                preview.content.set_ready(
+                    (source.clone(), copies[0].clone(), 2),
+                    PreviewContent::Ready {
+                        before: img.clone(),
+                        after: img,
+                        width: 4,
+                        height: 4,
+                    },
+                );
+                // A picture of the first copy is still being drawn when the next run starts.
+                viewer.optimize_step_preview_page(1, cx);
+                viewer.optimize_compare_preset(3, window, cx);
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                assert!(dialog.is_running());
+                assert!(!dialog.preview.as_ref().unwrap().content.is_waiting());
+
+                ready(viewer, &copies[1], 3, cx);
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog._run = None;
+                let preview = dialog.preview.as_ref().unwrap();
+                assert_eq!(preview.pages[preview.at], 3);
+                assert_eq!(preview.zoom, PreviewZoom::Actual);
+                assert_eq!(
+                    preview.content.wanted_key(),
+                    Some(&(source.clone(), copies[1].clone(), 3))
+                );
+            });
+            window.draw(cx).clear(cx);
+        });
+        for selector in selectors {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector} went blank");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
