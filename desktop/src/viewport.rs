@@ -2495,11 +2495,22 @@ impl Viewer {
         grace: Duration,
         cx: &mut Context<Self>,
     ) {
-        let next = layout::clamp_manual_zoom(self.scale(self.viewport) * factor);
         let pointer = (
             f64::from(f32::from(position.x) - self.origin.0),
             f64::from(f32::from(position.y) - self.origin.1),
         );
+        let fallback = self.scale(self.viewport);
+        let base_scale = self.geometry.as_ref().map_or(fallback, |geometry| {
+            let anchor = geometry.anchor_from_scroll(
+                self.scroll,
+                (
+                    pointer.0 / geometry.viewport_width.max(1.0),
+                    pointer.1 / geometry.viewport_height.max(1.0),
+                ),
+            );
+            geometry.scale_for_page(anchor.page, fallback)
+        });
+        let next = layout::clamp_manual_zoom(base_scale * factor);
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_to(Zoom::Manual(next), pointer);
         crate::ui::dismiss_active_tooltips(cx);
@@ -7888,5 +7899,104 @@ mod tests {
             assert!(!doc.preview_cached_jpegs.contains_key(&2));
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn relative_zoom_starts_from_the_scale_of_the_page_under_the_pointer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let tall = PageBox {
+                view_box: [0.0, 0.0, 500.0, 600.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let short = PageBox {
+                view_box: [0.0, 0.0, 500.0, 300.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let viewport_h = 600.0 + layout::GUTTER * 2.0;
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(viewport_h as f32)));
+
+            // 1. Mixed heights (500x600 and 500x300) in continuous Fit Height:
+            // indicator stays on page 1 (scale 1.0), pointer is on page 2 (scale 2.0).
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![tall, short];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            }
+            viewer.continuous = true;
+            viewer.zoom = Zoom::FitHeight;
+            viewer.page = 1;
+            viewer.scroll = Scroll::default();
+            viewer.prepare(bounds, 1.0, false, cx);
+            // Scroll partway down page 1 so page 1 remains indicator while page 2 is visible.
+            viewer.scroll.top = 200.0;
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.page, 1, "indicator must stay on page 1");
+            let p2_before = viewer.geometry.as_ref().unwrap().page_rects[1];
+            assert!((p2_before.height - 600.0).abs() < 1.0, "{p2_before:?}");
+            let pointer_on_p2 = point(
+                px((p2_before.left + p2_before.width / 2.0 - viewer.scroll.left) as f32),
+                px((p2_before.top + 80.0 - viewer.scroll.top) as f32),
+            );
+
+            viewer.zoom_by(1.1, pointer_on_p2, Duration::ZERO, cx);
+            let p2_after = viewer.geometry.as_ref().unwrap().page_rects[1];
+            assert!(
+                (p2_after.height - 660.0).abs() < 1.0,
+                "a +10% gesture over the 500x300 page must grow it from 600 to 660 logical px, got {}",
+                p2_after.height
+            );
+
+            // 2. Pointer in the side gutter beside page 2 uses page 2's row scale too.
+            viewer.zoom = Zoom::FitHeight;
+            viewer.page = 1;
+            viewer.scroll = Scroll { left: 0.0, top: 200.0 };
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.page, 1);
+            let p2_gutter_before = viewer.geometry.as_ref().unwrap().page_rects[1];
+            let pointer_in_gutter = point(
+                px(8.0),
+                px((p2_gutter_before.top + 80.0 - viewer.scroll.top) as f32),
+            );
+            viewer.zoom_by(1.1, pointer_in_gutter, Duration::ZERO, cx);
+            let p2_gutter_after = viewer.geometry.as_ref().unwrap().page_rects[1];
+            assert!(
+                (p2_gutter_after.height - 660.0).abs() < 1.0,
+                "gutter beside page 2 must use page 2's scale (660 px), got {}",
+                p2_gutter_after.height
+            );
+
+            // 3. Equal heights (500x600 and 500x600): +10% grows page 2 from 600 to 660 px.
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![tall, tall];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            }
+            viewer.zoom = Zoom::FitHeight;
+            viewer.page = 1;
+            viewer.scroll = Scroll { left: 0.0, top: 200.0 };
+            viewer.prepare(bounds, 1.0, false, cx);
+            let eq_p2_before = viewer.geometry.as_ref().unwrap().page_rects[1];
+            let pointer_eq = point(
+                px((eq_p2_before.left + eq_p2_before.width / 2.0 - viewer.scroll.left) as f32),
+                px((eq_p2_before.top + 80.0 - viewer.scroll.top) as f32),
+            );
+            viewer.zoom_by(1.1, pointer_eq, Duration::ZERO, cx);
+            let eq_p2_after = viewer.geometry.as_ref().unwrap().page_rects[1];
+            assert!(
+                (eq_p2_after.height - 660.0).abs() < 1.0,
+                "equal heights must grow from 600 to 660 px, got {}",
+                eq_p2_after.height
+            );
+
+            // 4. Missing geometry falls back to the indicator scale cleanly.
+            viewer.zoom = Zoom::Manual(1.0);
+            viewer.geometry = None;
+            viewer.zoom_by(1.25, point(px(100.), px(100.)), Duration::ZERO, cx);
+            assert!((viewer.scale(viewer.viewport) - 1.25).abs() < 1e-6);
+        });
     }
 }
