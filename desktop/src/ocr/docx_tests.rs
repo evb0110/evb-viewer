@@ -155,3 +155,25 @@ fn a_suppressed_divider_breaks_the_paragraph_continuation() {
     assert!(separated.contains(PAGE_BREAK));
     assert_eq!(write_pages(&[first, second, next(3)]), separated);
 }
+
+#[test]
+fn strong_letters_set_export_direction_independently_of_the_selected_language() {
+    let direction = |text: &str, fallback: bool| {
+        let mut xml = DocumentXml::new(fallback);
+        xml.page(&DocxPage {
+            text: text.into(),
+            ..Default::default()
+        })
+    };
+    let armenian = "Հայերեն օրինակ.";
+    let auto = direction(armenian, true);
+    assert_eq!(auto, direction(armenian, false));
+    assert!(!auto.contains("<w:bidi/>"));
+    let mixed = direction("שלום Հայերեն שלום", true);
+    assert!(mixed.contains("<w:bidi/>"));
+    assert!(mixed.contains("<w:r><w:t xml:space=\"preserve\">Հայերեն</w:t>"));
+    assert_eq!(
+        direction("English text.", true),
+        direction("English text.", false)
+    );
+}
