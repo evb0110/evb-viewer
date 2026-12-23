@@ -1526,9 +1526,11 @@ export default {
         defaultViewer: {
             title: 'Standaardviewer',
             message: 'Wilt u EVB Viewer instellen als standaardtoepassing voor PDF- en DjVu-bestanden?',
+            messageNext: 'Wilt u EVB Viewer Next instellen als standaardtoepassing voor PDF- en DjVu-bestanden?',
             setDefault: 'Als standaard instellen',
             notNow: 'Niet nu',
             dontAskAgain: 'Niet meer vragen',
+            setFailed: 'Kan EVB Viewer Next niet instellen als standaardapp.',
             instructionsTitle: 'Hoe in te stellen als standaard',
             instructionsMac:
                 '1. Klik met de rechtermuisknop op een PDF-bestand in Finder\n2. Selecteer "Toon info"\n3. Onder "Open met" selecteer EVB Viewer\n4. Klik op "Wijzig alles"\n\nHerhaal indien nodig voor .djvu-bestanden.',
@@ -2201,6 +2203,9 @@ export default {
         themeDark: 'Donker',
         language: 'Taal',
         systemTitleBar: 'Systeemtitelbalk gebruiken voor nieuwe vensters',
+        defaultViewer: 'Standaardapp',
+        defaultViewerDescription: 'Open PDF- en DjVu-bestanden standaard in EVB Viewer Next.',
+        defaultViewerAlreadyDefault: 'EVB Viewer Next is uw standaardapp voor PDF en DjVu.',
         uiScale: 'Interfacegrootte',
         uiScaleDescription:
             'Auto past zich aan op Windows-beeldschermen die boven 100% zijn geschaald. Kies een vooraf ingesteld profiel om te overschrijven.',

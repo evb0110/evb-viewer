@@ -1533,9 +1533,11 @@ export default {
         defaultViewer: {
             title: 'Standard-Viewer',
             message: 'Möchten Sie EVB Viewer als Standardanwendung für PDF- und DjVu-Dateien festlegen?',
+            messageNext: 'Möchten Sie EVB Viewer Next als Standardanwendung für PDF- und DjVu-Dateien festlegen?',
             setDefault: 'Als Standard festlegen',
             notNow: 'Nicht jetzt',
             dontAskAgain: 'Nicht mehr fragen',
+            setFailed: 'EVB Viewer Next konnte nicht als Standardanwendung festgelegt werden.',
             instructionsTitle: 'Als Standard festlegen',
             instructionsMac:
                 '1. Rechtsklick auf eine PDF-Datei im Finder\n2. Wählen Sie "Informationen"\n3. Unter "Öffnen mit" wählen Sie EVB Viewer\n4. Klicken Sie auf "Alle ändern"\n\nWiederholen Sie dies bei Bedarf für .djvu-Dateien.',
@@ -2215,6 +2217,9 @@ export default {
         themeDark: 'Dunkel',
         language: 'Sprache',
         systemTitleBar: 'Systemtitelleiste für neue Fenster verwenden',
+        defaultViewer: 'Standardanwendung',
+        defaultViewerDescription: 'PDF- und DjVu-Dateien standardmäßig in EVB Viewer Next öffnen.',
+        defaultViewerAlreadyDefault: 'EVB Viewer Next ist Ihre Standardanwendung für PDF und DjVu.',
         uiScale: 'Oberflächengröße',
         uiScaleDescription:
             'Auto passt sich auf Windows-Displays mit Skalierung über 100 % an. Wählen Sie eine Voreinstellung zum Überschreiben.',
