@@ -540,7 +540,7 @@ export function evaluateCheckpointWordQuality({ layer, text, words, meanConfiden
     let minConfidence = null;
     let maxConfidence = null;
     for (const word of checkpointWords) {
-        if (!isValidBox(word.bbox)) {
+        if (!isValidBox(word.bbox, rasterWidth, rasterHeight)) {
             invalidWordBoxCount += 1;
         }
         const conf = word.confidence;

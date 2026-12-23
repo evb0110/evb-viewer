@@ -265,6 +265,25 @@ describe('OCR checkpoint box, confidence, early-print and Syriac quality checks'
         expect(failing.failures.some((msg) => msg.includes('mean confidence'))).toBe(true);
     });
 
+    it('bounds confidence boxes against the same page raster as the text layer', () => {
+        const bbox = [0, 0, 100, 50];
+        const check = (confidenceBox: number[]) =>
+            evaluateCheckpointWordQuality({
+                layer: { rasterWidthPx: 100, rasterHeightPx: 50, blocks: [{ lines: [{ words: [{ text: 'A', bbox }] }] }] },
+                text: 'A',
+                words: [{ text: 'A', bbox: confidenceBox, confidence: 96 }],
+                meanConfidence: 96,
+            });
+        expect(check(bbox)).toMatchObject({ passed: true, invalidBoxCount: 0 });
+        for (const outside of [
+            [100, 0, 200, 50],
+            [0, 1, 100, 51],
+            [-1, 0, 99, 50],
+        ]) {
+            expect(check(outside)).toMatchObject({ passed: false, invalidBoxCount: 1 });
+        }
+    });
+
     it('validates checkpoint word boxes, confidences, and layer text integrity', () => {
         const valid = evaluateCheckpointWordQuality({
             layer: {
