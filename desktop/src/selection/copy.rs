@@ -91,45 +91,87 @@ pub(crate) fn extract_plain_text(data: Value) -> Result<String, String> {
 
 /// Normalizes line breaks inside paragraphs while preserving blank-line breaks.
 pub(crate) fn collapse_paragraphs(text: &str) -> String {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    normalized
-        .split("\n\n")
-        .map(|para| {
-            para.lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .filter(|para| !para.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    let mut output = String::new();
+    append_page_text(&mut output, text, true, usize::MAX, &mut false);
+    output
 }
 
-fn append_page_text(output: &mut String, raw: &str, collapse: bool, max_bytes: usize) -> bool {
-    let sep = if collapse { "\n\n" } else { "\n" };
-    let owned;
-    let piece = if collapse {
-        owned = collapse_paragraphs(raw);
-        owned.as_str()
+// An empty page contributes no separator. Each other page starts on a new
+// line. A blank line between nonempty lines starts a new paragraph.
+fn append_page_text(
+    output: &mut String,
+    raw: &str,
+    collapse: bool,
+    max_bytes: usize,
+    paragraph_break: &mut bool,
+) -> bool {
+    if raw.is_empty() {
+        return true;
+    }
+    if !collapse {
+        let separator = if output.is_empty() { "" } else { "\n" };
+        if output
+            .len()
+            .saturating_add(separator.len())
+            .saturating_add(raw.len())
+            > max_bytes
+        {
+            return false;
+        }
+        output.push_str(separator);
+        output.push_str(raw);
+        return true;
+    }
+    let normalized;
+    let text = if raw.contains('\r') {
+        normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+        normalized.as_str()
     } else {
         raw
     };
-    if piece.is_empty() {
-        return true;
-    }
-    let extra = if output.is_empty() {
-        piece.len()
-    } else {
-        sep.len() + piece.len()
-    };
-    if output.len().saturating_add(extra) > max_bytes {
-        return false;
-    }
-    if !output.is_empty() {
+    // A page is either copied whole or reported as truncated. Only a
+    // trailing hyphen can be removed from text accepted on a prior page.
+    let last_hyphen = output
+        .chars()
+        .next_back()
+        .filter(|c| matches!(c, '-' | '\u{ad}'));
+    let restore_at = output.len() - last_hyphen.map_or(0, char::len_utf8);
+    let mut blank = *paragraph_break;
+    for line in text.split('\n') {
+        let piece = line.trim();
+        if piece.is_empty() {
+            blank = true;
+            continue;
+        }
+        let joined = if !blank && piece.chars().next().is_some_and(char::is_lowercase) {
+            output
+                .strip_suffix(['-', '\u{ad}'])
+                .filter(|prefix| prefix.chars().next_back().is_some_and(char::is_alphabetic))
+                .map(str::len)
+        } else {
+            None
+        };
+        let sep = if output.is_empty() || joined.is_some() {
+            ""
+        } else if blank {
+            "\n\n"
+        } else {
+            " "
+        };
+        let end = joined.unwrap_or(output.len());
+        if end.saturating_add(sep.len()).saturating_add(piece.len()) > max_bytes {
+            output.truncate(restore_at);
+            if let Some(c) = last_hyphen {
+                output.push(c);
+            }
+            return false;
+        }
+        output.truncate(end);
         output.push_str(sep);
+        output.push_str(piece);
+        blank = false;
     }
-    output.push_str(piece);
+    *paragraph_break = blank;
     true
 }
 
@@ -145,6 +187,7 @@ where
     F: FnMut(&[usize], &mut dyn FnMut(usize, Result<String, String>)),
 {
     let mut output = String::new();
+    let mut paragraph_break = false;
     let mut copied_pages = 0usize;
     let mut failed_pages = 0usize;
     let mut truncated = false;
@@ -181,7 +224,13 @@ where
         if page == request.first_page
             && let Some(first) = request.first_text.as_deref()
         {
-            if append_page_text(&mut output, first, collapse_paragraphs, max_bytes) {
+            if append_page_text(
+                &mut output,
+                first,
+                collapse_paragraphs,
+                max_bytes,
+                &mut paragraph_break,
+            ) {
                 copied_pages += 1;
             } else {
                 truncated = true;
@@ -195,7 +244,13 @@ where
                 }
                 match result {
                     Ok(text) => {
-                        if append_page_text(&mut output, &text, collapse_paragraphs, max_bytes) {
+                        if append_page_text(
+                            &mut output,
+                            &text,
+                            collapse_paragraphs,
+                            max_bytes,
+                            &mut paragraph_break,
+                        ) {
                             copied_pages += 1;
                         } else {
                             truncated = true;
@@ -214,7 +269,13 @@ where
             && end == request.last_page
             && let Some(last) = request.last_text.as_deref()
         {
-            if append_page_text(&mut output, last, collapse_paragraphs, max_bytes) {
+            if append_page_text(
+                &mut output,
+                last,
+                collapse_paragraphs,
+                max_bytes,
+                &mut paragraph_break,
+            ) {
                 copied_pages += 1;
             } else {
                 truncated = true;

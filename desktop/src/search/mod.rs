@@ -181,6 +181,11 @@ pub enum Event {
         /// indexed answer replaces them.
         provisional: bool,
     },
+    Placed {
+        window: u64,
+        page: u32,
+        ranges: visual::Ranges,
+    },
     Failed {
         generation: u64,
         message: String,
@@ -291,6 +296,7 @@ impl Search {
         self.active.set(Some(stop.clone()));
         let _ = self.requests.send(Work {
             request,
+            placed: None,
             stop,
             events: self.events.clone(),
         });
@@ -312,6 +318,7 @@ impl Drop for Search {
 struct Work {
     /// A warm-up has no query to look up.
     request: Option<Request>,
+    placed: Option<visual::Placement>,
     stop: Arc<AtomicBool>,
     events: channel::UnboundedSender<Event>,
 }
@@ -496,6 +503,17 @@ impl Index {
                 work: &work,
             };
             if worker.cancelled() {
+                continue;
+            }
+            if let Some(placed) = &work.placed {
+                let ranges = worker.place(placed).unwrap_or_default();
+                if !worker.cancelled() {
+                    let _ = work.events.unbounded_send(Event::Placed {
+                        window: placed.window,
+                        page: placed.hits[0].page_number,
+                        ranges,
+                    });
+                }
                 continue;
             }
             let started = Instant::now();
@@ -955,6 +973,28 @@ impl Worker<'_> {
         result
     }
 
+    fn place(&self, placed: &visual::Placement) -> Result<visual::Ranges, Error> {
+        let scratch = Scratch::create()?;
+        let records = scratch.path().join("placed");
+        let mut file = BufWriter::new(File::create(&records)?);
+        write_record(&mut file, 1, &placed.text)?;
+        file.flush()?;
+        let length = file.stream_position()?;
+        drop(file);
+        let result = self.job(
+            &[&records],
+            json!({"kind":"search","options":{"op":"pages","revision":self.index.revision,
+                "offset":0,"length":length,"query":{"query":placed.query.text,
+                "limit":RESULT_LIMIT,"contextChars":CONTEXT_CHARS,"resultOffset":0,
+                "matchCase":placed.query.match_case,"wholeWord":placed.query.whole_word,
+                "useRegex":placed.query.use_regex,"pages":null}}}),
+            &mut |_, _| {},
+        )?;
+        let matches: Window = serde_json::from_value(result.report["value"].clone())
+            .map_err(|error| Error::new("protocol", error))?;
+        Ok(placed.ranges(&matches))
+    }
+
     fn lookup(&self, index: &Path, request: &Request) -> Result<Window, Error> {
         let offset = match request.offset {
             Offset::At(at) => json!(at),
@@ -1033,7 +1073,17 @@ pub fn djvu_zones(value: &Value) -> DjvuZones {
         })
         .unwrap_or_default();
     let pairs: Vec<(Option<i64>, &str)> = zones.iter().map(|(l, t, _)| (*l, *t)).collect();
-    let (text, spans) = text::djvu_text(&pairs, value["text"].as_str().unwrap_or(""));
+    let raw = value["text"].as_str().unwrap_or("");
+    let character_leaves = value["zones"].as_array().is_some_and(|zones| {
+        zones
+            .iter()
+            .any(|zone| zone["type"].as_str() == Some("char"))
+    });
+    let (text, spans) = if character_leaves && !raw.is_empty() {
+        text::djvu_character_text(&pairs, raw)
+    } else {
+        text::djvu_text(&pairs, raw)
+    };
     // Spans follow the non-empty zones; a page without zones has none.
     let boxes = zones
         .iter()

@@ -1327,6 +1327,14 @@ impl Viewer {
     }
 
     fn search_event(&mut self, document: u64, event: Event, cx: &mut Context<Self>) {
+        let visuals = if matches!(&event, Event::Results { .. }) {
+            self.document
+                .as_ref()
+                .and_then(|d| d.search.as_ref())
+                .map(|(worker, _)| search::visual::Visuals::connected(worker))
+        } else {
+            None
+        };
         let Some(found) = self
             .found_mut()
             .filter(|found| found.document == document && !found.cancelled)
@@ -1334,6 +1342,11 @@ impl Viewer {
             return;
         };
         match event {
+            Event::Placed {
+                window,
+                page,
+                ranges,
+            } => found.visuals.receive(window, page, ranges),
             Event::Progress { scanned, total } => found.progress = Some((scanned, total)),
             Event::Failed {
                 generation,
@@ -1361,7 +1374,7 @@ impl Viewer {
                 found.truncated = window.truncated;
                 found.coverage = window.coverage;
                 found.results = window.results;
-                found.visuals = Default::default();
+                found.visuals = visuals.unwrap_or_default();
                 if !provisional && !found.truncated {
                     found.total = Some(found.results.last().map_or(0, |hit| hit.match_index + 1));
                 }
@@ -1622,6 +1635,12 @@ impl Viewer {
             }
             _ => return false,
         };
+        if located.is_none()
+            && matches!(&document.source, Source::Pdf(_))
+            && found.visuals.waiting(mark.hit.page_number)
+        {
+            return false;
+        }
         let mut moved = false;
         if let Some((fraction, [x0, top, x1, bottom])) = located {
             let (area_left, area_top) = (f64::from(self.origin.0), f64::from(self.origin.1));

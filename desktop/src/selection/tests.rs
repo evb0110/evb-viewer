@@ -1998,3 +1998,38 @@ fn review_paragraph_quads_handles_format_chars_syriac_and_ligature_fallback() {
     let ligature_quads = ligature.review_paragraph_quads(&[], "office");
     assert_eq!(ligature_quads, ligature.select(0, 4).unwrap().quads);
 }
+
+#[test]
+fn paragraph_copy_across_unloaded_pages_follows_the_selected_text() {
+    let request = copy::CopyRequest {
+        first_page: 1,
+        first_offset: 3,
+        last_page: 3,
+        last_offset: Some(4),
+        first_text: Some("tail".into()),
+        last_text: Some("head".into()),
+    };
+    let copy = |middle: &str, collapse| {
+        copy::copy_in_portions(&request, collapse, 100, |pages, emit| {
+            assert_eq!(pages, [2]);
+            emit(2, Ok(middle.into()));
+        })
+        .text
+    };
+    for (middle, expected) in [
+        ("", "tail head"),
+        ("\n", "tail\n\nhead"),
+        ("page-", "tail pagehead"),
+        ("page-\n", "tail page-\n\nhead"),
+        ("in-\r\nside", "tail inside head"),
+    ] {
+        let resident = ["tail", middle, "head"]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(copy::collapse_paragraphs(&resident), expected);
+        assert_eq!(copy(middle, true), expected);
+    }
+    assert_eq!(copy("middle", false), "tail\nmiddle\nhead");
+}
