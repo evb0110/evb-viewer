@@ -285,6 +285,7 @@ impl Checkpoints {
 
     /// Document directories with unsaved work that no surviving tab shows, offered as recovered tabs
     /// (`findUnshownUnsavedDirectories`). Only PDFs, as the old app offers them.
+    #[cfg(test)]
     pub fn unshown(&self, named: &BTreeSet<String>) -> Vec<Recovered> {
         self.unshown_settled(named).0
     }
