@@ -429,15 +429,29 @@ impl Viewer {
         cx.spawn(async move |this, cx| {
             let outcome = response.await;
             let _ = this.update(cx, |viewer, cx| {
-                viewer.controls.set_picker(false);
-                if let Ok(Ok(Some(paths))) = outcome {
-                    viewer.combine_add_paths(paths, cx);
-                } else {
-                    cx.notify();
-                }
+                viewer.finish_combine_pick(outcome, cx);
             });
         })
         .detach();
+    }
+
+    fn finish_combine_pick<E>(
+        &mut self,
+        outcome: Result<Result<Option<Vec<PathBuf>>, E>, futures::channel::oneshot::Canceled>,
+        cx: &mut Context<Self>,
+    ) {
+        self.controls.set_picker(false);
+        match outcome {
+            Ok(Ok(Some(paths))) => self.combine_add_paths(paths, cx),
+            Ok(Ok(None)) => cx.notify(),
+            Ok(Err(_)) | Err(_) => {
+                let err = text(cx, "errors.file.open");
+                if let Some(page) = self.controls.combine_page.as_mut() {
+                    page.set_notice(err, true);
+                }
+                cx.notify();
+            }
+        }
     }
 
     fn combine_run(&mut self, cx: &mut Context<Self>) {
@@ -586,8 +600,8 @@ impl Viewer {
                 if let Some(page) = viewer.controls.combine_page.as_mut() {
                     page.saving_pending = false;
                 }
-                if let Ok(Ok(Some(dest))) = outcome {
-                    match std::fs::copy(&lease.path, &dest) {
+                match outcome {
+                    Ok(Ok(Some(dest))) => match std::fs::copy(&lease.path, &dest) {
                         Ok(_) => {
                             if let Some(page) = viewer.controls.combine_page.as_mut() {
                                 page.discard_pending();
@@ -598,6 +612,13 @@ impl Viewer {
                             if let Some(page) = viewer.controls.combine_page.as_mut() {
                                 page.set_notice(err, true);
                             }
+                        }
+                    },
+                    Ok(Ok(None)) => {}
+                    Ok(Err(_)) | Err(_) => {
+                        let err = text(cx, "errors.file.save");
+                        if let Some(page) = viewer.controls.combine_page.as_mut() {
+                            page.set_notice(err, true);
                         }
                     }
                 }
@@ -1980,6 +2001,63 @@ mod tests {
         cx.simulate_resize(gpui::size(px(900.), px(540.)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("combine-file-list").unwrap().size.height >= list.size.height);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn combine_picker_reports_errors_and_keeps_cancel_silent(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-picker", cx);
+        let input = dir.join("pick.pdf");
+        std::fs::write(&input, b"%PDF-1.4\n").unwrap();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let expected_err = text(cx, "errors.file.open");
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+
+                // Explicit cancel stays silent and leaves the queue untouched.
+                viewer.controls.set_picker(true);
+                viewer.finish_combine_pick::<&str>(Ok(Ok(None)), cx);
+                let page = viewer.controls.combine_page.as_ref().unwrap();
+                assert!(page.files.is_empty());
+                assert!(page.notice.is_none());
+
+                // Portal error shows the existing file-open error.
+                viewer.controls.set_picker(true);
+                viewer.finish_combine_pick(Ok(Err("portal unavailable")), cx);
+                let page = viewer.controls.combine_page.as_ref().unwrap();
+                assert!(page.files.is_empty());
+                let notice = page.notice.as_ref().expect("portal error must set notice");
+                assert_eq!(notice.message, expected_err);
+                assert!(notice.error_id.is_some());
+
+                // Dropped sender shows the same error.
+                viewer.controls.combine_page.as_mut().unwrap().notice = None;
+                viewer.controls.set_picker(true);
+                viewer.finish_combine_pick::<&str>(Err(futures::channel::oneshot::Canceled), cx);
+                let page = viewer.controls.combine_page.as_ref().unwrap();
+                let notice = page
+                    .notice
+                    .as_ref()
+                    .expect("dropped sender must set notice");
+                assert_eq!(notice.message, expected_err);
+                assert!(notice.error_id.is_some());
+
+                // Chosen files are added normally.
+                viewer.controls.set_picker(true);
+                viewer.finish_combine_pick::<&str>(Ok(Ok(Some(vec![input.clone()]))), cx);
+                let page = viewer.controls.combine_page.as_ref().unwrap();
+                assert_eq!(page.file_names(), vec!["pick.pdf"]);
+
+                // A late failure after the panel closed does not reopen or surface it.
+                viewer.controls.combine_page = None;
+                viewer.controls.set_picker(true);
+                viewer.finish_combine_pick(Ok(Err("late portal failure")), cx);
+                assert!(viewer.controls.combine_page.is_none());
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
