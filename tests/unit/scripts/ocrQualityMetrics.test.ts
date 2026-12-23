@@ -8,6 +8,7 @@ import {
     evaluateEarlyPrintReading,
     evaluateSyriacHistoricalReading,
     measureOcrQuality,
+    measureUnicodeMarks,
     normalizeFaithfulOcrText,
     normalizeCompatibilityOcrText,
     OCR_QUALITY_SUBSETS,
@@ -83,6 +84,15 @@ describe('OCR quality metrics', () => {
         ]) {
             expect(measureOcrQuality(expected, actual).faithful.cer).toBeGreaterThan(0);
         }
+    });
+
+    it('counts only the original marks on aligned base letters', () => {
+        const reading = (a: string, b: string) => measureUnicodeMarks(a, b);
+        expect(reading('בַ', 'בָ')).toMatchObject({ expected: 1, actual: 1, missing: 1, extra: 1, retainedRatio: 0 });
+        expect(reading('בַב', 'בבַ').retainedRatio).toBe(0);
+        expect(reading('café', 'cafe').retainedRatio).toBe(0);
+        expect(reading('café', 'caafe\u0301').retainedRatio).toBe(1);
+        expect(reading('שָׁ', 'שָ')).toMatchObject({ expected: 2, actual: 1, missing: 1, retainedRatio: 0.5 });
     });
 
     it('reports inserted text against an empty reference instead of hiding it', () => {

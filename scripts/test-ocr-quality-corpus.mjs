@@ -344,7 +344,7 @@ function aggregateQuality(samples) {
                                 ? result.marks.actual === 0
                                     ? 1
                                     : 0
-                                : Math.min(result.marks.expected, result.marks.actual) / result.marks.expected,
+                                : (result.marks.expected - result.marks.missing) / result.marks.expected,
                     },
                 ],
             ]),
