@@ -238,6 +238,10 @@ struct Document {
     preview_cached_jpeg_bytes: usize,
     /// 1-based pages currently being read/decoded from `preview_cache`.
     preview_loading_pages: std::collections::HashSet<u32>,
+    /// 1-based pages whose background `preview_cache` write is in flight.
+    preview_writing_pages: std::collections::HashSet<u32>,
+    /// 1-based pages whose `preview_cache` write failed or was refused in this open pass.
+    preview_warm_failed_pages: std::collections::HashSet<u32>,
     /// Active idle background preview render, outside the visible tile ledger.
     idle_preview_in_flight: Option<(u64, TileKey)>,
     /// Background initialization (SHA-256 hash + directory scan + pruning).
@@ -278,6 +282,14 @@ impl Document {
     fn preview_refused(&self, page: u32) -> bool {
         self.idle_preview_key(page)
             .is_none_or(|key| self.tiles.refused(&key))
+    }
+
+    /// A page the idle warm skips during this open pass: write already pending,
+    /// write failed/refused on disk, or render permanently refused.
+    fn preview_skip_warm(&self, page: u32) -> bool {
+        self.preview_writing_pages.contains(&page)
+            || self.preview_warm_failed_pages.contains(&page)
+            || self.preview_refused(page)
     }
 
     fn set_edits(&mut self, edits: PilotEdit) {
@@ -325,7 +337,7 @@ impl Document {
                         Error::new("protocol", "a tile payload does not match its size")
                     })?;
                 let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
-                self.tiles.uploaded(&key, image);
+                self.tiles.uploaded(&key, image, ledger);
                 Ok(Some(key))
             }
             Delivery::Ready(_) => Err(Error::new(
@@ -1383,6 +1395,8 @@ impl Viewer {
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
             preview_loading_pages: std::collections::HashSet::new(),
+            preview_writing_pages: std::collections::HashSet::new(),
+            preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
             _preview_init_task: preview_init_task,
             _preview_warm_task: None,
@@ -1498,7 +1512,7 @@ impl Viewer {
                     let width = tile.width;
                     let height = tile.height;
                     let pixels = tile.pixels.clone();
-                    document.preview_cached_pages.insert(page);
+                    document.preview_writing_pages.insert(page);
                     let doc_id = document.id;
                     cx.spawn(async move |this, cx| {
                         let written = cx
@@ -1507,27 +1521,36 @@ impl Viewer {
                                 async move { cache.write_page_bgra(page, width, height, &pixels) },
                             )
                             .await;
-                        let Ok(jpeg) = written else {
-                            return;
-                        };
-                        let _ = this.update(cx, |viewer, _| {
+                        let _ = this.update(cx, |viewer, cx| {
                             let Some(doc) = viewer.document.as_mut().filter(|d| d.id == doc_id)
                             else {
                                 return;
                             };
-                            if !doc.preview_cached_jpegs.contains_key(&page)
-                                && doc.preview_cached_jpeg_bytes.saturating_add(jpeg.len())
-                                    <= crate::preview_cache::MAX_IN_MEMORY_BYTES
-                            {
-                                doc.preview_cached_jpeg_bytes += jpeg.len();
-                                doc.preview_cached_jpegs.insert(page, jpeg);
+                            doc.preview_writing_pages.remove(&page);
+                            match written {
+                                Ok(jpeg) => {
+                                    doc.preview_cached_pages.insert(page);
+                                    if !doc.preview_cached_jpegs.contains_key(&page)
+                                        && doc.preview_cached_jpeg_bytes.saturating_add(jpeg.len())
+                                            <= crate::preview_cache::MAX_IN_MEMORY_BYTES
+                                    {
+                                        doc.preview_cached_jpeg_bytes += jpeg.len();
+                                        doc.preview_cached_jpegs.insert(page, jpeg);
+                                    }
+                                    if viewer.can_warm_preview_cache() {
+                                        viewer.schedule_preview_warm(
+                                            crate::preview_cache::PAGE_PACE_DELAY,
+                                            cx,
+                                        );
+                                    }
+                                }
+                                Err(_) => {
+                                    doc.preview_warm_failed_pages.insert(page);
+                                }
                             }
                         });
                     })
                     .detach();
-                }
-                if self.can_warm_preview_cache() {
-                    self.schedule_preview_warm(crate::preview_cache::PAGE_PACE_DELAY, cx);
                 }
                 return;
             }
@@ -2467,11 +2490,22 @@ impl Viewer {
         grace: Duration,
         cx: &mut Context<Self>,
     ) {
-        let next = layout::clamp_manual_zoom(self.scale(self.viewport) * factor);
         let pointer = (
             f64::from(f32::from(position.x) - self.origin.0),
             f64::from(f32::from(position.y) - self.origin.1),
         );
+        let fallback = self.scale(self.viewport);
+        let base_scale = self.geometry.as_ref().map_or(fallback, |geometry| {
+            let anchor = geometry.anchor_from_scroll(
+                self.scroll,
+                (
+                    pointer.0 / geometry.viewport_width.max(1.0),
+                    pointer.1 / geometry.viewport_height.max(1.0),
+                ),
+            );
+            geometry.scale_for_page(anchor.page, fallback)
+        });
+        let next = layout::clamp_manual_zoom(base_scale * factor);
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_to(Zoom::Manual(next), pointer);
         crate::ui::dismiss_active_tooltips(cx);
@@ -3598,16 +3632,25 @@ impl Viewer {
         };
         matches!(doc.source, Source::Pdf(_))
             && doc.changed_pages.is_empty()
-            && doc.preview_cache.is_some()
+            && doc
+                .preview_cache
+                .as_ref()
+                .is_some_and(|cache| !cache.budget_reached())
             && (crate::preview_cache::next_missing_sidebar_page(
                 self.page,
                 doc.pages.len(),
                 &doc.preview_cached_pages,
-                |page| doc.preview_refused(page),
+                |page| doc.preview_skip_warm(page),
             )
             .is_some()
                 || (doc.pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM
-                    && doc.preview_cached_pages.len() < doc.pages.len()))
+                    && crate::preview_cache::next_missing_page(
+                        self.page,
+                        doc.pages.len(),
+                        &doc.preview_cached_pages,
+                        |page| doc.preview_skip_warm(page),
+                    )
+                    .is_some()))
     }
 
     fn can_warm_preview_cache(&self) -> bool {
@@ -3626,7 +3669,7 @@ impl Viewer {
         let Some(doc) = self.document.as_mut() else {
             return;
         };
-        if doc.idle_preview_in_flight.is_some() {
+        if doc.idle_preview_in_flight.is_some() || !doc.preview_writing_pages.is_empty() {
             return;
         }
         let doc_id = doc.id;
@@ -3653,7 +3696,7 @@ impl Viewer {
                         anchor,
                         doc.pages.len(),
                         &doc.preview_cached_pages,
-                        |page| doc.preview_refused(page),
+                        |page| doc.preview_skip_warm(page),
                     ),
                     doc.pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM,
                 ),
@@ -3676,6 +3719,7 @@ impl Viewer {
             return;
         };
         if document.idle_preview_in_flight.is_some()
+            || !document.preview_writing_pages.is_empty()
             || document.session.process_id() == 0
             || document
                 .preview_cache
@@ -3698,7 +3742,7 @@ impl Viewer {
                         anchor,
                         document.pages.len(),
                         &document.preview_cached_pages,
-                        |page| document.preview_refused(page),
+                        |page| document.preview_skip_warm(page),
                     )
                 })
                 .flatten()
@@ -6010,7 +6054,7 @@ mod tests {
                     doc.tiles.delivered(generation, true, &mut source.ledger),
                     Delivery::Ready(_)
                 ));
-                doc.tiles.uploaded(&key, image);
+                doc.tiles.uploaded(&key, image, &mut source.ledger);
                 generation += 1;
             }
             let painted_frame = source.prepare(bounds, 1.0, false, cx);
@@ -6236,7 +6280,7 @@ mod tests {
                         image::Rgba([40, 40, 40, 255]),
                     ),
                 )]));
-                doc.tiles.uploaded(&key, img);
+                doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                 req_id += 1;
             }
             let sharp_frame = viewer.frame(&placed, bounds, 1.0);
@@ -6536,7 +6580,7 @@ mod tests {
                             image::Rgba([240, 240, 240, 255]),
                         ),
                     )]));
-                    doc.tiles.uploaded(&key, img);
+                    doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
                 for key in &p10_wanted {
@@ -6782,7 +6826,7 @@ mod tests {
                             image::Rgba([220, 220, 220, 255]),
                         ),
                     )]));
-                    doc.tiles.uploaded(&key, img);
+                    doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
             }
@@ -6836,7 +6880,7 @@ mod tests {
                     let img = Arc::new(RenderImage::new([image::Frame::new(
                         image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 200, 200, 255])),
                     )]));
-                    doc.tiles.uploaded(&key, img);
+                    doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
             }
@@ -6864,7 +6908,7 @@ mod tests {
                     let img = Arc::new(RenderImage::new([image::Frame::new(
                         image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 200, 200, 255])),
                     )]));
-                    doc.tiles.uploaded(&key, img);
+                    doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
             }
@@ -6909,7 +6953,7 @@ mod tests {
             let image = Arc::new(RenderImage::new([image::Frame::new(
                 image::RgbaImage::new(4, 4),
             )]));
-            document.tiles.uploaded(&key, image);
+            document.tiles.uploaded(&key, image, &mut viewer.ledger);
             *generation += 1;
         }
     }
@@ -7218,6 +7262,7 @@ mod tests {
                         Arc::new(RenderImage::new([image::Frame::new(
                             image::RgbaImage::new(4, 4),
                         )])),
+                        &mut viewer.ledger,
                     );
                     generation += 1;
                     if tiles.all_ready(&viewer.planned) {
@@ -7501,5 +7546,452 @@ mod tests {
         view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
         assert!(draw(cx).is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn main_view_never_settles_on_same_key_disk_preview_and_replaces_with_engine_pixels(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, window, cx| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 128.0, 192.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            viewer.planned.clear();
+            viewer.ahead.clear();
+            viewer.zoom = Zoom::Manual(1.0);
+            viewer.rotation = 0;
+
+            // Marked 128x192 BGRA pixels with crisp 1 px alternating stripes that JPEG lossy
+            // compression alters, so we can distinguish lossless engine pixels from disk JPEG.
+            let mut lossless_bgra = vec![240u8; 128 * 192 * 4];
+            for y in 0..192usize {
+                for x in 0..128usize {
+                    let idx = (y * 128 + x) * 4;
+                    if (x + y) % 2 == 0 && (40..88).contains(&x) && (60..132).contains(&y) {
+                        lossless_bgra[idx..idx + 4].copy_from_slice(&[15, 230, 35, 255]);
+                    } else {
+                        lossless_bgra[idx..idx + 4].copy_from_slice(&[245, 240, 235, 255]);
+                    }
+                }
+            }
+            let disk_jpeg: Arc<[u8]> = Arc::from(
+                crate::preview_cache::encode_bgra_to_jpeg(&lossless_bgra, 128, 192).unwrap(),
+            );
+            let (_, _, decoded_jpeg_bgra) =
+                crate::preview_cache::decode_jpeg_to_bgra(&disk_jpeg).unwrap();
+            assert_ne!(
+                decoded_jpeg_bgra, lossless_bgra,
+                "JPEG round-trip must alter the marked pattern"
+            );
+
+            // Seed the on-disk preview cache in RAM and hydrate the page list first.
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.preview_cached_pages.insert(1);
+                doc.preview_cached_jpeg_bytes = disk_jpeg.len();
+                doc.preview_cached_jpegs.insert(1, Arc::clone(&disk_jpeg));
+            }
+            let rail_bounds = Bounds::new(point(px(0.), px(0.)), size(px(260.), px(400.)));
+            viewer.prepare_rail(rail_bounds, 1.0, cx);
+            let thumb_key = viewer.thumbnail_key_for(0, 128).expect("128px thumb key");
+            assert_eq!(thumb_key.raster, (128, 192));
+            let disk_img = {
+                let doc = viewer.document.as_ref().unwrap();
+                let (k, img) = doc
+                    .tiles
+                    .thumbnail_image(&thumb_key)
+                    .expect("rail must hydrate disk preview");
+                assert_eq!(k, &thumb_key);
+                Arc::clone(img)
+            };
+            // Paint the hydrated disk preview in the rail so it carries a GPU charge too.
+            viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .tiles
+                .painted(&thumb_key, &mut viewer.ledger);
+            let tile_bytes = thumb_key.bytes();
+            assert_eq!(viewer.ledger.cpu(), tile_bytes);
+            assert_eq!(viewer.ledger.gpu(), tile_bytes);
+
+            // Now prepare the main view at 1.0 zoom / 1.0 scale factor: its key equals thumb_key!
+            let page_bounds = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(500.)));
+            let waiting_frame = viewer.prepare(page_bounds, 1.0, false, cx);
+            assert_eq!(
+                viewer.planned.first(),
+                Some(&thumb_key),
+                "main view tile key must match hydrated disk preview key"
+            );
+            assert!(
+                waiting_frame.waiting,
+                "main view must not treat the disk JPEG as sharp"
+            );
+            assert!(
+                waiting_frame.images.is_empty(),
+                "main view must not settle on the disk JPEG"
+            );
+            // A real non-preview engine request goes out for sharp pixels, while no duplicate
+            // rail request is emitted and the page list keeps showing the disk preview.
+            let in_flight_gen = 9001u64;
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                assert_eq!(
+                    doc.tiles
+                        .next_visible_request(in_flight_gen, &viewer.ledger),
+                    Some(thumb_key.clone()),
+                    "a real exact viewport request must go out for sharp pixels"
+                );
+                assert!(!doc.tiles.is_thumbnail(&thumb_key));
+                assert_eq!(doc.tiles.next_rail_request(in_flight_gen + 1, &viewer.ledger), None);
+                let (_, rail_img) = doc
+                    .tiles
+                    .thumbnail_image(&thumb_key)
+                    .expect("rail must keep showing disk preview while engine renders");
+                assert!(Arc::ptr_eq(rail_img, &disk_img));
+                assert!(!doc.tiles.at_rest());
+            }
+
+            // Deliver lossless engine pixels for the real in-flight request.
+            let doc_id = viewer.document.as_ref().unwrap().id;
+            viewer.reply(
+                doc_id,
+                None,
+                Ok(Reply::Tile(crate::engine::Tile {
+                    generation: in_flight_gen,
+                    width: 128,
+                    height: 192,
+                    reused: false,
+                    pixels: lossless_bgra.clone(),
+                })),
+                None,
+                cx,
+            );
+            let sharp_frame = viewer.prepare(page_bounds, 1.0, false, cx);
+            assert!(!sharp_frame.waiting, "sharp engine pixels settle the view");
+            assert_eq!(sharp_frame.images.len(), 1);
+            let final_image = Arc::clone(&sharp_frame.images[0].1);
+            assert_eq!(
+                final_image.as_bytes(0).unwrap(),
+                lossless_bgra.as_slice(),
+                "final main-view pixels must be the lossless engine pixels"
+            );
+            // Rail seamlessly upgrades to the same sharp image.
+            {
+                let doc = viewer.document.as_ref().unwrap();
+                let (_, rail_img) = doc
+                    .tiles
+                    .thumbnail_image(&thumb_key)
+                    .expect("rail shows sharp image");
+                assert!(Arc::ptr_eq(rail_img, &final_image));
+            }
+            // Paint both main view and rail with the sharp key, then drain retired disk image.
+            let keys = vec![thumb_key.clone(), thumb_key.clone()];
+            let dropped1 = viewer.painted(keys, false, window, cx);
+            assert!(dropped1.is_empty());
+            let dropped2 = viewer.painted(vec![thumb_key.clone()], false, window, cx);
+            assert_eq!(
+                dropped2.iter().filter(|img| Arc::ptr_eq(img, &disk_img)).count(),
+                1,
+                "retired disk preview must drop exactly once after a frame without it"
+            );
+            assert_eq!(viewer.ledger.cpu(), tile_bytes);
+            assert_eq!(viewer.ledger.gpu(), tile_bytes);
+            assert_eq!(viewer.ledger.leases(), 1);
+            assert!(viewer.document.as_ref().unwrap().tiles.at_rest());
+        });
+    }
+
+    #[gpui::test]
+    fn warmed_preview_membership_publishes_only_after_write_success_and_suppresses_refused_writes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("warm-write-ack", cx);
+        let pdf_path = dir.join("book.pdf");
+        fs::write(&pdf_path, b"%PDF-1.4\n").unwrap();
+        let page = PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let pages = vec![page; 4];
+        let opened = Readers::default().inert_pdf_pages(pdf_path, pages.clone());
+        let bgra = vec![235u8; 128 * 166 * 4];
+        let rail_bounds = Bounds::new(point(px(0.), px(0.)), size(px(260.), px(400.)));
+
+        // 1. Refused write (budget smaller than one JPEG): while held AND after failure,
+        // page 1 must never be published or offered to a disk reader, pacing must not resume,
+        // page 1 must not be retried, and on-demand engine rendering stays eligible.
+        let tiny_hash = format!("{:064x}", 0x1111u64);
+        let tiny_cache = Arc::new(
+            crate::preview_cache::open_document_with_hash(&dir, &tiny_hash, pages.len(), 1_000)
+                .unwrap()
+                .cache
+                .with_max_bytes(200),
+        );
+        let doc_id = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = pages.clone();
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                doc.session = opened.reader.subscribe().0;
+                doc.preview_cache = Some(Arc::clone(&tiny_cache));
+                doc.tiles.close(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                let key = doc.idle_preview_key(1).unwrap();
+                doc.idle_preview_in_flight = Some((501, key));
+                let id = doc.id;
+                viewer.rested = true;
+                viewer.backdate_last_input_for_test(Duration::from_secs(3));
+                viewer.reply(
+                    id,
+                    None,
+                    Ok(Reply::Tile(crate::engine::Tile {
+                        generation: 501,
+                        width: 128,
+                        height: 166,
+                        reused: false,
+                        pixels: bgra.clone(),
+                    })),
+                    None,
+                    cx,
+                );
+                // While the background write is still held (before run_until_parked):
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(
+                    !doc.preview_cached_pages.contains(&1),
+                    "page must not count as cached before disk write succeeds"
+                );
+                assert!(
+                    doc._preview_warm_task.is_none(),
+                    "pacing must wait for write acknowledgement"
+                );
+                viewer.prepare_rail(rail_bounds, 1.0, cx);
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(
+                    !doc.preview_loading_pages.contains(&1),
+                    "uncommitted page must never be offered to a disk reader"
+                );
+                id
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(!doc.preview_cached_pages.contains(&1));
+                assert!(doc._preview_warm_task.is_none());
+                viewer.prepare_rail(rail_bounds, 1.0, cx);
+                assert!(!viewer.document.as_ref().unwrap().preview_loading_pages.contains(&1));
+                // Trying to warm again must not retry the refused page in this open pass.
+                let before_queued = opened.reader.queued_tiles().len();
+                viewer.dispatch_next_idle_preview(doc_id, cx);
+                let after_queued = opened.reader.queued_tiles();
+                assert!(
+                    !after_queued[before_queued..].iter().any(|&(p, _)| p == 1),
+                    "refused warm page must not be retried in the same open pass: {after_queued:?}"
+                );
+                // On-demand engine rendering of page 1 remains eligible (not refused in Tiles).
+                let doc = viewer.document.as_ref().unwrap();
+                let key = doc.idle_preview_key(1).unwrap();
+                assert!(!doc.tiles.refused(&key));
+            });
+        });
+
+        // 2. Successful write publishes membership and resumes pacing only after acknowledgement.
+        let ok_hash = format!("{:064x}", 0x2222u64);
+        let ok_cache = Arc::new(
+            crate::preview_cache::open_document_with_hash(&dir, &ok_hash, pages.len(), 1_000)
+                .unwrap()
+                .cache,
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.id += 1;
+                doc.preview_cache = Some(Arc::clone(&ok_cache));
+                doc.preview_cached_pages.clear();
+                doc.preview_cached_jpegs.clear();
+                doc.preview_cached_jpeg_bytes = 0;
+                doc.preview_writing_pages.clear();
+                doc.preview_warm_failed_pages.clear();
+                doc.idle_preview_in_flight = Some((502, doc.idle_preview_key(1).unwrap()));
+                doc._preview_warm_task = None;
+                let id = doc.id;
+                viewer.reply(
+                    id,
+                    None,
+                    Ok(Reply::Tile(crate::engine::Tile {
+                        generation: 502,
+                        width: 128,
+                        height: 166,
+                        reused: false,
+                        pixels: bgra.clone(),
+                    })),
+                    None,
+                    cx,
+                );
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(!doc.preview_cached_pages.contains(&1));
+                assert!(doc._preview_warm_task.is_none());
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.preview_cached_pages.contains(&1));
+            assert!(doc.preview_cached_jpegs.contains_key(&1));
+            if viewer.can_warm_preview_cache() {
+                assert!(doc._preview_warm_task.is_some());
+            }
+        });
+
+        // 3. Reopen before write acknowledgement ignores the stale callback.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.preview_cached_pages.clear();
+                doc.preview_cached_jpegs.clear();
+                doc.preview_cached_jpeg_bytes = 0;
+                doc.idle_preview_in_flight = Some((503, doc.idle_preview_key(2).unwrap()));
+                doc._preview_warm_task = None;
+                let stale_id = doc.id;
+                viewer.reply(
+                    stale_id,
+                    None,
+                    Ok(Reply::Tile(crate::engine::Tile {
+                        generation: 503,
+                        width: 128,
+                        height: 166,
+                        reused: false,
+                        pixels: bgra.clone(),
+                    })),
+                    None,
+                    cx,
+                );
+                // Reopen (new document id) before background write completes.
+                let doc = viewer.document.as_mut().unwrap();
+                doc.id = stale_id + 1;
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            assert!(
+                !doc.preview_cached_pages.contains(&2),
+                "stale write acknowledgement from closed document must not publish into reopened one"
+            );
+            assert!(!doc.preview_cached_jpegs.contains_key(&2));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn relative_zoom_starts_from_the_scale_of_the_page_under_the_pointer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let tall = PageBox {
+                view_box: [0.0, 0.0, 500.0, 600.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let short = PageBox {
+                view_box: [0.0, 0.0, 500.0, 300.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let viewport_h = 600.0 + layout::GUTTER * 2.0;
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(viewport_h as f32)));
+
+            // 1. Mixed heights (500x600 and 500x300) in continuous Fit Height:
+            // indicator stays on page 1 (scale 1.0), pointer is on page 2 (scale 2.0).
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![tall, short];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            }
+            viewer.continuous = true;
+            viewer.zoom = Zoom::FitHeight;
+            viewer.page = 1;
+            viewer.scroll = Scroll::default();
+            viewer.prepare(bounds, 1.0, false, cx);
+            // Scroll partway down page 1 so page 1 remains indicator while page 2 is visible.
+            viewer.scroll.top = 200.0;
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.page, 1, "indicator must stay on page 1");
+            let p2_before = viewer.geometry.as_ref().unwrap().page_rects[1];
+            assert!((p2_before.height - 600.0).abs() < 1.0, "{p2_before:?}");
+            let pointer_on_p2 = point(
+                px((p2_before.left + p2_before.width / 2.0 - viewer.scroll.left) as f32),
+                px((p2_before.top + 80.0 - viewer.scroll.top) as f32),
+            );
+
+            viewer.zoom_by(1.1, pointer_on_p2, Duration::ZERO, cx);
+            let p2_after = viewer.geometry.as_ref().unwrap().page_rects[1];
+            assert!(
+                (p2_after.height - 660.0).abs() < 1.0,
+                "a +10% gesture over the 500x300 page must grow it from 600 to 660 logical px, got {}",
+                p2_after.height
+            );
+
+            // 2. Pointer in the side gutter beside page 2 uses page 2's row scale too.
+            viewer.zoom = Zoom::FitHeight;
+            viewer.page = 1;
+            viewer.scroll = Scroll { left: 0.0, top: 200.0 };
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert_eq!(viewer.page, 1);
+            let p2_gutter_before = viewer.geometry.as_ref().unwrap().page_rects[1];
+            let pointer_in_gutter = point(
+                px(8.0),
+                px((p2_gutter_before.top + 80.0 - viewer.scroll.top) as f32),
+            );
+            viewer.zoom_by(1.1, pointer_in_gutter, Duration::ZERO, cx);
+            let p2_gutter_after = viewer.geometry.as_ref().unwrap().page_rects[1];
+            assert!(
+                (p2_gutter_after.height - 660.0).abs() < 1.0,
+                "gutter beside page 2 must use page 2's scale (660 px), got {}",
+                p2_gutter_after.height
+            );
+
+            // 3. Equal heights (500x600 and 500x600): +10% grows page 2 from 600 to 660 px.
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![tall, tall];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            }
+            viewer.zoom = Zoom::FitHeight;
+            viewer.page = 1;
+            viewer.scroll = Scroll { left: 0.0, top: 200.0 };
+            viewer.prepare(bounds, 1.0, false, cx);
+            let eq_p2_before = viewer.geometry.as_ref().unwrap().page_rects[1];
+            let pointer_eq = point(
+                px((eq_p2_before.left + eq_p2_before.width / 2.0 - viewer.scroll.left) as f32),
+                px((eq_p2_before.top + 80.0 - viewer.scroll.top) as f32),
+            );
+            viewer.zoom_by(1.1, pointer_eq, Duration::ZERO, cx);
+            let eq_p2_after = viewer.geometry.as_ref().unwrap().page_rects[1];
+            assert!(
+                (eq_p2_after.height - 660.0).abs() < 1.0,
+                "equal heights must grow from 600 to 660 px, got {}",
+                eq_p2_after.height
+            );
+
+            // 4. Missing geometry falls back to the indicator scale cleanly.
+            viewer.zoom = Zoom::Manual(1.0);
+            viewer.geometry = None;
+            viewer.zoom_by(1.25, point(px(100.), px(100.)), Duration::ZERO, cx);
+            assert!((viewer.scale(viewer.viewport) - 1.25).abs() < 1e-6);
+        });
     }
 }

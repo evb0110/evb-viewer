@@ -820,7 +820,7 @@ impl Viewer {
     /// Lays out the virtualized rail in `bounds` with tier-derived virtual and
     /// render overscan, distance-ordered demand, and SB-T6 auto-follow.
     /// Returns whether the mounted items changed since the last layout.
-    fn prepare_rail(
+    pub(super) fn prepare_rail(
         &mut self,
         bounds: Bounds<Pixels>,
         scale_factor: f32,
@@ -2478,7 +2478,7 @@ mod tests {
         {
             let _ = doc.tiles.delivered(1, true, &mut viewer.ledger);
             let image = gpui::RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 4))]);
-            doc.tiles.uploaded(&key, Arc::new(image));
+            doc.tiles.uploaded(&key, Arc::new(image), &mut viewer.ledger);
             sent.push(key);
         }
         sent
@@ -3663,6 +3663,118 @@ mod tests {
             retry_4.right(),
             label_4.origin.x
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_list_withholds_wrong_turn_thumbnail_and_shows_placeholder(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::layout::PageBox;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-wrong-turn", cx);
+        let page = PageBox {
+            view_box: [0.0, 0.0, 500.0, 800.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let narrow = Bounds::new(point(px(0.), px(0.)), size(px(220.), px(600.)));
+        let wide = Bounds::new(point(px(0.), px(0.)), size(px(340.), px(600.)));
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page; 2];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                doc.tiles.close(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                viewer.rotation = 0;
+                viewer.prepare_rail(narrow, 1.0, cx);
+                let sent = deliver_rail(viewer, 4);
+                assert!(!sent.is_empty());
+                let key0 = viewer.rail.items[0].key.clone().unwrap();
+                assert_eq!(key0.rotation, 0);
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(doc.tiles.thumbnail_image(&key0).is_some());
+
+                // Rotate to 90 degrees and hold the reply: must withhold 0-degree image.
+                viewer.rotation = 90;
+                viewer.prepare_rail(narrow, 1.0, cx);
+                let key90 = viewer.rail.items[0].key.clone().unwrap();
+                assert_eq!(key90.rotation, 90);
+                assert!(
+                    viewer
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .tiles
+                        .thumbnail_image(&key90)
+                        .is_none(),
+                    "page list must withhold 0-degree image while 90-degree reply is pending"
+                );
+
+                // Rotate to same-size 180 degrees and hold the reply: must also withhold 0-degree image.
+                viewer.rotation = 180;
+                viewer.prepare_rail(narrow, 1.0, cx);
+                let key180 = viewer.rail.items[0].key.clone().unwrap();
+                assert_eq!(key180.rotation, 180);
+                assert_eq!(key180.raster, key0.raster);
+                assert!(
+                    viewer
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .tiles
+                        .thumbnail_image(&key180)
+                        .is_none(),
+                    "page list must withhold 0-degree image while same-size 180-degree reply is pending"
+                );
+                cx.notify();
+            });
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+        cx.update(|_, cx| {
+            assert!(
+                view.read(cx).rail.blank_rows() > 0,
+                "page list must draw placeholders while turned replies are pending"
+            );
+            view.update(cx, |viewer, cx| {
+                // Same-turn resize still reuses the retained 0-degree image while waiting.
+                viewer.rotation = 0;
+                viewer.prepare_rail(wide, 1.0, cx);
+                let key0_wide = viewer.rail.items[0].key.clone().unwrap();
+                assert_eq!(key0_wide.rotation, 0);
+                assert!(
+                    viewer
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .tiles
+                        .thumbnail_image(&key0_wide)
+                        .is_some(),
+                    "same-turn resized page-list row must reuse retained 0-degree image"
+                );
+
+                // Turning to 180 degrees and delivering the fresh reply displays it.
+                viewer.rotation = 180;
+                viewer.prepare_rail(narrow, 1.0, cx);
+                let key180 = viewer.rail.items[0].key.clone().unwrap();
+                let delivered = deliver_rail(viewer, 4);
+                assert!(delivered.contains(&key180));
+                assert!(
+                    viewer
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .tiles
+                        .thumbnail_image(&key180)
+                        .is_some()
+                );
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }

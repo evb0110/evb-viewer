@@ -4411,4 +4411,107 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn scan_source_rail_withholds_wrong_turn_thumbnail_while_reply_is_pending(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-rail-wrong-turn", cx);
+        let narrow = Bounds::new(point(px(0.), px(0.)), size(px(180.), px(500.)));
+        let wide = Bounds::new(point(px(0.), px(0.)), size(px(340.), px(500.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![
+                    crate::layout::PageBox {
+                        view_box: [0.0, 0.0, 500.0, 800.0],
+                        rotation: 0,
+                        user_unit: 1.0,
+                    };
+                    2
+                ];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                doc.tiles.close(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                viewer.toggle_scan(window, cx);
+                viewer.prepare_scan_rail(narrow, 1.0, cx);
+                let scan_key0 = viewer.scan.rail.items[0].key.clone().unwrap();
+                assert_eq!(scan_key0.rotation, 0);
+                {
+                    let doc = viewer.document.as_mut().unwrap();
+                    assert_eq!(
+                        doc.tiles.next_rail_request(200, &viewer.ledger),
+                        Some(scan_key0.clone())
+                    );
+                    assert_eq!(
+                        doc.tiles.delivered(200, true, &mut viewer.ledger),
+                        crate::tiles::Delivery::Ready(scan_key0.clone())
+                    );
+                    let img = Arc::new(gpui::RenderImage::new([image::Frame::new(
+                        image::RgbaImage::new(4, 4),
+                    )]));
+                    doc.tiles.uploaded(&scan_key0, img, &mut viewer.ledger);
+                    doc.tiles.painted(&scan_key0, &mut viewer.ledger);
+                }
+
+                // Same-turn resize still reuses the retained 0-degree image.
+                viewer.prepare_scan_rail(wide, 1.0, cx);
+                let scan_key0_wide = viewer.scan.rail.items[0].key.clone().unwrap();
+                assert_eq!(scan_key0_wide.rotation, 0);
+                assert!(
+                    viewer
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .tiles
+                        .thumbnail_image(&scan_key0_wide)
+                        .is_some(),
+                    "same-turn resized scan-list row must reuse retained 0-degree image"
+                );
+
+                // Turning page 1 to 90 or 180 degrees withholds the 0-degree image until ready.
+                for turn in [90u16, 180u16] {
+                    viewer.scan_edit(|o| o.edit_page(1, |p| p.rotate_to(turn)), cx);
+                    viewer.prepare_scan_rail(narrow, 1.0, cx);
+                    let turned_key = viewer.scan.rail.items[0].key.clone().unwrap();
+                    assert_eq!(turned_key.rotation, turn);
+                    assert!(
+                        viewer
+                            .document
+                            .as_ref()
+                            .unwrap()
+                            .tiles
+                            .thumbnail_image(&turned_key)
+                            .is_none(),
+                        "scan source rail must withhold 0-degree image while {turn}-degree reply is pending"
+                    );
+                }
+
+                // Delivering the fresh 180-degree reply displays it.
+                let turned_180 = viewer.scan.rail.items[0].key.clone().unwrap();
+                {
+                    let doc = viewer.document.as_mut().unwrap();
+                    let mut delivered_180 = false;
+                    for seq in 210..220 {
+                        let Some(k) = doc.tiles.next_rail_request(seq, &viewer.ledger) else {
+                            break;
+                        };
+                        let _ = doc.tiles.delivered(seq, true, &mut viewer.ledger);
+                        let img = Arc::new(gpui::RenderImage::new([image::Frame::new(
+                            image::RgbaImage::new(4, 4),
+                        )]));
+                        doc.tiles.uploaded(&k, img, &mut viewer.ledger);
+                        if k == turned_180 {
+                            delivered_180 = true;
+                        }
+                    }
+                    assert!(delivered_180);
+                    assert!(doc.tiles.thumbnail_image(&turned_180).is_some());
+                }
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

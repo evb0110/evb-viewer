@@ -2455,6 +2455,8 @@ pub(super) mod tests {
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
             preview_loading_pages: std::collections::HashSet::new(),
+            preview_writing_pages: std::collections::HashSet::new(),
+            preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
             _preview_init_task: None,
             _preview_warm_task: None,
@@ -3225,6 +3227,8 @@ pub(super) mod tests {
                     preview_cached_jpegs: std::collections::HashMap::new(),
                     preview_cached_jpeg_bytes: 0,
                     preview_loading_pages: std::collections::HashSet::new(),
+                    preview_writing_pages: std::collections::HashSet::new(),
+                    preview_warm_failed_pages: std::collections::HashSet::new(),
                     idle_preview_in_flight: None,
                     _preview_init_task: None,
                     _preview_warm_task: None,
@@ -3284,7 +3288,7 @@ pub(super) mod tests {
                     let doc = viewer.document.as_mut().unwrap();
                     let delivered = doc.tiles.delivered(generation, true, &mut viewer.ledger);
                     assert!(matches!(delivered, crate::tiles::Delivery::Ready(_)));
-                    doc.tiles.uploaded(&key, image);
+                    doc.tiles.uploaded(&key, image, &mut viewer.ledger);
                     generation += 1;
                 }
                 cx.notify();
