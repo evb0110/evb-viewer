@@ -1213,15 +1213,19 @@ pub(crate) fn sync_checking_delay(cx: &mut App) {
     if !cx.has_global::<Assistant>() {
         return;
     }
-    let active = {
+    let (active, needs_sync) = {
         let assistant = cx.global::<Assistant>();
-        assistant
+        let active = assistant
             .catalogs
             .values()
             .any(|c| matches!(c, Catalog::Checking))
             || assistant.guide.busy
-            || (assistant.guide.codex.is_some() && assistant.guide.registration.is_none())
+            || (assistant.guide.codex.is_some() && assistant.guide.registration.is_none());
+        (active, assistant.checking_delay.needs_sync(active))
     };
+    if !needs_sync {
+        return;
+    }
     let mut delay = std::mem::take(&mut cx.global_mut::<Assistant>().checking_delay);
     delay.active_windows(active, cx);
     cx.global_mut::<Assistant>().checking_delay = delay;

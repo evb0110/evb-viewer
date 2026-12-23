@@ -85,20 +85,20 @@ impl<P> StretchedPictures<P> {
     }
 }
 
+/// One visible thumbnail row passed to [`StretchedPictures::fade_thumbnails`].
+pub(super) type ThumbnailRow<'a> = (
+    gpui::Bounds<gpui::Pixels>,
+    &'a crate::tiles::TileKey,
+    &'a Arc<RenderImage>,
+    bool,
+);
+
 impl StretchedPictures<crate::tiles::TileKey> {
     /// Shared fade transition for thumbnail rails (reader Pages rail and Scan Cleanup rail):
     /// holds enlarged stand-in pictures until sharp replacements arrive, then cross-fades out.
     pub(super) fn fade_thumbnails(
         &mut self,
-        rows: std::collections::HashMap<
-            usize,
-            (
-                gpui::Bounds<gpui::Pixels>,
-                &crate::tiles::TileKey,
-                &Arc<RenderImage>,
-                bool,
-            ),
-        >,
+        rows: std::collections::HashMap<usize, ThumbnailRow<'_>>,
         now: Instant,
     ) -> Vec<(f32, StretchedImages)> {
         let fading = self.fade(now, |page, stretched| {

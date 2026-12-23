@@ -74,10 +74,22 @@ impl DelayedLoading {
             let remaining = LOADING_REVEAL_DELAY.saturating_sub(since.elapsed());
             self._timer = Some(cx.spawn(async move |cx| {
                 cx.background_executor().timer(remaining).await;
-                let _ = cx.update(|cx| cx.refresh_windows());
+                cx.update(|cx| cx.refresh_windows());
             }));
         }
         false
+    }
+
+    /// Whether calling [`Self::active`] or [`Self::active_windows`] would mutate state,
+    /// allowing global owners to avoid spurious `global_mut` observer notifications during render.
+    pub(crate) fn needs_sync(&self, loading: bool) -> bool {
+        if !loading {
+            self.since.is_some() || self._timer.is_some()
+        } else if self.is_shown() {
+            self._timer.is_some()
+        } else {
+            self.since.is_none() || self._timer.is_none()
+        }
     }
 
     pub(crate) fn is_shown(&self) -> bool {

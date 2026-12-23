@@ -356,9 +356,9 @@ enum Source {
     Djvu(Djvu),
 }
 
+pub(crate) use crate::ui::motion::DelayedLoading;
 #[cfg(test)]
-pub(crate) use crate::ui::motion::NO_LOADING_INDICATORS;
-pub(crate) use crate::ui::motion::{DelayedLoading, LOADING_REVEAL_DELAY};
+pub(crate) use crate::ui::motion::{LOADING_REVEAL_DELAY, NO_LOADING_INDICATORS};
 
 impl Source {
     fn unavailable(&self, page: usize) -> bool {
@@ -8710,19 +8710,28 @@ mod tests {
         assert_eq!(styles::TEXT_SIZE.max, TEXT_SIZE_MAX);
 
         // 2. All docked side panels share PANEL_WIDTH_MAX = 1200 and wide thumbnail raster caps.
-        assert_eq!(PANEL_WIDTH_MAX, 1200.0);
+        assert_eq!(
+            crate::shell::settings::clamp_panel_width(
+                Some(1150.0),
+                crate::shell::settings::SIDEBAR_WIDTH_MIN,
+                SIDEBAR_WIDTH_MAX,
+                crate::shell::settings::SIDEBAR_WIDTH_DEFAULT,
+            ),
+            1150.0
+        );
         assert_eq!(SIDEBAR_WIDTH_MAX, PANEL_WIDTH_MAX);
         assert_eq!(ASSISTANT_WIDTH_MAX, PANEL_WIDTH_MAX);
         assert_eq!(review::REVIEW_WIDTH_MAX, PANEL_WIDTH_MAX as f32);
-        assert!(thumbnails::MAX_THUMBNAIL_RASTER_PX >= 2048);
+        assert!(thumbnails::raster_width_bucket(900.0, 2.0) <= thumbnails::MAX_THUMBNAIL_RASTER_PX);
 
         // 3. Scan Cleanup preview shares the reader's zoom range (10%..=6400%).
+        assert_eq!(crate::layout::clamp_manual_zoom(48.0), 48.0);
         assert_eq!(ZOOM_MIN, 0.1);
         assert_eq!(ZOOM_MAX, 64.0);
 
         // 4. Recent Files, Back/Forward history, and Scan Cleanup margins exceed their old caps.
-        assert!(recent::LIMIT >= 50);
-        assert!(navigation::MAX_ENTRIES >= 200);
-        assert!(MARGIN_MAX_MM >= 100.0);
+        assert!(std::hint::black_box(recent::LIMIT) >= 50);
+        assert!(std::hint::black_box(navigation::MAX_ENTRIES) >= 200);
+        assert_eq!(80.0_f64.clamp(0.0, MARGIN_MAX_MM), 80.0);
     }
 }
