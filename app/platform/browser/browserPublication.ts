@@ -152,6 +152,30 @@ export async function readPickedFileItself(document: { current: unknown; destina
 /** A picked file's metadata fact, its size and modification time, in the form desktop files use. Reading it reads no bytes. */
 export const fileFact = (file: File) => `file-v1:${file.size}:${BigInt(file.lastModified) * 1_000_000n}`;
 
+/**
+ * Whether `file` still matches `expected`: checks size and modification time first without reading bytes,
+ * and compares content whenever `expected` carries a `content-v2:` witness.
+ */
+export async function fileMatchesExpectedWitness(file: File, expected: string | null): Promise<boolean> {
+    if (!expected) {
+        return false;
+    }
+    const meta = fileFact(file);
+    const expectedContent = contentOf(expected);
+    if (!expectedContent) {
+        return sameWitness(meta, expected);
+    }
+    const hasOtherFacts = expected.split(' ').some((fact) => !fact.startsWith('content-v2:'));
+    if (hasOtherFacts && !sameWitness(meta, expected)) {
+        return false;
+    }
+    const expectedSize = Number(expectedContent.split(':')[1]);
+    if (Number.isSafeInteger(expectedSize) && file.size !== expectedSize) {
+        return false;
+    }
+    return (await blobContentWitness(file)) === expectedContent;
+}
+
 /** The published bytes a chunk at a time, each an ArrayBuffer of its own, reading OPFS File slices directly when available. */
 export async function* sourceChunks(source: IPublishSource) {
     const file = await openStoreFileBlob(source.file);
@@ -218,12 +242,12 @@ export function downloadBlob(blob: Blob, fileName: string) {
 }
 
 /**
- * Where browser documents are saved. With a handle: check the file's size and modification time against the
- * baseline, then `createWritable`, write, `close`, and read the file back once: the witness of that one snapshot
- * becomes the baseline when its content is what was written, and anything else is a conflict. A file's witness is
- * its metadata, so opening or checking it never reads it; recovery asks for its content too. Without a handle: a download, whose dispatch is the
- * receipt, so the dispatched bytes become the baseline. The caller asked for write permission before taking the
- * document's lock; nothing here prompts.
+ * Where browser documents are saved. With a handle: check the file's size, modification time and (when known)
+ * content against the baseline, then `createWritable`, write, `close`, and read the file back once: the witness
+ * of that one snapshot becomes the baseline when its content is what was written, and anything else is a conflict.
+ * A file's witness is its metadata, so opening or checking it never reads it; recovery asks for its content too.
+ * Without a handle: a download, whose dispatch is the receipt, so the dispatched bytes become the baseline. The
+ * caller asked for write permission before taking the document's lock; nothing here prompts.
  */
 export const browserPublication: IPublicationPort = {
     async witness(destination, content) {
@@ -251,7 +275,7 @@ export const browserPublication: IPublicationPort = {
         // Two documents can name one file (it was opened twice). Every publication to a file takes one lock, so
         // the check sees what another document's save wrote.
         return runBrowserPublishLock(async () => {
-            if (expected !== null && !sameWitness(fileFact(await handle.getFile()), expected)) {
+            if (expected !== null && !(await fileMatchesExpectedWitness(await handle.getFile(), expected))) {
                 return { status: 'conflict' } as const;
             }
             await stage(witness);

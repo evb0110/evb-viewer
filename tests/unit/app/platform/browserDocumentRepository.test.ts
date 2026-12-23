@@ -756,3 +756,55 @@ it('rejects a truncated stored revision snapshot in readableBlob with NotReadabl
 
     await expect(repo.readableBlob(ref)).rejects.toMatchObject({ name: 'NotReadableError' });
 });
+
+it('refuses a repeat Save when the file has the same size and mtime but different bytes, while keeping metadata-only baselines and downloads', async () => {
+    const { repo } = await repository();
+    const picked = pickedFile('picked.pdf', 'AAAA');
+    const working = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), { saveHandle: picked.handle }));
+    const entry = await repo.requireEntry(working);
+
+    // First Save (legacy/fresh metadata-only baseline): writes v1 and records a content witness in the baseline.
+    const edit1 = await stageText(repo, working, repo.tokenOf(entry), '1111');
+    expect(await repo.save(working, repo.tokenOf(entry), { commit: edit1 })).toMatchObject({ status: 'saved' });
+    expect(decode(picked.disk.bytes)).toBe('AAAA1111');
+    expect(entry.doc!.state().baseline).toContain('content-v2:');
+
+    // Normal second Save succeeds when the file on disk still matches the saved bytes.
+    const edit2 = await stageText(repo, working, repo.tokenOf(entry), '2222');
+    expect(await repo.save(working, repo.tokenOf(entry), { commit: edit2 })).toMatchObject({ status: 'saved' });
+    expect(decode(picked.disk.bytes)).toBe('AAAA11112222');
+
+    // Another program replaces the file with equal byte length and the exact same lastModified timestamp.
+    const savedMtime = picked.disk.lastModified;
+    picked.disk.bytes = encode('BBBBXXXXXXXX');
+    expect(picked.disk.bytes.byteLength).toBe(encode('AAAA11112222').byteLength);
+    picked.disk.lastModified = savedMtime;
+
+    const createWritable = vi.spyOn(picked.handle, 'createWritable');
+    const edit3 = await stageText(repo, working, repo.tokenOf(entry), '3333');
+    expect(await repo.save(working, repo.tokenOf(entry), { commit: edit3 })).toEqual({ status: 'conflict' });
+    expect(createWritable).not.toHaveBeenCalled();
+    expect(decode(picked.disk.bytes)).toBe('BBBBXXXXXXXX');
+
+    // Legacy metadata-only baseline without content-v2 still checks size/mtime only without hashing file bytes.
+    const legacy = pickedFile('legacy.pdf', '1234');
+    const legacyWorking = await repo.cloneAsWorkingCopy(await repo.registerFile(legacy.file(), { saveHandle: legacy.handle }));
+    const legacyEntry = await repo.requireEntry(legacyWorking);
+    expect(legacyEntry.doc!.state().baseline).not.toContain('content-v2:');
+    const legacyEdit = await stageText(repo, legacyWorking, repo.tokenOf(legacyEntry), '9');
+    legacy.disk.bytes = encode('5678');
+    expect(await repo.save(legacyWorking, repo.tokenOf(legacyEntry), { commit: legacyEdit })).toMatchObject({ status: 'saved' });
+    expect(decode(legacy.disk.bytes)).toBe('12349');
+
+    // Download fallback behaves as today.
+    const anchor = { click: vi.fn(), remove: vi.fn(), style: {}, download: '', rel: '', href: '' };
+    vi.stubGlobal('document', { createElement: () => anchor, body: { append: vi.fn() } });
+    vi.stubGlobal('window', { setTimeout: vi.fn() });
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:download-check');
+    const dl = await workingDocument(repo, 'dl-base');
+    const dlEdit = await stageText(repo, dl.ref, repo.tokenOf(dl.entry), '-next');
+    expect(await repo.save(dl.ref, repo.tokenOf(dl.entry), { commit: dlEdit, saveAs: 'download:dl.pdf' })).toMatchObject({
+        status: 'saved',
+    });
+    expect(anchor.click).toHaveBeenCalledOnce();
+});
