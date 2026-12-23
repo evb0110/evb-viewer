@@ -46,6 +46,9 @@ pub enum Entry {
 #[serde(rename_all = "camelCase")]
 pub struct Item {
     pub str: String,
+    /// Only the catalog requests the PDF's logical replacement for a painted span.
+    #[serde(default)]
+    pub actual_text: bool,
     #[serde(default)]
     pub dir: Direction,
     pub transform: Option<Vec<f64>>,
@@ -199,6 +202,8 @@ fn restore_mark_order(text: &str, dir: Direction) -> String {
 #[derive(Clone, Debug)]
 struct Positioned {
     text: String,
+    actual_text: bool,
+    height: Option<f64>,
     dir: Direction,
     line_after: bool,
     transform: Option<[f64; 6]>,
@@ -227,6 +232,8 @@ impl Positioned {
             .and_then(|t| <[f64; 6]>::try_from(t.as_slice()).ok());
         Self {
             text: item.str.clone(),
+            actual_text: item.actual_text,
+            height: item.height,
             dir: item.dir,
             line_after: item.has_eol,
             // `toPdfTextItem` keeps a transform of any length; a short one
@@ -290,6 +297,40 @@ fn adjacent(previous: &Positioned, previous_text: &str, current: &Positioned) ->
     (cx - expected_x).hypot(cy - expected_y) <= tolerance
 }
 
+/// See `resolveCatalogSeparatorBetweenItems`. A replacement may be many
+/// logical letters painted by one glyph. Use its painted advance, not its
+/// string length, to decide whether the next item belongs to the same word.
+fn touches_replacement(previous: &Positioned, current: &Positioned) -> bool {
+    if previous.line_after || (previous.dir == Direction::Ttb) != (current.dir == Direction::Ttb) {
+        return false;
+    }
+    let (Some([a, b, c, d, px, py]), Some([.., cx, cy])) = (previous.transform, current.transform)
+    else {
+        return false;
+    };
+    let vertical = previous.dir == Direction::Ttb;
+    let Some(advance) = (if vertical {
+        previous.height
+    } else {
+        previous.width
+    }) else {
+        return false;
+    };
+    let scale = a.hypot(b);
+    let em = if vertical { scale } else { c.hypot(d) };
+    if !scale.is_finite() || !em.is_finite() || scale <= f64::EPSILON || em <= f64::EPSILON {
+        return false;
+    }
+    let (x, y) = if vertical { (b, -a) } else { (a, b) };
+    let gap = (cx - px - x / scale * advance).hypot(cy - py - y / scale * advance);
+    let tolerance = if ends_with_mark(&previous.text) {
+        0.75
+    } else {
+        0.2
+    };
+    gap <= 0.75_f64.max(em * tolerance)
+}
+
 /// `isPdfMarkAdvanceSpace`.
 fn mark_advance_space(
     previous: Option<(&Positioned, &str)>,
@@ -317,12 +358,21 @@ fn mark_advance_space(
 fn restore_rtl(items: &[Positioned]) -> Vec<String> {
     let texts: Vec<String> = items
         .iter()
-        .map(|item| restore_mark_order(&item.text, item.dir))
+        .map(|item| {
+            if item.actual_text {
+                item.text.clone()
+            } else {
+                restore_mark_order(&item.text, item.dir)
+            }
+        })
         .collect();
     (0..items.len())
         .map(|index| {
             let item = &items[index];
             let text = &texts[index];
+            if item.actual_text {
+                return text.clone();
+            }
             let previous = index.checked_sub(1).map(|i| (&items[i], texts[i].as_str()));
             let next_text = texts.get(index + 1).map(String::as_str);
             if mark_advance_space(previous, item, next_text) {
@@ -367,17 +417,27 @@ fn merge(items: Vec<Positioned>, restored: Vec<String>) -> Vec<Positioned> {
             continue;
         }
         let glyph = glyph_run(&text);
-        if let Some((current, true)) = &mut pending
-            && glyph
+        if let Some((current, previous_glyph)) = &mut pending
             && !starts_with_space(&text)
-            && current.geometry()
-            && item.geometry()
-            && adjacent(current, &current.text.clone(), &item)
+            && (if current.actual_text || item.actual_text {
+                touches_replacement(current, &item)
+            } else {
+                *previous_glyph
+                    && glyph
+                    && current.geometry()
+                    && item.geometry()
+                    && adjacent(current, &current.text, &item)
+            })
         {
             current.text.push_str(&text);
             current.line_after = item.line_after;
             current.transform = item.transform;
             current.width = item.width;
+            current.height = item.height;
+            current.actual_text = item.actual_text;
+            current.dir = item.dir;
+            current.font = item.font;
+            *previous_glyph = glyph;
             let mut part = item.parts.pop().unwrap();
             part.unchanged = part.text == text;
             part.text = text;
