@@ -348,16 +348,28 @@ impl Viewer {
         } else {
             ToastItem::new(id, ToastTone::Warning, title).description(notice.message.clone())
         };
-        item = item.on_dismiss(move |_, cx| {
-            let _ = weak.update(cx, |viewer, cx| {
-                if let Some(page) = viewer.controls.combine_page.as_mut()
-                    && page.notice.as_ref().is_some_and(|n| n.seq == seq)
-                {
-                    page.notice = None;
-                    cx.notify();
-                }
+        let expire_weak = viewer.downgrade();
+        item = item
+            .on_dismiss(move |_, cx| {
+                let _ = weak.update(cx, |viewer, cx| {
+                    if let Some(page) = viewer.controls.combine_page.as_mut()
+                        && page.notice.as_ref().is_some_and(|n| n.seq == seq)
+                    {
+                        page.notice = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_expire(move |cx| {
+                let _ = expire_weak.update(cx, |viewer, cx| {
+                    if let Some(page) = viewer.controls.combine_page.as_mut()
+                        && page.notice.as_ref().is_some_and(|n| n.seq == seq)
+                    {
+                        page.notice = None;
+                        cx.notify();
+                    }
+                });
             });
-        });
         Some(item)
     }
 
@@ -1125,7 +1137,7 @@ impl Viewer {
                         if enabled {
                             b = b
                                 .keyboard_control(theme)
-                                .hover(move |s| s.bg(theme.hover))
+                                .hover(move |s| s.bg(theme.row_action_hover))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
                                 });

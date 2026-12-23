@@ -878,6 +878,7 @@ impl Viewer {
                 .size(px(tokens::SIDEBAR_ACTION_SIZE))
                 .icon_size(px(tokens::ICON_SIZE_XS))
                 .icon_color(theme.muted)
+                .hover_bg(theme.row_action_hover)
                 .focus_handle(delete_focus)
                 .on_click(move |_: &ClickEvent, window, cx| {
                     cx.stop_propagation();

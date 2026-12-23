@@ -64,6 +64,9 @@ pub struct Theme {
     pub selected: Hsla,
     /// `--app-chrome-hover`: a hovered control.
     pub hover: Hsla,
+    /// A hovered control inside a highlighted row (Stable's
+    /// `--app-start-row-action-hover-bg`: 86/14 light, 80/20 dark).
+    pub row_action_hover: Hsla,
     /// `--app-chrome-subtle-hover`: a hovered control on the tab strip.
     pub subtle_hover: Hsla,
     /// `--app-tab-hover-bg`: a hovered tab that is not shown.
@@ -144,6 +147,11 @@ impl Theme {
             primary: color(tokens.primary),
             selected: color(tokens.toolbar_control_active_bg),
             hover: color(tokens.chrome_hover),
+            row_action_hover: if dark {
+                mix(tokens.bg, tokens.text, 0.20)
+            } else {
+                mix(tokens.bg, tokens.text, 0.14)
+            },
             subtle_hover: color(tokens.chrome_subtle_hover),
             tab_hover: if dark {
                 mix(tokens.tabbar_bg, tokens.text, 0.07)
@@ -236,6 +244,12 @@ mod tests {
         assert_eq!(dark.selected, hex(0x363b3cff));
         assert_eq!(light.hover, hex(0xeeede8ff));
         assert_eq!(dark.hover, hex(0x343533ff));
+        assert_ne!(light.row_action_hover, light.hover);
+        assert_ne!(light.row_action_hover, light.selected);
+        assert_ne!(dark.row_action_hover, dark.hover);
+        assert_ne!(dark.row_action_hover, dark.selected);
+        assert_eq!(light.row_action_hover, hex(0xdfdedcff));
+        assert_eq!(dark.row_action_hover, hex(0x4e4e4cff));
         assert_eq!(light.muted, hex(0x64625dff));
         assert_eq!(light.tab_bar, hex(0xeeede8ff));
         assert_eq!(dark.tab_bar, hex(0x171816ff));

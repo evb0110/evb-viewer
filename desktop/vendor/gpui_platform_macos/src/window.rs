@@ -11,7 +11,8 @@ use gpui::{
     AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
     ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent,
     KeybindingKeystroke, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameSignal,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
+    PlatformFrameSignal,
     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
     RequestFrameOptions, SharedString, Size, SystemWindowTab, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowParams,
@@ -42,7 +43,7 @@ use objc2_app_kit::NSFilenamesPboardType;
 use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSAppearance, NSAutoresizingMaskOptions, NSBackingStoreType, NSBeep,
     NSButton, NSColor, NSDragOperation, NSDraggingContext, NSDraggingImageComponent,
-    NSDraggingImageComponentIconKey, NSDraggingItem, NSEventModifierFlags, NSEventType,
+    NSDraggingImageComponentIconKey, NSDraggingItem, NSEvent, NSEventModifierFlags, NSEventType,
     NSPasteboardWriting, NSRequestUserAttentionType, NSScreen, NSTrackingArea,
     NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode,
     NSVisualEffectMaterial, NSVisualEffectState, NSWindow, NSWindowAnimationBehavior,
@@ -1783,12 +1784,14 @@ impl PlatformWindow for MacWindow {
     }
 
     fn mouse_position(&self) -> Point<Pixels> {
-        let position = self
-            .0
-            .lock()
-            .native_window()
-            .mouseLocationOutsideOfEventStream();
-        convert_mouse_position(position, self.content_size().height)
+        let lock = self.0.lock();
+        if !pointer_over_window(lock.native_window()) {
+            return OFFSCREEN_MOUSE_POSITION;
+        }
+        let position = lock.native_window().mouseLocationOutsideOfEventStream();
+        let height = lock.content_size().height;
+        drop(lock);
+        convert_mouse_position(position, height)
     }
 
     fn modifiers(&self) -> Modifiers {
@@ -3304,11 +3307,78 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
             _ => {}
         }
 
+        let mut send_offscreen_move = None;
+        let mut send_mouse_exit = None;
+        match &mut event {
+            PlatformInput::MouseMove(move_event)
+                if move_event.pressed_button.is_none()
+                    && !pointer_over_window(lock.native_window()) =>
+            {
+                move_event.position = OFFSCREEN_MOUSE_POSITION;
+                send_mouse_exit = Some(MouseExitEvent {
+                    position: OFFSCREEN_MOUSE_POSITION,
+                    pressed_button: None,
+                    modifiers: move_event.modifiers,
+                });
+            }
+            PlatformInput::MouseExited(exit_event) => {
+                send_offscreen_move = Some(MouseMoveEvent {
+                    position: OFFSCREEN_MOUSE_POSITION,
+                    pressed_button: None,
+                    modifiers: exit_event.modifiers,
+                });
+            }
+            _ => {}
+        }
+
         if let Some(mut callback) = lock.event_callback.take() {
             drop(lock);
-            pointer.dispatch(|| callback(event));
+            pointer.dispatch(|| {
+                if let Some(move_event) = send_offscreen_move {
+                    callback(PlatformInput::MouseMove(move_event));
+                }
+                callback(event);
+                if let Some(exit_event) = send_mouse_exit {
+                    callback(PlatformInput::MouseExited(exit_event));
+                }
+            });
             window_state.lock().event_callback = Some(callback);
         }
+    }
+}
+
+/// Off-screen point dispatched to clear GPUI's cached `mouse_position` (hover
+/// highlights and pending/open tooltips) when the pointer leaves the window or
+/// another window covers it.
+const OFFSCREEN_MOUSE_POSITION: Point<Pixels> = point(px(-1.0), px(-1.0));
+
+fn pointer_over_window(native_window: &NSWindow) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return true;
+    };
+    let screen_point = NSEvent::mouseLocation();
+    NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(screen_point, 0, mtm)
+        == native_window.windowNumber()
+}
+
+fn dispatch_clear_hover(window_state: &Rc<Mutex<MacWindowState>>, modifiers: Modifiers) {
+    let mut lock = window_state.as_ref().lock();
+    if lock.last_left_mouse_down_event.is_some() {
+        return;
+    }
+    if let Some(mut callback) = lock.event_callback.take() {
+        drop(lock);
+        callback(PlatformInput::MouseMove(MouseMoveEvent {
+            position: OFFSCREEN_MOUSE_POSITION,
+            pressed_button: None,
+            modifiers,
+        }));
+        callback(PlatformInput::MouseExited(MouseExitEvent {
+            position: OFFSCREEN_MOUSE_POSITION,
+            pressed_button: None,
+            modifiers,
+        }));
+        window_state.lock().event_callback = Some(callback);
     }
 }
 
@@ -3376,6 +3446,13 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
         lock.start_display_link();
     } else {
         lock.stop_display_link();
+        let executor = lock.foreground_executor.clone();
+        let state = window_state.clone();
+        executor
+            .spawn(async move {
+                dispatch_clear_hover(&state, current_modifiers());
+            })
+            .detach();
     }
     drop(lock);
     // The only visibility source: AppKit posts this for covering, minimizing,
@@ -3621,6 +3698,9 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
                 callback(is_active);
                 window_state.lock().activate_callback = Some(callback);
             };
+            if !is_active {
+                dispatch_clear_hover(&window_state, current_modifiers());
+            }
         })
         .detach();
 }

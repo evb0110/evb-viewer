@@ -1067,7 +1067,7 @@ impl Viewer {
                             .when(enabled, |b| {
                                 b.hover(move |st| {
                                     if is_restart {
-                                        st.bg(theme.hover).border_color(theme.primary)
+                                        st.bg(theme.row_action_hover).border_color(theme.primary)
                                     } else {
                                         st.bg(danger_bg)
                                             .border_color(theme.error)

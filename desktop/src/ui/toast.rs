@@ -169,6 +169,12 @@ pub struct ToastItem {
     pub copy_text: Option<SharedString>,
     pub lifetime: ToastLifetime,
     pub dismissible: bool,
+    /// Whether this toast is currently visible on screen (e.g. its tab is active).
+    /// Hidden toasts keep their countdown and retired state across tab switches.
+    pub visible: bool,
+    /// Optional monotonic revision so a new outcome of the same job with identical
+    /// wording always shows as a fresh toast.
+    pub revision: Option<u64>,
     pub spinning: bool,
     pub progress_percent: Option<u8>,
     pub show_status_icon: bool,
@@ -197,6 +203,8 @@ impl ToastItem {
                 ToastTone::Info | ToastTone::Success | ToastTone::Warning => ToastLifetime::Default,
             },
             dismissible: true,
+            visible: true,
+            revision: None,
             spinning: false,
             progress_percent: None,
             show_status_icon: true,
@@ -288,6 +296,16 @@ impl ToastItem {
         self
     }
 
+    pub fn visible(mut self, visible: bool) -> Self {
+        self.visible = visible;
+        self
+    }
+
+    pub fn revision(mut self, revision: u64) -> Self {
+        self.revision = Some(revision);
+        self
+    }
+
     pub fn action(mut self, action: ToastAction) -> Self {
         self.actions.push(action);
         self
@@ -313,6 +331,7 @@ impl ToastItem {
         self.copy_text.hash(&mut hasher);
         self.lifetime.hash(&mut hasher);
         self.dismissible.hash(&mut hasher);
+        self.revision.hash(&mut hasher);
         self.spinning.hash(&mut hasher);
         self.progress_percent.hash(&mut hasher);
         self.show_status_icon.hash(&mut hasher);
@@ -331,6 +350,7 @@ struct Entry {
     item: ToastItem,
     signature: u64,
     remaining: Option<Duration>,
+    visible: bool,
     expanded: bool,
     copied: bool,
 }
@@ -348,6 +368,13 @@ impl Entry {
     }
 }
 
+/// Toast countdown and retirement state carried across a tab transfer to another window.
+#[derive(Clone, Default)]
+pub struct ToastCarryover {
+    retired: HashMap<SharedString, u64>,
+    remaining: HashMap<(SharedString, u64), Duration>,
+}
+
 /// Per-window toast stack host.
 pub struct ToastHost {
     labels: ToastLabels,
@@ -356,6 +383,11 @@ pub struct ToastHost {
     /// Declarative `(group, id) -> signature` entries already dismissed or
     /// expired so steady-state renders do not immediately reopen them.
     retired: HashMap<(&'static str, SharedString), u64>,
+    /// Last language synced per group so a language change retranslates active and
+    /// retired toasts in place without restarting timers or reviving dismissed ones.
+    group_languages: HashMap<&'static str, usize>,
+    /// Pending countdown / retirement carryover from a tab transferred into this window.
+    carryover: HashMap<&'static str, ToastCarryover>,
     hovered: bool,
     last_tick: Option<Instant>,
     clock_running: bool,
@@ -368,6 +400,8 @@ impl ToastHost {
             entries: Vec::new(),
             transient_slots: MAX_TRANSIENT_CARDS,
             retired: HashMap::new(),
+            group_languages: HashMap::new(),
+            carryover: HashMap::new(),
             hovered: false,
             last_tick: None,
             clock_running: false,
@@ -375,13 +409,13 @@ impl ToastHost {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        !self.entries.iter().any(|entry| entry.visible)
     }
 
     pub fn dismissible_count(&self) -> usize {
         self.entries
             .iter()
-            .filter(|entry| entry.item.dismissible)
+            .filter(|entry| entry.visible && entry.item.dismissible)
             .count()
     }
 
@@ -393,12 +427,58 @@ impl ToastHost {
         }
     }
 
+    /// Capture remaining countdowns and retired signatures for `ids` in `group`
+    /// so a tab transferred to another window neither restarts active timers nor
+    /// revives dismissed/expired toasts.
+    pub fn snapshot_group_state(
+        &self,
+        group: &'static str,
+        ids: &HashSet<SharedString>,
+    ) -> ToastCarryover {
+        let mut carryover = ToastCarryover::default();
+        for ((g, id), &signature) in &self.retired {
+            if *g == group && ids.contains(id) {
+                carryover.retired.insert(id.clone(), signature);
+            }
+        }
+        for entry in &self.entries {
+            if entry.group == Some(group)
+                && ids.contains(&entry.item.id)
+                && let Some(remaining) = entry.remaining
+            {
+                carryover
+                    .remaining
+                    .insert((entry.item.id.clone(), entry.signature), remaining);
+            }
+        }
+        carryover
+    }
+
+    /// Merge transferred toast state into `group` before the next `sync_group`.
+    pub fn import_group_state(&mut self, group: &'static str, incoming: ToastCarryover) {
+        if incoming.retired.is_empty() && incoming.remaining.is_empty() {
+            return;
+        }
+        let target = self.carryover.entry(group).or_default();
+        for (id, sig) in incoming.retired {
+            target.retired.insert(id, sig);
+        }
+        for (key, remaining) in incoming.remaining {
+            target
+                .remaining
+                .entry(key)
+                .and_modify(|cur| *cur = (*cur).min(remaining))
+                .or_insert(remaining);
+        }
+    }
+
     /// Push or update an imperative toast by its `id`. Repeat pushes with the
     /// same `id` update the card in place and refresh its lifetime rather than
     /// stacking duplicates.
     pub fn push(&mut self, item: ToastItem, cx: &mut Context<Self>) {
         let signature = item.signature();
         let remaining = item.lifetime.duration();
+        let visible = item.visible;
         if let Some(existing) = self
             .entries
             .iter_mut()
@@ -408,6 +488,7 @@ impl ToastHost {
             existing.item = item;
             existing.signature = signature;
             existing.remaining = remaining;
+            existing.visible = visible;
             if content_changed {
                 existing.copied = false;
             }
@@ -417,6 +498,7 @@ impl ToastHost {
                 item,
                 signature,
                 remaining,
+                visible,
                 expanded: false,
                 copied: false,
             });
@@ -426,9 +508,12 @@ impl ToastHost {
         cx.notify();
     }
 
-    /// Reconcile a declarative notice group (such as the active viewer's
-    /// notices). Identical `(id, signature)` items only refresh their closures
-    /// with no timer reset and no `cx.notify()`, preventing render loops.
+    /// Reconcile a declarative notice group (such as open tabs' notices).
+    /// Identical `(id, signature)` items only refresh their closures and
+    /// visibility with no timer reset and no redundant `cx.notify()`.
+    /// Hidden entries (`visible == false`) keep their remaining countdown and
+    /// retired state across tab switches; a locale change updates translations
+    /// in place without restarting countdowns or reviving retired toasts.
     pub fn sync_group(
         &mut self,
         group: &'static str,
@@ -436,6 +521,14 @@ impl ToastHost {
         cx: &mut Context<Self>,
     ) {
         let desired_ids: HashSet<SharedString> = items.iter().map(|item| item.id.clone()).collect();
+        let current_language = cx
+            .try_global::<Settings>()
+            .map_or(0, |settings| settings.active.strings.language);
+        let locale_changed = self
+            .group_languages
+            .get(group)
+            .is_some_and(|prev| *prev != current_language);
+        self.group_languages.insert(group, current_language);
         let mut changed = false;
 
         // Clear retired keys whose underlying condition disappeared.
@@ -452,7 +545,27 @@ impl ToastHost {
 
         for item in items {
             let signature = item.signature();
+            let visible = item.visible;
             let key = (group, item.id.clone());
+
+            if locale_changed {
+                if let Some(retired_sig) = self.retired.get_mut(&key) {
+                    *retired_sig = signature;
+                    continue;
+                }
+                if let Some(existing) = self
+                    .entries
+                    .iter_mut()
+                    .find(|entry| entry.group == Some(group) && entry.item.id == item.id)
+                {
+                    existing.item = item;
+                    existing.signature = signature;
+                    existing.visible = visible;
+                    changed = true;
+                    continue;
+                }
+            }
+
             if self.retired.get(&key) == Some(&signature) {
                 continue;
             }
@@ -463,7 +576,11 @@ impl ToastHost {
                 .find(|entry| entry.group == Some(group) && entry.item.id == item.id)
             {
                 if existing.signature == signature {
-                    // Refresh closures only; keep timer, expanded and copied state untouched.
+                    // Refresh closures and visibility only; keep timer, expanded and copied untouched.
+                    if existing.visible != visible {
+                        existing.visible = visible;
+                        changed = true;
+                    }
                     existing.item.actions = item.actions;
                     existing.item.on_dismiss = item.on_dismiss;
                     existing.item.on_expire = item.on_expire;
@@ -471,21 +588,47 @@ impl ToastHost {
                     existing.remaining = item.lifetime.duration();
                     existing.signature = signature;
                     existing.item = item;
+                    existing.visible = visible;
                     existing.copied = false;
                     changed = true;
                 }
             } else {
-                let remaining = item.lifetime.duration();
+                let carried = self.carryover.get_mut(group);
+                if let Some(carry) = carried {
+                    if carry.retired.get(&item.id) == Some(&signature) {
+                        carry.retired.remove(&item.id);
+                        self.retired.insert(key, signature);
+                        continue;
+                    }
+                    carry.retired.remove(&item.id);
+                }
+                let remaining = self
+                    .carryover
+                    .get_mut(group)
+                    .and_then(|carry| carry.remaining.remove(&(item.id.clone(), signature)))
+                    .or_else(|| item.lifetime.duration());
                 self.entries.push(Entry {
                     group: Some(group),
                     item,
                     signature,
                     remaining,
+                    visible,
                     expanded: false,
                     copied: false,
                 });
                 changed = true;
             }
+        }
+
+        if let Some(carry) = self.carryover.get(group)
+            && carry.retired.is_empty()
+            && carry.remaining.is_empty()
+        {
+            self.carryover.remove(group);
+        }
+
+        if !self.entries.iter().any(|entry| entry.visible) {
+            self.hovered = false;
         }
 
         if changed {
@@ -528,13 +671,13 @@ impl ToastHost {
         true
     }
 
-    /// Dismiss every dismissible toast, invoking `on_dismiss` once on each.
+    /// Dismiss every visible dismissible toast, invoking `on_dismiss` once on each.
     pub fn dismiss_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let mut callbacks = Vec::new();
         let mut dismissed = 0usize;
         let mut kept = Vec::with_capacity(self.entries.len());
         for entry in self.entries.drain(..) {
-            if entry.item.dismissible {
+            if entry.visible && entry.item.dismissible {
                 dismissed += 1;
                 if let Some(group) = entry.group {
                     self.retired
@@ -590,10 +733,13 @@ impl ToastHost {
         let mut slots = self.transient_slots.saturating_sub(
             self.entries
                 .iter()
-                .filter(|entry| entry.trimmable())
+                .filter(|entry| entry.visible && entry.trimmable())
                 .count(),
         );
         move |entry| {
+            if !entry.visible {
+                return false;
+            }
             if entry.item.lifetime != ToastLifetime::QueuedFailure {
                 return true;
             }
@@ -607,11 +753,11 @@ impl ToastHost {
         let count = self
             .entries
             .iter()
-            .filter(|entry| entry.trimmable())
+            .filter(|entry| entry.visible && entry.trimmable())
             .count();
         let mut excess = count.saturating_sub(MAX_TRANSIENT_CARDS);
         self.entries.retain(|entry| {
-            if excess > 0 && entry.trimmable() {
+            if excess > 0 && entry.visible && entry.trimmable() {
                 excess -= 1;
                 false
             } else {
@@ -683,19 +829,25 @@ impl ToastHost {
             .map(|prev| now.saturating_duration_since(prev))
             .unwrap_or_default();
         self.last_tick = Some(now);
-        if self.paused() || elapsed.is_zero() {
+        if elapsed.is_zero() {
             return;
         }
+        let paused = self.paused();
         let mut expired_callbacks = Vec::new();
         let mut changed = false;
         let mut kept = Vec::with_capacity(self.entries.len());
         let mut visible = self.queued_visibility();
         for mut entry in self.entries.drain(..) {
-            if visible(&entry)
-                && let Some(remaining) = entry.remaining
-            {
+            let ticks = if entry.visible {
+                !paused && visible(&entry)
+            } else {
+                entry.item.lifetime != ToastLifetime::QueuedFailure
+            };
+            if ticks && let Some(remaining) = entry.remaining {
                 if remaining <= elapsed {
-                    changed = true;
+                    if entry.visible {
+                        changed = true;
+                    }
                     if let Some(group) = entry.group {
                         self.retired
                             .insert((group, entry.item.id.clone()), entry.signature);
@@ -706,7 +858,9 @@ impl ToastHost {
                     continue;
                 }
                 entry.remaining = Some(remaining - elapsed);
-                changed = true;
+                if entry.visible {
+                    changed = true;
+                }
             }
             kept.push(entry);
         }
@@ -717,6 +871,15 @@ impl ToastHost {
         if changed {
             cx.notify();
         }
+    }
+
+    #[cfg(test)]
+    pub fn visible_ids(&self) -> Vec<SharedString> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.visible)
+            .map(|entry| entry.item.id.clone())
+            .collect()
     }
 
     #[cfg(test)]
@@ -789,7 +952,7 @@ fn popup_shadows(dark: bool) -> Vec<BoxShadow> {
 
 impl Render for ToastHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.entries.is_empty() {
+        if self.is_empty() {
             return div().size_0().into_any_element();
         }
         let dark = cx
@@ -1741,5 +1904,212 @@ mod tests {
                 "Update failed\nCould not check for updates\nupdate service unavailable: TLS handshake failed"
             )
         );
+    }
+
+    #[gpui::test]
+    fn hidden_tab_toasts_keep_ticking_never_restart_and_never_revive_on_return(
+        cx: &mut TestAppContext,
+    ) {
+        let (toasts, visual) = setup(cx);
+        let expired = Rc::new(Cell::new(0usize));
+        let make = |visible: bool, revision: u64| {
+            let exp = expired.clone();
+            ToastItem::new("export-tabA", ToastTone::Success, "DOCX saved")
+                .lifetime(ToastLifetime::SavedFile)
+                .revision(revision)
+                .visible(visible)
+                .on_expire(move |_| exp.set(exp.get() + 1))
+        };
+
+        // Tab A is active with an 8 s saved-file toast.
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.sync_group("viewer", vec![make(true, 1)], cx);
+            });
+        });
+        visual.background_executor.advance_clock(Duration::from_secs(3));
+        visual.run_until_parked();
+        let after_3s = visual.read(|cx| toasts.read(cx).remaining("export-tabA").unwrap());
+        assert!(
+            after_3s <= Duration::from_millis(5200),
+            "expected ~5s left, got {after_3s:?}"
+        );
+
+        // Switch to Tab B: Tab A's toast becomes hidden while staying in the group.
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.sync_group("viewer", vec![make(false, 1)], cx);
+            });
+        });
+        visual.read(|cx| {
+            assert!(toasts.read(cx).visible_ids().is_empty());
+            assert!(toasts.read(cx).is_empty());
+        });
+
+        // 2 more seconds pass while hidden -> returning to Tab A must NOT restart the countdown.
+        visual.background_executor.advance_clock(Duration::from_secs(2));
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.sync_group("viewer", vec![make(true, 1)], cx);
+            });
+        });
+        let after_return = visual.read(|cx| toasts.read(cx).remaining("export-tabA").unwrap());
+        assert!(
+            after_return < after_3s,
+            "returning to tab must keep ticking, not restart: before={after_3s:?}, after={after_return:?}"
+        );
+
+        // Let it expire, switch away and back: must NEVER revive for revision 1.
+        visual.background_executor.advance_clock(Duration::from_secs(4));
+        visual.run_until_parked();
+        assert_eq!(expired.get(), 1);
+        for visible in [false, true] {
+            visual.update(|_, cx| {
+                toasts.update(cx, |host, cx| {
+                    host.sync_group("viewer", vec![make(visible, 1)], cx);
+                });
+            });
+        }
+        visual.read(|cx| assert!(!toasts.read(cx).contains("export-tabA")));
+
+        // A NEW outcome (revision 2) with the exact same wording DOES show.
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.sync_group("viewer", vec![make(true, 2)], cx);
+            });
+        });
+        visual.read(|cx| assert!(toasts.read(cx).contains("export-tabA")));
+    }
+
+    #[gpui::test]
+    fn language_change_keeps_remaining_time_and_does_not_revive_dismissed_toasts(
+        cx: &mut TestAppContext,
+    ) {
+        let (toasts, visual) = setup(cx);
+        visual.update(|_, cx| {
+            toasts.update(cx, |host, cx| {
+                host.sync_group(
+                    "viewer",
+                    vec![
+                        ToastItem::new("active", ToastTone::Success, "DOCX saved")
+                            .lifetime(ToastLifetime::SavedFile),
+                        ToastItem::new("dismissed", ToastTone::Warning, "Notice")
+                            .lifetime(ToastLifetime::Persistent),
+                    ],
+                    cx,
+                );
+            });
+        });
+        visual.background_executor.advance_clock(Duration::from_secs(3));
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            toasts.update(cx, |host, cx| {
+                assert!(host.dismiss("dismissed", window, cx));
+            });
+        });
+        let remaining_before = visual.read(|cx| toasts.read(cx).remaining("active").unwrap());
+
+        // Switch UI language to Russian and re-sync with translated text.
+        visual.update(|_, cx| {
+            cx.update_global::<Settings, _>(|settings, _| {
+                settings.active.strings =
+                    crate::shell::catalog::Strings::new(crate::shell::catalog::language("ru"));
+            });
+            toasts.update(cx, |host, cx| {
+                host.sync_group(
+                    "viewer",
+                    vec![
+                        ToastItem::new("active", ToastTone::Success, "DOCX сохранён")
+                            .lifetime(ToastLifetime::SavedFile),
+                        ToastItem::new("dismissed", ToastTone::Warning, "Уведомление")
+                            .lifetime(ToastLifetime::Persistent),
+                    ],
+                    cx,
+                );
+            });
+        });
+        visual.read(|cx| {
+            let host = toasts.read(cx);
+            assert!(
+                !host.contains("dismissed"),
+                "dismissed toast must not revive on language change"
+            );
+            assert_eq!(
+                host.item_for_test("active").unwrap().title.as_ref(),
+                "DOCX сохранён"
+            );
+            assert_eq!(
+                host.remaining("active"),
+                Some(remaining_before),
+                "language change must not restart active countdown"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn transfer_carryover_preserves_remaining_time_and_retired_toasts_across_windows(
+        cx: &mut TestAppContext,
+    ) {
+        let (source, visual) = setup(cx);
+        let dest = visual.update(|_, cx| ToastHost::new(test_labels(), cx));
+
+        visual.update(|_, cx| {
+            source.update(cx, |host, cx| {
+                host.sync_group(
+                    "viewer",
+                    vec![
+                        ToastItem::new("ocr-1", ToastTone::Success, "OCR complete")
+                            .lifetime(ToastLifetime::Default)
+                            .revision(1),
+                        ToastItem::new("viewer-recovery-1", ToastTone::Error, "Recovery failed")
+                            .lifetime(ToastLifetime::Persistent),
+                    ],
+                    cx,
+                );
+            });
+        });
+        visual.background_executor.advance_clock(Duration::from_secs(2));
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            source.update(cx, |host, cx| {
+                assert!(host.dismiss("viewer-recovery-1", window, cx));
+            });
+        });
+
+        let ids: HashSet<SharedString> =
+            ["ocr-1".into(), "viewer-recovery-1".into()].into_iter().collect();
+        let remaining_before = visual.read(|cx| source.read(cx).remaining("ocr-1").unwrap());
+        let carryover = visual.read(|cx| source.read(cx).snapshot_group_state("viewer", &ids));
+
+        visual.update(|_, cx| {
+            dest.update(cx, |host, cx| {
+                host.import_group_state("viewer", carryover);
+                host.sync_group(
+                    "viewer",
+                    vec![
+                        ToastItem::new("ocr-1", ToastTone::Success, "OCR complete")
+                            .lifetime(ToastLifetime::Default)
+                            .revision(1),
+                        ToastItem::new("viewer-recovery-1", ToastTone::Error, "Recovery failed")
+                            .lifetime(ToastLifetime::Persistent),
+                    ],
+                    cx,
+                );
+            });
+        });
+
+        visual.read(|cx| {
+            let host = dest.read(cx);
+            assert!(
+                !host.contains("viewer-recovery-1"),
+                "dismissed toast must not revive in destination window"
+            );
+            assert_eq!(
+                host.remaining("ocr-1"),
+                Some(remaining_before),
+                "active toast must keep remaining duration in destination window"
+            );
+        });
     }
 }

@@ -360,6 +360,12 @@ impl Controls {
             .is_some_and(|(menu, _)| menu.read(cx).is_open())
     }
 
+    pub(super) fn menu_search_focused(&self, window: &Window, cx: &App) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|(menu, _)| menu.read(cx).search_focused(window, cx))
+    }
+
     pub(super) fn mark_menu_stale(&mut self) {
         self.menu_stale = true;
     }
@@ -1304,6 +1310,50 @@ impl Viewer {
         };
         menu.update(cx, |menu, cx| {
             menu.open(label, entries, anchor, layout, window, cx)
+        });
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_searchable_menu(
+        &mut self,
+        label: String,
+        entries: Vec<ui::MenuEntry<Choice>>,
+        search: ui::MenuSearch<Choice>,
+        anchor: ui::MenuAnchor,
+        min_width: f32,
+        trigger: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_page_editor(FocusReturn::None, window, cx);
+        self.close_zoom_popover(FocusReturn::None, window, cx);
+        self.controls.menu_stale = false;
+        self.controls.menu_trigger = Some(trigger);
+        if !self.controls.menu_open(cx) {
+            self.controls.menu_focus = window.focused(cx);
+        }
+        let mut values = Vec::new();
+        ui::menu::collect(&entries, &mut values);
+        self.record(json!({"event": "menu", "label": label,
+            "commands": values.iter().map(Choice::name).collect::<Vec<_>>()}));
+        let menu = match &self.controls.menu {
+            Some((menu, _)) => menu.clone(),
+            None => {
+                let menu = ui::Menu::new(cx);
+                let chosen = cx.subscribe_in(
+                    &menu,
+                    window,
+                    |viewer, _, ui::MenuChosen(choice): &ui::MenuChosen<Choice>, window, cx| {
+                        viewer.chosen(choice.clone(), window, cx)
+                    },
+                );
+                self.controls.menu = Some((menu.clone(), chosen));
+                menu
+            }
+        };
+        menu.update(cx, |menu, cx| {
+            menu.open_searchable(label, entries, search, anchor, min_width, window, cx)
         });
         cx.notify();
     }

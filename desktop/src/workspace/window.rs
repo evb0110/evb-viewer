@@ -82,6 +82,8 @@ pub struct Seed {
     /// Restored with this message about the unsaved changes of the named file.
     notice: Option<(&'static str, String)>,
     from: Option<String>,
+    /// Toast countdowns and retirement state carried across a tab transfer.
+    toasts: Option<ui::ToastCarryover>,
 }
 
 impl Seed {
@@ -102,6 +104,7 @@ impl Seed {
             pane: None,
             notice: None,
             from: None,
+            toasts: None,
         }
     }
 }
@@ -141,6 +144,7 @@ pub fn seeds(
                     .and_then(|d| notices.get(d))
                     .map(|key| (*key, tab.file_name.clone().unwrap_or_default())),
                 from: None,
+                toasts: None,
             }
         })
         .collect()
@@ -1793,21 +1797,41 @@ impl WorkspaceWindow {
 
     fn sync_toasts(&self, cx: &mut Context<Self>) {
         let labels = toast_labels(cx);
-        let mut items = Vec::new();
+        let mut items: Vec<ui::ToastItem> = Vec::new();
+        let mut seen_ids: std::collections::HashSet<gpui::SharedString> =
+            std::collections::HashSet::new();
         let mut seen_tabs = BTreeSet::new();
         let mut seen_documents = BTreeSet::new();
+        let mut push_unique = |item: ui::ToastItem| {
+            if seen_ids.insert(item.id.clone()) {
+                items.push(item);
+            }
+        };
         for pane in &self.model.panes {
             if let Some(tab) = pane.active.as_ref()
                 && seen_tabs.insert(tab.clone())
                 && let Some(viewer) = self.tabs.get(tab)
             {
                 let view = viewer.read(cx);
-                items.extend(view.collect_toasts(tab, viewer, cx));
+                for item in view.collect_toasts(tab, viewer, cx) {
+                    push_unique(item.visible(true));
+                }
                 if view.ocr_dialog_open()
                     && let Some(doc) = view.shared()
                 {
                     seen_documents.insert(doc.entity_id());
                 }
+            }
+        }
+        // Inactive tabs keep their toasts in the host as hidden so switching tabs
+        // preserves countdowns and retired state instead of recreating expired notices.
+        for (tab, viewer) in &self.tabs {
+            if seen_tabs.contains(tab) {
+                continue;
+            }
+            let view = viewer.read(cx);
+            for item in view.collect_toasts(tab, viewer, cx) {
+                push_unique(item.visible(false));
             }
         }
         for tab in seen_tabs.iter().chain(self.tabs.keys()) {
@@ -1818,14 +1842,16 @@ impl WorkspaceWindow {
                 let workspace = cx.weak_entity();
                 let tab = tab.clone();
                 let target = viewer.downgrade();
-                items.extend(viewer.read(cx).ocr_toast(
+                if let Some(item) = viewer.read(cx).ocr_toast(
                     move |window, cx| {
                         let _ = workspace
                             .update(cx, |workspace, cx| workspace.activate_tab(&tab, window, cx));
                         let _ = target.update(cx, |viewer, cx| viewer.open_ocr(window, cx));
                     },
                     cx,
-                ));
+                ) {
+                    push_unique(item);
+                }
             }
         }
         let updates_dialog_open = self
@@ -1833,7 +1859,7 @@ impl WorkspaceWindow {
             .values()
             .any(|viewer| viewer.read(cx).updates_dialog_open());
         if let Some(update) = Viewer::update_toast(updates_dialog_open, cx) {
-            items.push(update);
+            push_unique(update);
         }
         self.toasts.update(cx, |host, cx| {
             host.set_labels(labels, cx);
@@ -3388,11 +3414,24 @@ impl WorkspaceWindow {
             json!({"event": "transfer-requested", "tab": tab, "from": self.id}),
             cx,
         );
+        let mut toast_ids: std::collections::HashSet<gpui::SharedString> = viewer
+            .read(cx)
+            .collect_toasts(tab, &viewer, cx)
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        if let Some(doc) = viewer.read(cx).shared() {
+            toast_ids.insert(format!("ocr-{}", doc.entity_id()).into());
+            toast_ids.insert(format!("scan-summary-{}", doc.entity_id()).into());
+            toast_ids.insert(format!("viewer-recovery-{}", doc.entity_id()).into());
+        }
+        let carryover = self.toasts.read(cx).snapshot_group_state("viewer", &toast_ids);
         let seed = Seed {
             tab: snapshot,
             pane: None,
             notice: None,
             from: Some(self.id.clone()),
+            toasts: Some(carryover),
         };
         let tab = tab.to_owned();
         cx.spawn(async move |_, cx| {
@@ -3454,6 +3493,11 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let from = seed.from.take().unwrap_or_default();
+        if let Some(carryover) = seed.toasts.take() {
+            self.toasts.update(cx, |host, _| {
+                host.import_group_state("viewer", carryover);
+            });
+        }
         // A new window starts with a blank tab; the arriving one replaces it.
         let alone = if self.tabs.len() == 1 {
             self.model.tabs()
@@ -4232,7 +4276,7 @@ impl WorkspaceWindow {
                                 )
                                 .size(close_size)
                                 .radius(px(tokens::RADIUS_XS))
-                                .hover_bg(theme.subtle_hover)
+                                .hover_bg(theme.row_action_hover)
                                 .on_click(cx.listener(
                                     move |workspace, _: &ClickEvent, window, cx| {
                                         cx.stop_propagation();
