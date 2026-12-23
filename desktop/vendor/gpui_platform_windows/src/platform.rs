@@ -2125,6 +2125,19 @@ mod tests {
                 false
             })));
 
+        // PostQuitMessage sets QS_QUIT, which PeekMessageW only delivers with an unfiltered
+        // (0..=0) message range after draining queued messages.
+        let take_quit_message = || {
+            let mut msg = MSG::default();
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                if msg.message == WM_QUIT {
+                    return true;
+                }
+            }
+            false
+        };
+        let _ = take_quit_message();
+
         // Without deferring, WM_ENDSESSION invokes GPUI's quit callback and posts WM_QUIT.
         super::END_SESSION_DEFERRED.store(false, std::sync::atomic::Ordering::Release);
         let result =
@@ -2133,9 +2146,8 @@ mod tests {
                 .handle_msg(HWND::default(), WM_ENDSESSION, WPARAM(1), LPARAM(0));
         assert_eq!(result, LRESULT(0));
         assert_eq!(quit_calls.get(), 1);
-        let mut msg = MSG::default();
         assert!(
-            unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE) }.as_bool(),
+            take_quit_message(),
             "non-deferred WM_ENDSESSION should post WM_QUIT when quit does not finish synchronously"
         );
 
@@ -2152,10 +2164,8 @@ mod tests {
             1,
             "deferred WM_ENDSESSION must not invoke GPUI's quit callback"
         );
-        let got_quit =
-            unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE) }.as_bool();
         assert!(
-            !got_quit,
+            !take_quit_message(),
             "deferred WM_ENDSESSION must not post WM_QUIT before the app finishes flushing"
         );
         super::END_SESSION_DEFERRED.store(false, std::sync::atomic::Ordering::Release);
