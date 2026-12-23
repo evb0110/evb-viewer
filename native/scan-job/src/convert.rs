@@ -305,8 +305,8 @@ fn render_and_export_page(
         leaf["warningEvents"] = m["warningEvents"].clone();
         if keep {
             let placement = &m["sourcePdfPlacement"];
-            leaf["split"] =
-                export::split(index, &m["rotationDegrees"], placement).map_err(sendable)?;
+            leaf["split"] = export::split(index, &m["half"], &m["rotationDegrees"], placement)
+                .map_err(sendable)?;
             leaf["overlay"] = export::link(index, placement);
         } else {
             let (pdf, size) = export::write(&o, export_workers).map_err(sendable)?;
@@ -1001,7 +1001,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                         let mut leaf = json!({
                             "half": out["half"],
                             "rotationDegrees": plan["rotationDegrees"],
-                            "split": export::split(p.index, &plan["rotationDegrees"], placement)?,
+                            "split": export::split(p.index, &out["half"], &plan["rotationDegrees"], placement)?,
                             "overlay": export::link(p.index, placement),
                             "lossless": true,
                             "scaledRaster": placement["contentScaled"] == true && conversion.sheets[p.index].detected,
