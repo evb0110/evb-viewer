@@ -884,14 +884,56 @@ impl Viewer {
         true
     }
 
+    /// Paints the annotations that belong to the held picture during a page turn
+    /// so sticky-note icons and overlays do not vanish while the previous page stays on screen.
+    pub(super) fn paint_held_annotations(
+        &self,
+        window: &mut Window,
+        places: &[Placement],
+        cx: &gpui::App,
+    ) -> Vec<usize> {
+        let Some(doc) = &self.document else {
+            return Vec::new();
+        };
+        if doc.edits.is_none() {
+            return Vec::new();
+        }
+        let dark = cx.global::<crate::shell::settings::Settings>().active.dark;
+        let erasing = self
+            .editor
+            .eraser
+            .as_ref()
+            .map_or(&[][..], |s| s.ids.as_slice());
+        let mut painted = Vec::new();
+        for entity in doc.painted_annotations() {
+            if self.editor.editing_label() == Some(entity.identity.id.as_str())
+                || erasing.contains(&entity.identity.id)
+            {
+                continue;
+            }
+            if paint_raster(
+                window,
+                doc,
+                entity,
+                Some(places),
+                self.rotation,
+                &self.editor.rasters,
+            ) || paint_entity(window, doc, entity, Some(places), 1.0, dark, cx)
+            {
+                painted.push(entity.page_index as usize + 1);
+            }
+        }
+        painted
+    }
+
     /// Paints the pending annotations the engine does not draw, the carried one where the pointer holds
     /// it, and the selection's outline.
-    pub(super) fn paint_annotations(&self, window: &mut Window, cx: &gpui::App) {
+    pub(super) fn paint_annotations(&self, window: &mut Window, cx: &gpui::App) -> Vec<usize> {
         let Some(doc) = &self.document else {
-            return;
+            return Vec::new();
         };
         let Some(edits) = &doc.edits else {
-            return;
+            return Vec::new();
         };
         let dark = cx.global::<crate::shell::settings::Settings>().active.dark;
         let carry = self
@@ -904,6 +946,7 @@ impl Viewer {
             .eraser
             .as_ref()
             .map_or(&[][..], |s| s.ids.as_slice());
+        let mut painted = Vec::new();
         for entity in doc.painted_annotations() {
             if self.editor.editing_label() == Some(entity.identity.id.as_str())
                 || erasing.contains(&entity.identity.id)
@@ -911,13 +954,21 @@ impl Viewer {
             {
                 continue;
             }
-            if !paint_raster(window, doc, entity, self.rotation, &self.editor.rasters) {
-                paint_entity(window, doc, entity, 1.0, dark, cx);
+            if paint_raster(
+                window,
+                doc,
+                entity,
+                None,
+                self.rotation,
+                &self.editor.rasters,
+            ) || paint_entity(window, doc, entity, None, 1.0, dark, cx)
+            {
+                painted.push(entity.page_index as usize + 1);
             }
         }
         for id in erasing {
             if let Some(entity) = edits.get(id) {
-                paint_entity(window, doc, entity, 0.25, dark, cx);
+                paint_entity(window, doc, entity, None, 0.25, dark, cx);
             }
         }
         for entity in self
@@ -931,21 +982,39 @@ impl Viewer {
             })
         {
             let handles = self.editor.image.is_some() || self.editor.selected.len() == 1;
+            let active_handle = carry.and_then(|c| match c.grip {
+                Grip::Resize(handle) => Some(handle),
+                _ => None,
+            });
             let Some(carry) = carry else {
                 if self.editor.image.is_some() {
-                    paint_raster(window, doc, entity, self.rotation, &self.editor.rasters);
+                    paint_raster(
+                        window,
+                        doc,
+                        entity,
+                        None,
+                        self.rotation,
+                        &self.editor.rasters,
+                    );
                 }
-                outline(window, doc, entity, handles);
+                outline(window, doc, entity, handles, None);
                 continue;
             };
             let mut moved = entity.clone();
             if let Some(patch) = carry.selection_patch(entity, doc, window) {
                 moved.fields.extend(patch);
             }
-            if !paint_raster(window, doc, &moved, self.rotation, &self.editor.rasters) {
-                paint_entity(window, doc, &moved, 0.7, dark, cx);
+            if !paint_raster(
+                window,
+                doc,
+                &moved,
+                None,
+                self.rotation,
+                &self.editor.rasters,
+            ) {
+                paint_entity(window, doc, &moved, None, 0.7, dark, cx);
             }
-            outline(window, doc, &moved, handles);
+            outline(window, doc, &moved, handles, active_handle);
         }
         if let Some((number, rect)) = self.label_preview()
             && let Some(placement) = doc.text.placement(number)
@@ -981,7 +1050,7 @@ impl Viewer {
                 image_data: None,
                 fields,
             };
-            paint_entity(window, doc, &preview, 0.8, dark, cx);
+            paint_entity(window, doc, &preview, None, 0.8, dark, cx);
         }
         // The stroke being drawn, in the draw tool's style.
         if let Some(stroke) = &self.editor.stroke
@@ -1013,24 +1082,17 @@ impl Viewer {
             window.paint_quad(surround);
             window.paint_quad(ring);
         }
+        painted
     }
 }
 
 // Measured from `app/assets/css/pdf-viewer.css` (.pdf-annotation-selection-handles / handle):
-// 1 px solid `--app-toolbar-focus-ring` outline, 10x10 px white handles with 2 px radius and 1 px dark border.
+// 1 px solid `--app-toolbar-focus-ring` outline, with shared `ui::handle` grips.
 const SELECTION_OUTLINE: u32 = crate::ui::tokens::LIGHT.toolbar_focus_ring;
-const SELECTION_HANDLE_FILL: u32 = crate::ui::tokens::LIGHT.bg;
 const SELECTION_OUTLINE_WIDTH: f32 = 1.0;
-const SELECTION_HANDLE_SIZE: f32 = crate::ui::tokens::SPACE_6XL;
-pub(super) const SELECTION_HANDLE_RADIUS: f32 = 2.0;
 
 fn selection_color() -> Hsla {
     gpui::rgba(SELECTION_OUTLINE).into()
-}
-
-pub(super) fn selection_handle_bounds(center: Point<Pixels>) -> gpui::Bounds<Pixels> {
-    let half = px(SELECTION_HANDLE_SIZE * 0.5);
-    gpui::Bounds::from_corners(center - point(half, half), center + point(half, half))
 }
 
 pub(super) fn color(value: Option<&Value>, alpha: f32) -> Option<Hsla> {
@@ -1047,8 +1109,20 @@ struct Placed {
 
 impl Placed {
     fn of(doc: &Document, entity: &Entity) -> Option<Self> {
+        Self::on(doc, entity, None)
+    }
+
+    fn on(doc: &Document, entity: &Entity, held: Option<&[Placement]>) -> Option<Self> {
+        let number = entity.page_index as usize + 1;
+        let placement = match held {
+            Some(places) => places
+                .iter()
+                .find(|place| place.number == number)
+                .copied()?,
+            None => doc.text.placement(number)?,
+        };
         Some(Self {
-            placement: doc.text.placement(entity.page_index as usize + 1)?,
+            placement,
             page: *doc.pages.get(entity.page_index as usize)?,
         })
     }
@@ -1264,12 +1338,13 @@ fn paint_entity(
     window: &mut Window,
     doc: &Document,
     entity: &Entity,
+    held: Option<&[Placement]>,
     alpha: f32,
     dark: bool,
     cx: &gpui::App,
-) {
-    let Some(placed) = Placed::of(doc, entity) else {
-        return;
+) -> bool {
+    let Some(placed) = Placed::on(doc, entity, held) else {
+        return false;
     };
     let bounds = placed.placement.bounds;
     let opacity = entity
@@ -1397,6 +1472,7 @@ fn paint_entity(
             }
         }
     });
+    true
 }
 
 /// A pending image from its own bytes, in its rectangle; false when it is not a raster the view decodes.
@@ -1404,13 +1480,14 @@ fn paint_raster(
     window: &mut Window,
     doc: &Document,
     entity: &Entity,
+    held: Option<&[Placement]>,
     view_rotation: u16,
     rasters: &std::cell::RefCell<super::figures::Rasters>,
 ) -> bool {
     if entity.kind != Kind::PlacedImage || entity.fields["image"]["kind"] != "raster" {
         return false;
     }
-    let Some(placed) = Placed::of(doc, entity) else {
+    let Some(placed) = Placed::on(doc, entity, held) else {
         return false;
     };
     let Some(frame) = Frame::of(entity, placed.page) else {
@@ -1453,7 +1530,7 @@ fn grip_at(doc: &Document, entity: &Entity, position: Point<Pixels>, placing: bo
     HANDLES
         .into_iter()
         .map(|handle| (handle, distance(position, placed.window(frame.at(handle)))))
-        .filter(|(_, d)| *d <= 9.)
+        .filter(|(_, d)| *d <= crate::ui::handle::CATCH_RADIUS)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(Grip::Move, |(handle, _)| Grip::Resize(handle))
 }
@@ -1467,17 +1544,17 @@ fn resize_cursor(placed: &Placed, frame: Frame, [x, y]: Handle) -> CursorStyle {
         (to - center) * (1. / distance(to, center).max(f32::EPSILON))
     };
     let way = unit([1., 0.]) * x as f32 + unit([0., 1.]) * y as f32;
-    let eighths = f32::from(way.y).atan2(f32::from(way.x)) / std::f32::consts::FRAC_PI_4;
-    match (eighths.round() as i32).rem_euclid(4) {
-        0 => CursorStyle::ResizeLeftRight,
-        1 => CursorStyle::ResizeUpLeftDownRight,
-        2 => CursorStyle::ResizeUpDown,
-        _ => CursorStyle::ResizeUpRightDownLeft,
-    }
+    crate::ui::handle::resize_cursor(f32::from(way.x), f32::from(way.y))
 }
 
 /// Use the same painted handle points for hit-testing and resizing.
-fn outline(window: &mut Window, doc: &Document, entity: &Entity, handles: bool) {
+fn outline(
+    window: &mut Window,
+    doc: &Document,
+    entity: &Entity,
+    handles: bool,
+    active_handle: Option<Handle>,
+) {
     if entity.kind == Kind::Note {
         if let Some(center) = doc.note_pin_center(entity) {
             let ring_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5 + 2.0;
@@ -1507,18 +1584,30 @@ fn outline(window: &mut Window, doc: &Document, entity: &Entity, handles: bool) 
         window.paint_path(path, selection_color());
     }
     if handles && kinds::resizable(entity) {
-        let handle_fill: Hsla = gpui::rgba(SELECTION_HANDLE_FILL).into();
         let handle_border = selection_color();
-        for handle in HANDLES {
-            let center = placed.window(frame.at(handle));
-            window.paint_quad(gpui::quad(
-                selection_handle_bounds(center),
-                gpui::Corners::all(px(SELECTION_HANDLE_RADIUS)),
-                handle_fill,
-                gpui::Edges::all(px(1.0)),
-                handle_border,
-                gpui::BorderStyle::Solid,
-            ));
+        let mouse = window.mouse_position();
+        let centers: Vec<(Handle, Point<Pixels>)> = HANDLES
+            .into_iter()
+            .map(|handle| (handle, placed.window(frame.at(handle))))
+            .collect();
+        let hovered_now = centers.iter().position(|(handle, center)| {
+            active_handle == Some(*handle) || crate::ui::handle::hits(*center, mouse)
+        });
+        for (index, (_, center)) in centers.iter().enumerate() {
+            crate::ui::handle::paint(window, *center, handle_border, hovered_now == Some(index));
+        }
+        if active_handle.is_none() {
+            let watch: Vec<Point<Pixels>> = centers.into_iter().map(|(_, c)| c).collect();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, _| {
+                if phase == gpui::DispatchPhase::Capture {
+                    let next = watch
+                        .iter()
+                        .position(|c| crate::ui::handle::hits(*c, event.position));
+                    if next != hovered_now {
+                        window.refresh();
+                    }
+                }
+            });
         }
     }
 }
@@ -1542,14 +1631,14 @@ mod tests {
     #[test]
     fn selection_outline_and_handles_match_stable_spec() {
         assert_eq!(SELECTION_OUTLINE_WIDTH, 1.0);
-        assert_eq!(SELECTION_HANDLE_SIZE, crate::ui::tokens::SPACE_6XL);
-        assert_eq!(SELECTION_HANDLE_RADIUS, 2.0);
+        assert_eq!(crate::ui::handle::SIZE, crate::ui::tokens::SPACE_6XL);
+        assert_eq!(crate::ui::handle::RADIUS, 2.0);
         assert_eq!(
             SELECTION_OUTLINE,
             crate::ui::tokens::LIGHT.toolbar_focus_ring
         );
-        assert_eq!(SELECTION_HANDLE_FILL, crate::ui::tokens::LIGHT.bg);
-        let bounds = selection_handle_bounds(point(px(100.0), px(50.0)));
+        assert_eq!(crate::ui::handle::FILL_RGBA, crate::ui::tokens::LIGHT.bg);
+        let bounds = crate::ui::handle::bounds(point(px(100.0), px(50.0)));
         assert_eq!(bounds.origin, point(px(95.0), px(45.0)));
         assert_eq!(bounds.size, gpui::size(px(10.0), px(10.0)));
     }

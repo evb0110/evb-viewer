@@ -241,6 +241,8 @@ pub(super) struct Controls {
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     recent_scroll: gpui::ScrollHandle,
+    pub(super) start_page_shown: bool,
+    pub(super) recent_click: Option<(PathBuf, std::time::Instant)>,
     /// Persistent focus handle for the status-bar update control so keyboard
     /// focus is preserved across idle/checking/available/ready swaps.
     update_status_focus: FocusHandle,
@@ -251,6 +253,12 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    #[cfg(test)]
+    pub(super) fn recent_query(&self, cx: &App) -> String {
+        let (search, _) = self.recent_search.as_ref().unwrap();
+        search.read(cx).text(cx).to_owned()
+    }
+
     pub(super) fn new(cx: &mut Context<Viewer>) -> Self {
         Self {
             dialog: None,
@@ -277,6 +285,8 @@ impl Controls {
             equalize_notice: None,
             recent_search: None,
             recent_scroll: gpui::ScrollHandle::new(),
+            start_page_shown: false,
+            recent_click: None,
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
             #[cfg(test)]
@@ -356,6 +366,14 @@ impl Controls {
 
     pub(super) fn take_menu_stale(&mut self) -> bool {
         std::mem::take(&mut self.menu_stale)
+    }
+
+    pub(super) fn dismiss_start_after_open(&mut self) {
+        if self.start_page_shown {
+            self.start_page_shown = false;
+            self.recent_search = None;
+            self.recent_scroll = gpui::ScrollHandle::new();
+        }
     }
 
     /// The open menu's layer, above the view.
@@ -512,8 +530,10 @@ impl Viewer {
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
-        self.controls.recent_search = None;
-        self.controls.recent_scroll = gpui::ScrollHandle::new();
+        if !self.controls.start_page_shown {
+            self.controls.recent_search = None;
+            self.controls.recent_scroll = gpui::ScrollHandle::new();
+        }
         self.defaults(cx);
         self.scroll = Default::default();
         self.rotation = 0;
@@ -643,6 +663,7 @@ impl Viewer {
             crate::app_log::error(&format!("viewer error ({key}): {reason}"));
         }
         self.controls.error = Some((key, path, reason));
+        self.controls.recent_click = None;
         self.record(json!({"event":"open-failed","error":key}));
         cx.notify();
     }
@@ -2299,7 +2320,13 @@ impl Viewer {
                 window,
                 cx,
             ),
-            CombineFiles => self.open_combine_page(window, cx),
+            CombineFiles => {
+                if self.document.is_none() && matches!(self.status, Status::Empty) {
+                    self.open_combine_page(window, cx);
+                } else {
+                    cx.emit(super::TabEvent::Workspace(Action::CombineFiles));
+                }
+            }
             TaskManager => {
                 if self.document.is_none() && matches!(self.status, Status::Empty) {
                     self.open_task_manager_page(window, cx);

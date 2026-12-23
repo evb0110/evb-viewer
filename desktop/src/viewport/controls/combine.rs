@@ -1081,6 +1081,7 @@ impl Viewer {
                 .when(!fill_height, |d| {
                     d.max_h(window.viewport_size().height * 0.5)
                 })
+                .py(ui::focus_ring_bleed(scale))
                 .overflow_y_scroll()
                 .track_scroll(&page.scroll);
 
@@ -1193,7 +1194,7 @@ impl Viewer {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(20.0 * scale))
+                    .size(px(tokens::COMBINE_DRAG_HANDLE_WIDTH * scale))
                     .when(!locked, |d| d.cursor_grab())
                     .children(icon_svg("ph:dots-six-vertical", 14.0 * scale, theme.muted))
                     .app_tooltip(drag_tip.clone(), "")
@@ -1440,16 +1441,8 @@ impl Viewer {
                 .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(primary_fg)
-                .when(running, |b| {
-                    b.child(ui::motion::icon(
-                        "ph:circle-notch",
-                        px(15.0 * scale),
-                        primary_fg,
-                    ))
-                })
-                .when(!running, |b| {
-                    b.children(icon_svg("ph:stack-plus", 15.0 * scale, primary_fg))
-                })
+                // `combine-progress` owns the single combining progress mark; keep the disabled button static.
+                .children(icon_svg("ph:stack-plus", 15.0 * scale, primary_fg))
                 .child(primary_label);
             if running || page.saving_pending {
                 primary_btn = primary_btn

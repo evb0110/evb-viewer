@@ -152,7 +152,8 @@ pub fn view_of(handle: WorkspaceHandle, cx: &App) -> Result<(WorkspaceView, Read
             total_pages: state.page_count,
             page_labels: state.page_labels,
             instance: state.instance,
-            revision: state.revision,
+            content: state.content,
+            reopening: state.reopening,
         });
     }
     Ok((view, reads))
@@ -181,7 +182,7 @@ fn envelope(id: &str, tab: &str, value: Value, after: &WorkspaceView) -> Value {
     Value::Object(out)
 }
 
-/// The answer of an action that ended, and the revision it committed if the document changed.
+/// The answer of an action that ended, and what the document says now if that changed.
 fn settle(
     handle: WorkspaceHandle,
     id: &str,
@@ -192,7 +193,7 @@ fn settle(
     let (after, _) = view_of(handle, cx)?;
     let live = after.tab(&before.tab_id);
     let successor = live
-        .filter(|t| t.instance != before.instance || t.revision != before.revision)
+        .filter(|t| t.instance != before.instance || t.content != before.content)
         .map(TabView::guard);
     Ok(Outcome {
         result: envelope(id, &before.tab_id, value, &after),
@@ -200,12 +201,14 @@ fn settle(
     })
 }
 
+/// Runs `command`, or answers `None` while a Save of the document lands: a change waits for it as the
+/// user's next change does.
 fn run(
     window: Option<u64>,
     command: Command,
     guard: Option<Guard>,
     cx: &mut App,
-) -> Result<(Outcome, Option<Follow>), String> {
+) -> Result<Option<(Outcome, Option<Follow>)>, String> {
     let handle = target(window, cx)?;
     let (view, _) = view_of(handle, cx)?;
     let id = command
@@ -219,7 +222,10 @@ fn run(
         .ok_or_else(|| format!("Tab {id} is not open."))?;
     // Checked and applied in one UI step: nothing can change the tab between.
     if let Some(guard) = &guard {
-        guard.check(Some(&tab))?;
+        guard.check(Some(&tab), &command)?;
+    }
+    if tab.reopening || (tab.saving && command.edits()) {
+        return Ok(None);
     }
     let workspace = handle.window_id().as_u64();
     let viewer = handle
@@ -231,7 +237,7 @@ fn run(
         .find(|(t, ..)| **t == id)
         .map(|(.., v)| v.clone())
         .ok_or_else(|| format!("Tab {id} is not open."))?;
-    match command {
+    let ran = match command {
         Command::Action {
             id: action,
             input,
@@ -315,13 +321,13 @@ fn run(
         }
         Command::Save { .. } => {
             if !tab.dirty {
-                return Ok((
+                return Ok(Some((
                     Outcome {
                         result: json!({"ok": true, "saved": false, "reason": "There are no pending edits to save."}),
                         successor: None,
                     },
                     None,
-                ));
+                )));
             }
             viewer.update(cx, |v, cx| v.agent_save(cx));
             Ok((
@@ -332,7 +338,8 @@ fn run(
                 Some(Follow::Save(workspace, id)),
             ))
         }
-    }
+    };
+    ran.map(Some)
 }
 
 impl Bridge {
@@ -405,7 +412,17 @@ impl Workspace for Bridge {
         guard: Option<Guard>,
         cancel: &Cancel,
     ) -> Result<Outcome, String> {
-        let (outcome, follow) = self.call(cancel, move |cx| run(window, command, guard, cx))?;
+        let deadline = Instant::now() + SAVE_TIMEOUT;
+        let (outcome, follow) = loop {
+            let (command, guard) = (command.clone(), guard.clone());
+            if let Some(ran) = self.call(cancel, move |cx| run(window, command, guard, cx))? {
+                break ran;
+            }
+            if Instant::now() > deadline {
+                return Err("The document is still being saved. Repeat the request later.".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
         let (window, tab) = match follow {
             None => return Ok(outcome),
             Some(Follow::Save(window, tab)) => (window, tab),
@@ -416,7 +433,7 @@ impl Workspace for Bridge {
                 wait,
             }) => return self.wait(window, id, before, wait, cancel),
         };
-        // A Save runs on its own; its successor is the revision it committed.
+        // A Save runs on its own, and changes nothing the document says.
         // Clean and idle: it landed. Still dirty once it stopped (or after a
         // second without starting): it was refused or failed.
         let deadline = Instant::now() + SAVE_TIMEOUT;
@@ -433,7 +450,7 @@ impl Workspace for Bridge {
             if !current.saving && !current.dirty {
                 return Ok(Outcome {
                     result: outcome.result,
-                    successor: Some(current.guard()),
+                    successor: None,
                 });
             }
             if !current.saving && (seen_saving || begun.elapsed() > Duration::from_secs(1)) {
@@ -457,8 +474,9 @@ impl Workspace for Bridge {
         pages: &[u64],
         cancel: &Cancel,
     ) -> Result<Vec<(u64, String)>, String> {
-        let (path, revision) = self.reader_target(tab, cancel)?;
-        read_pages_from_file(path, revision, pages, cancel)
+        self.read(tab, cancel, |path, revision| {
+            read_pages_from_file(path, revision, pages, cancel)
+        })
     }
 
     fn read_page_data(
@@ -467,8 +485,9 @@ impl Workspace for Bridge {
         page: u64,
         cancel: &Cancel,
     ) -> Result<serde_json::Value, String> {
-        let (path, revision) = self.reader_target(tab, cancel)?;
-        read_page_data_from_file(path, revision, page, cancel)
+        self.read(tab, cancel, |path, revision| {
+            read_page_data_from_file(path, revision, page, cancel)
+        })
     }
 
     fn search(
@@ -479,8 +498,10 @@ impl Workspace for Bridge {
         range: std::ops::Range<usize>,
         cancel: &Cancel,
     ) -> Result<SearchWindow, String> {
-        let (worker, events) = self.search_subscription(tab, cancel)?;
-        run_search(worker, events, query, pages, range, cancel)
+        self.read(tab, cancel, |_, _| {
+            let (worker, events) = self.search_subscription(tab, cancel)?;
+            run_search(worker, events, query.clone(), pages, range.clone(), cancel)
+        })
     }
 }
 
@@ -688,7 +709,26 @@ fn run_search(
 }
 
 impl Bridge {
-    /// Subscribes to the tab's shared `crate::search::Pool` at the revision it was planned on.
+    /// Reads the bytes the tab's view shows, once more when a Save replaced them meanwhile.
+    fn read<T>(
+        &self,
+        tab: &TabView,
+        cancel: &Cancel,
+        mut read: impl FnMut(PathBuf, String) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let target = self.reader_target(tab, cancel)?;
+        let answer = read(target.0.clone(), target.1.clone());
+        if answer.is_ok() || cancel.is_cancelled() {
+            return answer;
+        }
+        let current = self.reader_target(tab, cancel)?;
+        if current == target {
+            return answer;
+        }
+        read(current.0, current.1)
+    }
+
+    /// Subscribes to the tab's shared `crate::search::Pool`.
     fn search_subscription(
         &self,
         tab: &TabView,
@@ -706,7 +746,7 @@ impl Bridge {
             for handle in session::workspaces(cx) {
                 let (view, _) = view_of(handle, cx)?;
                 if let Some(live) = view.tab(&id) {
-                    guard.check(Some(live))?;
+                    guard.check_document(Some(live))?;
                     let viewer = handle
                         .read(cx)
                         .map_err(|_| "The window has closed.".to_owned())?
@@ -723,26 +763,43 @@ impl Bridge {
         })
     }
 
-    /// The bytes the tab's view shows and the revision it was planned on.
+    /// The bytes the tab's view shows and their revision, once the view has read them after a Save.
     fn reader_target(&self, tab: &TabView, cancel: &Cancel) -> Result<(PathBuf, String), String> {
-        let id = tab.tab_id.clone();
-        let guard = tab.guard();
-        self.call(cancel, move |cx| {
-            for handle in session::workspaces(cx) {
-                let (view, reads) = view_of(handle, cx)?;
-                if let Some(live) = view.tab(&id) {
-                    guard.check(Some(live))?;
-                    return reads
-                        .into_iter()
-                        .find(|(t, _)| *t == id)
-                        .and_then(|(_, r)| r)
-                        .ok_or_else(|| {
-                            format!("Tab {id} does not expose a readable PDF path yet.")
-                        });
+        let deadline = Instant::now() + READ_TIMEOUT;
+        loop {
+            let id = tab.tab_id.clone();
+            let guard = tab.guard();
+            let target = self.call(cancel, move |cx| {
+                for handle in session::workspaces(cx) {
+                    let (view, reads) = view_of(handle, cx)?;
+                    if let Some(live) = view.tab(&id) {
+                        guard.check_document(Some(live))?;
+                        if live.reopening {
+                            return Ok(None);
+                        }
+                        return reads
+                            .into_iter()
+                            .find(|(t, _)| *t == id)
+                            .and_then(|(_, r)| r)
+                            .map(Some)
+                            .ok_or_else(|| {
+                                format!("Tab {id} does not expose a readable PDF path yet.")
+                            });
+                    }
                 }
+                Err(format!("Tab {id} is not open."))
+            })?;
+            if let Some(target) = target {
+                return Ok(target);
             }
-            Err(format!("Tab {id} is not open."))
-        })
+            if Instant::now() > deadline {
+                return Err(
+                    "The document is still being opened after a Save. Repeat the request later."
+                        .into(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 

@@ -109,11 +109,11 @@ impl Prepared {
         self,
         printer: Option<String>,
         #[cfg(windows)] stop: Stop,
-        #[cfg(target_os = "linux")] parent: String,
+        #[cfg(any(target_os = "linux", windows))] parent: print::DialogParent,
     ) -> Result<Value, Error> {
         #[cfg(test)]
         if matches!(self.pdf, Pdf::Test(_)) {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             let _ = parent;
             return Ok(json!({
                 "route": "test",
@@ -129,7 +129,7 @@ impl Prepared {
             self.sheets,
             #[cfg(windows)]
             stop,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             parent,
         )
     }

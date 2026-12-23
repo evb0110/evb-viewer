@@ -119,6 +119,14 @@ impl SearchField {
     }
 }
 
+/// Focuses a field from the frame around it. A focusable parent takes the
+/// focus of every press that is not prevented, so without that the field
+/// would lose it again at once.
+pub fn focus_on_press(field: &gpui::FocusHandle, window: &mut Window, cx: &mut App) {
+    window.focus(field, cx);
+    window.prevent_default();
+}
+
 /// Renders a [`SearchField`] with Stable's magnifier icon, placeholder, and
 /// trailing clear button when non-empty.
 pub fn search_field(
@@ -354,7 +362,7 @@ impl RenderOnce for FieldFrame {
             .when(disabled, |el| el.opacity(OPACITY_DISABLED))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if !disabled {
-                    window.focus(&focus_on_click, cx);
+                    focus_on_press(&focus_on_click, window, cx);
                 }
             });
 
@@ -480,11 +488,13 @@ mod tests {
         plain: Entity<Field>,
         changes: Rc<RefCell<Vec<String>>>,
         clears: Rc<RefCell<usize>>,
+        parent: gpui::FocusHandle,
     }
 
     impl Render for SearchHarness {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
+                .track_focus(&self.parent)
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -534,6 +544,7 @@ mod tests {
                 plain: plain_view,
                 changes,
                 clears,
+                parent: cx.focus_handle(),
             }
         });
         let mut cx = VisualTestContext::from_window(handle.into(), cx);
@@ -561,10 +572,13 @@ mod tests {
         assert_eq!(seen_changes.last().map(String::as_str), Some(""));
         assert_eq!(seen_clears, 1);
 
-        // Plain inline Field::range keeps direct text ownership.
-        cx.update(|window, cx| {
-            window.focus(&plain.focus_handle(cx), cx);
-        });
+        // A press on the edge of a frame focuses its field, also inside a
+        // focusable parent. Plain inline Field::range keeps its own text.
+        let frame = cx.debug_bounds("print-range").unwrap();
+        cx.simulate_click(
+            frame.origin + point(px(3.), px(3.)),
+            gpui::Modifiers::default(),
+        );
         cx.run_until_parked();
         cx.simulate_input("1-3");
         cx.run_until_parked();

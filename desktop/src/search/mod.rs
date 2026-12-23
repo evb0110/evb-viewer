@@ -27,7 +27,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -248,6 +248,7 @@ impl Pool {
             revision: format!("text-10:rev:{revision}"),
             scratch: Scratch::create()?,
             engine,
+            next_output: AtomicU64::new(0),
         };
         thread::Builder::new()
             .name("evb-search".into())
@@ -328,6 +329,7 @@ struct Index {
     revision: String,
     scratch: Scratch,
     engine: PathBuf,
+    next_output: AtomicU64,
 }
 
 struct Worker<'a> {
@@ -569,6 +571,8 @@ impl Index {
     }
 }
 
+type ExtractedBatch = (HashMap<u32, PageText>, HashMap<u32, PageText>, Option<u32>);
+
 impl Worker<'_> {
     fn cancelled(&self) -> bool {
         self.work.stop.load(Ordering::Relaxed)
@@ -614,13 +618,15 @@ impl Worker<'_> {
             Err(_) => process.kill()?,
         }
         let mut result = result?;
-        // Keep a named output past the job scratch.
+        // Keep a named output past the job scratch with a unique prefix so
+        // parallel extraction workers never collide on the same output name.
         if let Some(name) = result.output.take() {
+            let seq = self.index.next_output.fetch_add(1, Ordering::Relaxed);
             let kept = self
                 .index
                 .scratch
                 .path()
-                .join(format!("out-{}", name.replace('/', "-")));
+                .join(format!("out-{seq}-{}", name.replace('/', "-")));
             fs::rename(scratch.path().join(&name), &kept)?;
             result.output = Some(kept.to_string_lossy().into_owned());
         }
@@ -752,7 +758,50 @@ impl Worker<'_> {
         Ok(index)
     }
 
+    /// Extracts one batch of PDF pages (`ocrTextVisibility` + chunked `search:text`).
+    fn extract_pdf_batch(
+        &self,
+        path: &Path,
+        batch: &[u32],
+        sidecar: &std::sync::Mutex<Option<HashMap<u32, bool>>>,
+    ) -> Result<ExtractedBatch, Error> {
+        let decoded =
+            self.ocr_substitutions_with_payload(path, batch, "evb-ocr-text-only", sidecar);
+        let wanted: Vec<u32> = batch
+            .iter()
+            .copied()
+            .filter(|p| !decoded.contains_key(p))
+            .collect();
+        let (texts, reported_count) = if wanted.is_empty() {
+            (HashMap::new(), None)
+        } else {
+            collect_chunked_pages(&wanted, |chunk_pages| {
+                let result = self.job(
+                    &[path],
+                    json!({"kind": "search", "options": {"op": "text", "purpose": "visible-search",
+                        "pages": chunk_pages}}),
+                    &mut |_, _| {},
+                )?;
+                let page_count = result.report["value"]
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok());
+                let output = result
+                    .output
+                    .ok_or_else(|| Error::new("protocol", "the text job wrote no pages"))?;
+                let mut parsed = Vec::with_capacity(chunk_pages.len());
+                for line in BufReader::new(File::open(&output)?).split(b'\n') {
+                    parsed.push(pdf_line(&line?)?);
+                }
+                fs::remove_file(output)?;
+                Ok((parsed, page_count))
+            })?
+        };
+        Ok((decoded, texts, reported_count))
+    }
+
     /// Electron's `streamPdfPageTexts` with the `visible-search` purpose.
+    /// Runs the first small batch immediately for early provisional matches,
+    /// then fans out subsequent batches across bounded parallel workers.
     fn read_pdf(
         &self,
         path: &Path,
@@ -762,71 +811,69 @@ impl Worker<'_> {
         follow: &mut Option<Follow>,
     ) -> Result<(), Error> {
         let mut total_bytes = 0usize;
-        let mut sidecar: Option<HashMap<u32, bool>> = None;
+        let sidecar = std::sync::Mutex::new(None);
         let mut effective_pages = pages;
         let mut next = 1u32;
         let mut batch_index = 0usize;
+        let max_wave = thread::available_parallelism()
+            .map_or(1, usize::from)
+            .clamp(1, 4);
         while next <= effective_pages {
-            let size = pdf_batch_size(batch_index, follow.as_ref().is_some_and(|f| !f.finished));
-            batch_index += 1;
-            let batch: Vec<u32> =
-                (next..=effective_pages.min(next.saturating_add(size - 1))).collect();
-            next = batch.last().unwrap() + 1;
-            let mut decoded = self.ocr_substitutions(path, &batch, &mut sidecar);
-            let wanted: Vec<u32> = batch
-                .iter()
-                .copied()
-                .filter(|p| !decoded.contains_key(p))
-                .collect();
-            let mut texts = if wanted.is_empty() {
-                HashMap::new()
+            let following = follow.as_ref().is_some_and(|f| !f.finished);
+            let wave_len = if batch_index == 0 { 1 } else { max_wave };
+            let mut wave_batches: Vec<Vec<u32>> = Vec::with_capacity(wave_len);
+            while wave_batches.len() < wave_len && next <= effective_pages {
+                let size = pdf_batch_size(batch_index, following);
+                batch_index += 1;
+                let batch: Vec<u32> =
+                    (next..=effective_pages.min(next.saturating_add(size - 1))).collect();
+                next = batch.last().unwrap() + 1;
+                wave_batches.push(batch);
+            }
+            let wave_results: Vec<Result<ExtractedBatch, Error>> = if wave_batches.len() == 1 {
+                vec![self.extract_pdf_batch(path, &wave_batches[0], &sidecar)]
             } else {
-                let (extracted, reported_count) = collect_chunked_pages(&wanted, |chunk_pages| {
-                    let result = self.job(
-                        &[path],
-                        json!({"kind": "search", "options": {"op": "text", "purpose": "visible-search",
-                            "pages": chunk_pages}}),
-                        &mut |_, _| {},
-                    )?;
-                    let page_count = result.report["value"]
-                        .as_u64()
-                        .and_then(|value| u32::try_from(value).ok());
-                    let output = result
-                        .output
-                        .ok_or_else(|| Error::new("protocol", "the text job wrote no pages"))?;
-                    let mut parsed = Vec::with_capacity(chunk_pages.len());
-                    for line in BufReader::new(File::open(&output)?).split(b'\n') {
-                        parsed.push(pdf_line(&line?)?);
-                    }
-                    fs::remove_file(output)?;
-                    Ok((parsed, page_count))
-                })?;
+                thread::scope(|scope| {
+                    let handles: Vec<_> = wave_batches
+                        .iter()
+                        .map(|batch| scope.spawn(|| self.extract_pdf_batch(path, batch, &sidecar)))
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| {
+                            h.join()
+                                .unwrap_or_else(|_| Err(Error::new("search", "worker panicked")))
+                        })
+                        .collect()
+                })
+            };
+            for (batch, res) in wave_batches.into_iter().zip(wave_results) {
+                let (mut decoded, mut texts, reported_count) = res?;
                 if let Some(count) = reported_count {
                     effective_pages = effective_pages.min(count);
                 }
-                extracted
-            };
-            let mut last_reported = 0u32;
-            let batch_last = *batch.last().unwrap();
-            for page in batch {
-                let Some(text) = decoded.remove(&page).or_else(|| texts.remove(&page)) else {
-                    if last_reported > 0 {
-                        self.progress(last_reported, pages);
+                let mut last_reported = 0u32;
+                let batch_last = *batch.last().unwrap();
+                for page in batch {
+                    let Some(text) = decoded.remove(&page).or_else(|| texts.remove(&page)) else {
+                        if last_reported > 0 {
+                            self.progress(last_reported, pages);
+                        }
+                        // The engine stops at the document's real page count.
+                        return Ok(());
+                    };
+                    let text = budgeted(text, &mut total_bytes);
+                    write_record(file, page, &text)?;
+                    let at_stride = page % PROGRESS_STRIDE == 0 || page == batch_last;
+                    if at_stride || text == PageText::OverBudget {
+                        self.progress(page, pages);
+                        last_reported = 0;
+                    } else {
+                        last_reported = page;
                     }
-                    // The engine stops at the document's real page count.
-                    return Ok(());
-                };
-                let text = budgeted(text, &mut total_bytes);
-                write_record(file, page, &text)?;
-                let at_stride = page % PROGRESS_STRIDE == 0 || page == batch_last;
-                if at_stride || text == PageText::OverBudget {
-                    self.progress(page, pages);
-                    last_reported = 0;
-                } else {
-                    last_reported = page;
-                }
-                if text == PageText::OverBudget {
-                    return Ok(());
+                    if text == PageText::OverBudget {
+                        return Ok(());
+                    }
                 }
             }
             self.follow(follow, records, file)?;
@@ -836,21 +883,12 @@ impl Worker<'_> {
 
     /// Pages Electron reads from a pure EVB OCR layer's decoded lines.
     /// An inspection that fails leaves every page to the text job, as there.
-    fn ocr_substitutions(
-        &self,
-        path: &Path,
-        pages: &[u32],
-        sidecar: &mut Option<HashMap<u32, bool>>,
-    ) -> HashMap<u32, PageText> {
-        self.ocr_substitutions_with_payload(path, pages, "evb-ocr-text-only", sidecar)
-    }
-
     fn ocr_substitutions_with_payload(
         &self,
         path: &Path,
         pages: &[u32],
         payload: &str,
-        sidecar: &mut Option<HashMap<u32, bool>>,
+        sidecar: &std::sync::Mutex<Option<HashMap<u32, bool>>>,
     ) -> HashMap<u32, PageText> {
         let mut decoded = HashMap::new();
         let Ok(mut result) = self.job(
@@ -870,11 +908,14 @@ impl Worker<'_> {
             let Some(lines) = page.pure_lines() else {
                 continue;
             };
-            let uncropped = sidecar
-                .get_or_insert_with(|| self.crop_statuses(path))
-                .get(&page.page_number)
-                .copied()
-                .unwrap_or(false);
+            let uncropped = {
+                let mut guard = sidecar.lock().unwrap();
+                guard
+                    .get_or_insert_with(|| self.crop_statuses(path))
+                    .get(&page.page_number)
+                    .copied()
+                    .unwrap_or(false)
+            };
             if !uncropped {
                 continue;
             }
@@ -937,6 +978,8 @@ impl Worker<'_> {
         let total = opened.document.page_count;
         let mut result = Ok(total);
         let mut total_bytes = 0;
+        let mut follow_batch = 0usize;
+        let mut next_follow = FIRST_BATCH as u32;
         for page in 1..=total {
             if self.cancelled() {
                 result = Err(Error::new("cancelled", "search cancelled"));
@@ -962,8 +1005,12 @@ impl Worker<'_> {
             write_record(file, page, &text)?;
             self.progress(page, total);
             let over = text == PageText::OverBudget;
-            if (page as usize).is_multiple_of(FIRST_BATCH) || page == total || over {
+            if page >= next_follow || page == total || over {
                 self.follow(follow, records, file)?;
+                follow_batch += 1;
+                let step =
+                    pdf_batch_size(follow_batch, follow.as_ref().is_some_and(|f| !f.finished));
+                next_follow = page.saturating_add(step);
             }
             if over {
                 break;

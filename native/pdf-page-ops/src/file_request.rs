@@ -129,12 +129,13 @@ pub fn release_prepared_tile_pages() {
     PREPARED_PAGES.take();
 }
 
-/// Frees the oversized pictures kept for the next tile, but no page.
+/// Frees the pictures kept for the next tile, but no page.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub fn release_held_tile_pictures() {
-    let pages = PREPARED_PAGES.take();
-    for (_, page) in &pages {
+    let mut pages = PREPARED_PAGES.take();
+    for (_, page) in &mut pages {
         page.hold_oversized_picture(false);
+        page.release_view();
     }
     PREPARED_PAGES.set(pages);
 }
@@ -194,6 +195,20 @@ fn trim_prepared_pages(pages: &mut PreparedPages, limit: usize, kept: usize) {
     while pages.len() > kept && (bytes > limit || pages.len() > MAX_PREPARED_PAGES) {
         bytes -= pages.remove(0).1.retained_bytes();
     }
+}
+
+/// Keeps a page for the next tile. A page prepared for a `preview` is the
+/// first to go, so it never takes the place of one the viewer draws.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+fn keep_prepared_page(
+    (key, preview): (TileKey, bool),
+    page: evb_pdf_tile::SinglePageSlice,
+    limit: usize,
+) {
+    let mut pages = PREPARED_PAGES.take();
+    pages.insert(if preview { 0 } else { pages.len() }, (key, page));
+    trim_prepared_pages(&mut pages, limit, 1);
+    PREPARED_PAGES.set(pages);
 }
 
 struct HostSource<H> {
@@ -366,6 +381,8 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             }
             #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
             RenderPageTile => {
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                use evb_pdf_tile::ViewRect;
                 use evb_pdf_tile::{SinglePageSlice, TileBackground, MAX_TILE_PIXELS};
 
                 #[derive(Deserialize)]
@@ -385,6 +402,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                     #[serde(default)]
                     preview: bool,
+                    /// The tiles about to be requested with this one, from its
+                    /// corner. See [`SinglePageSlice::render_view_tile`].
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    view: Option<[i32; 4]>,
                     #[serde(borrow)]
                     slice: &'a serde_json::value::RawValue,
                 }
@@ -459,7 +480,8 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                             })
                     });
                     // Drop outdated pages before opening another, and every page
-                    // on an unversioned request. A failed render drops its own.
+                    // on an unversioned request. A failed render drops its own,
+                    // a cancelled one does not.
                     let mut pages = PREPARED_PAGES.take();
                     pages
                         .retain(|(old, _)| key.as_ref().is_some_and(|key| old.current_beside(key)));
@@ -476,14 +498,15 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                         trim_prepared_pages(&mut pages, limit, 0);
                     }
                     PREPARED_PAGES.set(pages);
-                    (
-                        // A preview only returns a page that was already kept.
-                        key.filter(|_| !tile.preview || cached.is_some()),
-                        match cached {
-                            Some(raster) => raster,
-                            None => prepare()?,
-                        },
-                    )
+                    let new_preview = tile.preview && cached.is_none();
+                    let page = match cached {
+                        Some(page) => page,
+                        None => prepare()?,
+                    };
+                    // A preview only keeps a new page whose preparation takes
+                    // much longer than drawing it.
+                    let kept = !new_preview || page.has_drawing();
+                    (key.filter(|_| kept).map(|key| (key, new_preview)), page)
                 };
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 if self.host.holds_tile_picture() && key.is_some() {
@@ -505,13 +528,51 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 let stride = width as usize * 4;
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 let mut runs = tile.pixel_runs;
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                let view = tile
+                    .view
+                    .and_then(|[x, y, width, height]| {
+                        let (width, height) = (width.try_into().ok()?, height.try_into().ok()?);
+                        Some(ViewRect {
+                            x,
+                            y,
+                            width,
+                            height,
+                        })
+                    })
+                    .unwrap_or(ViewRect {
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    });
                 for y in (0..height).step_by(rows as usize) {
                     let top = y.saturating_sub(GUTTER);
                     let end = (y + rows).min(height);
                     let bottom = (end + GUTTER).min(height);
                     let mut matrix = tile.matrix;
                     matrix[5] -= f64::from(top);
-                    let mut pixels = page.render_tile(width, bottom - top, background, matrix)?;
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    let drawn = if rows == height {
+                        page.render_view_tile(width, height, background, matrix, view)
+                    } else {
+                        page.render_tile(width, bottom - top, background, matrix)
+                    };
+                    #[cfg(any(target_family = "wasm", target_os = "android"))]
+                    let drawn = page.render_tile(width, bottom - top, background, matrix);
+                    let mut pixels = match drawn {
+                        Ok(pixels) => pixels,
+                        Err(error) => {
+                            // The next request often wants this page again.
+                            #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                            if let Some(key) =
+                                key.filter(|_| error.code == NativeErrorCode::Timeout)
+                            {
+                                keep_prepared_page(key, page, limit);
+                            }
+                            return Err(error.into());
+                        }
+                    };
                     let strip =
                         &mut pixels[(y - top) as usize * stride..(end - top) as usize * stride];
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
@@ -537,10 +598,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 {
                     if let Some(key) = key {
-                        let mut pages = PREPARED_PAGES.take();
-                        pages.push((key, page));
-                        trim_prepared_pages(&mut pages, limit, 1);
-                        PREPARED_PAGES.set(pages);
+                        keep_prepared_page(key, page, limit);
                     }
                     if runs {
                         return Ok(FileReport {

@@ -24,7 +24,10 @@ use super::{
 use crate::{
     field::Field,
     shell::{
-        settings::{ASSISTANT_WIDTH_MAX, ASSISTANT_WIDTH_MIN, PreferenceEdit, Settings},
+        settings::{
+            ASSISTANT_WIDTH_DEFAULT, ASSISTANT_WIDTH_MAX, ASSISTANT_WIDTH_MIN, PreferenceEdit,
+            Settings,
+        },
         theme::{KeyboardControl, Theme},
     },
     ui,
@@ -32,8 +35,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, AppContext, Axis, ClickEvent, Entity, Focusable, KeyBinding, KeyDownEvent,
-    MouseButton, MouseDownEvent, Role as A11y, ScrollHandle, SharedString, Window, actions, div,
-    prelude::*, px,
+    Role as A11y, ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
 };
 
 actions!(
@@ -41,7 +43,13 @@ actions!(
     [SendMessage, ClosePanel, PanelNext, PanelPrevious]
 );
 
-const SASH_WIDTH: f32 = 4.0;
+pub(crate) fn sash_id(window: &Window) -> gpui::ElementId {
+    (
+        "assistant-resize-sash",
+        window.window_handle().window_id().as_u64(),
+    )
+        .into()
+}
 
 /// A pasted image and its thumbnail, decoded once.
 pub struct Pasted {
@@ -62,6 +70,21 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("tab", PanelNext, Some("AssistantPanel")),
         KeyBinding::new("shift-tab", PanelPrevious, Some("AssistantPanel")),
     ]);
+}
+
+/// How narrow and wide the panel can be in this window. The document keeps the same
+/// least width beside it as beside the sidebar.
+pub(crate) fn width_limits(window: &Window) -> std::ops::RangeInclusive<f32> {
+    let (min, max) = (ASSISTANT_WIDTH_MIN as f32, ASSISTANT_WIDTH_MAX as f32);
+    let room = f32::from(window.viewport_size().width)
+        - crate::viewport::SIDEBAR_MIN_DOCUMENT_WIDTH
+        - ui::Sash::GAP;
+    min..=room.clamp(min, max)
+}
+
+pub(crate) fn has_open_guide(window_id: u64, cx: &App) -> bool {
+    cx.try_global::<Assistant>()
+        .is_some_and(|assistant| assistant.guides.contains_key(&window_id))
 }
 
 pub(super) fn text(cx: &App, key: &'static str) -> String {
@@ -167,7 +190,7 @@ fn key_of_state(
     let guard = Guard {
         tab_id: owner.tab.clone(),
         instance: state.instance,
-        revision: state.revision.clone(),
+        content: state.content.clone(),
     };
     Some((
         Key {
@@ -447,11 +470,11 @@ fn mount_with_state(
     let lightbox_el = composer::render_lightbox(&owner, &pasted, expanded_image, theme, window, cx);
 
     let persisted_width = cx.global::<Settings>().active.assistant_width as f32;
-    let drag_state = window.use_state(cx, |_, _| None::<(f32, f32, f32)>);
-    let panel_width = drag_state
-        .read(cx)
-        .map(|(_, _, live)| live)
-        .unwrap_or(persisted_width);
+    let id = sash_id(window);
+    let limits = width_limits(window);
+    let panel_width = ui::Sash::live_size(id.clone(), cx)
+        .unwrap_or(persisted_width)
+        .min(*limits.end());
     composer::sync_composer_width(&field, panel_width, cx);
     let action_viewer = target.viewer.clone();
     let composer_el = composer::render_composer(
@@ -470,52 +493,25 @@ fn mount_with_state(
         cx,
     );
 
-    let drag_down = drag_state.clone();
-    let drag_move = drag_state.clone();
-    let drag_up = drag_state.clone();
-    let dragging = drag_state.read(cx).is_some();
-    let sash = ui::Sash {
-        axis: Axis::Horizontal,
-        at: 0.0,
-        gap: SASH_WIDTH,
-        reach: [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH],
-        line: SASH_WIDTH,
-        rest: theme.border,
-        hover: theme.primary.opacity(0.6),
-        active: theme.primary.opacity(0.6),
-        dragging,
-    }
-    .grip("assistant-resize-sash")
-    .keyboard_control(theme)
-    .aria_label(SharedString::from(text(cx, "assistant.title")))
-    .on_mouse_down(
-        MouseButton::Left,
-        move |event: &MouseDownEvent, window, cx| {
-            window.prevent_default();
-            let start_x = f32::from(event.position.x);
-            drag_down.write(cx, Some((start_x, panel_width, panel_width)));
+    let sash = ui::Sash::new(
+        id,
+        SharedString::from(text(cx, "assistant.title")),
+        Axis::Horizontal,
+        0.0,
+        ui::SashPanel::After,
+        [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel],
+        panel_width,
+        limits,
+        ASSISTANT_WIDTH_DEFAULT as f32,
+        move |next, change, _, cx| {
+            if change == ui::SashChange::Finished {
+                Settings::set_preference(
+                    PreferenceEdit::AssistantWidth(f64::from(next.round())),
+                    cx,
+                );
+            }
         },
-    )
-    .on_key_down(move |event: &KeyDownEvent, _, cx| {
-        let step = if event.keystroke.modifiers.shift {
-            32.0
-        } else {
-            16.0
-        };
-        let current = cx.global::<Settings>().active.assistant_width;
-        let next = match event.keystroke.key.as_str() {
-            // Left widens the right-docked panel; Right narrows it.
-            "left" => Some((current + step).clamp(ASSISTANT_WIDTH_MIN, ASSISTANT_WIDTH_MAX)),
-            "right" => Some((current - step).clamp(ASSISTANT_WIDTH_MIN, ASSISTANT_WIDTH_MAX)),
-            "home" => Some(ASSISTANT_WIDTH_MIN),
-            "end" => Some(ASSISTANT_WIDTH_MAX),
-            _ => None,
-        };
-        if let Some(width) = next {
-            Settings::set_preference(PreferenceEdit::AssistantWidth(width), cx);
-            cx.stop_propagation();
-        }
-    });
+    );
     Some((
         div()
             .id("assistant-panel-host")
@@ -524,30 +520,7 @@ fn mount_with_state(
             .flex_row()
             .h_full()
             .relative()
-            .when(dragging, |host| {
-                host.child(ui::follow_drag(
-                    Axis::Horizontal,
-                    move |event, _, cx| {
-                        let Some((start_x, start_w, _)) = *drag_move.read(cx) else {
-                            return;
-                        };
-                        let delta = start_x - f32::from(event.position.x);
-                        let live = (start_w + delta)
-                            .clamp(ASSISTANT_WIDTH_MIN as f32, ASSISTANT_WIDTH_MAX as f32);
-                        drag_move.write(cx, Some((start_x, start_w, live)));
-                    },
-                    move |_, _, cx| {
-                        if let Some((_, _, live)) = *drag_up.read(cx) {
-                            drag_up.write(cx, None);
-                            Settings::set_preference(
-                                PreferenceEdit::AssistantWidth(f64::from(live)),
-                                cx,
-                            );
-                        }
-                    },
-                ))
-            })
-            .child(div().flex_none().w(px(SASH_WIDTH)).h_full())
+            .child(ui::Sash::placeholder(Axis::Horizontal))
             .child(
                 div()
                     .id("assistant-panel")
@@ -595,6 +568,6 @@ fn mount_with_state(
             .child(sash)
             .when_some(lightbox_el, |el, overlay| el.child(overlay))
             .into_any_element(),
-        window.pixel_snap(px(panel_width)) + window.pixel_snap(px(SASH_WIDTH)),
+        window.pixel_snap(px(panel_width)) + window.pixel_snap(px(ui::Sash::GAP)),
     ))
 }

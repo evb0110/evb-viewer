@@ -2,10 +2,11 @@
 //! `assistantMcpSessionScope.ts`. A provider process authenticates to the
 //! embedded server with a token issued for its conversation; the token maps
 //! to that conversation's binding. A binding names one window, one tab, the
-//! shared document and its revision, and the turn generation. A request is
-//! denied for a wrong session, a revoked token, another window or tab, a
-//! replaced document or a changed revision. A turn follows only the
-//! successor revision its own command committed.
+//! shared document and what it said, and the turn generation. A request is
+//! denied for a wrong session, a revoked token, another window or tab, or a
+//! replaced document. The user may save and edit while a turn runs: only a
+//! change planned before the user's edit is refused, once, so that the turn
+//! reads again. Its own command's changes it follows silently.
 use super::workspace::{Guard, TabView, WorkspaceView};
 use sha2::{Digest, Sha256};
 use std::{
@@ -44,7 +45,7 @@ impl Binding {
 
     pub fn check(&self, view: &WorkspaceView) -> Result<TabView, String> {
         let tab = view.tab(&self.guard.tab_id);
-        self.guard.check(tab)?;
+        self.guard.check_document(tab)?;
         Ok(tab.cloned().expect("checked"))
     }
 }
@@ -127,9 +128,9 @@ impl Scopes {
         self.0.lock().unwrap().bindings.get(session).cloned()
     }
 
-    /// The turn's own command committed `successor`: follow it, as
-    /// `adoptAssistantTurnSuccessor` does, only while that turn still runs
-    /// and the successor is the same tab and document.
+    /// The turn's own command committed `successor`, or the turn was told of
+    /// the change: follow it only while that turn still runs and the
+    /// successor is the same tab and document.
     pub fn adopt(&self, binding: &Binding, successor: &Guard) -> bool {
         let mut state = self.0.lock().unwrap();
         let Some(live) = state.bindings.get_mut(&binding.session) else {
@@ -151,11 +152,11 @@ impl Scopes {
 mod tests {
     use super::*;
 
-    fn guard(revision: &str) -> Guard {
+    fn guard(content: &str) -> Guard {
         Guard {
             tab_id: "tab-a".into(),
             instance: Some(7),
-            revision: Some(revision.into()),
+            content: Some(content.into()),
         }
     }
 
@@ -192,7 +193,7 @@ mod tests {
             guard: guard("r1"),
         };
         scopes.bind(binding.clone());
-        // Another document's revision is not a successor.
+        // Another document is not a successor.
         let mut other = guard("r2");
         other.instance = Some(8);
         assert!(!scopes.adopt(&binding, &other));

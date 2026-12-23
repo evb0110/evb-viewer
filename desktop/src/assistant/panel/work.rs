@@ -493,13 +493,20 @@ pub(super) fn render_work_group(
         spoken.push_str(steps);
     }
 
+    // When expanded, the running child entry owns the single spinner so the group
+    // header and child never spin two loading circles simultaneously.
+    let summary_icon = if open && summary.state == WorkState::Running {
+        "ph:dots-three"
+    } else {
+        summary.state.icon()
+    };
     let trigger = WorkGroupTrigger {
         group_id,
         spoken: SharedString::from(spoken),
         summary_label,
         summary_status,
         steps_label,
-        summary_icon: summary.state.icon(),
+        summary_icon,
         summary_icon_color,
         summary_status_color,
         open,

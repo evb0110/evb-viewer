@@ -678,6 +678,9 @@ impl WindowsWindowInner {
     }
 
     fn handle_syskeyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        if is_synthetic_activate_alt(wparam) {
+            return Some(0);
+        }
         let input = handle_key_event(wparam, lparam, &self.state, |keystroke, _| {
             PlatformInput::KeyUp(KeyUpEvent { keystroke })
         })?;
@@ -693,6 +696,9 @@ impl WindowsWindowInner {
     // It's a known bug that you can't trigger `ctrl-shift-0`. See:
     // https://superuser.com/questions/1455762/ctrl-shift-number-key-combination-has-stopped-working-for-a-few-numbers
     pub(crate) fn handle_keydown_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        if is_synthetic_activate_alt(wparam) {
+            return Some(0);
+        }
         let Some(input) = handle_key_event(
             wparam,
             lparam,
@@ -1791,6 +1797,12 @@ impl Drop for ImeContext {
             ImmReleaseContext(self.hwnd, self.himc).ok().log_err();
         }
     }
+}
+
+fn is_synthetic_activate_alt(wparam: WPARAM) -> bool {
+    matches!(VIRTUAL_KEY(wparam.loword()), VK_MENU | VK_LMENU | VK_RMENU)
+        && unsafe { GetMessageExtraInfo().0 as usize }
+            == crate::window::SYNTHETIC_ACTIVATE_ALT_EXTRA_INFO
 }
 
 fn handle_key_event<F>(

@@ -483,11 +483,8 @@ impl Viewer {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let primary_w = (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round();
         let trigger_w = (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round();
-        let icon_name = if focus.saving {
-            "ph:circle-notch"
-        } else {
-            "ph:floppy-disk"
-        };
+        // Status bar owns the single Save loading mark; the toolbar button stays disabled with its floppy icon.
+        let icon_name = "ph:floppy-disk";
         let primary_ink = if focus.save_failed {
             theme.error
         } else if focus.dirty {
@@ -703,7 +700,7 @@ impl Viewer {
                 .text_color(theme.text)
                 .cursor_text()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    window.focus(&focus_field.focus_handle(cx), cx);
+                    crate::ui::focus_on_press(&focus_field.focus_handle(cx), window, cx);
                 })
                 .on_mouse_down_out(cx.listener(|viewer, _, window, cx| {
                     viewer.blur_page_editor(window, cx);
@@ -1063,7 +1060,7 @@ impl Viewer {
             .bg(theme.hover)
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&focus_field.focus_handle(cx), cx);
+                crate::ui::focus_on_press(&focus_field.focus_handle(cx), window, cx);
             })
             .child(field)
             .child(
@@ -1492,7 +1489,7 @@ impl Viewer {
         let scale = active.scale();
         let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
         let layout = ToolbarLayout::for_width(width, scale);
-        let has_document = focus.document.is_some();
+        let has_document = focus.document.is_some() && !self.keeping_start_while_opening(cx);
 
         let bar = div()
             .id("reader-toolbar")
@@ -1908,14 +1905,7 @@ impl Viewer {
                     .as_deref()
                     .and_then(|p| p.file_name())
                     .map(|name| name.to_string_lossy())
-            } else if matches!(self.status, Status::Presenting)
-                && self.health.problem.is_none()
-                && !self.opening_page_ready()
-            {
-                let document = self.document.as_ref()?;
-                if document.source.unavailable(self.page) {
-                    return None;
-                }
+            } else if self.presenting_first_picture() {
                 Some(self.title(cx).into())
             } else {
                 return None;
@@ -1931,15 +1921,31 @@ impl Viewer {
         }
         let theme = Theme::new(active.dark);
         let scale = active.scale();
+        let over_page_surface = self.keeping_start_while_opening(cx)
+            || self.controls.settings_page.is_some()
+            || self.controls.combine_page.is_some()
+            || self.controls.task_manager_page.is_some();
         let spinner = crate::ui::motion::icon("ph:circle-notch", px(16. * scale), theme.muted);
         let mut status = div()
             .id("opening-document")
+            .when(cfg!(test), |el| {
+                el.debug_selector(|| "opening-document".into())
+            })
             .role(Role::Status)
             .aria_label(label.clone())
             .max_w_full()
             .flex()
             .items_center()
             .gap_2()
+            .when(over_page_surface, |el| {
+                el.px_3()
+                    .py_1p5()
+                    .rounded_full()
+                    .bg(theme.overlay)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_sm()
+            })
             .text_sm()
             .text_color(theme.muted)
             .child(spinner)
@@ -2927,23 +2933,36 @@ impl Viewer {
                     );
                 }
 
-                row = row
-                    .child(remove_btn)
-                    .on_click(cx.listener({
-                        let path = open_path.clone();
-                        move |_, event: &ClickEvent, _, cx| {
-                            if event.modifiers().secondary(cx) {
-                                cx.emit(super::super::TabEvent::OpenInNewTab(path.clone()));
-                            } else {
-                                session::open_recent(path.clone(), cx);
+                row =
+                    row.child(remove_btn)
+                        .on_click(cx.listener({
+                            let path = open_path.clone();
+                            move |viewer, event: &ClickEvent, _, cx| {
+                                if viewer.opening_in_progress(cx)
+                                    || viewer.controls.recent_click.as_ref().is_some_and(
+                                        |(p, at)| {
+                                            *p == path
+                                                && at.elapsed()
+                                                    < std::time::Duration::from_millis(500)
+                                        },
+                                    )
+                                {
+                                    return;
+                                }
+                                viewer.controls.recent_click =
+                                    Some((path.clone(), std::time::Instant::now()));
+                                if event.modifiers().secondary(cx) {
+                                    cx.emit(super::super::TabEvent::OpenInNewTab(path.clone()));
+                                } else {
+                                    session::open_recent(path.clone(), cx);
+                                }
                             }
-                        }
-                    }))
-                    .on_aux_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                        if event.is_middle_click() {
-                            cx.emit(super::super::TabEvent::OpenInNewTab(open_path.clone()));
-                        }
-                    }));
+                        }))
+                        .on_aux_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                            if event.is_middle_click() && !viewer.opening_in_progress(cx) {
+                                cx.emit(super::super::TabEvent::OpenInNewTab(open_path.clone()));
+                            }
+                        }));
                 list = list.child(row);
             }
 
@@ -2997,13 +3016,14 @@ impl Viewer {
             .when(!page_scrolls, |d| d.flex_1())
             .w_full()
             .min_h_0()
-            .overflow_hidden()
             .child(header)
             .child(body)
             .into_any_element()
     }
 
-    pub(in crate::viewport) fn overlay(
+    /// Full-page surface shown in place of a document (Settings, Combine, Task Manager, or Start).
+    /// Rendered beneath modal dialogs so opening a dialog never blanks the page behind its scrim.
+    pub(in crate::viewport) fn page_surface(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
@@ -3012,91 +3032,91 @@ impl Viewer {
         let theme = Theme::new(settings.active.dark);
         let scale = settings.active.scale();
         if let Some(page) = &self.controls.settings_page {
-            // If an explicit dialog (e.g. Updates) is open on top of Settings, render the dialog.
-            if self.controls.dialog.is_none() {
-                return Some(self.settings_page_element(page, theme, scale, window, cx));
-            }
+            return Some(self.settings_page_element(page, theme, scale, window, cx));
         }
-        if let Some(page) = &self.controls.combine_page
-            && self.controls.dialog.is_none()
-        {
+        if let Some(page) = &self.controls.combine_page {
             return Some(self.combine_page_element(page, theme, scale, window, cx));
         }
-        if self.controls.task_manager_page.is_some() && self.controls.dialog.is_none() {
+        if self.controls.task_manager_page.is_some() {
             return Some(self.task_manager_page_element(theme, scale, window, cx));
         }
-        let Some(dialog) = &self.controls.dialog else {
-            if self.document.is_some()
-                || !matches!(self.status, Status::Empty)
-                || application::pending(cx) > 0
-            {
-                return None;
-            }
-            let action = Action::Reader(Command::OpenFile);
-            let open_label = text(cx, "emptyState.openFileEllipsis");
-            let open_aria = text(cx, action.descriptor().1);
-            let subtitle = text(cx, "emptyState.openSubtitle");
-            let pane_width = self.effective_pane_width(window);
-            let start_layout = super::settings_page::start_layout(pane_width, scale);
-            let recent = self.start_recent(
-                theme,
-                scale,
-                start_layout.main_width,
-                !start_layout.side_rail,
-                cx,
+        let idle_empty = matches!(self.status, Status::Empty) && application::pending(cx) == 0;
+        let opening_in_start = self.keeping_start_while_opening(cx);
+        if !opening_in_start && (self.document.is_some() || !idle_empty) {
+            return None;
+        }
+        if idle_empty {
+            self.controls.start_page_shown = true;
+        }
+        let action = Action::Reader(Command::OpenFile);
+        let open_label = text(cx, "emptyState.openFileEllipsis");
+        let open_aria = text(cx, action.descriptor().1);
+        let subtitle = text(cx, "emptyState.openSubtitle");
+        let pane_width = self.effective_pane_width(window);
+        let start_layout = super::settings_page::start_layout(pane_width, scale);
+        let recent = self.start_recent(
+            theme,
+            scale,
+            start_layout.main_width,
+            !start_layout.side_rail,
+            cx,
+        );
+        let open_panel = div()
+            .id("start-open-panel")
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens::START_PANEL_GAP * scale))
+            .w_full()
+            .pb(px(tokens::SPACE_15XL * scale))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .id("open-document")
+                    .role(Role::Button)
+                    .keyboard_control(theme)
+                    .aria_label(open_aria)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(tokens::SPACE_3XL * scale))
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .px(px(tokens::SPACE_12XL * scale))
+                    .py(px(tokens::SPACE_3XL * scale))
+                    .bg(theme.primary)
+                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.chrome)
+                    .hover(|s| s.opacity(0.9))
+                    .child(
+                        svg()
+                            .path("ph:folder-open")
+                            .size(px(tokens::ICON_SIZE_LG * scale))
+                            .text_color(theme.chrome),
+                    )
+                    .child(open_label)
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                        if viewer.opening_in_progress(cx) {
+                            return;
+                        }
+                        viewer.dispatch(action, Origin::Toolbar, None, window, cx)
+                    })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(180.0 * scale))
+                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                    .text_color(theme.muted)
+                    .whitespace_normal()
+                    .child(subtitle),
             );
-            let open_panel = div()
-                .id("start-open-panel")
-                .flex()
-                .flex_none()
-                .flex_wrap()
-                .items_center()
-                .gap(px(tokens::START_PANEL_GAP * scale))
-                .w_full()
-                .pb(px(tokens::SPACE_15XL * scale))
-                .border_b_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .id("open-document")
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(open_aria)
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(tokens::SPACE_3XL * scale))
-                        .rounded(px(tokens::CONTROL_RADIUS))
-                        .px(px(tokens::SPACE_12XL * scale))
-                        .py(px(tokens::SPACE_3XL * scale))
-                        .bg(theme.primary)
-                        .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.chrome)
-                        .hover(|s| s.opacity(0.9))
-                        .child(
-                            svg()
-                                .path("ph:folder-open")
-                                .size(px(tokens::ICON_SIZE_LG * scale))
-                                .text_color(theme.chrome),
-                        )
-                        .child(open_label)
-                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                            viewer.dispatch(action, Origin::Toolbar, None, window, cx)
-                        })),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(180.0 * scale))
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                        .text_color(theme.muted)
-                        .whitespace_normal()
-                        .child(subtitle),
-                );
-            let start_main = div()
-                .relative()
-                .child(
+        let start_main = div()
+            .relative()
+            .when(idle_empty, |el| {
+                el.child(
                     canvas(
                         |_, _, _| (),
                         |bounds, (), _, cx| {
@@ -3108,22 +3128,43 @@ impl Viewer {
                     .absolute()
                     .size_full(),
                 )
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .gap(px(tokens::SPACE_9XL * scale))
-                .child(open_panel)
-                .child(recent)
-                .into_any_element();
-            return Some(self.start_shell(
-                super::settings_page::StartRailSection::Recent,
-                start_main,
-                window,
-                cx,
-            ));
-        };
+            })
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .gap(px(tokens::SPACE_9XL * scale))
+            .child(open_panel)
+            .child(recent)
+            .into_any_element();
+        Some(self.start_shell(
+            super::settings_page::StartRailSection::Recent,
+            start_main,
+            window,
+            cx,
+        ))
+    }
+
+    #[cfg(test)]
+    pub(in crate::viewport) fn overlay(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.dialog_overlay(window, cx)
+            .or_else(|| self.page_surface(window, cx))
+    }
+
+    pub(in crate::viewport) fn dialog_overlay(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let settings = cx.global::<Settings>();
+        let theme = Theme::new(settings.active.dark);
+        let scale = settings.active.scale();
+        let dialog = self.controls.dialog.as_ref()?;
         if matches!(dialog.panel, Panel::Ocr(_)) {
             return Some(self.ocr_overlay(dialog, window, cx));
         }
@@ -4224,7 +4265,7 @@ mod tests {
             );
         });
 
-        // Out-of-range percentage clamps cleanly to ZOOM.MAX (1000%).
+        // 5000% is accepted, and out-of-range percentage clamps cleanly to ZOOM_MAX (6400%).
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.toggle_zoom_popover(window, cx));
         });
@@ -4237,7 +4278,22 @@ mod tests {
             window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
         });
         cx.run_until_parked();
-        assert!((cx.read(|cx| view.read(cx).scale(view.read(cx).viewport)) - 10.0).abs() < 0.01);
+        assert!((cx.read(|cx| view.read(cx).scale(view.read(cx).viewport)) - 50.0).abs() < 0.01);
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.toggle_zoom_popover(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, "9000", window, cx)
+            });
+            window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
+        });
+        cx.run_until_parked();
+        assert!((cx.read(|cx| view.read(cx).scale(view.read(cx).viewport)) - 64.0).abs() < 0.01);
+        assert_eq!(cx.read(|cx| view.read(cx).zoom_percent()), 6400);
 
         // Invalid custom zoom resets text to current effective zoom and stays open; Escape closes.
         cx.update(|window, cx| {
@@ -4256,7 +4312,7 @@ mod tests {
                 .controls
                 .zoom_popover_field()
                 .expect("invalid custom zoom keeps popover open with reset value");
-            assert_eq!(field.read(cx).text(), "1000");
+            assert_eq!(field.read(cx).text(), "6400");
             window.dispatch_action(Box::new(crate::field::CancelZoom), cx);
         });
         cx.run_until_parked();
@@ -5720,6 +5776,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use gpui::EntityInputHandler as _;
+        cx.executor().allow_parking();
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("toolbar-focus-return", cx);
         let handle = cx.update(|window, _| window.window_handle());
         cx.simulate_window_resize(handle, gpui::size(px(1440.), px(820.)));

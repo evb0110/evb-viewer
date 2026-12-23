@@ -424,13 +424,6 @@ impl Viewer {
                     ))
                     .child(summary),
             )
-            .when(found.searching, |header| {
-                header.child(crate::ui::motion::icon(
-                    "ph:circle-notch",
-                    px(14. * scale),
-                    theme.muted,
-                ))
-            })
             .when_some(progress, |header, (scanned, total)| {
                 header.child(
                     div().flex_none().child(
@@ -441,9 +434,14 @@ impl Viewer {
                     ),
                 )
             });
-        let fraction = progress.map_or(0., |(scanned, total)| {
-            (scanned as f32 / total.max(1) as f32).min(1.)
-        });
+        let show_progress = found.searching && self.search_loading.is_shown();
+        let fraction = if show_progress {
+            progress.map_or(0., |(scanned, total)| {
+                (scanned as f32 / total.max(1) as f32).min(1.)
+            })
+        } else {
+            0.
+        };
         Some(
             div()
                 .flex()
@@ -469,7 +467,7 @@ impl Viewer {
                     div()
                         .flex_none()
                         .h(px(3. * scale))
-                        .when(found.searching, |bar| bar.bg(theme.border))
+                        .when(show_progress, |bar| bar.bg(theme.border))
                         .child(crate::ui::motion::glide(
                             div().h_full().bg(theme.primary),
                             "search-fill",
@@ -870,6 +868,7 @@ mod tests {
 
     /// Two matches on each of 2,000 pages, shown in the panel.
     fn panel(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
+        cx.executor().allow_parking();
         cx.update(|window, cx| {
             window.activate_window();
             view.update(cx, |viewer, cx| viewer.focus_search(window, cx));

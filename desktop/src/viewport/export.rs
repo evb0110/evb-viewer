@@ -1143,7 +1143,7 @@ impl Viewer {
         _window: &Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let parent = crate::print::dialog_parent(_window);
         #[cfg(windows)]
         let stop = Stop::default();
@@ -1154,7 +1154,7 @@ impl Viewer {
         self.export.running = Some((running, 0, prepared.sheets));
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
             let result = cx.background_executor().spawn(async move {
-                prepared.deliver(printer, #[cfg(windows)] stop, #[cfg(target_os="linux")] parent)
+                prepared.deliver(printer, #[cfg(windows)] stop, #[cfg(any(target_os="linux", windows))] parent)
             }).await;
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.export.running = None;

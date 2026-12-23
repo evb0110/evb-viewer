@@ -39,6 +39,7 @@ pub(crate) use chrome::SharedChrome;
 pub(crate) use controls::{ChoiceRow, RestartState};
 pub(crate) use reader::Readers;
 mod tab;
+pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
 pub use tab::{
     TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
     resolve_tab_lifecycle,
@@ -356,68 +357,9 @@ enum Source {
     Djvu(Djvu),
 }
 
-/// Shared reveal delay for loading indicators across opening, search,
-/// annotations, bookmarks, text review, and scan preview. Fast operations
-/// finishing within 300 ms never flash a loading indicator.
-pub(crate) const LOADING_REVEAL_DELAY: Duration = Duration::from_millis(300);
-
+pub(crate) use crate::ui::motion::DelayedLoading;
 #[cfg(test)]
-thread_local! {
-    /// Set by a test whose readers send no tiles, so that a slow machine shows no indicator.
-    pub(crate) static NO_LOADING_INDICATORS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[derive(Default)]
-pub(crate) struct DelayedLoading {
-    since: Option<Instant>,
-    _timer: Option<Task<()>>,
-}
-
-impl DelayedLoading {
-    /// Updates whether the surface is currently loading and returns `true`
-    /// only once it has been loading continuously for at least
-    /// `LOADING_REVEAL_DELAY`. Arms a single wakeup timer on entry so the
-    /// indicator appears cleanly if loading exceeds 300 ms.
-    pub(crate) fn active<T: 'static>(&mut self, loading: bool, cx: &mut Context<T>) -> bool {
-        if !loading {
-            self.clear();
-            return false;
-        }
-        let since = *self.since.get_or_insert_with(Instant::now);
-        if self.is_shown() {
-            self._timer = None;
-            return true;
-        }
-        if self._timer.is_none() {
-            let remaining = LOADING_REVEAL_DELAY.saturating_sub(since.elapsed());
-            self._timer = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(remaining).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            }));
-        }
-        false
-    }
-
-    pub(crate) fn is_shown(&self) -> bool {
-        #[cfg(test)]
-        if NO_LOADING_INDICATORS.get() {
-            return false;
-        }
-        self.since
-            .is_some_and(|since| since.elapsed() >= LOADING_REVEAL_DELAY)
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.since = None;
-        self._timer = None;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn force_elapsed_for_test(&mut self, elapsed: Duration) {
-        self.since = Instant::now().checked_sub(elapsed).or(Some(Instant::now()));
-        self._timer = None;
-    }
-}
+pub(crate) use crate::ui::motion::{LOADING_REVEAL_DELAY, NO_LOADING_INDICATORS};
 
 impl Source {
     fn unavailable(&self, page: usize) -> bool {
@@ -766,6 +708,7 @@ pub struct Viewer {
     log: Option<Rc<crate::workspace::session::Trace>>,
     last_input: Instant,
     rested: bool,
+    rested_unavailable: bool,
     painted_frames: u64,
     next_document: u64,
     script: std::collections::VecDeque<Step>,
@@ -824,10 +767,10 @@ pub struct Viewer {
     /// Shared 300 ms reveal-delay trackers so fast loads and saves never flash indicators.
     opening_delay: DelayedLoading,
     busy_loading: DelayedLoading,
-    notes_loading: DelayedLoading,
-    bookmarks_loading: DelayedLoading,
-    review_loading: DelayedLoading,
-    scan_loading: DelayedLoading,
+    tab_busy_loading: DelayedLoading,
+    search_loading: DelayedLoading,
+    notes_import: crate::ui::Kept<(u64, u64, bool), ()>,
+    bookmarks_load: crate::ui::Kept<(u64, u64, bool), ()>,
     /// The complete frame on screen, kept for the next page turn or zoom.
     last_complete_frame: Option<HeldFrame>,
     /// The picture before a page turn, zoom or view mode change, shown until
@@ -839,6 +782,9 @@ pub struct Viewer {
     /// Search marks the last paint drew.
     #[cfg(test)]
     painted_marks: usize,
+    /// One-based pages whose GPUI-painted annotations were drawn on the last paint.
+    #[cfg(test)]
+    painted_annotation_pages: Vec<usize>,
 }
 
 /// How long a turn may keep the previous page. A heavy scan can take seconds,
@@ -952,6 +898,7 @@ impl Viewer {
             log,
             last_input: Instant::now(),
             rested: false,
+            rested_unavailable: false,
             painted_frames: 0,
             next_document: 0,
             script: options.script.iter().copied().collect(),
@@ -984,15 +931,17 @@ impl Viewer {
             drawn_place: Default::default(),
             opening_delay: DelayedLoading::default(),
             busy_loading: DelayedLoading::default(),
-            notes_loading: DelayedLoading::default(),
-            bookmarks_loading: DelayedLoading::default(),
-            review_loading: DelayedLoading::default(),
-            scan_loading: DelayedLoading::default(),
+            tab_busy_loading: DelayedLoading::default(),
+            search_loading: DelayedLoading::default(),
+            notes_import: crate::ui::Kept::new(),
+            bookmarks_load: crate::ui::Kept::new(),
             last_complete_frame: None,
             page_turn_hold: None,
             stretched: Default::default(),
             #[cfg(test)]
             painted_marks: 0,
+            #[cfg(test)]
+            painted_annotation_pages: Vec::new(),
         };
         viewer.tab.id = tab_id;
         viewer.scan_init_focus(window, cx);
@@ -1156,6 +1105,17 @@ impl Viewer {
             && now.saturating_duration_since(self.last_input) > Duration::from_secs(4)
     }
 
+    pub(crate) fn has_rested_document(&self) -> bool {
+        let Some(document) = &self.document else {
+            return false;
+        };
+        self.rested
+            && !self.rested_unavailable
+            && !document.source.unavailable(self.page)
+            && !document.tiles.has_refusal_for_page(self.page as u32)
+            && self.health.problem.is_none()
+    }
+
     #[cfg(test)]
     pub(crate) fn rested_for_test(&self) -> bool {
         self.rested
@@ -1164,6 +1124,9 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn set_rested_for_test(&mut self, rested: bool) {
         self.rested = rested;
+        if !rested {
+            self.rested_unavailable = false;
+        }
     }
 
     #[cfg(test)]
@@ -1286,11 +1249,14 @@ impl Viewer {
                     );
                     self.report_open_failure(key, path, cx);
                 }
+                self.controls.recent_click = None;
                 self.open_failed(cx);
                 cx.notify();
                 return;
             }
         };
+        self.controls.recent_click = None;
+        self.planned.clear();
         if matches!(self.status, Status::Opening) {
             let opened_path = self
                 .owner()
@@ -1551,7 +1517,7 @@ impl Viewer {
                                         doc.preview_cached_jpeg_bytes += jpeg.len();
                                         doc.preview_cached_jpegs.insert(page, jpeg);
                                     }
-                                    if viewer.can_warm_preview_cache() {
+                                    if viewer.can_warm_preview_cache(cx) {
                                         viewer.schedule_preview_warm(
                                             crate::preview_cache::PAGE_PACE_DELAY,
                                             cx,
@@ -1581,7 +1547,7 @@ impl Viewer {
                     document.tiles.refuse(key);
                     cx.notify();
                 }
-                if self.can_schedule_preview_warm() {
+                if self.can_schedule_preview_warm(cx) {
                     self.schedule_preview_warm(Duration::from_millis(250), cx);
                 }
                 return;
@@ -1793,6 +1759,9 @@ impl Viewer {
     }
 
     fn close_document(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        // Document closed: clear per-document annotation/bookmark loading state.
+        self.notes_import.forget();
+        self.bookmarks_load.forget();
         self.export = Default::default();
         self.close_optimize();
         self.editor = editor::Editor::default();
@@ -2124,6 +2093,7 @@ impl Viewer {
     fn retire_stretched(&mut self) {
         let mut left = std::mem::take(&mut self.stretched.left);
         left.append(&mut self.rail.stretched.left);
+        left.append(&mut self.scan.rail.stretched.left);
         left.append(&mut self.quiet.shown.left);
         self.retire_unowned(left);
     }
@@ -2132,6 +2102,7 @@ impl Viewer {
     fn holds_picture(&self, image: &Arc<RenderImage>) -> bool {
         self.stretched.holds(image)
             || self.rail.stretched.holds(image)
+            || self.scan.rail.stretched.holds(image)
             || self.quiet.shown.holds(image)
     }
 
@@ -2244,7 +2215,11 @@ impl Viewer {
                 .history
                 .explicit_jump(key, live, self.navigation_rows());
         }
-        self.page = page.clamp(1, count);
+        let target = page.clamp(1, count);
+        if target != self.page {
+            self.hold_picture(false);
+        }
+        self.page = target;
         let anchor = Anchor {
             page: self.geometry_page(self.page),
             page_x_fraction: 0.5,
@@ -2971,13 +2946,19 @@ impl Viewer {
         let settling = self
             .zoom_settles
             .is_some_and(|until| Instant::now() < until);
-        if !settling && self.engine_asks().pages {
+        if !settling && self.engine_asks(cx).pages {
             self.zoom_settles = None;
             self.zoom_timer = None;
             self.plan(&placed, viewport, scale_factor);
             self.send_requests(cx);
         }
         let mut frame = self.frame(&placed, bounds, scale_factor);
+        // A page still opening has one loading mark, and a fast one has none.
+        if self.opening_indicator_shown(cx)
+            || (matches!(self.status, Status::Presenting) && self.opening_active(cx))
+        {
+            frame.shell_labels.clear();
+        }
         self.start_page_turn_deadline(cx);
         self.fade_stretched(&placed, &mut frame, cx);
         if holding && self.page_turn_hold.is_none() {
@@ -3439,10 +3420,10 @@ impl Viewer {
     }
 
     /// The one answer for every request, while something moves or after it.
-    fn engine_asks(&self) -> EngineAsks {
+    fn engine_asks(&self, cx: &gpui::App) -> EngineAsks {
         // The page asks anew at every width of a moving sidebar edge, so one thumbnail at a
         // time goes past it.
-        let resizing = self.sidebar_dragging();
+        let resizing = self.sidebar_dragging(cx);
         EngineAsks {
             // A page that is gone before it is drawn would only hold up the one that stays.
             pages: !self.quiet.passing,
@@ -3460,7 +3441,7 @@ impl Viewer {
     }
 
     fn send_requests(&mut self, cx: &mut Context<Self>) {
-        let asks = self.engine_asks();
+        let asks = self.engine_asks(cx);
         if self.retry_delayed() || !asks.pages {
             return;
         }
@@ -3519,6 +3500,7 @@ impl Viewer {
                     width: key.rect[2],
                     height: key.rect[3],
                     preview: document.tiles.is_thumbnail(&key),
+                    view: document.tiles.unfinished_area(&key),
                     slice: document
                         .changed_pages
                         .get(&key.page)
@@ -3628,12 +3610,16 @@ impl Viewer {
         }
     }
 
-    fn can_schedule_preview_warm(&self) -> bool {
-        self.can_schedule_preview_warm_for_tier(crate::jobs::host_tier())
+    fn can_schedule_preview_warm(&self, cx: &gpui::App) -> bool {
+        self.can_schedule_preview_warm_for_tier(crate::jobs::host_tier(), cx)
     }
 
-    fn can_schedule_preview_warm_for_tier(&self, host_tier: crate::jobs::HostTier) -> bool {
-        if self.engine_asks().idle.is_none()
+    fn can_schedule_preview_warm_for_tier(
+        &self,
+        host_tier: crate::jobs::HostTier,
+        cx: &gpui::App,
+    ) -> bool {
+        if self.engine_asks(cx).idle.is_none()
             || !self.ledger.policy().read_ahead
             || host_tier == crate::jobs::HostTier::Low
             || !self.options.script.is_empty()
@@ -3668,17 +3654,23 @@ impl Viewer {
                     .is_some()))
     }
 
-    fn can_warm_preview_cache(&self) -> bool {
-        self.can_warm_preview_cache_for_tier(crate::jobs::host_tier())
+    fn can_warm_preview_cache(&self, cx: &gpui::App) -> bool {
+        self.can_warm_preview_cache_for_tier(crate::jobs::host_tier(), cx)
     }
 
-    fn can_warm_preview_cache_for_tier(&self, host_tier: crate::jobs::HostTier) -> bool {
-        self.engine_asks().idle.is_some_and(|idle| !idle.is_zero())
-            && self.can_schedule_preview_warm_for_tier(host_tier)
+    fn can_warm_preview_cache_for_tier(
+        &self,
+        host_tier: crate::jobs::HostTier,
+        cx: &gpui::App,
+    ) -> bool {
+        self.engine_asks(cx)
+            .idle
+            .is_some_and(|idle| !idle.is_zero())
+            && self.can_schedule_preview_warm_for_tier(host_tier, cx)
     }
 
     fn schedule_preview_warm(&mut self, delay: Duration, cx: &mut Context<Self>) {
-        if !self.can_schedule_preview_warm() {
+        if !self.can_schedule_preview_warm(cx) {
             return;
         }
         let Some(doc) = self.document.as_mut() else {
@@ -3697,10 +3689,10 @@ impl Viewer {
     }
 
     fn dispatch_next_idle_preview(&mut self, doc_id: u64, cx: &mut Context<Self>) {
-        if !self.can_schedule_preview_warm() {
+        if !self.can_schedule_preview_warm(cx) {
             return;
         }
-        let Some(idle) = self.engine_asks().idle else {
+        let Some(idle) = self.engine_asks(cx).idle else {
             return;
         };
         let anchor = self.page;
@@ -3784,6 +3776,7 @@ impl Viewer {
             width,
             height,
             preview: true,
+            view: None,
             slice: slice.clone(),
         };
         if document
@@ -4149,6 +4142,11 @@ impl Viewer {
             return;
         }
         if refused || document.source.unavailable(self.page) {
+            if matches!(self.status, Status::Presenting) {
+                self.status = Status::Open;
+                return;
+            }
+            self.rested_unavailable = true;
             self.rested = true;
             self.record(json!({"event": "unavailable", "page": self.page}));
             self.advance_script(cx);
@@ -4176,11 +4174,14 @@ impl Viewer {
         // `request_animation_frame()`.
         if matches!(self.status, Status::Presenting) {
             self.status = Status::Open;
+            self.dismiss_start_after_open();
             return;
         }
+        self.rested_unavailable = false;
         self.rested = true;
         crate::application::update::page_ready(cx);
-        if self.can_schedule_preview_warm() {
+        cx.defer(crate::default_app::document_rested);
+        if self.can_schedule_preview_warm(cx) {
             self.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
         }
         let Some(document) = &self.document else {
@@ -4428,23 +4429,70 @@ impl Viewer {
         document.tiles.all_ready(&self.planned)
     }
 
-    /// Keeps the shared 300 ms loading-indicator reveal timers synchronized
-    /// across opening, busy work and scan preview so fast loads never flash.
-    pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
-        let opening_active = application::pending(cx) > 0
+    fn dismiss_start_after_open(&mut self) {
+        self.controls.dismiss_start_after_open();
+    }
+
+    /// Whether this view is waiting on the first visible tiles of a newly opened
+    /// document (so an empty white sheet must not replace the prior Start surface
+    /// or show a premature page number).
+    pub(in crate::viewport) fn presenting_first_picture(&self) -> bool {
+        matches!(self.status, Status::Presenting)
+            && self.health.problem.is_none()
+            && !self.opening_page_ready()
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| !doc.pages.is_empty() && !doc.source.unavailable(self.page))
+    }
+
+    pub(in crate::viewport) fn opening_active(&self, cx: &gpui::App) -> bool {
+        application::pending(cx) > 0
             || matches!(self.status, Status::Opening)
-            || (matches!(self.status, Status::Presenting)
-                && self.health.problem.is_none()
-                && !self.opening_page_ready()
-                && self
-                    .document
-                    .as_ref()
-                    .is_some_and(|doc| !doc.source.unavailable(self.page)));
+            || self.presenting_first_picture()
+    }
+
+    pub(in crate::viewport) fn opening_indicator_shown(&self, cx: &gpui::App) -> bool {
+        self.opening_active(cx) && self.opening_delay.is_shown()
+    }
+
+    pub(in crate::viewport) fn opening_in_progress(&self, cx: &gpui::App) -> bool {
+        matches!(self.status, Status::Opening)
+            || application::pending(cx) > 0
+            || self.presenting_first_picture()
+            || self.controls.picking()
+    }
+
+    pub(in crate::viewport) fn keeping_start_while_opening(&self, cx: &gpui::App) -> bool {
+        self.controls.start_page_shown
+            && ((self.document.is_none()
+                && (matches!(self.status, Status::Opening) || application::pending(cx) > 0))
+                || self.presenting_first_picture())
+    }
+
+    pub(crate) fn tab_busy_active(&self, cx: &gpui::App) -> bool {
+        self.shared().is_some_and(|shared| {
+            let doc = shared.read(cx);
+            doc.saving || doc.paging || doc.correcting || doc.ocr.active()
+        })
+    }
+
+    pub(crate) fn tab_busy_shown(&self, cx: &gpui::App) -> bool {
+        self.tab_busy_active(cx) && self.tab_busy_loading.is_shown()
+    }
+
+    /// Keeps the shared 300 ms loading-indicator reveal timers synchronized
+    /// across opening, busy work, search, dialogs and scan preview so fast loads never flash.
+    pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
+        let opening_active = self.opening_active(cx);
         self.opening_delay.active(opening_active, cx);
         let busy_active = self.raw_busy_or_saving(cx);
         self.busy_loading.active(busy_active, cx);
-        let scan_pending = self.scan_preview_pending();
-        self.scan_loading.active(scan_pending, cx);
+        let tab_busy = self.tab_busy_active(cx);
+        self.tab_busy_loading.active(tab_busy, cx);
+        let searching = self.found().is_some_and(|found| found.searching);
+        self.search_loading.active(searching, cx);
+        crate::assistant::runtime::sync_checking_delay(cx);
     }
 
     fn zoom_label(&self) -> String {
@@ -4516,6 +4564,7 @@ impl Render for Viewer {
         // the opening indicator is never drawn on top of the painted page.
         if matches!(self.status, Status::Presenting) && self.opening_page_ready() {
             self.status = Status::Open;
+            self.dismiss_start_after_open();
         }
         self.sync_loading_delays(cx);
         if self.controls.take_menu_stale() {
@@ -4553,7 +4602,13 @@ impl Render for Viewer {
             self.sidebar_bounds.remove("djvu-banner-convert");
             self.sidebar_bounds.remove("djvu-banner-dismiss");
         }
-        let modal = self.overlay(window, cx);
+        let page_surface = self.page_surface(window, cx);
+        let modal = self.dialog_overlay(window, cx);
+        let (opening_in_area, opening_on_modal) = if page_surface.is_some() && modal.is_none() {
+            (None, opening)
+        } else {
+            (opening, None)
+        };
         let hint = hint_text.map(|hint_text| {
             div()
                 .id("zoom-area-hint")
@@ -4756,21 +4811,47 @@ impl Render for Viewer {
                             });
                             viewer.painted_marks = drawn;
                         });
-                        let viewer = entity.read(cx);
-                        if !frame.held
-                            && let Some(document) = &viewer.document
-                        {
-                            viewer.paint_annotations(window, cx);
-                            viewer.paint_review_highlight(window, theme, cx);
-                            document.text.paint(window, &viewer.search_marks());
-                            viewer.text_pointer(window, &entity);
-                            if let Source::Djvu(view) = &document.source {
-                                for (page, quads, current) in viewer.djvu_marks(view) {
-                                    let color = if current { CURRENT_MARK } else { MARK };
-                                    paint_at(window, view.places[&page], &quads, color);
+                        let painted_annotations = {
+                            let viewer = entity.read(cx);
+                            if let Some(document) = &viewer.document {
+                                if frame.held {
+                                    if !viewer.quiet.on
+                                        && let Some(hold) = viewer
+                                            .page_turn_hold
+                                            .as_ref()
+                                            .filter(|hold| hold.frame.document_id == document.id)
+                                    {
+                                        viewer.paint_held_annotations(
+                                            window,
+                                            &hold.frame.places,
+                                            cx,
+                                        )
+                                    } else {
+                                        Vec::new()
+                                    }
+                                } else {
+                                    let painted = viewer.paint_annotations(window, cx);
+                                    viewer.paint_review_highlight(window, theme, cx);
+                                    document.text.paint(window, &viewer.search_marks());
+                                    viewer.text_pointer(window, &entity);
+                                    if let Source::Djvu(view) = &document.source {
+                                        for (page, quads, current) in viewer.djvu_marks(view) {
+                                            let color = if current { CURRENT_MARK } else { MARK };
+                                            paint_at(window, view.places[&page], &quads, color);
+                                        }
+                                    }
+                                    painted
                                 }
+                            } else {
+                                Vec::new()
                             }
-                        }
+                        };
+                        #[cfg(test)]
+                        entity.update(cx, |viewer, _| {
+                            viewer.painted_annotation_pages = painted_annotations;
+                        });
+                        #[cfg(not(test))]
+                        let _ = painted_annotations;
                         for mut notice in notices {
                             notice.paint(window, cx);
                         }
@@ -4836,7 +4917,7 @@ impl Render for Viewer {
                 )
                 .size_full(),
             )
-            .children(opening)
+            .children(opening_in_area)
             .children(djvu_banner)
             .children(self.scrollbar_page_bubble(theme, cx))
             .children(self.image_controls(cx))
@@ -4919,19 +5000,6 @@ impl Render for Viewer {
             .relative()
             .bg(theme.chrome)
             .text_color(theme.text)
-            .when(self.sidebar_dragging() || self.review_dragging(), |root| {
-                root.child(crate::ui::follow_drag(
-                    gpui::Axis::Horizontal,
-                    cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                        viewer.move_sidebar_drag(event, cx);
-                        viewer.move_review_drag(event, cx);
-                    }),
-                    cx.listener(|viewer, _: &(), _, cx| {
-                        viewer.finish_sidebar_drag(cx);
-                        viewer.finish_review_drag(cx);
-                    }),
-                ))
-            })
             .child(match scan {
                 Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
                 None => div()
@@ -4959,6 +5027,8 @@ impl Render for Viewer {
                     .children(sidebar_overlay),
             })
             .children(hint)
+            .children(page_surface)
+            .children(opening_on_modal)
             .children(modal)
             .children(conversion)
             .children(self.review_menu_layer(cx))
@@ -6306,7 +6376,7 @@ mod tests {
             doc.preview_cache = Some(Arc::new(cache));
             let id = doc.id;
             viewer.rested = true;
-            if !viewer.can_schedule_preview_warm() {
+            if !viewer.can_schedule_preview_warm(cx) {
                 return; // A host with little memory draws no idle previews.
             }
             for (age, queued) in [(900, vec![]), (1100, vec![(1, true)])] {
@@ -6324,29 +6394,39 @@ mod tests {
             let rows = viewer.ledger.policy().thumbnail_in_flight.max(1);
             viewer.rested = true;
             viewer.backdate_last_input_for_test(Duration::from_secs(3));
-            let asks = viewer.engine_asks();
+            let asks = viewer.engine_asks(cx);
             assert!(asks.pages && !asks.rows_first && asks.thumbnails == rows);
             assert!(asks.idle.unwrap() >= Duration::from_secs(3));
 
-            let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-            sidebar.dragging = Some((px(272.0), 272.0));
-            let asks = viewer.engine_asks();
+            let sash_id = viewer.sidebar_sash_id();
+            crate::ui::Sash::set_dragging_for_test(
+                sash_id.clone(),
+                Some(272.0),
+                window.window_handle().window_id(),
+                cx,
+            );
+            let asks = viewer.engine_asks(cx);
             assert!(asks.pages && asks.rows_first && asks.thumbnails == 1);
-            viewer.tab.sidebar.as_mut().unwrap().dragging = None;
+            crate::ui::Sash::set_dragging_for_test(
+                sash_id,
+                None,
+                window.window_handle().window_id(),
+                cx,
+            );
 
             viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
-            assert_eq!(viewer.engine_asks().idle, Some(Duration::ZERO));
+            assert_eq!(viewer.engine_asks(cx).idle, Some(Duration::ZERO));
             viewer.quiet.passing = true;
-            let asks = viewer.engine_asks();
+            let asks = viewer.engine_asks(cx);
             assert!(!asks.pages && asks.thumbnails == 0);
             viewer.rested = false;
-            assert_eq!(viewer.engine_asks().idle, None);
+            assert_eq!(viewer.engine_asks(cx).idle, None);
         });
     }
 
     #[gpui::test]
     fn preview_warming_waits_for_a_rest_and_skips_low_tier(cx: &mut gpui::TestAppContext) {
-        tab::tests::with_reader(cx, |viewer, _, _| {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
             let page_box = PageBox {
                 view_box: [0.0, 0.0, 612.0, 792.0],
                 rotation: 0,
@@ -6368,26 +6448,26 @@ mod tests {
             // Guardrails: warming dispatch is off while not rested or during fast motion,
             // while scheduling the idle timer still arms right after a thumb-drag rest.
             viewer.rested = false;
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
-            assert!(!viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium));
+            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
+            assert!(!viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium, cx));
             viewer.rested = true;
             viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
-            assert!(viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium));
+            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
+            assert!(viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium, cx));
             viewer.drag = None;
-            assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
+            assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
 
             // Low-tier hosts and constrained ledgers never run background preview warming.
             viewer.drag = None;
             viewer.rested = true;
-            assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Low));
+            assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
+            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Low, cx));
             if let Some(doc) = viewer.document.as_mut() {
                 doc.tiles.close(&mut viewer.ledger);
             }
             viewer.ledger = Ledger::new(crate::ledger::Policy::CONSTRAINED);
             assert!(!viewer.ledger.policy().read_ahead);
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::High));
+            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::High, cx));
         });
     }
 
@@ -7038,6 +7118,7 @@ mod tests {
     #[gpui::test]
     fn held_page_turn_draws_no_new_page_mark_and_ends_at_its_limit(cx: &mut gpui::TestAppContext) {
         use crate::selection::{layer::PageData, tests::inventory_partial};
+        cx.executor().allow_parking();
         // The fixture's first word, as a match on page 25.
         let word = inventory_partial()
             .text()
@@ -7138,6 +7219,66 @@ mod tests {
                     Some("11")
                 );
             });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn held_page_turn_keeps_previous_page_sticky_note_until_next_page_arrives(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = tab::tests::editable_tab("held-turn-sticky-note", cx);
+        let mut generation = 1000;
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let document = viewer.document.as_mut().unwrap();
+                let page_box = document.pages[0];
+                document.pages = vec![page_box; 4];
+                document.pages_generation = document.pages_generation.wrapping_add(1);
+                let mut edits = viewer.edit_snapshot().unwrap().1;
+                let mut note_p1 =
+                    crate::pilot_edit::NoteDraft::sticky(0, page_box, [100., 120.], "#ffd400")
+                        .unwrap();
+                note_p1.text = "Page 1 note".into();
+                edits.accept_sticky(note_p1).unwrap();
+                let mut note_p2 =
+                    crate::pilot_edit::NoteDraft::sticky(1, page_box, [100., 120.], "#ffd400")
+                        .unwrap();
+                note_p2.text = "Page 2 note".into();
+                edits.accept_sticky(note_p2).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.view_mode = layout::ViewMode::Single;
+                viewer.continuous = false;
+                viewer.zoom = Zoom::FitHeight;
+                viewer.jump(1);
+            });
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+            window.draw(cx).clear(cx);
+            assert_eq!(view.read(cx).painted_annotation_pages, vec![1]);
+
+            // Turn to page 2: while page 1 is held, page 1's sticky note must stay painted
+            // (never vanishing for a frame and never showing page 2's note over page 1).
+            view.update(cx, |viewer, _| viewer.jump(2));
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).page_turn_hold.is_some());
+            assert_eq!(
+                view.read(cx).painted_annotation_pages,
+                vec![1],
+                "held page must keep its sticky-note icon painted"
+            );
+
+            // Second draw during hold: still page 1's note, zero vanish frames.
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).page_turn_hold.is_some());
+            assert_eq!(view.read(cx).painted_annotation_pages, vec![1]);
+
+            // Deliver page 2's tiles: hold ends and page 2's note paints on the same frame.
+            view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).page_turn_hold.is_none());
+            assert_eq!(view.read(cx).painted_annotation_pages, vec![2]);
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -7853,7 +7994,7 @@ mod tests {
             let doc = viewer.document.as_ref().unwrap();
             assert!(doc.preview_cached_pages.contains(&1));
             assert!(doc.preview_cached_jpegs.contains_key(&1));
-            if viewer.can_warm_preview_cache() {
+            if viewer.can_warm_preview_cache(cx) {
                 assert!(doc._preview_warm_task.is_some());
             }
         });
@@ -8004,5 +8145,958 @@ mod tests {
             viewer.zoom_by(1.25, point(px(100.), px(100.)), Duration::ZERO, cx);
             assert!((viewer.scale(viewer.viewport) - 1.25).abs() < 1e-6);
         });
+    }
+
+    #[gpui::test]
+    fn start_page_stays_painted_while_opening_but_cold_start_keeps_blank(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let options = tab::tests::test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::workspace::session::install(
+                None,
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1000.0, 720.0),
+                cx,
+            );
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(options.clone(), "tab-start".into(), window, cx)
+        });
+        // 1. Initial empty tab renders the Start page.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("start-page").is_some(),
+            "empty tab must render Start page"
+        );
+        // The canvas behind the page leaves the keyboard to a clicked field.
+        let search = cx.debug_bounds("recent-search").unwrap();
+        cx.simulate_click(search.center(), gpui::Modifiers::default());
+        cx.simulate_input("plan");
+        let query = view.read_with(cx, |viewer, cx| viewer.controls.recent_query(cx));
+        assert_eq!(query, "plan");
+        // 2. While Status::Opening or pending queue is active on a tab that showed Start,
+        // the Start page stays painted (no grey blank flash), and after 300ms the
+        // opening indicator appears over it.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.status = Status::Opening;
+                viewer.options.file = Some(PathBuf::from("/tmp/plan.pdf"));
+                viewer.opening_delay.active(true, cx);
+                assert!(viewer.keeping_start_while_opening(cx));
+                assert!(viewer.opening_in_progress(cx));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("start-page").is_some(),
+            "Start page must stay painted while opening from Start"
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer
+                    .opening_delay
+                    .force_elapsed_for_test(LOADING_REVEAL_DELAY);
+                assert!(viewer.opening_indicator(cx).is_some());
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("start-page").is_some());
+
+        // 3. Failure returns to the same Start page cleanly.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.status = Status::Empty;
+                viewer.open_error("errors.file.open", viewer.options.file.clone(), cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("start-page").is_some());
+
+        // 4. A fresh tab that starts opening immediately (app start / CLI) never showed Start,
+        // so it keeps the blank opening look instead of painting the Start page.
+        let (cold_view, cold_cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(options.clone(), "tab-cold".into(), window, cx);
+            viewer.status = Status::Opening;
+            viewer.options.file = Some(PathBuf::from("/tmp/cli.pdf"));
+            viewer
+        });
+        cold_cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(!cold_view.read(cx).keeping_start_while_opening(cx));
+        });
+        assert!(
+            cold_cx.debug_bounds("start-page").is_none(),
+            "tab opening at app start must not paint Start page"
+        );
+    }
+
+    #[gpui::test]
+    fn start_stays_painted_with_delayed_first_tile_until_first_picture_is_ready(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = crate::store::testing::scratch("start-delayed-first-tile");
+        let path = root.join("heavy.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let page = layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let options = tab::tests::test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::workspace::session::install(
+                None,
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1000.0, 720.0),
+                cx,
+            );
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(options.clone(), "tab-start-delayed".into(), window, cx)
+        });
+
+        // 1. Initial empty tab renders the Start page and can be reused by Recent row,
+        //    Open dialog, drop on Start, and Ctrl+O.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("start-page").is_some());
+        assert!(cx.read(|cx| view.read(cx).can_reuse_for_open()));
+
+        // 2. Opening completes metadata parse (accept -> Status::Presenting), but the
+        //    first page's tiles are delayed: Start must stay painted (never a white page),
+        //    while the underlying canvas plans the first page's tiles. Before 300ms, no
+        //    loading mark shows.
+        let req_id_before = cx.read(|cx| view.read(cx).tile_request_id);
+        cx.update(|window, cx| {
+            let opened = cx
+                .global::<crate::workspace::session::Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![page; 4]);
+            view.update(cx, |viewer, cx| {
+                viewer.accept(opened, cx);
+                assert!(matches!(viewer.status, Status::Presenting));
+                assert!(viewer.keeping_start_while_opening(cx));
+                assert!(viewer.opening_in_progress(cx));
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("start-page").is_some(),
+            "Start must stay painted while Status::Presenting awaits the first tile"
+        );
+        assert!(
+            cx.debug_bounds("opening-document").is_none(),
+            "no loading mark before 300ms"
+        );
+        let planned_keys = cx.read(|cx| view.read(cx).planned.clone());
+        assert!(
+            !planned_keys.is_empty(),
+            "canvas beneath Start must plan the first page's tiles during Status::Presenting"
+        );
+
+        // 3. After 300ms with the first tile still delayed: Start stays painted with
+        //    one loading mark over it (never a white page with Opening document...).
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer
+                    .opening_delay
+                    .force_elapsed_for_test(LOADING_REVEAL_DELAY);
+                assert!(viewer.keeping_start_while_opening(cx));
+                assert!(viewer.opening_indicator_shown(cx));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("start-page").is_some(),
+            "Start must still be painted after 300ms while waiting for the first tile"
+        );
+        assert!(
+            cx.debug_bounds("opening-document").is_some(),
+            "one loading mark must show over Start after 300ms"
+        );
+
+        // 4. Once the delayed first tiles upload, Start and the loading mark leave on
+        //    that exact frame and the painted document takes over.
+        let tile_image = Arc::new(RenderImage::new([image::Frame::new(
+            image::RgbaImage::from_pixel(4, 4, image::Rgba([240, 240, 240, 255])),
+        )]));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let ledger = &mut viewer.ledger;
+                let doc = viewer.document.as_mut().expect("document");
+                for req_id in (req_id_before + 1)..=viewer.tile_request_id {
+                    if let tiles::Delivery::Ready(key) = doc.tiles.delivered(req_id, true, ledger) {
+                        doc.tiles.uploaded(&key, Arc::clone(&tile_image), ledger);
+                    }
+                }
+                for _ in 0..planned_keys.len() {
+                    viewer.tile_request_id = viewer.tile_request_id.wrapping_add(1);
+                    let Some(key) = doc
+                        .tiles
+                        .next_visible_request(viewer.tile_request_id, ledger)
+                    else {
+                        break;
+                    };
+                    let _ = doc.tiles.delivered(viewer.tile_request_id, true, ledger);
+                    doc.tiles.uploaded(&key, Arc::clone(&tile_image), ledger);
+                }
+                assert!(viewer.opening_page_ready());
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("start-page").is_none(),
+            "Start must leave on the frame the first picture is ready"
+        );
+        assert!(
+            cx.debug_bounds("opening-document").is_none(),
+            "loading mark must dismiss on the frame the first picture is ready"
+        );
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(matches!(viewer.status, Status::Open));
+            assert!(!viewer.keeping_start_while_opening(cx));
+            assert!(!viewer.controls.start_page_shown);
+        });
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn an_opening_page_never_swaps_its_number_for_the_opening_indicator(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            viewer.status = Status::Presenting;
+            viewer.rested = false;
+            // Before 300ms the sheet stays plain: no mark is swapped for another.
+            viewer.sync_loading_delays(cx);
+            assert!(!viewer.opening_indicator_shown(cx));
+            let early = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(early.shell_labels.is_empty());
+
+            // After 300ms the opening indicator is the only mark.
+            viewer
+                .opening_delay
+                .force_elapsed_for_test(LOADING_REVEAL_DELAY);
+            assert!(viewer.opening_indicator_shown(cx));
+            assert!(viewer.opening_indicator(cx).is_some());
+            let loading = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(
+                loading.shell_labels.is_empty(),
+                "page number must not paint underneath the opening indicator"
+            );
+
+            // When not presenting/opening (e.g. Status::Open scrolling to an unrendered page),
+            // opening_indicator is off and the shell page number works as before.
+            viewer.status = Status::Open;
+            viewer.sync_loading_delays(cx);
+            assert!(!viewer.opening_indicator_shown(cx));
+            let open_shell = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(
+                open_shell.shell_labels.first().map(|(_, l)| l.as_ref()),
+                Some("1")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn refused_first_page_ends_opening_shows_error_card_and_blocks_default_app_offer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, window, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            viewer.status = Status::Presenting;
+            viewer.rested = false;
+            viewer.sync_loading_delays(cx);
+            viewer
+                .opening_delay
+                .force_elapsed_for_test(LOADING_REVEAL_DELAY);
+            assert!(viewer.opening_indicator_shown(cx));
+
+            let initial = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(initial.refused.is_empty());
+            let first_key = viewer.planned.first().cloned().expect("planned first tile");
+            viewer
+                .document
+                .as_mut()
+                .expect("document")
+                .tiles
+                .refuse(first_key);
+
+            // First paint with the refused page shows the error card and ends Presenting.
+            let frame1 = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(
+                frame1.refused.len(),
+                1,
+                "error card must be placed for page 1"
+            );
+            viewer.painted(Vec::new(), !frame1.refused.is_empty(), window, cx);
+            assert!(
+                matches!(viewer.status, Status::Open),
+                "refused first page must leave Status::Presenting"
+            );
+
+            // Next render dismisses the opening indicator while keeping the error card.
+            viewer.sync_loading_delays(cx);
+            assert!(
+                !viewer.opening_indicator_shown(cx),
+                "opening indicator must not remain over a refused page error card"
+            );
+            let frame2 = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(frame2.refused.len(), 1, "error card must remain visible");
+            viewer.painted(Vec::new(), !frame2.refused.is_empty(), window, cx);
+            assert!(viewer.rested);
+            assert!(
+                !viewer.has_rested_document(),
+                "default-app offer must not treat a refused page as a shown document"
+            );
+
+            // An unavailable DjVu page likewise ends Status::Presenting and keeps has_rested_document false.
+            let (mut djvu, _) = Djvu::new(crate::engine::DjvuDocument {
+                epoch: 0,
+                doc_type: "bundled".into(),
+                pages: vec![
+                    None,
+                    Some(crate::engine::DjvuPageSize {
+                        width: 1000,
+                        height: 1400,
+                        dpi: 300,
+                        rotation: 0,
+                    }),
+                ],
+                page_count: 2,
+            })
+            .expect("djvu with unavailable page 1");
+            djvu.refuse(1);
+            viewer.document.as_mut().expect("document").source = Source::Djvu(djvu);
+            viewer.status = Status::Presenting;
+            viewer.rested = false;
+            viewer.rested_unavailable = false;
+            viewer.painted(Vec::new(), false, window, cx);
+            assert!(matches!(viewer.status, Status::Open));
+            viewer.sync_loading_delays(cx);
+            assert!(!viewer.opening_indicator_shown(cx));
+            viewer.painted(Vec::new(), false, window, cx);
+            assert!(viewer.rested);
+            assert!(
+                !viewer.has_rested_document(),
+                "default-app offer must not treat an unavailable page as a shown document"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn zoom_6400_on_a0_and_1000_page_document_keeps_exact_hit_selection_and_annotation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::selection::{layer::PageData, tests::inventory_partial};
+
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            // 1. A0 landscape page at 6400% on 2x HiDPI.
+            let a0 = PageBox {
+                view_box: [0.0, 0.0, 3370.39, 2383.94],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![a0];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            }
+            viewer.zoom = Zoom::Manual(layout::ZOOM_MAX);
+            viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(viewer.zoom_percent(), 6400);
+            let geometry = viewer.geometry.clone().unwrap();
+            let placed = viewer.place(&geometry, 2.0);
+            assert_eq!(placed.len(), 1);
+            assert_eq!(placed[0].raster, (431_409, 305_144));
+            assert!(!viewer.planned.is_empty());
+
+            // 2. 1000-page document at 6400%, jumped to page 1000:
+            // click hit test, text selection, scrollbar, and annotation coordinates stay exact.
+            let letter = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![letter; 1000];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                doc.text = Default::default();
+            }
+            viewer.continuous = true;
+            viewer.zoom = Zoom::Manual(layout::ZOOM_MAX);
+            viewer.jump(1000);
+            viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(viewer.page, 1000);
+            assert_eq!(viewer.zoom_percent(), 6400);
+            // Position page 1000 around PDF point (120, 700) in the center of the viewport.
+            let geometry = viewer.geometry.clone().unwrap();
+            let anchor = Anchor {
+                page: 1000,
+                page_x_fraction: 120.0 / 612.0,
+                page_y_fraction: (792.0 - 700.0) / 792.0,
+                viewport_x_fraction: 0.5,
+                viewport_y_fraction: 0.5,
+                affinity: layout::Affinity::Center,
+                row_gap_fraction: None,
+                pointer_y: None,
+            };
+            viewer.scroll = geometry.scroll_for_anchor(&anchor, None);
+            viewer.prepare(bounds, 2.0, false, cx);
+
+            let place = viewer
+                .document
+                .as_ref()
+                .unwrap()
+                .text
+                .placement(1000)
+                .expect("page 1000 placement");
+            let [a, b, c, d, e, f] = place.matrix;
+            let click = point(
+                px((a * 120.0 + c * 700.0 + e) as f32),
+                px((b * 120.0 + d * 700.0 + f) as f32),
+            );
+            let hit = viewer.point_hit(click).expect("hit on page 1000 at 6400%");
+            assert_eq!(hit.page, 1000);
+            assert!(
+                (hit.page_point[0] - 120.0).abs() < 0.05
+                    && (hit.page_point[1] - 700.0).abs() < 0.05,
+                "expected PDF (120, 700), got {:?}",
+                hit.page_point
+            );
+
+            // Text selection on page 1000 at 6400%.
+            {
+                let text = &mut viewer.document.as_mut().unwrap().text;
+                for read in 1..=4 {
+                    if text.request(read, 1000).is_some() {
+                        text.receive(read, read, Some(PageData::Text(inventory_partial())));
+                    }
+                }
+                let start = point(
+                    px((a * 110.0 + c * 700.0 + e) as f32),
+                    px((b * 110.0 + d * 700.0 + f) as f32),
+                );
+                let end = point(
+                    px((a * 130.0 + c * 700.0 + e) as f32),
+                    px((b * 130.0 + d * 700.0 + f) as f32),
+                );
+                text.begin(start, 1);
+                text.extend(end);
+                text.release(end);
+                assert!(
+                    text.has_selection(),
+                    "text selection must work on page 1000 at 6400%"
+                );
+            }
+            // Scrollbar at page 1000 stays valid.
+            assert!(viewer.scrollbar_at(point(px(1195.0), px(400.0))).is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn class1_old_content_stays_across_jumps_history_and_modal_dialogs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::navigation::Step;
+        cx.executor().allow_parking();
+        // 1. reveal_at and Back/Forward navigate must hold the complete frame in single-page mode.
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            viewer.continuous = false;
+            let key_frame = viewer.prepare(bounds, 1.0, false, cx);
+            assert!(key_frame.pages.len() == 1);
+            // Seed a complete frame on page 1 so hold_picture has content to keep.
+            let doc_id = viewer.document.as_ref().unwrap().id;
+            viewer.last_complete_frame = Some(HeldFrame {
+                document_id: doc_id,
+                zoom: 1.0,
+                places: Vec::new(),
+                pages: key_frame.pages.clone(),
+                images: Vec::new(),
+            });
+            viewer.reveal_at(3, 0.25, cx);
+            assert_eq!(viewer.page, 3);
+            assert!(
+                viewer.page_turn_hold.is_some(),
+                "reveal_at to another page must hold the prior picture instead of flashing white"
+            );
+            // Settle page 3 and navigate Back to page 1.
+            viewer.clear_page_turn_hold();
+            viewer.last_complete_frame = Some(HeldFrame {
+                document_id: doc_id,
+                zoom: 1.0,
+                places: Vec::new(),
+                pages: key_frame.pages.clone(),
+                images: Vec::new(),
+            });
+            viewer.navigate(Step::Back, cx);
+            assert_eq!(viewer.page, 1);
+            assert!(
+                viewer.page_turn_hold.is_some(),
+                "Back navigation to another page must hold the prior picture instead of flashing white"
+            );
+        });
+
+        // 2. Opening a modal dialog over Settings keeps Settings painted behind the scrim.
+        let options = tab::tests::test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::workspace::session::install(
+                None,
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1280.0, 800.0),
+                cx,
+            );
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(options.clone(), "tab-class1-modal".into(), window, cx);
+            viewer.open_settings_page(window, cx);
+            viewer
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("settings-page").is_some());
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_updates_dialog(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("settings-page").is_some(),
+            "Settings page must stay painted behind a modal dialog scrim instead of blanking to grey"
+        );
+        let _ = view;
+    }
+
+    #[gpui::test]
+    fn class2_loading_marks_obey_300ms_delay_and_never_duplicate(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        // 1. DelayedLoading stays hidden before 300ms, shows at 300ms, and obeys NO_LOADING_INDICATORS.
+        let mut delay = DelayedLoading::default();
+        assert!(!delay.is_shown());
+        delay.force_elapsed_for_test(LOADING_REVEAL_DELAY - Duration::from_millis(1));
+        assert!(!delay.is_shown());
+        delay.force_elapsed_for_test(LOADING_REVEAL_DELAY);
+        assert!(delay.is_shown());
+        NO_LOADING_INDICATORS.set(true);
+        assert!(!delay.is_shown());
+        NO_LOADING_INDICATORS.set(false);
+        assert!(delay.is_shown());
+
+        // 2. Search loading and tab_busy_shown stay hidden before 300ms and show at 300ms.
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.sync_loading_delays(cx);
+            assert!(!viewer.search_loading.is_shown());
+            assert!(!viewer.tab_busy_shown(cx));
+            viewer.search_loading.active(true, cx);
+            assert!(!viewer.search_loading.is_shown());
+            viewer
+                .search_loading
+                .force_elapsed_for_test(LOADING_REVEAL_DELAY);
+            assert!(viewer.search_loading.is_shown());
+        });
+
+        // 3. Scan preview loading stays hidden before 300ms and never renders a second ProgressBar under the spinner.
+        let (_dir, view, cx) = tab::tests::editable_tab("class2-scan-loading", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("scan-preview-loading").is_none(),
+            "scan preview loading must stay plain before 300ms"
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer
+                    .scan
+                    .preview
+                    .force_waiting_elapsed_for_test(LOADING_REVEAL_DELAY);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("scan-preview-loading-progress").is_none(),
+            "scan preview loading must not draw a second ProgressBar under the spinner"
+        );
+    }
+
+    #[gpui::test]
+    fn class3_focus_rings_have_unclipped_clearance_across_surfaces_scales_themes_and_locales(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::catalog::{LANGUAGES, Strings, language};
+        use crate::ui::tokens;
+
+        // Pick the language with the longest translated UI labels from LANGUAGES.
+        let longest_code = LANGUAGES
+            .iter()
+            .enumerate()
+            .max_by_key(|(ix, _)| {
+                let s = Strings::new(*ix);
+                s.text("settings.title").len()
+                    + s.text("pageNumbering.numberPages").len()
+                    + s.text("ocr.languagePicker.groups.installed").len()
+                    + s.text("annotations.drawThickness").len()
+            })
+            .expect("LANGUAGES non-empty")
+            .1
+            .0;
+
+        let matrix = [
+            (1.0_f32, false, "en"),
+            (1.25_f32, true, "en"),
+            (1.5_f32, false, longest_code),
+        ];
+
+        // 1. Settings page across scales, themes, and locales.
+        let options = tab::tests::test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::workspace::session::install(
+                None,
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1280.0, 800.0),
+                cx,
+            );
+        });
+        let (settings_view, settings_cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(options.clone(), "tab-class3-settings".into(), window, cx);
+            viewer.open_settings_page(window, cx);
+            viewer
+        });
+        settings_cx.simulate_resize(size(px(1280.0), px(800.0)));
+        for (scale, dark, lang_code) in matrix {
+            settings_cx.update(|window, cx| {
+                cx.update_global::<Settings, _>(|settings, _| {
+                    settings.active.dark = dark;
+                    settings.active.strings = Strings::new(language(lang_code));
+                    settings.active.set_scale_override_for_test(Some(scale));
+                });
+                settings_view.update(cx, |_, cx| cx.notify());
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            let ring = px(tokens::FOCUS_RING_WIDTH * scale);
+            let grid = settings_cx
+                .debug_bounds("settings-grid")
+                .expect("settings-grid");
+            let general = settings_cx
+                .debug_bounds("settings-section-general")
+                .expect("settings-section-general");
+            assert!(
+                general.left() - grid.left() >= ring && grid.right() - general.right() >= ring,
+                "settings-grid must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: grid={grid:?} general={general:?}"
+            );
+        }
+        let _ = settings_view;
+
+        // 2. Sidebar Annotations panel + inspector + Pages numbering form at 100%, 125%, 150%.
+        let (dir, view, cx) = tab::tests::editable_tab("class3-sidebar-ocr", cx);
+        cx.simulate_resize(size(px(1280.0), px(800.0)));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut meta = edits.metadata().clone();
+                meta.labels = Some(crate::history::metadata::normalize(
+                    &[],
+                    viewer.pages().len() as u32,
+                ));
+                edits.set_metadata(meta).unwrap();
+                viewer.commit_edits(edits, cx);
+            });
+        });
+        for (scale, dark, lang_code) in matrix {
+            let ring = px(tokens::FOCUS_RING_WIDTH * scale);
+            cx.update(|window, cx| {
+                cx.update_global::<Settings, _>(|settings, _| {
+                    settings.active.dark = dark;
+                    settings.active.strings = Strings::new(language(lang_code));
+                    settings.active.set_scale_override_for_test(Some(scale));
+                });
+                view.update(cx, |viewer, cx| {
+                    if viewer.tab.sidebar.as_ref().is_none_or(|s| !s.open) {
+                        viewer.toggle_sidebar(window, cx);
+                    }
+                    viewer.show_sidebar_panel(tab::Panel::Annotations, window, cx);
+                    viewer.arm(editor::Tool::Draw, cx);
+                });
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            let panel = cx
+                .debug_bounds("annotations-panel")
+                .expect("annotations-panel");
+            let tools = cx
+                .debug_bounds("annotations-tools-slot")
+                .expect("annotations-tools-slot");
+            assert!(
+                tools.left() - panel.left() >= ring && panel.right() - tools.right() >= ring,
+                "annotations-panel must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: panel={panel:?} tools={tools:?}"
+            );
+            let inspector = cx
+                .debug_bounds("annotation-inspector-body")
+                .expect("annotation-inspector-body");
+            let content = cx
+                .debug_bounds("annotation-inspector-content")
+                .expect("annotation-inspector-content");
+            assert!(
+                content.left() - inspector.left() >= ring
+                    && inspector.right() - content.right() >= ring
+                    && content.top() - inspector.top() >= ring,
+                "annotation-inspector-body must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: inspector={inspector:?} content={content:?}"
+            );
+
+            // Switch to Pages panel and open Number Pages form.
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.show_sidebar_panel(tab::Panel::Pages, window, cx);
+                    if viewer
+                        .tab
+                        .sidebar
+                        .as_ref()
+                        .is_none_or(|s| !s.numbering_open)
+                    {
+                        viewer.toggle_sidebar_numbering(cx);
+                    }
+                });
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            let num_body = cx
+                .debug_bounds("sidebar-number-pages-body")
+                .expect("sidebar-number-pages-body");
+            let num_form = cx
+                .debug_bounds("sidebar-number-pages-form")
+                .expect("sidebar-number-pages-form");
+            assert!(
+                num_form.left() - num_body.left() >= ring
+                    && num_body.right() - num_form.right() >= ring
+                    && num_form.top() - num_body.top() >= ring,
+                "sidebar-number-pages-body must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: body={num_body:?} form={num_form:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn class4_whole_page_base_survives_revision_rotation_and_scan_rail_fades_stretched(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ledger::{Ledger, Policy};
+        use crate::tiles::{PageReveal, TileKey, Tiles};
+
+        // 1. A whole-page base from a prior revision OR prior rotation still backs a partial
+        // zoomed-in stand-in when zooming out instead of painting a partial patch on white paper.
+        for (base_rev, base_rot, partial_rev, partial_rot, target_rev, target_rot) in [
+            ("r1", 0u16, "r2", 0u16, "r2", 0u16),
+            ("r1", 0u16, "r1", 90u16, "r1", 90u16),
+        ] {
+            let mut ledger = Ledger::new(Policy::CONSTRAINED);
+            let mut tiles: Tiles<u32> = Tiles::default();
+            let whole = TileKey {
+                document: 1,
+                page: 1,
+                revision: Arc::from(base_rev),
+                appearance: 0,
+                rotation: base_rot,
+                scale: 1000,
+                raster: (600, 800),
+                rect: [0, 0, 600, 800],
+            };
+            tiles.plan(vec![whole.clone()], &mut ledger);
+            let _ = tiles.next_request(1, &ledger);
+            let _ = tiles.delivered(1, true, &mut ledger);
+            tiles.uploaded(&whole, 10, &mut ledger);
+            tiles.painted(&whole, &mut ledger);
+            tiles.frame_painted(&mut ledger);
+
+            // Zoom in: only a partial corner tile is rendered at the new revision/rotation.
+            let partial = TileKey {
+                document: 1,
+                page: 1,
+                revision: Arc::from(partial_rev),
+                appearance: 0,
+                rotation: partial_rot,
+                scale: 4000,
+                raster: (2400, 3200),
+                rect: [0, 0, 512, 512],
+            };
+            tiles.plan(vec![partial.clone()], &mut ledger);
+            let _ = tiles.next_request(2, &ledger);
+            let _ = tiles.delivered(2, true, &mut ledger);
+            tiles.uploaded(&partial, 20, &mut ledger);
+            tiles.painted(&partial, &mut ledger);
+            tiles.frame_painted(&mut ledger);
+
+            // Zoom out to a new whole-page target while its tiles are still pending.
+            let target = TileKey {
+                document: 1,
+                page: 1,
+                revision: Arc::from(target_rev),
+                appearance: 0,
+                rotation: target_rot,
+                scale: 1200,
+                raster: (720, 960),
+                rect: [0, 0, 720, 960],
+            };
+            tiles.plan(vec![target.clone()], &mut ledger);
+            let page_keys = [target.clone()];
+            let PageReveal::StandIns(stand_ins) = tiles.reveal_page(&target, &page_keys) else {
+                panic!("expected StandIns while target is pending");
+            };
+            let ids: Vec<u32> = stand_ins.iter().map(|(_, v)| **v).collect();
+            assert_eq!(
+                ids,
+                vec![10, 20],
+                "whole-page base (10) must paint beneath partial stand-in (20) across revision/rotation change"
+            );
+        }
+
+        // 2. Scan Cleanup thumbnail rail keeps stretched thumbnails across widening and fades them cleanly.
+        let narrow = Bounds::new(point(px(0.), px(0.)), size(px(180.), px(600.)));
+        let wide = Bounds::new(point(px(0.), px(0.)), size(px(360.), px(600.)));
+        let deliver_all_rail = |viewer: &mut Viewer, mut seq: u64, px_size: u32| {
+            let doc = viewer.document.as_mut().unwrap();
+            while let Some(k) = doc.tiles.next_rail_request(seq, &viewer.ledger) {
+                let _ = doc.tiles.delivered(seq, true, &mut viewer.ledger);
+                let img = Arc::new(gpui::RenderImage::new([image::Frame::new(
+                    image::RgbaImage::new(px_size, px_size),
+                )]));
+                doc.tiles.uploaded(&k, img, &mut viewer.ledger);
+                doc.tiles.painted(&k, &mut viewer.ledger);
+                seq += 1;
+            }
+        };
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.prepare_scan_rail(narrow, 2.0, cx);
+            let narrow_key = viewer.scan.rail.items[0].key.clone().unwrap();
+            deliver_all_rail(viewer, 300, 4);
+            assert!(viewer.fade_scan_rail(2.0, cx).is_empty());
+            assert!(viewer.scan.rail.stretched.is_empty());
+
+            // Widen rail: narrow thumbnails are stretched and retained in scan.rail.stretched.
+            viewer.prepare_scan_rail(wide, 2.0, cx);
+            let wide_key = viewer.scan.rail.items[0].key.clone().unwrap();
+            assert_ne!(wide_key.raster, narrow_key.raster);
+            assert!(viewer.fade_scan_rail(2.0, cx).is_empty());
+            assert!(
+                !viewer.scan.rail.stretched.is_empty(),
+                "widening scan rail must hold stretched thumbnail until sharp replacement arrives"
+            );
+            let held = Arc::clone(&viewer.scan.rail.stretched.get_mut(1).unwrap().images[0].1);
+            assert!(viewer.holds_picture(&held));
+
+            // Deliver sharp wide thumbnails: fade starts cleanly and completes after SHARPEN_FADE.
+            deliver_all_rail(viewer, 400, 8);
+            let visible_count = viewer
+                .scan
+                .rail
+                .items
+                .iter()
+                .filter(|item| item.visible)
+                .count();
+            let start_fade = viewer.fade_scan_rail(2.0, cx);
+            assert_eq!(start_fade.len(), visible_count);
+            assert!(start_fade.iter().all(|(op, _)| *op == 1.0));
+            cx.background_executor().advance_clock(SHARPEN_FADE);
+            assert!(viewer.fade_scan_rail(2.0, cx).is_empty());
+            assert!(viewer.scan.rail.stretched.is_empty());
+            viewer.retire_stretched();
+            assert!(!viewer.holds_picture(&held));
+        });
+    }
+
+    #[test]
+    fn class5_arbitrary_limits_are_raised_and_shared_across_surfaces() {
+        use crate::layout::{ZOOM_MAX, ZOOM_MIN};
+        use crate::scan::settings::MARGIN_MAX_MM;
+        use crate::shell::settings::{
+            ASSISTANT_WIDTH_MAX, AnnotationStyles, PANEL_WIDTH_MAX, SIDEBAR_WIDTH_MAX,
+            STROKE_WIDTH_MAX, STROKE_WIDTH_MIN, TEXT_SIZE_MAX, TEXT_SIZE_MIN,
+        };
+        use crate::workspace::{navigation, recent};
+
+        // 1. Annotation style ranges match native/pdf-page-ops instead of arbitrary small caps.
+        assert_eq!((TEXT_SIZE_MIN, TEXT_SIZE_MAX), (4.0, 512.0));
+        assert_eq!((STROKE_WIDTH_MIN, STROKE_WIDTH_MAX), (0.5, 200.0));
+        let wide_styles = AnnotationStyles {
+            ink_thickness: 64.0,
+            text_size: 240.0,
+            shape_stroke_width: 32.0,
+            ..AnnotationStyles::default()
+        }
+        .normalized();
+        assert_eq!(wide_styles.ink_thickness, 64.0);
+        assert_eq!(wide_styles.text_size, 240.0);
+        assert_eq!(wide_styles.shape_stroke_width, 32.0);
+        assert_eq!(styles::TEXT_SIZE.min, TEXT_SIZE_MIN);
+        assert_eq!(styles::TEXT_SIZE.max, TEXT_SIZE_MAX);
+
+        // 2. All docked side panels share PANEL_WIDTH_MAX = 1200 and wide thumbnail raster caps.
+        assert_eq!(
+            crate::shell::settings::clamp_panel_width(
+                Some(1150.0),
+                crate::shell::settings::SIDEBAR_WIDTH_MIN,
+                SIDEBAR_WIDTH_MAX,
+                crate::shell::settings::SIDEBAR_WIDTH_DEFAULT,
+            ),
+            1150.0
+        );
+        assert_eq!(SIDEBAR_WIDTH_MAX, PANEL_WIDTH_MAX);
+        assert_eq!(ASSISTANT_WIDTH_MAX, PANEL_WIDTH_MAX);
+        assert_eq!(review::REVIEW_WIDTH_MAX, PANEL_WIDTH_MAX as f32);
+        assert!(thumbnails::raster_width_bucket(900.0, 2.0) <= thumbnails::MAX_THUMBNAIL_RASTER_PX);
+
+        // 3. Scan Cleanup preview shares the reader's zoom range (10%..=6400%).
+        assert_eq!(crate::layout::clamp_manual_zoom(48.0), 48.0);
+        assert_eq!(ZOOM_MIN, 0.1);
+        assert_eq!(ZOOM_MAX, 64.0);
+
+        // 4. Recent Files, Back/Forward history, and Scan Cleanup margins exceed their old caps.
+        assert!(std::hint::black_box(recent::LIMIT) >= 50);
+        assert!(std::hint::black_box(navigation::MAX_ENTRIES) >= 200);
+        assert_eq!(80.0_f64.clamp(0.0, MARGIN_MAX_MM), 80.0);
     }
 }

@@ -31,6 +31,10 @@ pub struct AgentTab {
     pub instance: Option<u64>,
     /// Changes with every edit, undo, Save or reopen of the document.
     pub revision: Option<String>,
+    /// What the document says (`PilotEdit::content`): a Save leaves it alone, the user's edits do not.
+    pub content: Option<String>,
+    /// The view is reading new bytes of the same document, as after a Save.
+    pub reopening: bool,
     /// The bytes this view reads, and the engine revision they have.
     pub read: Option<(PathBuf, String)>,
 }
@@ -151,6 +155,8 @@ impl Viewer {
             }),
             instance: shared.map(|s| s.key),
             revision: document.map(|d| format!("{}#{generation}", d.revision)),
+            content: shared.map(|s| s.edits.as_ref().map_or(0, PilotEdit::content).to_string()),
+            reopening: self.reopening(),
             read: document
                 .zip(shared)
                 .map(|(d, s)| (s.view_path(), d.revision.to_string())),

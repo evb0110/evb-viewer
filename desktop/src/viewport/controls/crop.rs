@@ -12,7 +12,8 @@ use crate::{
     pilot_edit::Margins,
     shell::{catalog::Strings, settings::Settings, theme::Theme},
     ui::{
-        self, DialogButton, NumberChanged, NumberCommitted, NumberField, NumberFieldConfig, tokens,
+        self, DialogButton, Kept, NumberChanged, NumberCommitted, NumberField, NumberFieldConfig,
+        tokens,
     },
     viewport::unit::Unit,
 };
@@ -71,6 +72,8 @@ pub(in crate::viewport) struct CropDialog {
     unit: Unit,
     /// Full page geometry for the drawn page (`mediaBox`, `cropBox`, `rotation`, `userUnit`).
     geometry: Option<Box<Geometry>>,
+    /// Background read of full page geometry when finishing the selection drag.
+    geometry_read: Kept<(usize, u64), ()>,
     /// The command's revision and original selection stay fixed while the dialog is open.
     targets: Targets,
     scope: Scope,
@@ -108,6 +111,7 @@ impl CropDialog {
             margins_pt: [0.0; 4],
             unit: Unit::Pt,
             geometry,
+            geometry_read: Kept::new(),
             targets,
             scope,
             range: String::new(),
@@ -982,8 +986,7 @@ impl Viewer {
                                 .line_height(relative(tokens::LINE_HEIGHT_SM))
                                 .text_color(theme.text)
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                    window.prevent_default();
-                                    window.focus(&focus_handle, cx);
+                                    ui::focus_on_press(&focus_handle, window, cx);
                                 })
                                 .child(label.clone()),
                         )

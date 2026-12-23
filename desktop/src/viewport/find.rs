@@ -675,6 +675,7 @@ mod tests {
     ) {
         use super::super::tab::Panel;
         use gpui::Focusable;
+        cx.executor().allow_parking();
         super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
             // Opening the sidebar normally lands on Pages without mixing Search into it.
             viewer.toggle_sidebar(window, cx);
@@ -721,6 +722,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use gpui::Focusable;
+        cx.executor().allow_parking();
         let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-panel-a11y", cx);
         cx.update(|window, cx| {
             window.activate_window();
@@ -824,6 +826,7 @@ mod tests {
     fn search_panel_puts_step_carets_inside_field_and_search_button_beside_options(
         cx: &mut gpui::TestAppContext,
     ) {
+        cx.executor().allow_parking();
         let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-layout", cx);
         cx.update(|window, cx| {
             window.activate_window();
@@ -867,6 +870,7 @@ mod tests {
     fn rendered_surfaces_expose_accessible_names_on_all_buttons_and_tabs(
         cx: &mut gpui::TestAppContext,
     ) {
+        cx.executor().allow_parking();
         let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("a11y-names-guard", cx);
         cx.simulate_accessibility_activation();
         let check_tree = |surface: &str, window: &gpui::Window| {

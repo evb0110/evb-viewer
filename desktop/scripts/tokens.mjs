@@ -378,7 +378,7 @@ export function resolveTokens(css) {
     const { light, dark } = readModes(css);
     const tokens = [];
     for (const name of light.keys()) {
-        if (!name.startsWith(PREFIX)) {
+        if (!name.startsWith(PREFIX) || name.startsWith(`${PREFIX}editor-sash-`)) {
             continue;
         }
         const [lightValue, darkValue] = [expand(light, light.get(name) ?? ''), expand(dark, dark.get(name) ?? '')];

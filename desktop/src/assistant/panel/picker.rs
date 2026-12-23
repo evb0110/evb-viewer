@@ -1168,7 +1168,7 @@ fn render_picker_content(
             theme.border
         })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            window.focus(&search_focus_click, cx);
+            crate::ui::focus_on_press(&search_focus_click, window, cx);
         })
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             let mods = &event.keystroke.modifiers;
@@ -1506,7 +1506,11 @@ fn render_picker_content(
             .and_then(|inst| cx.global::<Assistant>().catalogs.get(&inst.id))
             .cloned();
         match catalog_state {
-            Some(Catalog::Checking) if !snapshot.is_searching && snapshot.tab != FAVORITES_TAB => {
+            Some(Catalog::Checking)
+                if !snapshot.is_searching
+                    && snapshot.tab != FAVORITES_TAB
+                    && runtime::checking_indicator_shown(cx) =>
+            {
                 list_box = list_box.child(
                     div()
                         .id("assistant-picker-checking")

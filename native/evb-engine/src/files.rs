@@ -10,6 +10,10 @@ pub(super) struct Files<'a> {
     root: PathBuf,
     // Keep the active decoder's handle open without retaining every file in a book.
     current: RefCell<Option<(usize, File)>>,
+    // Reuse read handles for scratch/output verification so positional reads do not
+    // reopen the file on every object.
+    output_read: RefCell<Option<File>>,
+    scratch_read: RefCell<Option<(String, File)>>,
 }
 
 impl<'a> Files<'a> {
@@ -18,10 +22,14 @@ impl<'a> Files<'a> {
             inputs,
             root: scratch.into(),
             current: RefCell::new(None),
+            output_read: RefCell::new(None),
+            scratch_read: RefCell::new(None),
         }
     }
 
     pub fn prepare(&mut self, id: &str) -> io::Result<()> {
+        self.output_read.borrow_mut().take();
+        self.scratch_read.borrow_mut().take();
         self.root.push(id);
         fs::create_dir_all(&self.root)?;
         self.remove("output")
@@ -76,13 +84,25 @@ impl<'a> Files<'a> {
         })
     }
 
+    fn invalidate_scratch_handle(&self, name: &str) {
+        if name == "output" {
+            self.output_read.borrow_mut().take();
+        }
+        let mut scratch = self.scratch_read.borrow_mut();
+        if scratch.as_ref().is_some_and(|(open, _)| open == name) {
+            scratch.take();
+        }
+    }
+
     pub fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
+        self.invalidate_scratch_handle(name);
         Ok(Box::new(BufWriter::new(File::create(
             self.root.join(name),
         )?)))
     }
 
     pub fn append_input(&self) -> io::Result<Box<dyn Write + '_>> {
+        self.invalidate_scratch_handle("output");
         let path = self.root.join("output");
         let source = self.inputs.first().ok_or(io::ErrorKind::InvalidInput)?;
         // fs::copy uses copy-on-write where available, including APFS.
@@ -109,7 +129,11 @@ impl<'a> Files<'a> {
     }
 
     pub fn read_output(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
-        let mut file = File::open(self.root.join("output"))?;
+        let mut cached = self.output_read.borrow_mut();
+        let file = match cached.as_mut() {
+            Some(file) => file,
+            None => cached.insert(File::open(self.root.join("output"))?),
+        };
         file.seek(SeekFrom::Start(offset))?;
         file.read_exact(buffer)
     }
@@ -131,16 +155,27 @@ impl<'a> Files<'a> {
     }
 
     pub fn read_scratch_at(&self, name: &str, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
-        let mut file = File::open(self.root.join(name))?;
+        let mut cached = self.scratch_read.borrow_mut();
+        let file = match cached.as_mut() {
+            Some((open, file)) if open == name => file,
+            _ => {
+                &mut cached
+                    .insert((name.to_owned(), File::open(self.root.join(name))?))
+                    .1
+            }
+        };
         file.seek(SeekFrom::Start(offset))?;
         file.read_exact(buffer)
     }
 
     pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        self.invalidate_scratch_handle(from);
+        self.invalidate_scratch_handle(to);
         fs::rename(self.root.join(from), self.root.join(to))
     }
 
     pub fn remove(&self, name: &str) -> io::Result<()> {
+        self.invalidate_scratch_handle(name);
         match fs::remove_file(self.root.join(name)) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,

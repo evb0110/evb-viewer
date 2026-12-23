@@ -24,21 +24,20 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Role, SharedString, Subscription, Task, Window, canvas, div, prelude::*, px, rgba, svg,
+    Focusable, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role,
+    SharedString, Subscription, Window, canvas, div, prelude::*, px, rgba, svg,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 pub(crate) const REVIEW_WIDTH_DEFAULT: f32 = 400.0;
 pub(crate) const REVIEW_WIDTH_MIN: f32 = 280.0;
-pub(crate) const REVIEW_WIDTH_MAX: f32 = 1040.0;
+pub(crate) const REVIEW_WIDTH_MAX: f32 = crate::shell::settings::PANEL_WIDTH_MAX as f32;
 const REVIEW_MIN_VIEWER_WIDTH: f32 = 200.0;
 const REVIEW_MIN_NARROW_WIDTH: f32 = 120.0;
 /// Stable's `DocumentWorkspace.vue` vertical-stack threshold:
 /// `reviewBounds.minWidth (320) + SIDEBAR.MIN_VIEWER_WIDTH (320) + SIDEBAR.RESIZER_WIDTH (8)`.
 const REVIEW_STACK_BREAKPOINT: f32 = 648.0;
-const REVIEW_SASH_WIDTH: f32 = tokens::EDITOR_SASH_WIDTH;
 const REVIEW_BREAKPOINT_MEDIUM: f32 = 640.0; // Stable's 40rem
 const REVIEW_BREAKPOINT_NARROW: f32 = 448.0; // Stable's 28rem
 const REVIEW_BODY_PADDING_X: f32 = tokens::SPACE_12XL;
@@ -46,8 +45,6 @@ const REVIEW_PARAGRAPH_CHROME_X: f32 = 2.0 * tokens::SPACE_MD + 2.0;
 const REVIEW_CELL_CHROME_X: f32 = 2.0 * tokens::SPACE_SM + 2.0 * tokens::SPACE_MD + 2.0;
 const REVIEW_REGION_COL_MIN_WIDTH: f32 = 192.0; // Stable's 12rem
 const REVIEW_TABLE_COL_MIN_WIDTH: f32 = 96.0; // Stable's 6rem
-const REVIEW_KEYBOARD_STEP: f32 = 16.0;
-const REVIEW_KEYBOARD_STEP_LARGE: f32 = 32.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tool {
@@ -100,8 +97,9 @@ struct TableGridGeometry {
     cells: Vec<TableCellPlacement>,
 }
 
-enum State {
-    Loading,
+type ReviewKey = (usize, u64, PathBuf);
+
+enum Content {
     Ready {
         /// Shared with every paragraph's observer: a page's text and layout are large.
         page: Rc<Page>,
@@ -115,13 +113,10 @@ pub(super) struct Review {
     open: bool,
     /// User-chosen panel width before pane-width clamping; preserved across toggle/reopen.
     width: Option<f32>,
-    /// Active drag state: `(pointer_start_x, width_at_drag_start)`.
-    dragging: Option<(Pixels, f32)>,
     /// Effective panel width last applied to `Field`s so resize reflow runs only on change.
     laid_out_width: f32,
-    /// The page, document generation and bytes the state was read from.
-    key: Option<(usize, u64, PathBuf)>,
-    state: State,
+    /// Background-loaded page text, keyed by `(page, document generation, view path)`.
+    content: ui::Kept<ReviewKey, Content>,
     focus: Option<FocusHandle>,
     tool: usize,
     active: Option<usize>,
@@ -139,7 +134,6 @@ pub(super) struct Review {
     direction_sync: Option<(usize, Option<Direction>, Choice)>,
     copy_menu: Option<(Entity<ui::Menu<CopyMode>>, Subscription)>,
     copy_button_bounds: Rc<Cell<Bounds<Pixels>>>,
-    _load: Option<Task<()>>,
     _changes: Vec<Subscription>,
 }
 
@@ -148,10 +142,8 @@ impl Default for Review {
         Self {
             open: false,
             width: None,
-            dragging: None,
             laid_out_width: 0.0,
-            key: None,
-            state: State::Loading,
+            content: ui::Kept::new(),
             focus: None,
             tool: 0,
             active: None,
@@ -166,7 +158,6 @@ impl Default for Review {
             direction_sync: None,
             copy_menu: None,
             copy_button_bounds: Rc::new(Cell::new(Bounds::default())),
-            _load: None,
             _changes: Vec::new(),
         }
     }
@@ -184,12 +175,12 @@ pub(crate) fn clamp_review_width(requested: f32, pane_width: f32) -> f32 {
         return clamped;
     }
     let max_with_viewer =
-        (pane_width - REVIEW_MIN_VIEWER_WIDTH - REVIEW_SASH_WIDTH).min(REVIEW_WIDTH_MAX);
+        (pane_width - REVIEW_MIN_VIEWER_WIDTH - ui::Sash::GAP).min(REVIEW_WIDTH_MAX);
     if max_with_viewer >= REVIEW_WIDTH_MIN {
         clamped.clamp(REVIEW_WIDTH_MIN, max_with_viewer)
     } else {
-        let half_pane = ((pane_width - REVIEW_SASH_WIDTH) * 0.5).max(REVIEW_MIN_NARROW_WIDTH);
-        let hard_max = (pane_width - REVIEW_SASH_WIDTH).max(REVIEW_MIN_NARROW_WIDTH);
+        let half_pane = ((pane_width - ui::Sash::GAP) * 0.5).max(REVIEW_MIN_NARROW_WIDTH);
+        let hard_max = (pane_width - ui::Sash::GAP).max(REVIEW_MIN_NARROW_WIDTH);
         clamped.min(half_pane).min(hard_max)
     }
 }
@@ -433,8 +424,8 @@ impl Viewer {
         self.review.applying
     }
 
-    pub(super) fn review_dragging(&self) -> bool {
-        self.review.dragging.is_some()
+    pub(crate) fn review_sash_id(&self) -> gpui::ElementId {
+        ("review-resize-sash", self.tab.sash_key.0).into()
     }
 
     pub(super) fn review_stacked(&self, cx: &App) -> bool {
@@ -448,7 +439,7 @@ impl Viewer {
     pub(super) fn page_width(&self, window: &Window, cx: &App) -> f32 {
         let [sidebar, sidebar_sash] = self.docked_widths(cx);
         let [review, review_sash] = if self.review.open && !self.review_stacked(cx) {
-            [self.review_effective_width(cx), REVIEW_SASH_WIDTH]
+            [self.review_effective_width(cx), ui::Sash::GAP]
         } else {
             [0.0; 2]
         };
@@ -457,14 +448,14 @@ impl Viewer {
         f32::from(self.pane.width - beside)
     }
 
-    pub(super) fn review_effective_width(&self, cx: &App) -> f32 {
+    pub(crate) fn review_effective_width(&self, cx: &App) -> f32 {
         let pane_width = self.reading_width(cx);
         if self.review_stacked(cx) {
             return pane_width.max(REVIEW_MIN_NARROW_WIDTH);
         }
         let width = self.review.width.unwrap_or_else(|| {
             if pane_width > 0.0 {
-                ((pane_width - REVIEW_SASH_WIDTH) * 0.5).round()
+                ((pane_width - ui::Sash::GAP) * 0.5).round()
             } else {
                 REVIEW_WIDTH_DEFAULT
             }
@@ -472,25 +463,12 @@ impl Viewer {
         clamp_review_width(width, pane_width)
     }
 
-    pub(super) fn move_review_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some((start_x, start_width)) = self.review.dragging else {
-            return;
-        };
-        let delta = f32::from(start_x - event.position.x);
-        let next = clamp_review_width(start_width + delta, self.reading_width(cx));
-        if (self.review_effective_width(cx) - next).abs() >= 0.5 {
-            self.review.width = Some(next);
-            self.sync_review_field_widths(cx);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn finish_review_drag(&mut self, cx: &mut Context<Self>) {
-        if self.review.dragging.take().is_some() {
-            self.review.width = self.review.width.map(f32::round);
-            self.sync_review_field_widths(cx);
-            cx.notify();
-        }
+    #[cfg(test)]
+    pub(crate) fn review_width_limits(&self, cx: &App) -> (f32, f32) {
+        let reading_w = self.reading_width(cx);
+        let min_w = clamp_review_width(REVIEW_WIDTH_MIN, reading_w);
+        let max_w = clamp_review_width(REVIEW_WIDTH_MAX, reading_w).max(min_w);
+        (min_w, max_w)
     }
 
     pub(super) fn review_menu_layer(&self, cx: &App) -> Option<AnyElement> {
@@ -555,7 +533,7 @@ impl Viewer {
         });
     }
 
-    pub(super) fn toggle_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review.open = !self.review.open;
         if self.review.open {
             let focus = self
@@ -563,7 +541,7 @@ impl Viewer {
                 .focus
                 .get_or_insert_with(|| cx.focus_handle())
                 .clone();
-            self.review.key = None;
+            self.review.content.cancel_pending();
             self.ensure_draft_popover(cx);
             self.ensure_direction_select(cx);
             self.refresh_review(cx);
@@ -600,15 +578,16 @@ impl Viewer {
 
     /// Reads the page again when the page shown, the document's bytes or its file changed.
     pub(super) fn refresh_review(&mut self, cx: &mut Context<Self>) {
-        if !self.review.open {
-            return;
+        if self.review.open {
+            self.load_review(cx);
+            self.sync_review_read_only(cx);
         }
+    }
+
+    fn load_review(&mut self, cx: &mut Context<Self>) {
         if self.review_view_stale(cx) {
-            self.review.key = None;
-            self.review.state = State::Loading;
+            self.review.content.cancel_pending();
             self.review.active = None;
-            self.review._changes.clear();
-            self.review._load = None;
             self.sync_direction_select(cx);
             return;
         }
@@ -620,29 +599,28 @@ impl Viewer {
             (document.generation, document.view_path())
         };
         let key = (self.page, generation, path.clone());
-        if self.review.key.as_ref() == Some(&key) {
-            return;
-        }
-        self.review.key = Some(key);
-        self.review.state = State::Loading;
-        self.review.active = None;
-        self.review._changes.clear();
-        self.sync_direction_select(cx);
         let number = self.page as u32;
-        let read = cx
-            .background_executor()
-            .spawn(async move { catalog::read_page(&path, number) });
-        self.review._load = Some(cx.spawn(async move |viewer, cx| {
-            let read = read.await;
-            let _ = viewer.update(cx, |viewer, cx| viewer.review_read(read, cx));
-        }));
+        let started = self.review.content.load(
+            key,
+            cx,
+            |viewer| Some(&mut viewer.review.content),
+            move || catalog::read_page(&path, number),
+            |viewer, _key, read, cx| viewer.build_review_content(read, cx),
+        );
+        if started {
+            self.review.active = None;
+            self.sync_direction_select(cx);
+        }
     }
 
-    fn review_read(&mut self, read: Result<Read, crate::engine::Error>, cx: &mut Context<Self>) {
-        if self.review_view_stale(cx) {
-            return;
-        }
-        self.review.state = match read {
+    fn build_review_content(
+        &mut self,
+        read: Result<Read, crate::engine::Error>,
+        cx: &mut Context<Self>,
+    ) -> Content {
+        // A paragraph chosen in the page that was still shown is not one of this page.
+        self.review.active = None;
+        let content = match read {
             Ok(Read::Page(page)) => {
                 if let (Some(applied), Some(shared)) =
                     (self.review.applied.take(), self.shared().cloned())
@@ -653,16 +631,47 @@ impl Viewer {
                 }
                 let page = Rc::new(page);
                 let fields = self.review_fields(&page, cx);
-                State::Ready { page, fields }
+                Content::Ready { page, fields }
             }
-            Ok(Read::Empty) => State::Empty,
-            Ok(Read::Unavailable) | Err(_) => State::Unavailable,
+            Ok(Read::Empty) => {
+                self.review._changes.clear();
+                Content::Empty
+            }
+            Ok(Read::Unavailable) | Err(_) => {
+                self.review._changes.clear();
+                Content::Unavailable
+            }
         };
-        self.sync_direction_select(cx);
         self.record(
             serde_json::json!({"event": "text-review-page", "page": self.page,
-            "ready": matches!(self.review.state, State::Ready { .. })}),
+            "ready": matches!(content, Content::Ready { .. })}),
         );
+        content
+    }
+
+    #[cfg(test)]
+    fn review_read(&mut self, read: Result<Read, crate::engine::Error>, cx: &mut Context<Self>) {
+        if self.review_view_stale(cx) {
+            return;
+        }
+        let key = self
+            .review
+            .content
+            .wanted_key()
+            .cloned()
+            .unwrap_or_else(|| {
+                let (generation, path) = self.shared().map_or_else(
+                    || (self.shown_generation(), PathBuf::new()),
+                    |shared| {
+                        let document = shared.read(cx);
+                        (document.generation, document.view_path())
+                    },
+                );
+                (self.page, generation, path)
+            });
+        let content = self.build_review_content(read, cx);
+        self.review.content.set_ready(key, content);
+        self.sync_direction_select(cx);
         cx.notify();
     }
 
@@ -706,8 +715,8 @@ impl Viewer {
             return;
         };
         let language = cx.global::<Settings>().active.strings.language;
-        let (auto_dir, selected_choice) = match &self.review.state {
-            State::Ready { page, .. } => {
+        let (auto_dir, selected_choice) = match self.review.content.shown() {
+            Some(Content::Ready { page, .. }) => {
                 let draft = self.review_draft(page, cx);
                 match self.review.active.and_then(|i| draft.paragraphs.get(i)) {
                     Some(paragraph) => {
@@ -745,7 +754,7 @@ impl Viewer {
         if self.review.applying {
             return;
         }
-        let State::Ready { page, fields } = &self.review.state else {
+        let Some(Content::Ready { page, fields }) = self.review.content.current() else {
             return;
         };
         let Some(index) = self.review.active else {
@@ -813,7 +822,7 @@ impl Viewer {
         if (self.review.laid_out_width - effective).abs() < 0.5 {
             return;
         }
-        let State::Ready { page, fields } = &self.review.state else {
+        let Some(Content::Ready { page, fields }) = self.review.content.shown() else {
             return;
         };
         let page = page.clone();
@@ -866,23 +875,30 @@ impl Viewer {
                 });
                 let index = paragraph.id;
                 let page = page.clone();
-                let mut previous_text = text;
+                let mut previous = (field.read(cx).caret(), text);
                 self.review
                     ._changes
                     .push(cx.observe(&field, move |viewer, field, cx| {
                         if viewer.review.applying {
                             return;
                         }
+                        // Only a caret or text that moved chooses this paragraph. Locking and
+                        // unlocking all of them, or a blinking caret, chooses none.
+                        let now = (field.read(cx).caret(), field.read(cx).text().to_owned());
+                        if previous == now {
+                            return;
+                        }
+                        let text = now.1.clone();
+                        let text_changed = previous.1 != text;
+                        previous = now;
                         let active_changed = viewer.review.active != Some(index);
                         viewer.review.active = Some(index);
-                        let text = field.read(cx).text().to_owned();
-                        if previous_text == text {
+                        if !text_changed {
                             if active_changed {
                                 cx.notify();
                             }
                             return;
                         }
-                        previous_text.clone_from(&text);
                         viewer.review_edit(&page, cx, |draft| {
                             if let Some(paragraph) = draft.paragraphs.get(index)
                                 && paragraph.text != text
@@ -896,8 +912,12 @@ impl Viewer {
             .collect()
     }
 
-    fn set_review_read_only(&self, read_only: bool, cx: &mut Context<Self>) {
-        if let State::Ready { fields, .. } = &self.review.state {
+    /// Text typed where no draft can take it would vanish, so paragraphs kept on screen
+    /// while another page or other bytes are read cannot be edited.
+    fn sync_review_read_only(&self, cx: &mut Context<Self>) {
+        let read_only =
+            self.review.applying || self.review.content.is_waiting() || self.review_view_stale(cx);
+        if let Some(Content::Ready { fields, .. }) = self.review.content.shown() {
             for field in fields {
                 field.update(cx, |field, cx| field.set_read_only(read_only, cx));
             }
@@ -910,7 +930,7 @@ impl Viewer {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Draft),
     ) {
-        if self.review.applying || self.review_view_stale(cx) {
+        if self.review.applying || self.review_view_stale(cx) || self.review.content.is_waiting() {
             return;
         }
         let Some(shared) = self.shared().cloned() else {
@@ -925,32 +945,46 @@ impl Viewer {
         cx.notify();
     }
 
+    fn review_doc_busy(&self, cx: &App) -> bool {
+        self.shared().is_some_and(|s| {
+            let d = s.read(cx);
+            d.saving || d.paging || d.correcting || d.ocr.active()
+        })
+    }
+
     fn review_locked(&self, cx: &App) -> bool {
         self.review.applying
+            || self.review.content.is_waiting()
             || self.review_view_stale(cx)
-            || self.shared().is_some_and(|s| {
-                let d = s.read(cx);
-                d.saving || d.paging || d.correcting || d.ocr.active()
-            })
+            || self.review_doc_busy(cx)
+    }
+
+    /// Visual lock for controls: keeps controls at full opacity during the first
+    /// 300 ms of a page read so quick turns never flash dimmed (presses still
+    /// act on `content.current()` and ignore stale content).
+    fn review_controls_dimmed(&self, cx: &App) -> bool {
+        self.review.applying
+            || self.review.content.controls_dimmed()
+            || self.review_view_stale(cx)
+            || self.review_doc_busy(cx)
     }
 
     fn review_tools(&self, cx: &App) -> Vec<(Tool, bool)> {
-        let State::Ready { page, .. } = &self.review.state else {
-            return vec![
-                (Tool::Previous, self.page > 1),
-                (Tool::Next, self.page < self.pages().len()),
-                (Tool::Close, true),
-            ];
-        };
-        let draft = self.review_draft(page, cx);
-        let active = self.review.active.and_then(|i| draft.paragraphs.get(i));
         let total = self.pages().len();
-        let locked = self.review_locked(cx);
         let mut tools = vec![
             (Tool::Previous, self.page > 1),
             (Tool::Next, self.page < total),
         ];
-        if !draft.paragraphs.is_empty() {
+        let ready = match self.review.content.current() {
+            Some(Content::Ready { page, .. }) => {
+                let draft = self.review_draft(page, cx);
+                (!draft.paragraphs.is_empty()).then_some((page, draft))
+            }
+            _ => None,
+        };
+        if let Some((page, draft)) = ready {
+            let active = self.review.active.and_then(|i| draft.paragraphs.get(i));
+            let locked = self.review_locked(cx);
             let editable = !self.review.applying && !self.review_view_stale(cx);
             tools.push((Tool::Direction, editable && active.is_some()));
             tools.push((Tool::Undo, editable && !draft.undo.is_empty()));
@@ -965,13 +999,20 @@ impl Viewer {
                 tools.push((Tool::Apply, !locked));
             }
             tools.push((Tool::ExportDocx, !locked && !self.exporting()));
+        } else {
+            tools.push((Tool::Direction, false));
+            tools.push((Tool::Undo, false));
+            tools.push((Tool::Redo, false));
+            tools.push((Tool::Reset, false));
+            tools.push((Tool::Copy, false));
+            tools.push((Tool::ExportDocx, false));
         }
         tools.push((Tool::Close, true));
         tools
     }
 
     fn open_review_copy_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let State::Ready { page, .. } = &self.review.state else {
+        let Some(Content::Ready { page, .. }) = self.review.content.current() else {
             return;
         };
         let draft = self.review_draft(page, cx);
@@ -1019,7 +1060,7 @@ impl Viewer {
     }
 
     fn review_copy(&mut self, mode: CopyMode, cx: &mut Context<Self>) {
-        let State::Ready { page, .. } = &self.review.state else {
+        let Some(Content::Ready { page, .. }) = self.review.content.current() else {
             return;
         };
         let page = page.clone();
@@ -1062,9 +1103,10 @@ impl Viewer {
             }
             _ => {}
         }
-        let State::Ready { page, .. } = &self.review.state else {
+        let Some((key, Content::Ready { page, .. })) = self.review.content.current_entry() else {
             return;
         };
+        let key = key.clone();
         let page = page.clone();
         let active = self.review.active;
         match tool {
@@ -1102,7 +1144,9 @@ impl Viewer {
                 });
                 let fields = self.review_fields(&page, cx);
                 self.review.active = active;
-                self.review.state = State::Ready { page, fields };
+                self.review
+                    .content
+                    .set_ready(key, Content::Ready { page, fields });
                 self.sync_direction_select(cx);
             }
             Tool::Copy => self.open_review_copy_menu(window, cx),
@@ -1119,7 +1163,7 @@ impl Viewer {
 
     fn begin_review_apply(&mut self, cx: &mut Context<Self>) {
         self.review.applying = true;
-        self.set_review_read_only(true, cx);
+        self.sync_review_read_only(cx);
     }
 
     fn finish_review_apply(
@@ -1129,7 +1173,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.review.applying = false;
-        self.set_review_read_only(false, cx);
+        self.sync_review_read_only(cx);
         match result {
             Ok(()) => {
                 self.review.applied = Some(page);
@@ -1154,9 +1198,9 @@ impl Viewer {
             let document = shared.read(cx);
             if self
                 .review
-                .key
-                .as_ref()
-                .is_none_or(|(_, generation, _)| *generation != document.generation)
+                .content
+                .current_entry()
+                .is_none_or(|((_, generation, _), _)| *generation != document.generation)
             {
                 return;
             }
@@ -1211,7 +1255,7 @@ impl Viewer {
                     .direction_select
                     .as_ref()
                     .is_some_and(|s| s.focus_handle(cx).is_focused(window))
-                || matches!(&self.review.state, State::Ready { fields, .. }
+                || matches!(self.review.content.shown(), Some(Content::Ready { fields, .. })
                     if fields.iter().any(|f| f.focus_handle(cx).is_focused(window))))
     }
 
@@ -1228,7 +1272,7 @@ impl Viewer {
         if window.focused(cx).is_some() && !self.review_focused(window, cx) {
             return None;
         }
-        let State::Ready { page, .. } = &self.review.state else {
+        let Some(Content::Ready { page, .. }) = self.review.content.shown() else {
             return None;
         };
         if page.number as usize != self.page {
@@ -1276,7 +1320,7 @@ impl Viewer {
     /// Whether a review paragraph has the keyboard: the document's own shortcuts wait.
     pub(super) fn review_typing(&self, window: &Window, cx: &App) -> bool {
         self.review.open
-            && matches!(&self.review.state, State::Ready { fields, .. }
+            && matches!(self.review.content.shown(), Some(Content::Ready { fields, .. })
                 if fields.iter().any(|f| f.focus_handle(cx).is_focused(window)))
     }
 
@@ -1292,8 +1336,8 @@ impl Viewer {
         }
         let key = event.keystroke.key.as_str();
         let shift = event.keystroke.modifiers.shift;
-        let fields: Vec<Entity<Field>> = match &self.review.state {
-            State::Ready { fields, .. } => fields.clone(),
+        let fields: Vec<Entity<Field>> = match self.review.content.shown() {
+            Some(Content::Ready { fields, .. }) => fields.clone(),
             _ => Vec::new(),
         };
         let in_field = fields
@@ -1383,7 +1427,7 @@ impl Viewer {
         let stacked = self.review_stacked(cx);
         let panel_width = self.review_effective_width(cx);
         self.sync_review_field_widths(cx);
-        if let State::Ready { fields, .. } = &self.review.state
+        if let Some(Content::Ready { fields, .. }) = self.review.content.shown()
             && let Some(focused_idx) = fields
                 .iter()
                 .position(|f| f.focus_handle(cx).is_focused(window))
@@ -1401,8 +1445,6 @@ impl Viewer {
         let primary_fg: Hsla = rgba(palette.primary_fg).into();
         let primary_hover: Hsla = rgba(palette.primary_hover).into();
         let cell_bg: Hsla = rgba(palette.bg).into();
-        let sash_bg: Hsla = rgba(palette.editor_sash_bg).into();
-        let sash_hover: Hsla = rgba(palette.editor_sash_bg_hover).into();
 
         let tools = self.review_tools(cx);
         let focused = self
@@ -1435,8 +1477,8 @@ impl Viewer {
             }
         };
 
-        let draft = match &self.review.state {
-            State::Ready { page, .. } => Some((page.clone(), self.review_draft(page, cx))),
+        let draft = match self.review.content.shown() {
+            Some(Content::Ready { page, .. }) => Some((page.clone(), self.review_draft(page, cx))),
             _ => None,
         };
         let has_paragraphs = draft
@@ -1445,7 +1487,7 @@ impl Viewer {
         let active_paragraph = draft
             .as_ref()
             .and_then(|(_, draft)| self.review.active.and_then(|i| draft.paragraphs.get(i)));
-        let locked = self.review_locked(cx);
+        let dimmed = self.review_controls_dimmed(cx);
         let scale = cx.global::<Settings>().active.scale();
         let narrow = panel_width < REVIEW_BREAKPOINT_NARROW * scale;
         let medium = panel_width < REVIEW_BREAKPOINT_MEDIUM * scale;
@@ -1602,15 +1644,17 @@ impl Viewer {
             Tool::Close,
         );
 
-        let tools_row = if has_paragraphs {
-            let (_, draft) = draft.as_ref().unwrap();
-            let editable = !self.review.applying;
-            let can_undo = editable && !draft.undo.is_empty();
-            let can_redo = editable && !draft.redo.is_empty();
+        // Rule 2: controls stay in place on every page (dimmed when unavailable
+        // or after 300 ms while waiting for a replacement read, never removed).
+        let tools_row = {
+            let editable = has_paragraphs && !self.review.applying && !dimmed;
+            let can_undo = editable && draft.as_ref().is_some_and(|(_, d)| !d.undo.is_empty());
+            let can_redo = editable && draft.as_ref().is_some_and(|(_, d)| !d.redo.is_empty());
             let can_reset = editable
                 && active_paragraph
                     .is_some_and(|p| p.text != p.source || p.direction != Choice::Auto);
-            let can_export = !locked && !self.exporting();
+            let can_copy = has_paragraphs && !dimmed;
+            let can_export = has_paragraphs && !dimmed && !self.exporting();
 
             let direction_control = highlight_tool(
                 div()
@@ -1633,6 +1677,7 @@ impl Viewer {
 
             let undo_button = highlight_tool(
                 div()
+                    .debug_selector(|| "review-undo".into())
                     .flex_none()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -1655,6 +1700,7 @@ impl Viewer {
 
             let redo_button = highlight_tool(
                 div()
+                    .debug_selector(|| "review-redo".into())
                     .flex_none()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -1735,13 +1781,12 @@ impl Viewer {
                 .as_ref()
                 .is_some_and(|(m, _)| m.read(cx).is_open());
             let copy_label = text(cx, "menu.copy");
-            let copy_button = div()
+            let mut copy_button = div()
                 .id("review-copy")
                 .debug_selector(|| "review-copy".into())
                 .role(Role::Button)
                 .aria_label(SharedString::from(copy_label.clone()))
                 .aria_expanded(copy_open)
-                .keyboard_control(theme)
                 .relative()
                 .flex_none()
                 .flex()
@@ -1761,7 +1806,6 @@ impl Viewer {
                 .text_size(px(tokens::FONT_SIZE_XS * scale))
                 .text_color(theme.text)
                 .whitespace_nowrap()
-                .hover(move |s| s.bg(theme.elevated))
                 .when(selected_tool == Some(Tool::Copy), |el| {
                     el.shadow(keyboard_focus_ring(theme))
                         .aria_active_descendant()
@@ -1770,9 +1814,6 @@ impl Viewer {
                     window.prevent_default();
                     cx.stop_propagation();
                 })
-                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.review_activate(Tool::Copy, window, cx);
-                }))
                 .child(copy_label)
                 .child(
                     svg()
@@ -1786,6 +1827,18 @@ impl Viewer {
                         .absolute()
                         .inset_0(),
                 );
+            copy_button = if can_copy {
+                copy_button
+                    .keyboard_control(theme)
+                    .hover(move |s| s.bg(theme.elevated))
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        viewer.review_activate(Tool::Copy, window, cx);
+                    }))
+            } else {
+                copy_button
+                    .opacity(tokens::OPACITY_DISABLED)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            };
 
             let export_label = text(cx, "toolbar.exportDocx");
             let mut export_button = div()
@@ -1855,8 +1908,6 @@ impl Viewer {
                     .child(edit_group)
                     .child(action_group),
             )
-        } else {
-            None
         };
 
         let header_top = if medium {
@@ -1932,7 +1983,7 @@ impl Viewer {
                         cx.stop_propagation();
                     })
                     .child(apply_label);
-                apply_button = if !locked {
+                apply_button = if !dimmed {
                     apply_button
                         .keyboard_control(theme)
                         .hover(move |s| s.bg(theme.elevated))
@@ -1985,14 +2036,15 @@ impl Viewer {
             .child(header_top)
             .children(apply_or_note);
 
-        let loading_visible = self
-            .review_loading
-            .active(matches!(self.review.state, State::Loading), cx);
+        let waiting_shown = self.review.content.waiting_shown();
         let content_width = (panel_width - 2.0 * REVIEW_BODY_PADDING_X).max(120.0);
-        let body = match (&self.review.state, &draft) {
-            (State::Ready { fields, .. }, Some((_, draft))) if !draft.paragraphs.is_empty() => {
+        let body = match (self.review.content.shown(), &draft) {
+            (Some(Content::Ready { fields, .. }), Some((_, draft)))
+                if !draft.paragraphs.is_empty() =>
+            {
                 let mut list = div()
                     .id("review-paragraphs")
+                    .debug_selector(|| "review-paragraphs".into())
                     .flex()
                     .flex_col()
                     .gap(px(tokens::SPACE_3XL))
@@ -2103,11 +2155,11 @@ impl Viewer {
                 }
                 list.overflow_y_scrollbar().into_any_element()
             }
-            (state, _) => {
-                let key = match state {
-                    State::Loading => loading_visible.then_some("common.loading"),
-                    State::Unavailable => Some("textReview.unavailable"),
-                    _ => Some("errors.ocr.noText"),
+            (shown, _) => {
+                let key = match shown {
+                    None => waiting_shown.then_some("common.loading"),
+                    Some(Content::Unavailable) => Some("textReview.unavailable"),
+                    Some(Content::Empty | Content::Ready { .. }) => Some("errors.ocr.noText"),
                 };
                 div()
                     .id("review-empty")
@@ -2122,53 +2174,38 @@ impl Viewer {
             }
         };
 
-        let sash = ui::Sash {
-            axis: gpui::Axis::Horizontal,
-            at: 0.0,
-            gap: REVIEW_SASH_WIDTH,
-            reach: [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH],
-            line: tokens::DIVIDER_WIDTH,
-            rest: sash_bg,
-            hover: sash_hover,
-            active: sash_hover,
-            dragging: self.review.dragging.is_some(),
-        }
-        .grip("review-resize-sash")
-        .keyboard_control(theme)
-        .aria_label(SharedString::from(text(cx, "textReview.resize")))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-                let current = viewer.review_effective_width(cx);
-                viewer.review.dragging = Some((event.position.x, current));
-                cx.notify();
-            }),
-        )
-        .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, _, cx| {
-            let step = if event.keystroke.modifiers.shift {
-                REVIEW_KEYBOARD_STEP_LARGE
-            } else {
-                REVIEW_KEYBOARD_STEP
-            };
-            let current = viewer.review_effective_width(cx);
-            let pane_width = viewer.reading_width(cx);
-            let next = match event.keystroke.key.as_str() {
-                // Left widens the right-docked panel; Right narrows it.
-                "left" => Some(clamp_review_width(current + step, pane_width)),
-                "right" => Some(clamp_review_width(current - step, pane_width)),
-                "home" => Some(clamp_review_width(REVIEW_WIDTH_MIN, pane_width)),
-                "end" => Some(clamp_review_width(REVIEW_WIDTH_MAX, pane_width)),
-                _ => None,
-            };
-            if let Some(width) = next {
-                viewer.review.width = Some(width);
-                viewer.sync_review_field_widths(cx);
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }));
+        let reading_w = self.reading_width(cx);
+        let min_w = clamp_review_width(REVIEW_WIDTH_MIN, reading_w);
+        let max_w = clamp_review_width(REVIEW_WIDTH_MAX, reading_w).max(min_w);
+        let default_w = if reading_w > 0.0 {
+            clamp_review_width(((reading_w - ui::Sash::GAP) * 0.5).round(), reading_w)
+        } else {
+            REVIEW_WIDTH_DEFAULT
+        };
+        let entity = cx.entity();
+        let sash = ui::Sash::new(
+            self.review_sash_id(),
+            SharedString::from(text(cx, "textReview.resize")),
+            gpui::Axis::Horizontal,
+            0.0,
+            ui::SashPanel::After,
+            [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel],
+            panel_width,
+            min_w..=max_w,
+            default_w,
+            move |next, change, _, cx| {
+                entity.update(cx, |viewer, cx| {
+                    let next = if change == ui::SashChange::Finished {
+                        next.round()
+                    } else {
+                        next
+                    };
+                    viewer.review.width = Some(next);
+                    viewer.sync_review_field_widths(cx);
+                    cx.notify();
+                });
+            },
+        );
 
         let panel = div()
             .id("text-review")
@@ -2215,13 +2252,7 @@ impl Viewer {
                     .h_full()
                     .min_h_0()
                     .relative()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(REVIEW_SASH_WIDTH))
-                            .h_full()
-                            .bg(theme.chrome),
-                    )
+                    .child(ui::Sash::placeholder(gpui::Axis::Horizontal))
                     .child(panel)
                     .child(sash)
                     .into_any_element(),
@@ -2297,7 +2328,7 @@ pub(super) mod tests {
         ui::{ToastLifetime, ToastTone},
         viewport::tab,
     };
-    use gpui::{Keystroke, Modifiers, MouseMoveEvent, TestAppContext, point};
+    use gpui::{Keystroke, Modifiers, TestAppContext, point};
     use std::fs;
 
     fn sequential_word_map(layout: &Layout) -> crate::ocr::layout::WordMap {
@@ -2347,7 +2378,7 @@ pub(super) mod tests {
         if !viewer.review.open {
             viewer.toggle_review(window, cx);
         }
-        viewer.review._load = None;
+        viewer.review.content.cancel_pending();
         viewer.review_read(Ok(Read::Page(page)), cx);
     }
 
@@ -2359,19 +2390,19 @@ pub(super) mod tests {
         assert_eq!(clamp_review_width(1200.0, 0.0), REVIEW_WIDTH_MAX);
 
         // Wide pane permits the full width range.
-        assert_eq!(clamp_review_width(200.0, 1280.0), REVIEW_WIDTH_MIN);
-        assert_eq!(clamp_review_width(540.0, 1280.0), 540.0);
-        assert_eq!(clamp_review_width(1200.0, 1280.0), REVIEW_WIDTH_MAX);
+        assert_eq!(clamp_review_width(200.0, 1600.0), REVIEW_WIDTH_MIN);
+        assert_eq!(clamp_review_width(540.0, 1600.0), 540.0);
+        assert_eq!(clamp_review_width(1400.0, 1600.0), REVIEW_WIDTH_MAX);
 
         // Medium pane caps width so the document canvas keeps REVIEW_MIN_VIEWER_WIDTH.
-        let medium_max = 600.0 - REVIEW_MIN_VIEWER_WIDTH - REVIEW_SASH_WIDTH;
+        let medium_max = 600.0 - REVIEW_MIN_VIEWER_WIDTH - ui::Sash::GAP;
         assert_eq!(clamp_review_width(600.0, 600.0), medium_max);
         assert_eq!(clamp_review_width(300.0, 600.0), 300.0);
 
         // Narrow pane shrinks below 280 so the review panel never clips past the pane.
         let narrow = clamp_review_width(400.0, 360.0);
         assert!(narrow < REVIEW_WIDTH_MIN);
-        assert!(narrow + REVIEW_SASH_WIDTH <= 360.0);
+        assert!(narrow + ui::Sash::GAP <= 360.0);
     }
 
     #[test]
@@ -2584,7 +2615,7 @@ pub(super) mod tests {
                 let res = view.update(cx, |viewer, cx| {
                     viewer.set_pane(gpui::size(px(1280.0), px(800.)));
                     ready_review_page(viewer, page, window, cx);
-                    let State::Ready { fields, .. } = &viewer.review.state else {
+                    let Some(Content::Ready { fields, .. }) = viewer.review.content.shown() else {
                         panic!("expected ready review state");
                     };
                     (
@@ -2597,7 +2628,7 @@ pub(super) mod tests {
                 window.draw(cx).clear(cx);
                 res
             });
-        assert_eq!(initial_w, 637.0);
+        assert_eq!(initial_w, 640.0);
         assert!(
             initial_span_w > initial_single_w * 1.5,
             "col_span=2 cell ({initial_span_w}) should be wider than col_span=1 cell ({initial_single_w})"
@@ -2606,23 +2637,31 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.set_pane(gpui::size(px(900.0), px(800.)));
-                assert_eq!(viewer.review_effective_width(cx), 447.0);
+                assert_eq!(viewer.review_effective_width(cx), 450.0);
             });
         });
 
         // Dragging the left sash leftward widens the right-docked review panel and reflows Fields.
-        let (wider_w, wider_prose_w, wider_span_w) = cx.update(|window, cx| {
-            let res = view.update(cx, |viewer, cx| {
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, _| {
                 viewer.set_pane(gpui::size(px(1280.0), px(800.)));
-                viewer.review.dragging = Some((px(500.0), viewer.review_effective_width(cx)));
-                let move_event = MouseMoveEvent {
-                    position: point(px(440.0), px(120.0)),
-                    pressed_button: Some(MouseButton::Left),
-                    modifiers: Modifiers::default(),
-                };
-                viewer.move_review_drag(&move_event, cx);
-                viewer.finish_review_drag(cx);
-                let State::Ready { fields, .. } = &viewer.review.state else {
+            });
+            window.draw(cx).clear(cx);
+        });
+        let sash_id = cx.read(|cx| view.read(cx).review_sash_id());
+        let center = cx
+            .read(|cx| crate::ui::sash::painted_sash(sash_id, cx).unwrap())
+            .line
+            .center();
+        let to = point(center.x - px(60.0), center.y);
+        cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        let (wider_w, wider_prose_w, wider_span_w) = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            view.read_with(cx, |viewer, cx| {
+                let Some(Content::Ready { fields, .. }) = viewer.review.content.shown() else {
                     panic!("expected ready review state");
                 };
                 (
@@ -2630,11 +2669,9 @@ pub(super) mod tests {
                     fields[0].read(cx).layout_width(),
                     fields[1].read(cx).layout_width(),
                 )
-            });
-            window.draw(cx).clear(cx);
-            res
+            })
         });
-        assert_eq!(wider_w, 697.0);
+        assert_eq!(wider_w, 700.0);
         assert!(wider_prose_w > initial_prose_w + 50.0);
         assert!(wider_span_w > initial_span_w + 30.0);
 
@@ -2643,7 +2680,7 @@ pub(super) mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.set_pane(gpui::size(px(700.0), px(800.)));
                 viewer.sync_review_field_widths(cx);
-                let State::Ready { fields, .. } = &viewer.review.state else {
+                let Some(Content::Ready { fields, .. }) = viewer.review.content.shown() else {
                     panic!("expected ready review state");
                 };
                 (
@@ -2654,10 +2691,7 @@ pub(super) mod tests {
             })
         });
         assert!(!stacked_at_700);
-        assert_eq!(
-            clamped_w,
-            700.0 - REVIEW_MIN_VIEWER_WIDTH - REVIEW_SASH_WIDTH
-        );
+        assert_eq!(clamped_w, 700.0 - REVIEW_MIN_VIEWER_WIDTH - ui::Sash::GAP);
         assert!(clamped_prose_w < wider_prose_w);
 
         // Narrowing below Stable's vertical-stack breakpoint stacks below the page at full width.
@@ -2671,7 +2705,7 @@ pub(super) mod tests {
         assert!(stacked_at_500);
         assert_eq!(stacked_w, 500.0);
 
-        // Closing and reopening keeps the user's chosen width (697.0).
+        // Closing and reopening keeps the user's chosen width (700.0).
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.set_pane(gpui::size(px(1280.0), px(800.)));
@@ -2679,7 +2713,7 @@ pub(super) mod tests {
                 assert!(!viewer.review_open());
                 viewer.toggle_review(window, cx);
                 assert!(viewer.review_open());
-                assert_eq!(viewer.review_effective_width(cx), 697.0);
+                assert_eq!(viewer.review_effective_width(cx), 700.0);
             });
         });
 
@@ -2701,7 +2735,7 @@ pub(super) mod tests {
                 viewer.set_pane(gpui::size(px(1000.0), px(800.)));
                 ready_review_page(viewer, page, window, cx);
                 assert!(!viewer.review_stacked(cx));
-                let State::Ready { fields, .. } = &viewer.review.state else {
+                let Some(Content::Ready { fields, .. }) = viewer.review.content.shown() else {
                     panic!("expected ready review state");
                 };
                 fields[0].read(cx).paragraph_metrics()
@@ -2801,7 +2835,7 @@ pub(super) mod tests {
 
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                let State::Ready { page, fields } = &viewer.review.state else {
+                let Some(Content::Ready { page, fields }) = viewer.review.content.shown() else {
                     panic!("expected ready review state");
                 };
                 let draft = viewer.review_draft(page, cx);
@@ -3106,16 +3140,12 @@ pub(super) mod tests {
     fn open_seeded_review(viewer: &mut Viewer, page: Page, cx: &mut Context<Viewer>) {
         viewer.review.open = true;
         viewer.review.focus = Some(cx.focus_handle());
-        if let Some(shared) = viewer.shared().cloned() {
-            let document = shared.read(cx);
-            viewer.review.key = Some((viewer.page, document.generation, document.view_path()));
-        }
         viewer.review_read(Ok(Read::Page(page)), cx);
     }
 
     fn paragraph_fields(viewer: &Viewer) -> Vec<Entity<Field>> {
-        match &viewer.review.state {
-            State::Ready { fields, .. } => fields.clone(),
+        match viewer.review.content.shown() {
+            Some(Content::Ready { fields, .. }) => fields.clone(),
             _ => panic!("expected review state to be Ready"),
         }
     }
@@ -3232,10 +3262,19 @@ pub(super) mod tests {
             // Rebuilt fields while applying stay read-only too.
             let rebuilt = viewer.review_fields(&expected_page, cx);
             assert!(rebuilt[0].read(cx).is_read_only());
-            viewer.review.state = State::Ready {
-                page: expected_page.clone(),
-                fields: rebuilt,
-            };
+            let key = viewer
+                .review
+                .content
+                .shown_key()
+                .cloned()
+                .expect("seeded key");
+            viewer.review.content.set_ready(
+                key,
+                Content::Ready {
+                    page: expected_page.clone(),
+                    fields: rebuilt,
+                },
+            );
         });
         cx.run_until_parked();
 
@@ -3530,23 +3569,44 @@ pub(super) mod tests {
             "editable_tab fixture must have at least 2 pages"
         );
 
-        // Open Text Review on page 1 and put it in Empty state: Next is enabled, Prev disabled.
+        // Open Text Review on page 1 and put it in Empty state: Next is enabled,
+        // Prev disabled, and all header tools stay present in place (dimmed).
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_review(window, cx);
-                viewer.review._load = None;
+                viewer.review.content.cancel_pending();
                 viewer.review_read(Ok(Read::Empty), cx);
                 assert_eq!(
                     viewer.review_tools(cx),
                     vec![
                         (Tool::Previous, false),
                         (Tool::Next, true),
+                        (Tool::Direction, false),
+                        (Tool::Undo, false),
+                        (Tool::Redo, false),
+                        (Tool::Reset, false),
+                        (Tool::Copy, false),
+                        (Tool::ExportDocx, false),
                         (Tool::Close, true),
                     ]
                 );
             });
             window.draw(cx).clear(cx);
         });
+        // Header tools stay rendered on pages without text.
+        for sel in [
+            "review-direction",
+            "review-undo",
+            "review-redo",
+            "review-reset",
+            "review-copy",
+            "review-exportdocx",
+        ] {
+            assert!(
+                cx.debug_bounds(sel).is_some(),
+                "tool `{sel}` must stay rendered (dimmed) on a page without text"
+            );
+        }
 
         // Stepping Next from an Empty page moves to page 2 without closing Text Review.
         cx.update(|window, cx| {
@@ -3554,24 +3614,36 @@ pub(super) mod tests {
                 viewer.review_activate(Tool::Next, window, cx);
                 assert!(viewer.review_open());
                 assert_eq!(viewer.page, 2);
-                // Loading state keeps Previous enabled (and Close).
-                assert!(matches!(viewer.review.state, State::Loading));
+                // While waiting for page 2, Previous and Close stay enabled and shown content stays kept.
+                assert!(viewer.review.content.is_waiting());
                 assert_eq!(
                     viewer.review_tools(cx),
                     vec![
                         (Tool::Previous, true),
                         (Tool::Next, 2 < page_count),
+                        (Tool::Direction, false),
+                        (Tool::Undo, false),
+                        (Tool::Redo, false),
+                        (Tool::Reset, false),
+                        (Tool::Copy, false),
+                        (Tool::ExportDocx, false),
                         (Tool::Close, true),
                     ]
                 );
-                // Unavailable state also keeps Previous/Next functional.
-                viewer.review._load = None;
+                // Unavailable state also keeps Previous/Next functional and tools in place.
+                viewer.review.content.cancel_pending();
                 viewer.review_read(Ok(Read::Unavailable), cx);
                 assert_eq!(
                     viewer.review_tools(cx),
                     vec![
                         (Tool::Previous, true),
                         (Tool::Next, 2 < page_count),
+                        (Tool::Direction, false),
+                        (Tool::Undo, false),
+                        (Tool::Redo, false),
+                        (Tool::Reset, false),
+                        (Tool::Copy, false),
+                        (Tool::ExportDocx, false),
                         (Tool::Close, true),
                     ]
                 );
@@ -3784,7 +3856,10 @@ pub(super) mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 ready_review_page(viewer, page1.clone(), window, cx);
-                assert!(matches!(viewer.review.state, State::Ready { .. }));
+                assert!(matches!(
+                    viewer.review.content.shown(),
+                    Some(Content::Ready { .. })
+                ));
                 assert!(!viewer.review_locked(cx));
             });
         });
@@ -3804,21 +3879,24 @@ pub(super) mod tests {
                 );
                 viewer.refresh_review(cx);
                 assert!(
-                    viewer.review.key.is_none(),
+                    viewer.review.content.wanted_key().is_none(),
                     "stale view must not read the new PDF at the old page position"
                 );
                 assert!(
-                    matches!(viewer.review.state, State::Loading),
-                    "stale view must leave Text Review loading until it follows the page map"
+                    matches!(viewer.review.content.shown(), Some(Content::Ready { .. })),
+                    "stale view keeps prior content painted without blanking while waiting for page map"
                 );
                 assert!(
                     viewer.review_locked(cx),
                     "stale view must lock Text Review until it follows the page map"
                 );
 
-                // A late or direct read while stale must not become Ready.
+                // A late or direct read while stale must not replace the shown page.
                 viewer.review_read(Ok(Read::Page(page2.clone())), cx);
-                assert!(matches!(viewer.review.state, State::Loading));
+                assert!(matches!(
+                    viewer.review.content.shown(),
+                    Some(Content::Ready { page, .. }) if page.number == 1
+                ));
 
                 // Edits and Apply while stale must be refused.
                 viewer.review_edit(&page2, cx, |draft| {
@@ -3847,7 +3925,10 @@ pub(super) mod tests {
                 viewer.finish_reopen_for_test(shared.read(cx).generation);
                 assert!(!viewer.review_locked(cx));
                 viewer.review_read(Ok(Read::Page(page2.clone())), cx);
-                assert!(matches!(viewer.review.state, State::Ready { .. }));
+                assert!(matches!(
+                    viewer.review.content.shown(),
+                    Some(Content::Ready { page, .. }) if page.number == 2
+                ));
                 viewer.review_edit(&page2, cx, |draft| {
                     draft.edit(0, "Fixed beta".into(), Choice::Auto);
                 });
@@ -3858,6 +3939,118 @@ pub(super) mod tests {
                 assert!(shared.read(cx).review.correction(&page2).is_some());
             });
         });
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn kept_paragraphs_take_typing_only_when_a_draft_can_take_it(cx: &mut TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("review-kept-typing", cx);
+        let page = seeded_paragraphs_page(&["First", "Second"]);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.set_pane(gpui::size(px(1200.0), px(800.0)));
+                ready_review_page(viewer, page.clone(), window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        let fields = cx.read(|cx| match view.read(cx).review.content.shown() {
+            Some(Content::Ready { fields, .. }) => fields.clone(),
+            _ => panic!("expected a ready page"),
+        });
+        let locked = |cx: &App| fields.iter().all(|field| field.read(cx).is_read_only());
+
+        // Turning away and back before the other page is read keeps the same paragraphs.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.review_activate(Tool::Next, window, cx);
+                assert!(viewer.review.content.is_waiting() && locked(cx));
+                viewer.review_activate(Tool::Previous, window, cx);
+                assert!(!viewer.review.content.is_waiting() && !locked(cx));
+            });
+        });
+        // The same after the view was behind the document for a moment.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.begin_reopen_for_test();
+                viewer.refresh_review(cx);
+                assert!(locked(cx));
+                viewer.finish_reopen_for_test(viewer.shown_generation());
+                viewer.refresh_review(cx);
+                assert!(!locked(cx));
+            });
+        });
+        cx.read(|cx| assert_eq!(view.read(cx).review.active, None));
+
+        // Typing still reaches the draft.
+        cx.update(|window, cx| {
+            fields[0].update(cx, |field, cx| field.set_text("First edited", window, cx))
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.review.active, Some(0));
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "First edited"
+            );
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn text_review_tools_and_content_stay_stable_across_every_frame_on_page_turn(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("review-every-frame", cx);
+        let page1 = seeded_paragraphs_page(&["First page paragraph"]);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.set_pane(gpui::size(px(1200.0), px(800.0)));
+                ready_review_page(viewer, page1.clone(), window, cx);
+            });
+        });
+
+        let tool_selectors = [
+            "review-tools",
+            "review-direction",
+            "review-undo",
+            "review-redo",
+            "review-reset",
+            "review-copy",
+            "review-exportdocx",
+        ];
+
+        // Page turn from a Ready page onto another page: every header tool must stay
+        // present on EVERY single frame from the immediate post-action frame through
+        // every executor step until settled (catching the 1-frame flash from .5).
+        let frames = crate::ui::kept::assert_stable_across_frames(cx, &tool_selectors, |cx| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.review_activate(Tool::Next, window, cx);
+                    assert_eq!(viewer.page, 2);
+                    // While page 2 is still loading, shown() keeps page 1's text painted
+                    // and current() is None so commands cannot act on page 1.
+                    assert!(viewer.review.content.is_waiting());
+                    assert!(viewer.review.content.current().is_none());
+                    assert!(matches!(
+                        viewer.review.content.shown(),
+                        Some(Content::Ready { page, .. }) if page.number == 1
+                    ));
+                    // Controls stay undimmed during the first 300ms.
+                    assert!(!viewer.review.content.controls_dimmed());
+                });
+            });
+        });
+        assert!(frames.len() >= 3);
+        // Even on page 2 (which has no OCR text in this fixture -> Empty), every header
+        // tool stays in place (dimmed, never removed).
+        for (i, sel) in tool_selectors.iter().enumerate() {
+            assert!(
+                frames.last().unwrap()[i],
+                "header tool `{sel}` must stay in place even when the destination page has no text"
+            );
+        }
 
         let _ = fs::remove_dir_all(dir);
     }

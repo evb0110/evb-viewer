@@ -139,7 +139,10 @@ pub(crate) use page_locator::*;
 pub(crate) use page_structure_edit::*;
 pub(crate) use page_tree_ops::*;
 pub(crate) use page_tree_repair::*;
-pub use pdf_source::viewer::{appearances::page_slice, dpi::page_source_dpi};
+pub use pdf_source::viewer::{
+    appearances::page_slice, dpi::page_source_dpi, evb_read_viewer_data,
+    evb_read_viewer_slice_with_prefix,
+};
 pub(crate) use pdf_source::*;
 pub(crate) use pdf_writer::*;
 pub(crate) use placed_image_raster::*;

@@ -13,15 +13,16 @@ use crate::scan::{
         Rect, Split, ZonePolygon,
     },
 };
-use crate::ui::tokens;
+use crate::ui;
 use gpui::{
-    BorderStyle, Bounds, Context, Corners, Edges, Hsla, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Window, fill as fill_quad, point, px, quad, rgb, rgba, size,
+    App, BorderStyle, Bounds, Context, Corners, Edges, Hitbox, Hsla, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, fill as fill_quad, point, px, quad, rgb,
+    rgba, size,
 };
 use serde_json::{Value, json};
 
 /// How near an edge or corner a press grips it.
-pub(super) const GRIP: f32 = 8.;
+pub(super) const GRIP: f32 = ui::handle::CATCH_RADIUS;
 /// How near the spread divider a press grips it.
 const SEAM_GRIP: f32 = 12.;
 /// The smallest content box a drag leaves, as a share of the page.
@@ -140,7 +141,6 @@ pub(super) struct ZoneOverlay {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct OverlayColors {
     pub(super) primary: Hsla,
-    pub(super) paper_ink: Hsla,
     pub(super) info: Hsla,
     pub(super) warning: Hsla,
     pub(super) chrome: Hsla,
@@ -365,9 +365,11 @@ pub(super) fn paint_paper_border(window: &mut Window, fitted: Bounds<Pixels>, bo
 /// Paints Stable-styled overlays onto the Original preview canvas: optional dimmed scrim and
 /// content box handles (lossless mode or active box drag), Stable's solid vertical spread cutter
 /// with centered 6-dot grab pill, and manual picture/fill zone rectangles.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_original_overlays(
     window: &mut Window,
-    stage: Bounds<Pixels>,
+    cx: &App,
+    over: &Hitbox,
     fitted: Bounds<Pixels>,
     boxes: Option<&[BoxOverlay]>,
     cutter: Option<(f64, bool)>,
@@ -443,6 +445,7 @@ pub(super) fn paint_original_overlays(
             };
             paint_crop_outline(
                 window,
+                over,
                 to_bounds(item.area),
                 stroke,
                 item.dragging || item.focused,
@@ -451,13 +454,14 @@ pub(super) fn paint_original_overlays(
     }
 
     // 3. Vertical spread cutter line and centered grab pill (`CutterOverlay.vue`).
-    if let Some((cut_x, _manual)) = cutter
+    if let Some((cut_x, dragging)) = cutter
         && let Some(line) = CutterLine::for_original(fitted, cut_x)
     {
-        paint_spread_cutter(window, line, stage, colors);
+        paint_spread_cutter(window, cx, over, line, dragging, colors);
     }
 
     // 4. Manual picture & fill zone rectangles (`ZoneEditorOverlay.vue`).
+    let mouse = pointer_over(over, window.mouse_position(), window);
     for zone in zones {
         let b = to_bounds(zone.area);
         let accent = if zone.kind == ZoneKind::Fill || zone.is_eraser {
@@ -482,18 +486,35 @@ pub(super) fn paint_original_overlays(
             paint_rect_outline(window, b, stroke_w, accent);
         }
         if zone.selected && !zone.draft {
-            let (bl, bt) = (f32::from(b.origin.x), f32::from(b.origin.y));
-            let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
-            for (hx, hy) in [(bl, bt), (bl + bw, bt), (bl + bw, bt + bh), (bl, bt + bh)] {
-                window.paint_quad(fill_quad(
-                    Bounds::new(point(px(hx - 4.0), px(hy - 4.0)), size(px(8.0), px(8.0))),
-                    accent,
-                ));
-                window.paint_quad(fill_quad(
-                    Bounds::new(point(px(hx - 2.5), px(hy - 2.5)), size(px(5.0), px(5.0))),
-                    colors.page,
-                ));
+            let (bl, bt) = (b.left(), b.top());
+            let (br, bb) = (b.right(), b.bottom());
+            let corners = [
+                (point(bl, bt), (-1.0_f32, -1.0_f32)),
+                (point(br, bt), (1.0, -1.0)),
+                (point(br, bb), (1.0, 1.0)),
+                (point(bl, bb), (-1.0, 1.0)),
+            ];
+            let hovered_corner = corners
+                .iter()
+                .position(|(pt, _)| mouse.is_some_and(|mouse| ui::handle::hits(*pt, mouse)));
+            for (index, (pt, (dx, dy))) in corners.iter().enumerate() {
+                let hovered = hovered_corner == Some(index);
+                ui::handle::paint(window, *pt, colors.primary, hovered);
+                if hovered {
+                    window.set_cursor_style(ui::handle::resize_cursor(*dx, *dy), over);
+                }
             }
+            let watch: Vec<Point<Pixels>> = corners.iter().map(|(pt, _)| *pt).collect();
+            let over = over.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                if phase.capture() {
+                    let next = pointer_over(&over, event.position, window)
+                        .and_then(|at| watch.iter().position(|pt| ui::handle::hits(*pt, at)));
+                    if next != hovered_corner {
+                        window.refresh();
+                    }
+                }
+            });
         }
     }
 }
@@ -542,20 +563,36 @@ pub(super) fn projected_cleaned_content(output: &Shown, drag: Option<&Drag>) -> 
 
 pub(super) fn paint_content_box(
     window: &mut Window,
+    over: &Hitbox,
     fitted: Bounds<Pixels>,
     canvas_content: Area,
     focused: bool,
     colors: OverlayColors,
 ) {
     let bounds = cleaned_content_bounds(fitted, canvas_content);
-    paint_crop_outline(window, bounds, colors.paper_ink, focused);
+    paint_crop_outline(window, over, bounds, colors.primary, focused);
 }
 
-fn crop_grips_visible(hit_bounds: Bounds<Pixels>, mouse: Point<Pixels>, active: bool) -> bool {
-    active || hit_bounds.contains(&mouse)
+/// `position` while nothing covers the preview there, so a menu above it keeps its own pointer.
+fn pointer_over(over: &Hitbox, position: Point<Pixels>, window: &Window) -> Option<Point<Pixels>> {
+    over.is_hovered(window).then_some(position)
 }
 
-fn paint_crop_outline(window: &mut Window, bounds: Bounds<Pixels>, stroke: Hsla, active: bool) {
+fn crop_grips_visible(
+    hit_bounds: Bounds<Pixels>,
+    mouse: Option<Point<Pixels>>,
+    active: bool,
+) -> bool {
+    active || mouse.is_some_and(|mouse| hit_bounds.contains(&mouse))
+}
+
+fn paint_crop_outline(
+    window: &mut Window,
+    over: &Hitbox,
+    bounds: Bounds<Pixels>,
+    stroke: Hsla,
+    active: bool,
+) {
     let (bw, bh) = (bounds.size.width, bounds.size.height);
     if bw < px(4.0) || bh < px(4.0) {
         return;
@@ -564,50 +601,73 @@ fn paint_crop_outline(window: &mut Window, bounds: Bounds<Pixels>, stroke: Hsla,
     let hit_bounds = bounds
         .dilate(px(GRIP))
         .intersect(&window.content_mask().bounds);
-    let show_grips = crop_grips_visible(hit_bounds, window.mouse_position(), active);
-    if !active {
+    let mouse = pointer_over(over, window.mouse_position(), window);
+    let show_grips = crop_grips_visible(hit_bounds, mouse, active);
+    if !show_grips {
+        let over = over.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-            if phase.capture() && hit_bounds.contains(&event.position) != show_grips {
+            if phase.capture()
+                && crop_grips_visible(
+                    hit_bounds,
+                    pointer_over(&over, event.position, window),
+                    false,
+                )
+            {
                 window.refresh();
             }
         });
-    }
-    if !show_grips {
         return;
     }
 
     let (left, top, right, bottom) = (bounds.left(), bounds.top(), bounds.right(), bounds.bottom());
     let (mid_x, mid_y) = (left + bw * 0.5, top + bh * 0.5);
     let handle_points = [
-        (left, top),
-        (mid_x, top),
-        (right, top),
-        (right, mid_y),
-        (right, bottom),
-        (mid_x, bottom),
-        (left, bottom),
-        (left, mid_y),
+        (point(left, top), (-1.0_f32, -1.0_f32)),
+        (point(mid_x, top), (0.0, -1.0)),
+        (point(right, top), (1.0, -1.0)),
+        (point(right, mid_y), (1.0, 0.0)),
+        (point(right, bottom), (1.0, 1.0)),
+        (point(mid_x, bottom), (0.0, 1.0)),
+        (point(left, bottom), (-1.0, 1.0)),
+        (point(left, mid_y), (-1.0, 0.0)),
     ];
-    for (x, y) in handle_points {
-        window.paint_quad(quad(
-            Bounds::new(point(x - px(6.0), y - px(6.0)), size(px(12.0), px(12.0))),
-            Corners::all(px(tokens::RADIUS_XS)),
-            rgb(0xffffff),
-            Edges::all(px(1.0)),
-            stroke,
-            BorderStyle::Solid,
-        ));
+    let hovered_handle = handle_points
+        .iter()
+        .position(|(pt, _)| mouse.is_some_and(|mouse| ui::handle::hits(*pt, mouse)));
+    for (index, (pt, (dx, dy))) in handle_points.iter().enumerate() {
+        let hovered = hovered_handle == Some(index);
+        ui::handle::paint(window, *pt, stroke, hovered);
+        if hovered {
+            window.set_cursor_style(ui::handle::resize_cursor(*dx, *dy), over);
+        }
+    }
+    if !active {
+        let watch: Vec<Point<Pixels>> = handle_points.iter().map(|(pt, _)| *pt).collect();
+        let over = over.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+            if phase.capture() {
+                let mouse = pointer_over(&over, event.position, window);
+                let next_handle =
+                    mouse.and_then(|at| watch.iter().position(|pt| ui::handle::hits(*pt, at)));
+                if !crop_grips_visible(hit_bounds, mouse, false) || next_handle != hovered_handle {
+                    window.refresh();
+                }
+            }
+        });
     }
 }
 
-/// Paints Stable's vertical slate spread cutter line and centered 6-dot grab pill for `line`,
-/// clamped strictly within `stage` with zero overhang beyond the sheet height (`CutterOverlay.vue`).
+/// Paints the vertical spread cutter line and centered 6-dot grab pill for `line`, using the same
+/// rest/active colours as `ui::Sash`, clamped strictly within `stage` (`CutterOverlay.vue`).
 pub(super) fn paint_spread_cutter(
     window: &mut Window,
+    cx: &App,
+    over: &Hitbox,
     line: CutterLine,
-    stage: Bounds<Pixels>,
+    dragging: bool,
     colors: OverlayColors,
 ) {
+    let stage = over.bounds;
     let Some((y_top, y_bottom)) = line.clipped_to(stage) else {
         return;
     };
@@ -615,24 +675,55 @@ pub(super) fn paint_spread_cutter(
     if line_h <= 0.0 {
         return;
     }
-    let seam_x = f32::from(line.x);
-    let line_color = colors.primary;
+    let hit =
+        move |mouse: Option<Point<Pixels>>| mouse.is_some_and(|mouse| line.hit_test(stage, mouse));
+    let hovered = hit(pointer_over(over, window.mouse_position(), window));
+    let lit = dragging || hovered;
+    let cursor = ui::handle::resize_cursor(1.0, 0.0);
+    if dragging {
+        window.set_window_cursor_style(cursor);
+    } else {
+        if hovered {
+            window.set_cursor_style(cursor, over);
+        }
+        let over = over.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+            if phase.capture() && hit(pointer_over(&over, event.position, window)) != hovered {
+                window.refresh();
+            }
+        });
+    }
+    let (border, primary) = ui::Sash::line_colors(cx);
+    let line_color = if lit { primary } else { border };
+    let sf = window.scale_factor();
+    let hairline = window.pixel_snap(px(ui::Sash::GAP)).max(px(1.0 / sf));
+    let seam_x = window.pixel_snap(line.x);
+    let line_w = if lit {
+        hairline + hairline + hairline
+    } else {
+        hairline
+    };
+    let line_x = if lit { seam_x - hairline } else { seam_x };
 
     // Contrast halo behind the line (`box-shadow: 0 0 0 1px var(--app-bg)`).
     window.paint_quad(fill_quad(
-        Bounds::new(point(px(seam_x - 2.5), y_top), size(px(5.0), px(line_h))),
+        Bounds::new(
+            point(line_x - hairline, y_top),
+            size(line_w + hairline + hairline, px(line_h)),
+        ),
         colors.chrome.opacity(0.85),
     ));
     window.paint_quad(fill_quad(
-        Bounds::new(point(px(seam_x - 1.5), y_top), size(px(3.0), px(line_h))),
+        Bounds::new(point(line_x, y_top), size(line_w, px(line_h))),
         line_color,
     ));
 
     // Centered rounded grab pill (`24px x 17px`, 6-dot grip, matching CutterOverlay.vue).
     let pill_w = 24.0_f32;
     let pill_h = 17.0_f32;
+    let seam_f = f32::from(seam_x);
     let cy_f = f32::from(line.top + (line.bottom - line.top) * 0.5);
-    let pill_x = seam_x - pill_w * 0.5;
+    let pill_x = seam_f - pill_w * 0.5;
     let pill_y = cy_f - pill_h * 0.5;
     window.paint_quad(quad(
         Bounds::new(point(px(pill_x), px(pill_y)), size(px(pill_w), px(pill_h))),
@@ -644,7 +735,7 @@ pub(super) fn paint_spread_cutter(
     ));
     for row in 0..3 {
         for col in 0..2 {
-            let dot_x = seam_x - 3.0 + col as f32 * 4.0;
+            let dot_x = seam_f - 3.0 + col as f32 * 4.0;
             let dot_y = cy_f - 5.0 + row as f32 * 4.0;
             window.paint_quad(
                 fill_quad(
@@ -1853,8 +1944,12 @@ mod tests {
         let bounds =
             Bounds::new(point(px(20.0), px(30.0)), size(px(100.0), px(120.0))).dilate(px(GRIP));
         let away = point(px(0.0), px(0.0));
-        assert!(!crop_grips_visible(bounds, away, false));
-        assert!(crop_grips_visible(bounds, point(px(18.0), px(40.0)), false));
-        assert!(crop_grips_visible(bounds, away, true));
+        assert!(!crop_grips_visible(bounds, Some(away), false));
+        assert!(crop_grips_visible(
+            bounds,
+            Some(point(px(18.0), px(40.0))),
+            false
+        ));
+        assert!(crop_grips_visible(bounds, None, true));
     }
 }

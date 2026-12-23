@@ -597,6 +597,62 @@ fn the_page_in_view_stays_prepared_through_previews_and_read_ahead() {
     assert_eq!(prepared(&reopened), [true; 4]);
 }
 
+/// A page over the 16 MiB of drawing instructions an ordinary page may have.
+fn drawing_pdf() -> Vec<u8> {
+    dense_pdf("0 200 m 10 210 l S\n")
+}
+
+/// A page with more instructions than the browser build accepts: `line` over
+/// and over, then a red line and a blue box.
+fn dense_pdf(line: &str) -> Vec<u8> {
+    let stroke = line.repeat(8000);
+    let marks = "1 0 0 RG 5 w 3 91 m 97 12 l S 0 0 1 rg 20 30 80 7.5 re f";
+    let streams = "4 0 R ".repeat(16 * 1024 * 1024 / stroke.len() + 1);
+    let stream = |text: &str| format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len());
+    test_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 128 128] /Resources << >> /Contents [{streams} 5 0 R] >>"),
+        stream(&stroke),
+        stream(marks),
+    ])
+}
+
+#[test]
+fn a_large_drawing_is_prepared_once_and_its_view_drawn_at_once() {
+    let scratch = Scratch::new("drawing");
+    let pdf = scratch.0.join("plan.pdf");
+    fs::write(&pdf, drawing_pdf()).unwrap();
+    // The left and the right half of one 256 pixel view at twice the size.
+    let half = |generation, x: i32, view: Option<Value>| {
+        let mut tile = json!({
+            "generation": generation, "page": 1, "matrix": [2, 0, 0, -2, -x, 256],
+            "width": 128, "height": 256, "opaque": true, "slice": {"intent": "display"},
+        });
+        if let Some(view) = view {
+            tile["view"] = view;
+        }
+        json!({ "render": tile }).to_string()
+    };
+    let lines = [
+        open(&pdf, "r"),
+        preview(1, 1),
+        half(2, 0, Some(json!([0, 0, 256, 256]))),
+        half(3, 128, None),
+        half(4, 0, None),
+    ];
+    let replies = view(&lines);
+    let reused: Vec<_> = replies[1..].iter().map(|r| &r.header["reused"]).collect();
+    assert_eq!(reused, [false, true, true, true], "{}", replies[2].header);
+    let alone = view(&[open(&pdf, "r"), half(1, 128, None)]);
+    for (drawn, single) in [(2, &replies[4]), (3, &alone[1])] {
+        assert_eq!(replies[drawn].payload.len(), 128 * 256 * 4);
+        let pairs = replies[drawn].payload.iter().zip(&single.payload);
+        assert!(pairs.into_iter().all(|(a, b)| a.abs_diff(*b) <= 1));
+    }
+    assert!(blue_pixels(&replies[2].payload) > 0);
+}
+
 #[test]
 fn prepared_pages_share_one_byte_limit() {
     let scratch = Scratch::new("limit");
@@ -960,5 +1016,19 @@ fn combine_bilevel_tiff_at_desktop_reader_limit() {
             assert_eq!(replies[1].header["type"], "tile", "{:?}", replies[1].header);
             assert!(replies[1].payload[4 * (32 * 64 + 32)] < 128);
         },
+    );
+}
+
+/// Curves are nothing the reader can compile into a drawing.
+#[test]
+fn a_page_of_many_curves_opens() {
+    let scratch = Scratch::new("curves");
+    let pdf = scratch.0.join("map.pdf");
+    fs::write(&pdf, dense_pdf("0 200 m 5 210 9 220 10 210 c S\n")).unwrap();
+    let replies = view(&[open(&pdf, "r"), preview(1, 1)]);
+    assert!(
+        blue_pixels(&replies[1].payload) > 0,
+        "{}",
+        replies[1].header
     );
 }

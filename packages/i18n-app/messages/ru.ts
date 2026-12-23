@@ -1545,9 +1545,11 @@ export default {
         defaultViewer: {
             title: 'Программа по умолчанию',
             message: 'Хотите установить EVB Viewer как программу по умолчанию для файлов PDF и DjVu?',
+            messageNext: 'Хотите установить EVB Viewer Next как программу по умолчанию для файлов PDF и DjVu?',
             setDefault: 'Установить',
             notNow: 'Не сейчас',
             dontAskAgain: 'Больше не спрашивать',
+            setFailed: 'Не удалось установить EVB Viewer Next как программу по умолчанию.',
             instructionsTitle: 'Как установить по умолчанию',
             instructionsMac:
                 '1. Нажмите правой кнопкой на любой PDF-файл в Finder\n2. Выберите «Свойства»\n3. В разделе «Открывать в программе» выберите EVB Viewer\n4. Нажмите «Настроить для всех»\n\nПовторите для файлов .djvu при необходимости.',
@@ -2258,6 +2260,9 @@ export default {
         themeDark: 'Тёмная',
         language: 'Язык',
         systemTitleBar: 'Использовать системную строку заголовка для новых окон',
+        defaultViewer: 'Программа по умолчанию',
+        defaultViewerDescription: 'Открывать файлы PDF и DjVu по умолчанию в EVB Viewer Next.',
+        defaultViewerAlreadyDefault: 'EVB Viewer Next используется по умолчанию для PDF и DjVu.',
         uiScale: 'Размер интерфейса',
         uiScaleDescription: 'Авто подстраивается на дисплеях Windows с масштабом выше 100%. Выберите вариант, чтобы переопределить.',
         uiScaleAuto: 'Авто',

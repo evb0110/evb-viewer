@@ -89,9 +89,14 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
 #[serde(rename_all = "camelCase")]
 pub struct PdfCatalog {
     opening_page_index: Option<u32>,
+    #[serde(default)]
+    opening_page_index_error: Option<String>,
     /// The `/PageLabels` ranges (A15, M15), unless they could not be read.
     #[serde(default)]
     page_labels: Option<Value>,
+    /// The document outline entries, kept so background import need not run `readCatalog` twice.
+    #[serde(default)]
+    bookmarks: Option<Vec<Value>>,
     /// An XFA form the viewer cannot run, which the reader is told about.
     #[serde(default)]
     pub xfa_form: Option<XfaForm>,
@@ -119,6 +124,25 @@ impl PdfCatalog {
     pub fn opening_page(&self, count: usize) -> Option<usize> {
         let index = self.opening_page_index? as usize;
         (index < count).then(|| index + 1)
+    }
+
+    /// Builds the history's editable metadata from the already-read open catalog,
+    /// avoiding a duplicate `readCatalog` engine subprocess during background import.
+    pub fn metadata(&self, total: u32) -> crate::history::metadata::Metadata {
+        let mut raw = serde_json::Map::new();
+        if let Some(index) = self.opening_page_index {
+            raw.insert("openingPageIndex".into(), index.into());
+        }
+        if let Some(error) = &self.opening_page_index_error {
+            raw.insert("openingPageIndexError".into(), error.clone().into());
+        }
+        if let Some(labels) = &self.page_labels {
+            raw.insert("pageLabels".into(), labels.clone());
+        }
+        if let Some(bookmarks) = &self.bookmarks {
+            raw.insert("bookmarks".into(), Value::Array(bookmarks.clone()));
+        }
+        crate::history::metadata::Metadata::from_catalog(&Value::Object(raw), total)
     }
 }
 
@@ -611,6 +635,8 @@ pub enum Request {
         height: u32,
         opaque: bool,
         preview: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        view: Option<[i32; 4]>,
         slice: Value,
     },
     Read {
@@ -1497,5 +1523,19 @@ mod tests {
         .unwrap();
         assert_eq!(payload["cores"], 4);
         assert_eq!(payload["memoryMb"], 4096);
+    }
+
+    #[test]
+    fn pdf_catalog_metadata_matches_from_catalog_without_refetch() {
+        let raw = json!({
+            "openingPageIndex": 4,
+            "pageLabels": [{"startPage": 1, "style": "D", "prefix": "A-", "start": 1}],
+            "bookmarks": [{"title": "Intro", "pageNumber": 1, "children": []}]
+        });
+        let catalog: PdfCatalog = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(
+            catalog.metadata(10),
+            crate::history::metadata::Metadata::from_catalog(&raw, 10)
+        );
     }
 }

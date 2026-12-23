@@ -4,7 +4,11 @@ mod pdf;
 mod tiff;
 
 use crate::Result;
-use evb_native_support::job::Host;
+use evb_native_support::{
+    batch::{decoded_batch_budget, run_ordered_batch, BatchOutput, BatchStep},
+    job::Host,
+    NativeError, NativeErrorEnvelope,
+};
 use jpeg_encoder::{ColorType, Encoder, PixelDensity, PixelDensityUnit};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -171,37 +175,64 @@ pub fn run(host: &impl Host, options: &ExportOptions, inputs: usize) -> Result<E
                 pixel_format: PixelFormat::Rgba,
                 ..Default::default()
             };
-            export_decoded(host, options, &pages, |number| {
-                let page = document.page(number as usize, |name| {
-                    let i = names
-                        .iter()
-                        .position(|n| n == name)
-                        .ok_or_else(|| Error::Missing(name.to_owned()))?;
-                    Ok(host.input(i + 1)?)
-                })?;
-                let dpi = u32::from(page.dpi());
-                let image = evb_djvu::render(page, &render)?.ok_or("Missing DjVu image")?;
-                Ok((
-                    RasterSize {
+            export_encoded_batched(
+                host,
+                options,
+                &pages,
+                host.workers(),
+                |number| {
+                    let page = document
+                        .page(number as usize, |name| {
+                            let i = names
+                                .iter()
+                                .position(|n| n == name)
+                                .ok_or_else(|| Error::Missing(name.to_owned()))?;
+                            Ok(host.input(i + 1)?)
+                        })?
+                        .clone();
+                    let (w, h, _) = evb_djvu::dimensions(&page);
+                    let weight = (w as u64).saturating_mul(h as u64).saturating_mul(4);
+                    Ok((page, weight))
+                },
+                |_, page| {
+                    let dpi = u32::from(page.dpi());
+                    let image = evb_djvu::render(&page, &render)?.ok_or("Missing DjVu image")?;
+                    let size = RasterSize {
                         width: image.width.try_into()?,
                         height: image.height.try_into()?,
                         dpi_x: dpi,
                         dpi_y: dpi,
-                    },
-                    image.bytes,
-                ))
-            })
+                    };
+                    if size.bytes()? != image.bytes.len() {
+                        return Err("Unexpected decoded image length".into());
+                    }
+                    encode(options, size, image.bytes)
+                },
+            )
         }
         ExportSource::Rgba(sizes) if sizes.len() == inputs => {
             let pages = options.pages(inputs.try_into()?)?;
-            export_decoded(host, options, &pages, |page| {
-                let i = page as usize - 1;
-                let size = sizes[i];
-                if host.input_len(i)? != size.bytes()? as u64 {
-                    return Err("Unexpected RGBA image length".into());
-                }
-                Ok((size, host.input(i)?))
-            })
+            export_encoded_batched(
+                host,
+                options,
+                &pages,
+                host.workers(),
+                |page| {
+                    let i = page as usize - 1;
+                    let size = sizes[i];
+                    let expected = size.bytes()? as u64;
+                    if host.input_len(i)? != expected {
+                        return Err("Unexpected RGBA image length".into());
+                    }
+                    Ok(((size, host.input(i)?), expected))
+                },
+                |_, (size, rgba)| {
+                    if size.bytes()? != rgba.len() {
+                        return Err("Unexpected decoded image length".into());
+                    }
+                    encode(options, size, rgba)
+                },
+            )
         }
         _ => Err("Image export source count mismatch".into()),
     }
@@ -221,28 +252,38 @@ impl RasterSize {
     }
 }
 
-/// A decoder supplies upright, straight RGBA8 for one 1-based page at a time.
-fn export_decoded(
-    host: &impl Host,
-    options: &ExportOptions,
-    pages: &[u32],
-    mut decode: impl FnMut(u32) -> Result<(RasterSize, Vec<u8>)>,
-) -> Result<ExportReport> {
-    export_encoded(host, options, pages, |page| {
-        let (size, rgba) = decode(page)?;
-        if size.bytes()? != rgba.len() {
-            return Err("Unexpected decoded image length".into());
-        }
-        encode(options, size, rgba)
-    })
-}
-
 /// Streams already-encoded bytes for one 1-based page at a time into the output container.
 pub(super) fn export_encoded(
     host: &impl Host,
     options: &ExportOptions,
     pages: &[u32],
     mut encode_page: impl FnMut(u32) -> Result<Vec<u8>>,
+) -> Result<ExportReport> {
+    export_encoded_batched(
+        host,
+        options,
+        pages,
+        1,
+        |page| Ok((encode_page(page)?, 0)),
+        |_, bytes| Ok(bytes),
+    )
+}
+
+fn sendable(error: Box<dyn std::error::Error>) -> NativeError {
+    let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
+    NativeError::new(code, message)
+}
+
+/// Prepares per-page inputs sequentially on the calling thread, renders and
+/// encodes memory-bounded batches in parallel via `run_ordered_batch`, and
+/// streams checkpoints + output bytes in exact page order.
+pub(super) fn export_encoded_batched<T: Send>(
+    host: &impl Host,
+    options: &ExportOptions,
+    pages: &[u32],
+    max_workers: usize,
+    mut prepare_page: impl FnMut(u32) -> Result<(T, u64)>,
+    encode_page: impl Fn(u32, T) -> Result<Vec<u8>> + Sync,
 ) -> Result<ExportReport> {
     let total = pages.len() as u32
         * if options.format == ExportFormat::MultipageTiff {
@@ -253,22 +294,47 @@ pub(super) fn export_encoded(
     host.progress(0, total)?;
     let mut output = std::io::BufWriter::new(host.create("output")?);
     let mut report = ExportReport::default();
+    let persist_checkpoints = !options.is_print();
+    let budget_bytes = decoded_batch_budget(host.memory_mb());
     type WritePage<'a> = dyn FnMut(String, String, &[u8]) -> Result<()> + 'a;
     let mut visit = |write: &mut WritePage<'_>| -> Result<()> {
-        for (index, &page) in pages.iter().enumerate() {
-            let name = format!("image-{page}");
-            let suffix = options.suffix(index, page, pages.len());
-            let bytes = if let Some(bytes) = host.scratch(&name)? {
-                bytes
-            } else {
-                let encoded = encode_page(page)?;
-                host.checkpoint(&name, &encoded)?;
-                encoded
-            };
-            write(name, suffix, &bytes)?;
-            host.progress(index as u32 + 1, total)?;
-        }
-        Ok(())
+        run_ordered_batch(
+            pages.iter().copied().enumerate(),
+            max_workers,
+            budget_bytes,
+            |(index, page)| {
+                let name = format!("image-{page}");
+                let suffix = options.suffix(index, page, pages.len());
+                if let Some(bytes) = host.scratch(&name)? {
+                    return Ok(BatchStep::Ready((index, name, suffix, bytes)));
+                }
+                let (prepared, weight) = prepare_page(page)?;
+                Ok(BatchStep::Work {
+                    input: (index, page, name, suffix, prepared),
+                    weight,
+                })
+            },
+            |(index, page, name, suffix, prepared), _| {
+                let bytes = encode_page(page, prepared).map_err(sendable)?;
+                Ok::<_, NativeError>((index, name, suffix, bytes))
+            },
+            |out| {
+                let (index, name, suffix, bytes, fresh) = match out {
+                    BatchOutput::Ready((index, name, suffix, bytes)) => {
+                        (index, name, suffix, bytes, false)
+                    }
+                    BatchOutput::Worked((index, name, suffix, bytes)) => {
+                        (index, name, suffix, bytes, true)
+                    }
+                };
+                if fresh && persist_checkpoints {
+                    host.checkpoint(&name, &bytes)?;
+                }
+                write(name, suffix, &bytes)?;
+                host.progress(index as u32 + 1, total)?;
+                Ok(())
+            },
+        )
     };
     match options.format {
         ExportFormat::Zip => {
@@ -486,4 +552,127 @@ fn export_print_annotations_layers_and_jfif_density() {
     assert_eq!(jpeg[13], 1); // DPI units
     assert_eq!(u16::from_be_bytes([jpeg[14], jpeg[15]]), 180);
     assert_eq!(u16::from_be_bytes([jpeg[16], jpeg[17]]), 180);
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn export_encoded_batched_runs_parallel_and_preserves_order() {
+    use std::{
+        io,
+        sync::{Arc, Condvar, Mutex},
+        time::Duration,
+    };
+
+    struct MemHost {
+        workers: usize,
+        output: Arc<Mutex<Vec<u8>>>,
+    }
+
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Host for MemHost {
+        fn input_len(&self, _index: usize) -> io::Result<u64> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+        fn read_at(&self, _index: usize, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+        fn create(&self, _name: &str) -> io::Result<Box<dyn Write + '_>> {
+            Ok(Box::new(SharedWriter(self.output.clone())))
+        }
+        fn scratch(&self, _name: &str) -> io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn scratch_len(&self, _name: &str) -> io::Result<Option<u64>> {
+            Ok(None)
+        }
+        fn read_scratch_at(&self, _name: &str, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+        fn rename(&self, _from: &str, _to: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn remove(&self, _name: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn progress(&self, _completed: u32, _total: u32) -> io::Result<()> {
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            self.workers
+        }
+    }
+
+    let options: ExportOptions = serde_json::from_value(serde_json::json!({
+        "source": "pdf",
+        "format": "png",
+        "desktop": true,
+        "print": true
+    }))
+    .unwrap();
+    let pages = [1u32, 2, 3, 4];
+
+    // Sequential baseline.
+    let seq_out = Arc::new(Mutex::new(Vec::new()));
+    let seq_host = MemHost {
+        workers: 1,
+        output: seq_out.clone(),
+    };
+    export_encoded_batched(
+        &seq_host,
+        &options,
+        &pages,
+        1,
+        |p| Ok((p, 1024)),
+        |p, _| Ok(format!("page-{p:02}").into_bytes()),
+    )
+    .unwrap();
+
+    // Parallel run: require >= 2 workers concurrently inside `encode_page`.
+    let par_out = Arc::new(Mutex::new(Vec::new()));
+    let par_host = MemHost {
+        workers: 4,
+        output: par_out.clone(),
+    };
+    let gate = Arc::new((Mutex::new((0usize, 0usize)), Condvar::new()));
+    export_encoded_batched(
+        &par_host,
+        &options,
+        &pages,
+        4,
+        |p| Ok((p, 1024)),
+        |p, _| {
+            let (lock, cv) = &*gate;
+            let mut state = lock.lock().unwrap();
+            state.0 += 1;
+            state.1 = state.1.max(state.0);
+            cv.notify_all();
+            if state.1 < 2 {
+                let _ = cv
+                    .wait_timeout_while(state, Duration::from_secs(2), |s| s.1 < 2)
+                    .unwrap();
+            } else {
+                drop(state);
+            }
+            lock.lock().unwrap().0 -= 1;
+            Ok(format!("page-{p:02}").into_bytes())
+        },
+    )
+    .unwrap();
+
+    let peak_concurrent = gate.0.lock().unwrap().1;
+    assert!(
+        peak_concurrent >= 2,
+        "expected parallel page encoding (>= 2 concurrent), observed {peak_concurrent}"
+    );
+    assert_eq!(*par_out.lock().unwrap(), *seq_out.lock().unwrap());
 }

@@ -638,7 +638,7 @@ pub(super) fn render_composer(
                 .px(px(tokens::SPACE_9XL))
                 .py(px(tokens::SPACE_12XL))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    window.focus(&field_focus_handle, cx);
+                    crate::ui::focus_on_press(&field_focus_handle, window, cx);
                 })
                 .when(field_empty, |el| {
                     el.child(

@@ -216,17 +216,17 @@ impl Viewer {
             cx,
         );
 
-        div()
-            .id("annotations-panel")
-            .flex()
-            .flex_col()
+        crate::ui::focus_ring_scroll_y("annotations-panel", scale)
+            .debug_selector(|| "annotations-panel".into())
             .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
             .track_scroll(&scroll)
             .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
             .pt(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
-            .child(tools)
+            .child(
+                div()
+                    .debug_selector(|| "annotations-tools-slot".into())
+                    .child(tools),
+            )
             .child(
                 div()
                     .debug_selector(|| "annotations-list-slot".into())
@@ -675,12 +675,15 @@ impl Viewer {
                     .child(heading),
             )
             .child(
-                div()
-                    .id("annotation-inspector-body")
+                crate::ui::focus_ring_scroll_y("annotation-inspector-body", scale)
+                    .debug_selector(|| "annotation-inspector-body".into())
                     .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
+                    .pt(crate::ui::focus_ring_bleed(scale))
+                    .child(
+                        div()
+                            .debug_selector(|| "annotation-inspector-content".into())
+                            .child(body),
+                    ),
             )
             .into_any_element()
     }

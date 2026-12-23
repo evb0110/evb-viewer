@@ -386,7 +386,8 @@ impl Context<'_> {
     }
 
     /// Runs an effect guarded by the document it was planned against. An
-    /// embedded turn's own committed successor becomes its new grant.
+    /// embedded turn follows its own change. One the user made meanwhile
+    /// refuses the turn's next change once, and the turn follows it too.
     fn run(&self, params: &Value, command: Command) -> Result<Value, String> {
         let binding = self.caller.binding()?;
         let target = command.tab().map(str::to_owned);
@@ -404,15 +405,25 @@ impl Context<'_> {
         let guard = binding
             .as_ref()
             .map_or_else(|| tab.guard(), |b| b.guard.clone());
+        let edits = command.edits();
         let outcome = self
             .workspace
-            .run(Some(view.window), command, Some(guard), self.cancel)?;
-        if let (Some(binding), Some(successor), Caller::Internal { scopes, .. }) =
-            (&binding, &outcome.successor, &self.caller)
+            .run(Some(view.window), command, Some(guard), self.cancel);
+        if edits && let (Some(binding), Caller::Internal { scopes, .. }) = (&binding, &self.caller)
         {
-            scopes.adopt(binding, successor);
+            let successor = match &outcome {
+                Ok(outcome) => outcome.successor.clone(),
+                // Refused for the user's change, or failed after a part of its own.
+                Err(_) => self
+                    .view(None)
+                    .ok()
+                    .and_then(|view| view.tab(&binding.guard.tab_id).map(TabView::guard)),
+            };
+            if let Some(successor) = successor {
+                scopes.adopt(binding, &successor);
+            }
         }
-        let mut result = outcome.result;
+        let mut result = outcome?.result;
         if let Some(binding) = &binding
             && result.get("activeTabId").is_some()
         {
@@ -441,6 +452,8 @@ impl Context<'_> {
                 input,
                 dry_run,
                 scoped: matches!(self.caller, Caller::Internal { .. }),
+                edits: !template(id)
+                    .is_some_and(|t| matches!(t["risk"].as_str(), Some("read" | "navigate"))),
             },
         )
     }

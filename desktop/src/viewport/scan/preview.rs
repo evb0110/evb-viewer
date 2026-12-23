@@ -3,8 +3,8 @@
 
 use super::super::Viewer;
 use super::{
-    Area, DetailKey, DetailTile, Key, PreviewViewMode, RawKey, Rendered, Shown, ZoneDragMode,
-    ZoneKind, ZoneToolMode,
+    Area, DetailKey, DetailTile, Key, PreviewViewMode, RawKey, Rendered, ScanPreview, Shown,
+    ZoneDragMode, ZoneKind, ZoneToolMode,
     controls::{half_key, short_mode_key},
     overlays::{
         BoxOverlay, CutterLine, OverlayColors, ZoneOverlay, paint_cleaned_overlays,
@@ -41,14 +41,17 @@ pub(super) const DETAIL_SETTLE: Duration = Duration::from_millis(250);
 /// Bounded preview cache capacities (PR-S13).
 pub(super) const RAW_CACHE_LIMIT: usize = 32;
 pub(super) const PREVIEW_CACHE_LIMIT: usize = 24;
-/// Preview zoom bounds and step (0.25 = 25%, 1.0 = Fit, 4.0 = 400%).
-pub(super) const PREVIEW_ZOOM_MIN: f32 = 0.25;
+/// Preview zoom bounds shared with the main reader (`layout::ZOOM_MIN`..=`layout::ZOOM_MAX`).
+pub(super) const PREVIEW_ZOOM_MIN: f32 = crate::layout::ZOOM_MIN as f32;
 pub(super) const PREVIEW_ZOOM_FIT: f32 = 1.0;
-pub(super) const PREVIEW_ZOOM_MAX: f32 = 4.0;
-pub(super) const PREVIEW_ZOOM_STEP: f32 = 0.25;
+pub(super) const PREVIEW_ZOOM_MAX: f32 = crate::layout::ZOOM_MAX as f32;
 const PREVIEW_ZOOM_EPSILON: f32 = 0.001;
 /// Double-click zoom target when toggling out of Fit.
 const PREVIEW_ZOOM_DOUBLE_CLICK: f32 = 2.0;
+
+pub(super) fn step_preview_zoom(zoom: f32, direction: i8) -> f32 {
+    clamp_preview_zoom(crate::layout::step_zoom(f64::from(zoom), direction) as f32)
+}
 /// Number of recent base-preview `MatchedSizeReview` entries kept per document generation.
 /// Active pointer pan gesture on a zoomed preview stage.
 #[derive(Clone, Copy, Debug)]
@@ -590,7 +593,7 @@ impl Viewer {
     /// The shown preview when it is of the page and document generation the workspace shows.
     pub(super) fn scan_current_preview(&self, cx: &gpui::App) -> Option<&Rendered> {
         let generation = self.shared().map(|shared| shared.read(cx).generation);
-        self.scan.shown.as_deref().filter(|shown| {
+        self.scan.shown_rendered().map(Arc::as_ref).filter(|shown| {
             shown.key.page == self.scan.page && Some(shown.key.generation) == generation
         })
     }
@@ -821,42 +824,43 @@ impl Viewer {
             self.scan_refresh_detail(cx);
             return;
         }
-        self.scan.retire_pending();
         let stop = Stop::default();
-        self.scan.pending = Some((key.clone(), stop.clone()));
+        let cancel_stop = stop.clone();
         let options = shared.read(cx).scan.options.clone();
         let review_sig = job::matched_size_signature(&options);
         let owner = shared.read(cx).key;
-        self.scan._preview = Some(cx.spawn(async move |viewer, cx| {
-            cx.background_executor().timer(SETTLE).await;
-            if stop.stopped() {
-                return;
-            }
-            let Some((basis, lease)) = shared.update(cx, |document, _| document.scan_basis())
-            else {
-                let _ = viewer.update(cx, |viewer, cx| {
-                    if viewer.scan.pending.as_ref().map(|(k, _)| k) == Some(&key) {
-                        viewer.record(json!({"event": "scan-preview-failed", "page": key.page,
-                            "code": "missing-source"}));
-                        viewer
-                            .scan
-                            .settle_preview_result(&key, Err(Some("missing-source".to_owned())));
-                        cx.notify();
-                    }
-                });
-                return;
-            };
-            let page = key.page;
-            let raw_key = raw_cache_key(&basis, &options, records.as_deref(), page);
-            let cached_raw = viewer
-                .update(cx, |viewer, _| viewer.scan.raw_cache.get(&raw_key))
-                .ok()
-                .flatten();
-            let reused_raw = cached_raw.is_some();
-            let run = stop.clone();
-            let rendered = cx
-                .background_executor()
-                .spawn(async move {
+        let kept_key = (key.clone(), self.scan.preview_retry);
+        let shared_prepare = shared.clone();
+        let shared_map = shared;
+        let records_prepare = records.clone();
+        let options_prepare = options.clone();
+        let run = stop;
+        self.scan.preview.load_staged(
+            kept_key,
+            Some(SETTLE),
+            Some(Box::new(move || cancel_stop.stop())),
+            cx,
+            |viewer| Some(&mut viewer.scan.preview),
+            move |viewer, (key, _), cx| {
+                let Some((basis, lease)) =
+                    shared_prepare.update(cx, |document, _| document.scan_basis())
+                else {
+                    viewer.record(json!({"event": "scan-preview-failed", "page": key.page,
+                        "code": "missing-source"}));
+                    return crate::ui::kept::Stage::Ready(ScanPreview {
+                        rendered: viewer.scan.shown_rendered().cloned(),
+                        error: Some("missing-source".to_owned()),
+                    });
+                };
+                let page = key.page;
+                let raw_key =
+                    raw_cache_key(&basis, &options_prepare, records_prepare.as_deref(), page);
+                let cached_raw = viewer.scan.raw_cache.get(&raw_key);
+                crate::ui::kept::Stage::Read((basis, lease, raw_key, cached_raw, page))
+            },
+            move |(basis, lease, raw_key, cached_raw, page)| {
+                let reused_raw = cached_raw.is_some();
+                let res = (|| {
                     let supervisor = jobs::app().map_err(|error| {
                         Some(crate::engine::Error::new("start", error.to_string()))
                     })?;
@@ -874,13 +878,11 @@ impl Viewer {
                     let cleaned = job::preview_cleaned(&supervisor, owner, &request, &run)?;
                     drop(lease);
                     Ok::<_, Option<crate::engine::Error>>((raw, cleaned))
-                })
-                .await;
-            let _ = viewer.update(cx, |viewer, cx| {
-                // Only the preview asked for last may land.
-                if viewer.scan.pending.as_ref().map(|(k, _)| k) != Some(&key) {
-                    return;
-                }
+                })();
+                (raw_key, reused_raw, res)
+            },
+            move |viewer, (key, _), (raw_key, reused_raw, rendered), cx| {
+                let page = key.page;
                 match rendered {
                     Ok((raw, cleaned)) => {
                         let edition_changed = viewer.scan.raw_cache.entries.iter().any(|(k, _)| {
@@ -901,7 +903,7 @@ impl Viewer {
                         }
                         viewer.scan.raw_cache.insert(raw_key, raw.clone());
                         if let Some(size_review) = cleaned.matched_size_review {
-                            shared.update(cx, |document, cx| {
+                            shared_map.update(cx, |document, cx| {
                                 if document.scan.record_matched_size_review(
                                     generation,
                                     review_sig,
@@ -930,29 +932,32 @@ impl Viewer {
                             cleaned.outputs,
                             cleaned.detected,
                         ));
-                        viewer.scan.settle_preview_result(&key, Ok(built));
+                        viewer.scan.preview_cache.insert(key.clone(), built.clone());
+                        viewer.scan.clear_detail();
+                        Some(ScanPreview {
+                            rendered: Some(built),
+                            error: None,
+                        })
                     }
-                    Err(None) => {
-                        viewer.scan.settle_preview_result(&key, Err(None));
-                    }
+                    Err(None) => None,
                     Err(Some(error)) => {
                         viewer.record(json!({"event": "scan-preview-failed", "page": page,
                             "code": error.code}));
-                        viewer
-                            .scan
-                            .settle_preview_result(&key, Err(Some(error.code)));
+                        Some(ScanPreview {
+                            rendered: viewer.scan.shown_rendered().cloned(),
+                            error: Some(error.code),
+                        })
                     }
                 }
-                cx.notify();
-            });
-        }));
+            },
+        );
     }
 
     /// Requests sharper detail tiles over the retained base preview whenever the screen displays
     /// a cleaned picture at more device pixels than the base raster contains (scale factor counts).
     pub(super) fn scan_refresh_detail(&mut self, cx: &mut Context<Self>) {
         if self.scan.compare_original_held
-            || self.scan.pending.is_some()
+            || self.scan.preview.is_waiting()
             || self.scan.preview_ui.pan_drag.is_some()
             || self.scan.drag.is_some()
             || self.scan.cutter_drag.is_some()
@@ -990,10 +995,7 @@ impl Viewer {
             &self.scan.output_bounds,
         );
         if needed.is_empty() {
-            if self.scan.detail_pending.is_some()
-                || self.scan.detail_shown.is_some()
-                || self.scan.detail_failed.is_some()
-            {
+            if self.scan.detail.is_waiting() || self.scan.detail.shown().is_some() {
                 self.scan.clear_detail();
             }
             return;
@@ -1002,22 +1004,11 @@ impl Viewer {
             base: shown.key.clone(),
             viewports: needed.iter().map(|&(half, q, _)| (half, q)).collect(),
         };
-        if self
-            .scan
-            .detail_shown
-            .as_ref()
-            .is_some_and(|(k, _)| *k == detail_key)
-        {
+        if self.scan.detail.shown_key() == Some(&detail_key) {
             self.scan.retire_detail();
             return;
         }
-        if self
-            .scan
-            .detail_pending
-            .as_ref()
-            .is_some_and(|(k, _)| *k == detail_key)
-            || self.scan.detail_failed.as_ref() == Some(&detail_key)
-        {
+        if self.scan.detail.wanted_key() == Some(&detail_key) {
             return;
         }
         let records = {
@@ -1031,84 +1022,63 @@ impl Viewer {
         let detail_req = detail_request_payload(shown, &options, detected_mode, &needed);
         let owner = shared.read(cx).key;
         let page = shown.key.page;
-        self.scan.retire_detail();
         let stop = Stop::default();
-        self.scan.detail_pending = Some((detail_key.clone(), stop.clone()));
-        self.scan._detail = Some(cx.spawn(async move |viewer, cx| {
-            cx.background_executor().timer(DETAIL_SETTLE).await;
-            if stop.stopped() {
-                return;
-            }
-            let Some((basis, lease)) = shared.update(cx, |document, _| document.scan_basis())
-            else {
-                let _ = viewer.update(cx, |viewer, cx| {
-                    if viewer.scan.detail_pending.as_ref().map(|(k, _)| k) == Some(&detail_key) {
-                        viewer.scan.detail_pending = None;
-                        viewer.scan.detail_failed = Some(detail_key);
-                        cx.notify();
-                    }
-                });
-                return;
-            };
-            let run = stop.clone();
-            let rendered = cx
-                .background_executor()
-                .spawn(async move {
-                    let supervisor = jobs::app().map_err(|error| {
-                        Some(crate::engine::Error::new("start", error.to_string()))
-                    })?;
-                    let request = job::PreviewRequest {
-                        basis: &basis,
-                        options: &options,
-                        records: records.as_deref(),
-                        page,
-                        detail: Some(&detail_req),
-                    };
-                    let cleaned = job::preview_cleaned(&supervisor, owner, &request, &run);
-                    drop(lease);
-                    cleaned
-                })
-                .await;
-            let _ = viewer.update(cx, |viewer, cx| {
-                if viewer.scan.detail_pending.as_ref().map(|(k, _)| k) != Some(&detail_key) {
-                    return;
-                }
-                viewer.scan.detail_pending = None;
-                match rendered {
-                    Ok(cleaned) => {
-                        let tiles: Vec<DetailTile> = cleaned
-                            .outputs
-                            .into_iter()
-                            .filter_map(|output| {
-                                let area = detail_area(&output.metadata)?;
-                                Some(DetailTile {
-                                    half: output.half(),
-                                    region: area,
-                                    image: image_of(output.image, 0),
-                                })
+        let cancel_stop = stop.clone();
+        let run = stop;
+        self.scan.detail.load_staged(
+            detail_key,
+            Some(DETAIL_SETTLE),
+            Some(Box::new(move || cancel_stop.stop())),
+            cx,
+            |viewer| Some(&mut viewer.scan.detail),
+            move |_, _, cx| {
+                let Some((basis, lease)) = shared.update(cx, |document, _| document.scan_basis())
+                else {
+                    return crate::ui::kept::Stage::Ready(None);
+                };
+                crate::ui::kept::Stage::Read((basis, lease))
+            },
+            move |(basis, lease)| {
+                let supervisor = jobs::app().map_err(|error| {
+                    Some(crate::engine::Error::new("start", error.to_string()))
+                })?;
+                let request = job::PreviewRequest {
+                    basis: &basis,
+                    options: &options,
+                    records: records.as_deref(),
+                    page,
+                    detail: Some(&detail_req),
+                };
+                let cleaned = job::preview_cleaned(&supervisor, owner, &request, &run);
+                drop(lease);
+                cleaned
+            },
+            move |viewer, _, rendered, _| match rendered {
+                Ok(cleaned) => {
+                    let tiles: Vec<DetailTile> = cleaned
+                        .outputs
+                        .into_iter()
+                        .filter_map(|output| {
+                            let area = detail_area(&output.metadata)?;
+                            Some(DetailTile {
+                                half: output.half(),
+                                region: area,
+                                image: image_of(output.image, 0),
                             })
-                            .collect();
-                        if tiles.is_empty() {
-                            // Settled: the same view does not ask again.
-                            viewer.scan.detail_failed = Some(detail_key);
-                        } else {
-                            viewer.record(json!({"event": "scan-detail-tile", "page": page, "tiles": tiles.len()}));
-                            viewer.scan.detail_shown = Some((detail_key, tiles));
-                            viewer.scan.detail_failed = None;
-                        }
-                    }
-                    Err(None) => {}
-                    Err(Some(_)) => {
-                        viewer.scan.detail_failed = Some(detail_key);
+                        })
+                        .collect();
+                    if tiles.is_empty() {
+                        // Settled: the same view does not ask again.
+                        Some(None)
+                    } else {
+                        viewer.record(json!({"event": "scan-detail-tile", "page": page, "tiles": tiles.len()}));
+                        Some(Some(tiles))
                     }
                 }
-                cx.notify();
-            });
-        }));
-    }
-
-    pub(in crate::viewport) fn scan_preview_pending(&self) -> bool {
-        self.scan.pending.is_some()
+                Err(None) => None,
+                Err(Some(_)) => Some(None),
+            },
+        );
     }
 
     fn scan_preview_header(
@@ -1226,7 +1196,7 @@ impl Viewer {
                         .disabled(!can_zoom_out || running)
                         .on_click(move |_, _, cx| {
                             zoom_out_entity.update(cx, |viewer, cx| {
-                                viewer.scan_set_zoom(viewer.scan.zoom - PREVIEW_ZOOM_STEP, cx);
+                                viewer.scan_set_zoom(step_preview_zoom(viewer.scan.zoom, -1), cx);
                             });
                         }),
                     ),
@@ -1280,7 +1250,7 @@ impl Viewer {
                         .disabled(!can_zoom_in || running)
                         .on_click(move |_, _, cx| {
                             zoom_in_entity.update(cx, |viewer, cx| {
-                                viewer.scan_set_zoom(viewer.scan.zoom + PREVIEW_ZOOM_STEP, cx);
+                                viewer.scan_set_zoom(step_preview_zoom(viewer.scan.zoom, 1), cx);
                             });
                         }),
                     ),
@@ -1767,20 +1737,22 @@ impl Viewer {
         let field_border: Hsla = rgba(palette.field_border).into();
         let page = self.scan.page;
         let generation = self.shared().map(|shared| shared.read(cx).generation);
-        let shown = self.scan_current_preview(cx);
+        let current = self.scan_current_preview(cx);
+        let shown = current.or_else(|| {
+            self.scan
+                .shown_rendered()
+                .map(Arc::as_ref)
+                .filter(|s| Some(s.key.generation) == generation)
+        });
+        let shown_matches_page = current.is_some();
         let options = self.scan_options(cx);
         let own = options.page(page);
         let running = self.shared().is_some_and(|shared| {
             let doc = shared.read(cx);
             doc.scan.run.is_some() || doc.scan.has_queued_run()
         });
-        let pending = self.scan.pending.is_some();
-        let current_error = self
-            .scan
-            .failed
-            .as_ref()
-            .filter(|(k, _)| k.page == page && Some(k.generation) == generation)
-            .map(|(_, err)| err.clone());
+        let waiting_shown = self.scan.preview.waiting_shown();
+        let current_error = self.scan.shown_error(page, generation);
         let showing_original = options.preserve_original_quality
             || self.scan.compare_original_held
             || self.scan.preview_view_mode == PreviewViewMode::Original;
@@ -1788,7 +1760,6 @@ impl Viewer {
         let is_panning = self.scan.preview_ui.pan_drag.is_some();
         let overlay_colors = OverlayColors {
             primary: theme.primary,
-            paper_ink: rgba(palette.color_brand_700).into(),
             info: theme.info,
             warning: amber,
             chrome: theme.chrome,
@@ -1816,7 +1787,9 @@ impl Viewer {
                         .and_then(|records| records.page(page))
                         .is_some_and(|record| record.blank())
                 });
-            let empty_message = if !showing_original && own.excluded {
+            let empty_message = if !shown_matches_page {
+                None
+            } else if !showing_original && own.excluded {
                 Some(strings.text("scanCleanup.preview.excluded").to_owned())
             } else if !showing_original && is_blank_skipped && shown.outputs.is_empty() {
                 Some(strings.text("scanCleanup.preview.blankSkipped").to_owned())
@@ -1872,13 +1845,7 @@ impl Viewer {
                 let cutter_paint = rotation_matches
                     .then(|| {
                         self.scan_cutter_x(Some(shown), &own, current_record.as_ref())
-                            .map(|x| {
-                                (
-                                    x,
-                                    own.manual_split.is_some()
-                                        || self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved),
-                                )
-                            })
+                            .map(|x| (x, self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved)))
                     })
                     .flatten();
                 let live_zone_area = |kind: ZoneKind, idx: usize, fallback: Area| {
@@ -1960,7 +1927,8 @@ impl Viewer {
                         });
                     }
                 }
-                let show_original_boxes = rotation_matches
+                let show_original_boxes = shown_matches_page
+                    && rotation_matches
                     && (options.preserve_original_quality
                         || self.scan.drag.is_some()
                         || crop_focus.is_some());
@@ -1999,9 +1967,11 @@ impl Viewer {
                                     ));
                                     viewer.scan_painted(Some(fitted), scale_factor, cx);
                                 });
-                                (fitted, original_image)
+                                let over =
+                                    window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                (fitted, original_image, over)
                             },
-                            move |stage, (fitted, image), window, _| {
+                            move |_, (fitted, image, over), window, cx| {
                                 paint_paper_backdrop(window, fitted, dark);
                                 let _ = window.paint_image(
                                     fitted,
@@ -2014,7 +1984,8 @@ impl Viewer {
                                 paint_paper_border(window, fitted, border_color);
                                 paint_original_overlays(
                                     window,
-                                    stage,
+                                    cx,
+                                    &over,
                                     fitted,
                                     show_original_boxes.then_some(&boxes[..]),
                                     cutter_paint,
@@ -2116,10 +2087,11 @@ impl Viewer {
                         .unwrap_or(options.page_alignment);
                     let detail_tile = self
                         .scan
-                        .detail_shown
-                        .as_ref()
+                        .detail
+                        .shown_entry()
                         .filter(|(k, _)| k.base == shown.key)
-                        .and_then(|(_, tiles)| tiles.iter().find(|t| t.half == half))
+                        .and_then(|(_, tiles)| tiles.as_ref())
+                        .and_then(|tiles| tiles.iter().find(|t| t.half == half))
                         .map(|t| (t.region, t.image.clone()));
                     let dragging_crop_this_half =
                         self.scan.drag.as_ref().is_some_and(|d| d.half == half);
@@ -2139,7 +2111,8 @@ impl Viewer {
                 }
 
                 let cleaned_label = labels.join(" / ");
-                let show_content_boxes = self.scan_rotation_matches(&own, cx)
+                let show_content_boxes = shown_matches_page
+                    && self.scan_rotation_matches(&own, cx)
                     && options.crop
                     && !options.preserve_original_quality
                     && !self.scan.zone_editing;
@@ -2171,7 +2144,6 @@ impl Viewer {
                     .size_full()
                     .overflow_hidden()
                     .when(is_panning, |el| el.cursor_grabbing())
-                    .when(!is_panning && cutter_dragging, |el| el.cursor_col_resize())
                     .when(!is_panning && !cutter_dragging && can_pan, |el| {
                         el.cursor_grab()
                     })
@@ -2206,9 +2178,11 @@ impl Viewer {
                                     }
                                     viewer.scan_refresh_detail(cx);
                                 });
-                                half_rects
+                                let over =
+                                    window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                (half_rects, over)
                             },
-                            move |stage, half_rects, window, _| {
+                            move |_, (half_rects, over), window, cx| {
                                 if half_rects.is_empty() {
                                     return;
                                 }
@@ -2269,6 +2243,7 @@ impl Viewer {
                                     if show_content_boxes {
                                         paint_content_box(
                                             window,
+                                            &over,
                                             fitted_half,
                                             item.crop_outline_content,
                                             item.crop_focused,
@@ -2292,7 +2267,14 @@ impl Viewer {
                                         cutter_drag_offset,
                                     )
                                 {
-                                    paint_spread_cutter(window, line, stage, overlay_colors);
+                                    paint_spread_cutter(
+                                        window,
+                                        cx,
+                                        &over,
+                                        line,
+                                        cutter_dragging,
+                                        overlay_colors,
+                                    );
                                 }
                             },
                         )
@@ -2421,7 +2403,8 @@ impl Viewer {
                                         window.prevent_default();
                                     })
                                     .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                        viewer.scan.failed = None;
+                                        viewer.scan.preview_retry =
+                                            viewer.scan.preview_retry.wrapping_add(1);
                                         viewer.scan.preview_ui.error_details_open = false;
                                         cx.notify();
                                     }))
@@ -2466,6 +2449,7 @@ impl Viewer {
             });
 
             div()
+                .debug_selector(|| "scan-preview-stage".into())
                 .relative()
                 .flex()
                 .flex_col()
@@ -2476,8 +2460,8 @@ impl Viewer {
                 .p(px(tokens::SPACE_9XL * scale))
                 .child(main_canvas)
                 .children(caption)
-                // Top 2px accent progress bar while refreshing over a retained frame (no layout shift).
-                .when(pending, |el| {
+                // Top 2px accent progress bar while refreshing over a retained frame (after 300 ms, no layout shift).
+                .when(waiting_shown, |el| {
                     el.child(
                         div()
                             .id("scan-preview-refresh-bar")
@@ -2558,7 +2542,8 @@ impl Viewer {
                                     window.prevent_default();
                                 })
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                    viewer.scan.failed = None;
+                                    viewer.scan.preview_retry =
+                                        viewer.scan.preview_retry.wrapping_add(1);
                                     viewer.scan.preview_ui.error_details_open = false;
                                     cx.notify();
                                 }))
@@ -2622,8 +2607,8 @@ impl Viewer {
                         ),
                 )
                 .into_any_element()
-        } else {
-            let loading_text = if self.scan.shown.is_some() {
+        } else if waiting_shown {
+            let loading_text = if self.scan.shown_rendered().is_some() {
                 fill(
                     strings.text("scanCleanup.preview.loadingPage"),
                     &[("page", page.to_string())],
@@ -2633,6 +2618,7 @@ impl Viewer {
             };
             div()
                 .id("scan-preview-loading")
+                .debug_selector(|| "scan-preview-loading".into())
                 .role(Role::Status)
                 .flex()
                 .flex_col()
@@ -2652,15 +2638,9 @@ impl Viewer {
                         .text_color(theme.muted)
                         .child(loading_text),
                 )
-                .child(
-                    ProgressBar::new(
-                        "scan-preview-loading-progress",
-                        strings.text("scanCleanup.preview.loading").to_owned(),
-                    )
-                    .variant(ProgressBarVariant::Inline)
-                    .width(px(160.0 * scale)),
-                )
                 .into_any_element()
+        } else {
+            div().flex_1().into_any_element()
         };
 
         let stage_top_pad = if reserve_size_banner {
