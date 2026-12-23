@@ -820,7 +820,7 @@ impl Viewer {
     /// Lays out the virtualized rail in `bounds` with tier-derived virtual and
     /// render overscan, distance-ordered demand, and SB-T6 auto-follow.
     /// Returns whether the mounted items changed since the last layout.
-    fn prepare_rail(
+    pub(super) fn prepare_rail(
         &mut self,
         bounds: Bounds<Pixels>,
         scale_factor: f32,
@@ -2478,7 +2478,7 @@ mod tests {
         {
             let _ = doc.tiles.delivered(1, true, &mut viewer.ledger);
             let image = gpui::RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 4))]);
-            doc.tiles.uploaded(&key, Arc::new(image));
+            doc.tiles.uploaded(&key, Arc::new(image), &mut viewer.ledger);
             sent.push(key);
         }
         sent

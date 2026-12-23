@@ -3282,7 +3282,7 @@ pub(super) mod tests {
                     let doc = viewer.document.as_mut().unwrap();
                     let delivered = doc.tiles.delivered(generation, true, &mut viewer.ledger);
                     assert!(matches!(delivered, crate::tiles::Delivery::Ready(_)));
-                    doc.tiles.uploaded(&key, image);
+                    doc.tiles.uploaded(&key, image, &mut viewer.ledger);
                     generation += 1;
                 }
                 cx.notify();

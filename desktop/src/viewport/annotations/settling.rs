@@ -97,7 +97,7 @@ mod tests {
             {
                 let pixels = image::RgbaImage::new(key.rect[2], key.rect[3]);
                 let image = Arc::new(RenderImage::new([image::Frame::new(pixels)]));
-                doc.tiles.uploaded(&key, image);
+                doc.tiles.uploaded(&key, image, &mut viewer.ledger);
             }
         }
     }

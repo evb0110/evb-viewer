@@ -325,7 +325,7 @@ impl Document {
                         Error::new("protocol", "a tile payload does not match its size")
                     })?;
                 let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
-                self.tiles.uploaded(&key, image);
+                self.tiles.uploaded(&key, image, ledger);
                 Ok(Some(key))
             }
             Delivery::Ready(_) => Err(Error::new(
@@ -6015,7 +6015,7 @@ mod tests {
                     doc.tiles.delivered(generation, true, &mut source.ledger),
                     Delivery::Ready(_)
                 ));
-                doc.tiles.uploaded(&key, image);
+                doc.tiles.uploaded(&key, image, &mut source.ledger);
                 generation += 1;
             }
             let painted_frame = source.prepare(bounds, 1.0, false, cx);
@@ -6241,7 +6241,7 @@ mod tests {
                         image::Rgba([40, 40, 40, 255]),
                     ),
                 )]));
-                doc.tiles.uploaded(&key, img);
+                doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                 req_id += 1;
             }
             let sharp_frame = viewer.frame(&placed, bounds, 1.0);
@@ -6541,7 +6541,7 @@ mod tests {
                             image::Rgba([240, 240, 240, 255]),
                         ),
                     )]));
-                    doc.tiles.uploaded(&key, img);
+                    doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
                 for key in &p10_wanted {
@@ -6787,7 +6787,7 @@ mod tests {
                             image::Rgba([220, 220, 220, 255]),
                         ),
                     )]));
-                    doc.tiles.uploaded(&key, img);
+                    doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
             }
@@ -6841,7 +6841,7 @@ mod tests {
                     let img = Arc::new(RenderImage::new([image::Frame::new(
                         image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 200, 200, 255])),
                     )]));
-                    doc.tiles.uploaded(&key, img);
+                    doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
             }
@@ -6869,7 +6869,7 @@ mod tests {
                     let img = Arc::new(RenderImage::new([image::Frame::new(
                         image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 200, 200, 255])),
                     )]));
-                    doc.tiles.uploaded(&key, img);
+                    doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
             }
@@ -6914,7 +6914,7 @@ mod tests {
             let image = Arc::new(RenderImage::new([image::Frame::new(
                 image::RgbaImage::new(4, 4),
             )]));
-            document.tiles.uploaded(&key, image);
+            document.tiles.uploaded(&key, image, &mut viewer.ledger);
             *generation += 1;
         }
     }
@@ -7223,6 +7223,7 @@ mod tests {
                         Arc::new(RenderImage::new([image::Frame::new(
                             image::RgbaImage::new(4, 4),
                         )])),
+                        &mut viewer.ledger,
                     );
                     generation += 1;
                     if tiles.all_ready(&viewer.planned) {
@@ -7506,5 +7507,167 @@ mod tests {
         view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
         assert!(draw(cx).is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn main_view_never_settles_on_same_key_disk_preview_and_replaces_with_engine_pixels(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, window, cx| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 128.0, 192.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            viewer.planned.clear();
+            viewer.ahead.clear();
+            viewer.zoom = Zoom::Manual(1.0);
+            viewer.rotation = 0;
+
+            // Marked 128x192 BGRA pixels with crisp 1 px alternating stripes that JPEG lossy
+            // compression alters, so we can distinguish lossless engine pixels from disk JPEG.
+            let mut lossless_bgra = vec![240u8; 128 * 192 * 4];
+            for y in 0..192usize {
+                for x in 0..128usize {
+                    let idx = (y * 128 + x) * 4;
+                    if (x + y) % 2 == 0 && (40..88).contains(&x) && (60..132).contains(&y) {
+                        lossless_bgra[idx..idx + 4].copy_from_slice(&[15, 230, 35, 255]);
+                    } else {
+                        lossless_bgra[idx..idx + 4].copy_from_slice(&[245, 240, 235, 255]);
+                    }
+                }
+            }
+            let disk_jpeg: Arc<[u8]> = Arc::from(
+                crate::preview_cache::encode_bgra_to_jpeg(&lossless_bgra, 128, 192).unwrap(),
+            );
+            let (_, _, decoded_jpeg_bgra) =
+                crate::preview_cache::decode_jpeg_to_bgra(&disk_jpeg).unwrap();
+            assert_ne!(
+                decoded_jpeg_bgra, lossless_bgra,
+                "JPEG round-trip must alter the marked pattern"
+            );
+
+            // Seed the on-disk preview cache in RAM and hydrate the page list first.
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.preview_cached_pages.insert(1);
+                doc.preview_cached_jpeg_bytes = disk_jpeg.len();
+                doc.preview_cached_jpegs.insert(1, Arc::clone(&disk_jpeg));
+            }
+            let rail_bounds = Bounds::new(point(px(0.), px(0.)), size(px(260.), px(400.)));
+            viewer.prepare_rail(rail_bounds, 1.0, cx);
+            let thumb_key = viewer.thumbnail_key_for(0, 128).expect("128px thumb key");
+            assert_eq!(thumb_key.raster, (128, 192));
+            let disk_img = {
+                let doc = viewer.document.as_ref().unwrap();
+                let (k, img) = doc
+                    .tiles
+                    .thumbnail_image(&thumb_key)
+                    .expect("rail must hydrate disk preview");
+                assert_eq!(k, &thumb_key);
+                Arc::clone(img)
+            };
+            // Paint the hydrated disk preview in the rail so it carries a GPU charge too.
+            viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .tiles
+                .painted(&thumb_key, &mut viewer.ledger);
+            let tile_bytes = thumb_key.bytes();
+            assert_eq!(viewer.ledger.cpu(), tile_bytes);
+            assert_eq!(viewer.ledger.gpu(), tile_bytes);
+
+            // Now prepare the main view at 1.0 zoom / 1.0 scale factor: its key equals thumb_key!
+            let page_bounds = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(500.)));
+            let waiting_frame = viewer.prepare(page_bounds, 1.0, false, cx);
+            assert_eq!(
+                viewer.planned.first(),
+                Some(&thumb_key),
+                "main view tile key must match hydrated disk preview key"
+            );
+            assert!(
+                waiting_frame.waiting,
+                "main view must not treat the disk JPEG as sharp"
+            );
+            assert!(
+                waiting_frame.images.is_empty(),
+                "main view must not settle on the disk JPEG"
+            );
+            // A real non-preview engine request goes out for sharp pixels, while no duplicate
+            // rail request is emitted and the page list keeps showing the disk preview.
+            let in_flight_gen = 9001u64;
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                assert_eq!(
+                    doc.tiles
+                        .next_visible_request(in_flight_gen, &viewer.ledger),
+                    Some(thumb_key.clone()),
+                    "a real exact viewport request must go out for sharp pixels"
+                );
+                assert!(!doc.tiles.is_thumbnail(&thumb_key));
+                assert_eq!(doc.tiles.next_rail_request(in_flight_gen + 1, &viewer.ledger), None);
+                let (_, rail_img) = doc
+                    .tiles
+                    .thumbnail_image(&thumb_key)
+                    .expect("rail must keep showing disk preview while engine renders");
+                assert!(Arc::ptr_eq(rail_img, &disk_img));
+                assert!(!doc.tiles.at_rest());
+            }
+
+            // Deliver lossless engine pixels for the real in-flight request.
+            let doc_id = viewer.document.as_ref().unwrap().id;
+            viewer.reply(
+                doc_id,
+                None,
+                Ok(Reply::Tile(crate::engine::Tile {
+                    generation: in_flight_gen,
+                    width: 128,
+                    height: 192,
+                    reused: false,
+                    pixels: lossless_bgra.clone(),
+                })),
+                None,
+                cx,
+            );
+            let sharp_frame = viewer.prepare(page_bounds, 1.0, false, cx);
+            assert!(!sharp_frame.waiting, "sharp engine pixels settle the view");
+            assert_eq!(sharp_frame.images.len(), 1);
+            let final_image = Arc::clone(&sharp_frame.images[0].1);
+            assert_eq!(
+                final_image.as_bytes(0).unwrap(),
+                lossless_bgra.as_slice(),
+                "final main-view pixels must be the lossless engine pixels"
+            );
+            // Rail seamlessly upgrades to the same sharp image.
+            {
+                let doc = viewer.document.as_ref().unwrap();
+                let (_, rail_img) = doc
+                    .tiles
+                    .thumbnail_image(&thumb_key)
+                    .expect("rail shows sharp image");
+                assert!(Arc::ptr_eq(rail_img, &final_image));
+            }
+            // Paint both main view and rail with the sharp key, then drain retired disk image.
+            let keys = vec![thumb_key.clone(), thumb_key.clone()];
+            let dropped1 = viewer.painted(keys, false, window, cx);
+            assert!(dropped1.is_empty());
+            let dropped2 = viewer.painted(vec![thumb_key.clone()], false, window, cx);
+            assert_eq!(
+                dropped2.iter().filter(|img| Arc::ptr_eq(img, &disk_img)).count(),
+                1,
+                "retired disk preview must drop exactly once after a frame without it"
+            );
+            assert_eq!(viewer.ledger.cpu(), tile_bytes);
+            assert_eq!(viewer.ledger.gpu(), tile_bytes);
+            assert_eq!(viewer.ledger.leases(), 1);
+            assert!(viewer.document.as_ref().unwrap().tiles.at_rest());
+        });
     }
 }
