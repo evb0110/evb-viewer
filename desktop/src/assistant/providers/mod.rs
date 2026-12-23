@@ -627,9 +627,15 @@ pub enum Event {
         item_id: Option<String>,
         text: String,
     },
-    Tool(String),
+    Tool {
+        call: Option<String>,
+        name: String,
+    },
     /// A tool call returned: the turn goes on without it.
-    ToolDone,
+    ToolDone {
+        call: Option<String>,
+        failed: Option<bool>,
+    },
     Done,
     Interrupted,
     Failed(String),
