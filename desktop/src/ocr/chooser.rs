@@ -437,7 +437,10 @@ pub fn items(
                     primary: selected == Some(0),
                     disabled: selected.is_none() && at_limit,
                     last: selected.is_some() && settings.languages.len() <= 1,
-                    display: if failed.contains(&language.code) {
+                    display: if registry::with_sublanguages([language.code])
+                        .iter()
+                        .any(|code| failed.contains(code))
+                    {
                         Display::Error
                     } else {
                         match model {
@@ -607,5 +610,24 @@ mod tests {
         );
         settings.reset_options();
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn ocr_p10_greek_shows_a_failed_required_model_but_unrelated_rows_do_not() {
+        let strings = Strings::new(catalog::language("en"));
+        let mut settings = Settings::default();
+        settings.toggle("ell");
+        let state = |code: &'static str| {
+            if code == "grc" {
+                State::Missing
+            } else {
+                State::Installed
+            }
+        };
+        let rows = items(&settings, &state, &["grc"], "", &strings);
+        let display = |code| rows.iter().find(|row| row.code == code).unwrap().display;
+        assert_eq!(display("eng"), Display::Ready);
+        assert_eq!(display("grc"), Display::Error);
+        assert_eq!(display("ell"), Display::Error);
     }
 }
