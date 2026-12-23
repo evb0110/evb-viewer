@@ -172,17 +172,7 @@ impl ColorPicker {
                     }
                 }),
                 cx.on_blur(&hex_focus, window, |this: &mut Self, window, cx| {
-                    this.hex_editing = false;
-                    if this.cancelled {
-                        return;
-                    }
-                    let raw = this.hex_field.read(cx).text().to_owned();
-                    if let Some(hex) = normalize_rrggbb(&raw)
-                        && this.value.as_deref() != Some(hex.as_str())
-                        && let Some(color) = parse_rrggbb(&hex)
-                    {
-                        this.commit_color(color, hex, window, cx);
-                    }
+                    this.commit_if_editing(window, cx);
                 }),
             ];
 
@@ -240,6 +230,22 @@ impl ColorPicker {
     /// The currently previewed lowercase `#rrggbb` value.
     pub fn preview(&self) -> Option<&str> {
         self.preview.as_deref().or(self.value.as_deref())
+    }
+
+    /// Commits a valid edited `#rrggbb` value when focus leaves the hex input
+    /// or its hosting popover closes without Cancel/Escape.
+    pub fn commit_if_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hex_editing = false;
+        if self.cancelled || self.hex_field.read(cx).is_composing() {
+            return;
+        }
+        let raw = self.hex_field.read(cx).text().to_owned();
+        if let Some(hex) = normalize_rrggbb(&raw)
+            && self.value.as_deref() != Some(hex.as_str())
+            && let Some(color) = parse_rrggbb(&hex)
+        {
+            self.commit_color(color, hex, window, cx);
+        }
     }
 
     /// Focuses the `#rrggbb` text field and selects its current contents so typing

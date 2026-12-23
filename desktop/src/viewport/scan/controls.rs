@@ -2063,7 +2063,7 @@ impl Viewer {
 
     /// Synchronously commits any in-progress scan panel number field against its current
     /// page/scope before Run, page/selection changes, tab switches, or link toggles.
-    pub(super) fn scan_commit_active_numbers(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::viewport) fn scan_commit_active_numbers(&mut self, cx: &mut Context<Self>) {
         let Some(ui) = self.scan.controls_ui.as_ref() else {
             return;
         };

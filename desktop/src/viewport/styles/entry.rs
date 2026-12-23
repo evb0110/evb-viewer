@@ -216,6 +216,32 @@ impl Viewer {
         entity
     }
 
+    pub(in crate::viewport) fn commit_style_inline_editors(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fields: Vec<Entity<ui::NumberField>> = self
+            .editor
+            .style_numbers
+            .iter()
+            .map(|entry| entry.entity.clone())
+            .collect();
+        for field in fields {
+            if !field.read(cx).field().read(cx).is_composing() {
+                field.update(cx, |n, cx| n.commit(window, cx));
+            }
+        }
+        if let Some(picker) = self
+            .editor
+            .style_entry
+            .as_ref()
+            .map(|entry| entry.picker.clone())
+        {
+            picker.update(cx, |picker, cx| picker.commit_if_editing(window, cx));
+        }
+    }
+
     pub(in crate::viewport) fn retain_style_numbers(&mut self, fields: &[&'static str]) {
         self.editor
             .style_numbers
@@ -295,7 +321,16 @@ impl Viewer {
         let closed = cx.subscribe_in(
             &popover,
             window,
-            move |viewer, _, _: &ui::PopoverClosed, _, cx| {
+            move |viewer, _, _: &ui::PopoverClosed, window, cx| {
+                if let Some(entry) = viewer
+                    .editor
+                    .style_entry
+                    .as_ref()
+                    .filter(|e| e.property == property)
+                {
+                    let picker = entry.picker.clone();
+                    picker.update(cx, |picker, cx| picker.commit_if_editing(window, cx));
+                }
                 if viewer
                     .editor
                     .style_entry

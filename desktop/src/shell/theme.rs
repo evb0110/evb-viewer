@@ -111,6 +111,8 @@ pub struct NoteTheme {
     pub marker: Hsla,
     pub pin_bg: Hsla,
     pub pin_fg: Hsla,
+    pub pin_selected_bg: Hsla,
+    pub pin_selected_border: Hsla,
 }
 
 /// `color-mix(in srgb, a, b t)`: Stable mixes these tab colours in OKLab; at
@@ -212,6 +214,8 @@ impl Theme {
             marker: color(accent),
             pin_bg: mix(tokens.bg, accent, 0.20),
             pin_fg: mix(tokens.text, accent, 0.58),
+            pin_selected_bg: mix(tokens.bg, accent, 0.30),
+            pin_selected_border: mix(tokens.border, accent, 0.75),
         }
     }
 }
@@ -284,5 +288,9 @@ mod tests {
         assert_ne!(light.border, blue.border);
         assert_ne!(light.pin_bg, blue.pin_bg);
         assert_ne!(light.pin_fg, blue.pin_fg);
+        assert_ne!(light.pin_selected_bg, blue.pin_selected_bg);
+        assert_ne!(light.pin_selected_border, blue.pin_selected_border);
+        assert_ne!(light.pin_selected_bg, light.pin_bg);
+        assert_ne!(light.pin_selected_border, light.border);
     }
 }

@@ -653,6 +653,22 @@ impl NoteDraft {
         self.style.insert(key.into(), value);
     }
 
+    pub(crate) fn style_snapshot(&self) -> serde_json::Map<String, Value> {
+        self.style.clone()
+    }
+
+    /// Updates the draft's baseline after an in-session Save while keeping the
+    /// note or label open. Style entries that changed while a worker ran stay pending.
+    pub(crate) fn sync_committed(
+        &mut self,
+        committed: &Entity,
+        committed_style: &serde_json::Map<String, Value>,
+    ) {
+        self.base = Arc::new(committed.clone());
+        self.style
+            .retain(|key, value| committed_style.get(key) != Some(value));
+    }
+
     pub(crate) fn style_changed(&self, saved: &Entity) -> bool {
         self.style
             .iter()
@@ -1325,17 +1341,27 @@ impl PilotEdit {
 
     /// Changes fields of a live annotation as one undoable command.
     pub fn update(&mut self, id: &str, patch: serde_json::Map<String, Value>) -> Result<(), Error> {
+        self.update_session(id, patch, None).map(|_| ())
+    }
+
+    pub(crate) fn update_session(
+        &mut self,
+        id: &str,
+        patch: serde_json::Map<String, Value>,
+        session_key: Option<u64>,
+    ) -> Result<Option<u64>, Error> {
         let entity = self.editable_entity(id)?;
         if patch
             .keys()
             .any(|key| entity.fields.get(key) != patch.get(key))
         {
-            Arc::make_mut(&mut self.history)
-                .update(id, patch, now())
+            let key = Arc::make_mut(&mut self.history)
+                .update_coalesced(id, patch, now(), session_key)
                 .map_err(|error| Error::new("history", error))?;
             self.generation += 1;
+            return Ok(key);
         }
-        Ok(())
+        Ok(session_key)
     }
 
     /// Moves a live annotation by `dx`, `dy` of its page in marker space. Text markup stays with its text.
@@ -1516,8 +1542,16 @@ impl PilotEdit {
 
     /// Adds a checked note to the history the document holds now, or changes the label it edits.
     pub fn accept_note(&mut self, note: PreparedNote) -> Result<(), Error> {
+        self.accept_note_session(note, None).map(|_| ())
+    }
+
+    pub(crate) fn accept_note_session(
+        &mut self,
+        note: PreparedNote,
+        session_key: Option<u64>,
+    ) -> Result<Option<u64>, Error> {
         let id = note.entity.identity.id.clone();
-        if let Some(current) = self.get(&id) {
+        let next_key = if let Some(current) = self.get(&id) {
             let mut patch = note.style;
             patch.insert("text".into(), note.entity.fields["text"].clone());
             if let Some(before) = note.rect_before {
@@ -1529,28 +1563,38 @@ impl PilotEdit {
                 }
                 patch.insert("rect".into(), note.entity.fields["rect"].clone());
             }
-            self.update(&id, patch)?;
+            self.update_session(&id, patch, session_key)?
         } else {
             self.push(note.entity)?;
-        }
+            self.history.last_command_key()
+        };
         if let Some(entity) = self.get(&id) {
             self.shaped.insert(id.clone(), entity.fingerprint());
         }
         self.appearances.insert(id, note.appearance);
-        Ok(())
+        Ok(next_key)
     }
 
     /// Write a sticky note or markup comment. Its host remains when a comment is cleared.
     pub fn accept_sticky(&mut self, draft: NoteDraft) -> Result<(), Error> {
+        self.accept_sticky_session(draft, None).map(|_| ())
+    }
+
+    pub(crate) fn accept_sticky_session(
+        &mut self,
+        draft: NoteDraft,
+        session_key: Option<u64>,
+    ) -> Result<Option<u64>, Error> {
         let id = draft.base.identity.id.clone();
         if draft.markup_comment() || self.get(&id).is_some() {
             let mut patch = serde_json::Map::new();
             patch.insert("contents".into(), draft.text.into());
-            return self.update(&id, patch);
+            return self.update_session(&id, patch, session_key);
         }
         let mut note = Arc::unwrap_or_clone(draft.base);
         note.fields.insert("contents".into(), draft.text.into());
-        self.push(note)
+        self.push(note)?;
+        Ok(self.history.last_command_key())
     }
 
     /// An image placed on `page_index` from a prepared PNG or JPEG raster: centred at `at`

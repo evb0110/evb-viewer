@@ -217,6 +217,23 @@ pub struct AnnotationCommand {
     pub bytes: u64,
 }
 
+impl AnnotationCommand {
+    /// Folds a single-entity follow-up edit for `id` into this command,
+    /// preserving the original `before` snapshot so repeated Saves stay one Undo step.
+    pub(super) fn coalesce_single(&mut self, id: &str, next: &Self) -> bool {
+        if self.changes.len() != 1
+            || self.changes[0].id != id
+            || next.changes.len() != 1
+            || next.changes[0].id != id
+        {
+            return false;
+        }
+        self.changes[0].after = next.changes[0].after.clone();
+        self.bytes = estimate_changes(&self.changes);
+        true
+    }
+}
+
 /// The revisions one Save writes. Only the store that issued it can acknowledge it, once.
 #[derive(Debug)]
 pub struct Frontier {

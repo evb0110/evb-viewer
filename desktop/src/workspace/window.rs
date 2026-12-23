@@ -931,6 +931,13 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn activate(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.active_tab().map(String::as_str) != Some(tab)
+            && let Some(prev) = self.active_viewer().cloned()
+        {
+            prev.update(cx, |viewer, cx| {
+                viewer.leave_toolbar_transients(window, cx);
+            });
+        }
         self.model.activate(tab);
         // Choosing the shown tab again also brings it back into view.
         if let Some(pane) = self.model.pane_of(tab) {
@@ -2917,9 +2924,7 @@ impl WorkspaceWindow {
             self.split_menu_pane = None;
         }
         if let Some(viewer) = self.active_viewer().cloned() {
-            viewer.update(cx, |viewer, cx| {
-                viewer.cancel_toolbar_transients(window, cx)
-            });
+            viewer.update(cx, |viewer, cx| viewer.leave_toolbar_transients(window, cx));
         }
         self.maximized_pane = None;
         if self.tabs.contains_key(&selected) {

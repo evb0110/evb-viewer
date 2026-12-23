@@ -977,11 +977,22 @@ impl Viewer {
                 Grip::Resize(handle) => Some(handle),
                 _ => None,
             });
+            let keyboard_focused =
+                self.editor.note_tooltip.keyboard_focused_id() == Some(entity.identity.id.as_str());
             let Some(carry) = carry else {
                 if self.editor.image.is_some() {
                     paint_raster(window, doc, entity, None, self.rotation);
                 }
-                outline(window, doc, entity, handles, None);
+                outline(
+                    window,
+                    doc,
+                    entity,
+                    handles,
+                    None,
+                    dark,
+                    keyboard_focused,
+                    cx,
+                );
                 continue;
             };
             let mut moved = entity.clone();
@@ -991,7 +1002,16 @@ impl Viewer {
             if !paint_raster(window, doc, &moved, None, self.rotation) {
                 paint_entity(window, doc, &moved, None, 0.7, dark, cx);
             }
-            outline(window, doc, &moved, handles, active_handle);
+            outline(
+                window,
+                doc,
+                &moved,
+                handles,
+                active_handle,
+                dark,
+                keyboard_focused,
+                cx,
+            );
         }
         if let Some((number, rect)) = self.label_preview()
             && let Some(placement) = doc.text.placement(number)
@@ -1524,26 +1544,62 @@ fn resize_cursor(placed: &Placed, frame: Frame, [x, y]: Handle) -> CursorStyle {
 }
 
 /// Use the same painted handle points for hit-testing and resizing.
+#[expect(clippy::too_many_arguments)]
 fn outline(
     window: &mut Window,
     doc: &Document,
     entity: &Entity,
     handles: bool,
     active_handle: Option<Handle>,
+    dark: bool,
+    keyboard_focused: bool,
+    cx: &gpui::App,
 ) {
     if entity.kind == Kind::Note {
         if let Some(center) = doc.note_pin_center(entity) {
-            let ring_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5 + 2.0;
-            let ring: Vec<Point<Pixels>> = (0..24)
+            let radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
+            let note_theme =
+                crate::shell::theme::Theme::note(dark, kinds::rgb(entity.fields.get("color")));
+            let circle: Vec<Point<Pixels>> = (0..24)
                 .map(|i| {
                     let angle = std::f32::consts::TAU * i as f32 / 24.0;
                     point(
-                        center.x + px(angle.cos() * ring_radius),
-                        center.y + px(angle.sin() * ring_radius),
+                        center.x + px(angle.cos() * radius),
+                        center.y + px(angle.sin() * radius),
                     )
                 })
                 .collect();
-            stroke_path(window, &ring, 2.0, true, selection_color());
+            // Match Stable `.pdf-annotation-editor-note.is-selected`: richer fill and
+            // border in the note's own colour, with a focus ring only on keyboard focus.
+            fill(window, &circle, note_theme.pin_selected_bg.opacity(0.92));
+            stroke_path(
+                window,
+                &circle,
+                1.5,
+                true,
+                note_theme.pin_selected_border.opacity(0.92),
+            );
+            let _ = window.paint_svg(
+                Bounds::centered_at(center, gpui::size(px(10.), px(10.))),
+                "ph:chat-circle-text".into(),
+                None,
+                gpui::TransformationMatrix::default(),
+                note_theme.pin_fg.opacity(0.92),
+                cx,
+            );
+            if keyboard_focused {
+                let ring_radius = radius + 2.0;
+                let ring: Vec<Point<Pixels>> = (0..24)
+                    .map(|i| {
+                        let angle = std::f32::consts::TAU * i as f32 / 24.0;
+                        point(
+                            center.x + px(angle.cos() * ring_radius),
+                            center.y + px(angle.sin() * ring_radius),
+                        )
+                    })
+                    .collect();
+                stroke_path(window, &ring, 2.0, true, selection_color());
+            }
         }
         return;
     }

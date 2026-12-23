@@ -255,10 +255,7 @@ impl Viewer {
         let cols: usize = if inner_width <= 192.0 * scale { 4 } else { 6 };
         let visual_busy = self.visual_busy_shown(cx);
         let can_annotate = self.can_annotate() && !visual_busy && self.editor.image.is_none();
-        let can_edit = self.editable()
-            && !visual_busy
-            && !self.editor.composing()
-            && self.editor.image.is_none();
+        let can_edit = self.editable() && !visual_busy && self.editor.image.is_none();
         let current_tool = self.editor.tool;
         // Measured from `PdfAnnotationToolbar.vue`: width 100% of column, height --app-control-height-md (36 px),
         // icon --app-space-14xl (17.6 px), gap --app-space-sm (4 px).
@@ -415,8 +412,10 @@ impl Viewer {
                 !can_edit,
                 scale,
                 theme,
-                cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                    viewer.add_whiteboard_page(cx);
+                cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                    viewer.after_note(window, cx, |viewer, _, cx| {
+                        viewer.add_whiteboard_page(cx);
+                    });
                 }),
             ));
         }
