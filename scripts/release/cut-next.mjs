@@ -1,15 +1,248 @@
 #!/usr/bin/env node
 // Next shares the protected Nightly environment, but has its own tags,
 // release attempts and updater. Never consume an Android or Electron slot.
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { assertNoReleaseInFlight, bumpReleaseVersion, readLatestStableTag, releaseVersionParts, run } from './cut-release.mjs';
 import { isTransientGitHubCliError } from './github-workflow-run.mjs';
-import { assertNoLiveReleaseInFlight } from './live-release-freeze.mjs';
+import { ACTIVE_RELEASE_RUN_STATUSES, assertNoLiveReleaseInFlight } from './live-release-freeze.mjs';
+import { nativeInstallerNames, nativeMatrix } from './nativeArtifacts.ts';
 import { requireAncestor, requireGreenPush, withdrawnTags } from './nightly-releases.mjs';
 import { compareSemverTags, parseNightlyTag } from './releaseTag.mjs';
 import { resolvePolicyModeAtCommit, waitForExactShaCiGates } from './wait-for-exact-sha-ci.mjs';
 import { selectReleaseGateRequirements } from '../ci/lanes.ts';
+
+const API = 'repos/{owner}/{repo}';
+const VALIDATE_JOB_NAME = 'Validate release target and credentials';
+const RESERVE_TAG_JOB_NAME = 'Reserve EVB Viewer Next tag';
+const DRAFT_NEXT_JOB_NAME = 'Verify and draft EVB Viewer Next';
+const BREAKPOINT_WORKFLOW = 'platform-breakpoint.yml';
+const BREAKPOINT_GATE_JOB_NAME = 'breakpoint_ok';
+const DEFAULT_WAIT_POLL_MS = 5_000;
+const DEFAULT_GATE_TIMEOUT_MS = 10 * 60_000;
+const DEFAULT_DRAFT_TIMEOUT_MS = 90 * 60_000;
+const SHA_RE = /^[a-f0-9]{40}$/u;
+const SHA256_DIGEST_RE = /^sha256:[a-f0-9]{64}$/u;
+const USAGE =
+    'Usage: node scripts/release/cut-next.mjs --plan | --assert-no-live-release-in-flight | --assert-candidate <sha> <version> | --build [--sha <sha>] | --publish <version>';
+
+/** @typedef {{name: string, size: number, digest: string}} INextReleaseFile */
+/** @typedef {{tag: string, sha: string, version: string, releaseId: number, files: INextReleaseFile[]}} INextReleaseManifest */
+
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+function isPlainObject(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** @param {unknown} value @returns {value is number} */
+function isPositiveInt(value) {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+}
+
+/** @param {string} raw @param {string} label @returns {unknown} */
+function parseJson(raw, label) {
+    try {
+        return JSON.parse(raw);
+    } catch (error) {
+        throw new Error(`Malformed JSON for ${label}`, { cause: error });
+    }
+}
+
+/** @param {unknown} error */
+export function isGitHubNotFoundError(error) {
+    const detail =
+        error instanceof Error
+            ? [
+                  error.message,
+                  'stderr' in error ? String(error.stderr ?? '') : '',
+                  'stdout' in error ? String(error.stdout ?? '') : '',
+              ].join('\n')
+            : String(error);
+    return /\b404\b|Not Found/iu.test(detail);
+}
+
+/** @param {string} left @param {string} right */
+function compareStrings(left, right) {
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/** @param {string} version */
+export function parseNextVersion(version) {
+    const parsed = typeof version === 'string' ? parseNightlyTag('v' + version) : null;
+    if (!parsed || parsed.baseVersion === '0.0.1') {
+        throw new Error(`Invalid Next release version: ${version}`);
+    }
+    return { version, tag: 'next-v' + version };
+}
+
+/** @param {string} version @returns {string[]} */
+export function expectedNextAssetNames(version) {
+    const names = [];
+    for (const target of Object.values(nativeMatrix)) {
+        const { primary, other } = nativeInstallerNames(target, version);
+        names.push(primary, ...other);
+    }
+    return names.sort(compareStrings);
+}
+
+/**
+ * Validates and extracts the commit SHA from a GitHub `git/ref/tags/<tag>` response.
+ * @param {string} tag
+ * @param {typeof run} [execute]
+ * @returns {string}
+ */
+export function readRemoteTagSha(tag, execute = run) {
+    const payload = parseJson(execute('gh', ['api', `${API}/git/ref/tags/${tag}`]), `GitHub tag ref ${tag}`);
+    if (!isPlainObject(payload) || !isPlainObject(payload.object)) {
+        throw new Error(`Unexpected GitHub tag ref payload for ${tag}`);
+    }
+    if (payload.ref !== undefined && payload.ref !== `refs/tags/${tag}`) {
+        throw new Error(`Unexpected GitHub ref name for ${tag}: ${String(payload.ref)}`);
+    }
+    if (payload.object.type !== 'commit' || typeof payload.object.sha !== 'string' || !SHA_RE.test(payload.object.sha)) {
+        throw new Error(`GitHub tag ${tag} does not point directly to a commit SHA`);
+    }
+    return payload.object.sha;
+}
+
+/** @param {unknown} value @param {string} label @returns {INextReleaseFile} */
+function parseManifestFile(value, label) {
+    if (!isPlainObject(value)) {
+        throw new Error(`Invalid ${label} entry`);
+    }
+    const keys = Object.keys(value).sort(compareStrings);
+    if (keys.join(',') !== 'digest,name,size') {
+        throw new Error(`Unexpected keys in ${label} entry`);
+    }
+    const { name, size, digest } = value;
+    if (typeof name !== 'string' || !name || !isPositiveInt(size) || typeof digest !== 'string' || !SHA256_DIGEST_RE.test(digest)) {
+        throw new Error(`Malformed ${label} entry`);
+    }
+    return { name, size, digest };
+}
+
+/**
+ * Parses and validates the JSON manifest uploaded as artifact `next-release-<version>`.
+ * @param {string} raw
+ * @returns {INextReleaseManifest}
+ */
+export function parseNextManifest(raw) {
+    const parsed = parseJson(raw, 'Next release manifest');
+    if (!isPlainObject(parsed)) {
+        throw new Error('Next release manifest must be a JSON object');
+    }
+    const keys = Object.keys(parsed).sort(compareStrings);
+    if (keys.join(',') !== 'files,releaseId,sha,tag,version') {
+        throw new Error('Unexpected keys in Next release manifest');
+    }
+    if (typeof parsed.version !== 'string') {
+        throw new Error('Invalid version in Next release manifest');
+    }
+    const { version, tag } = parseNextVersion(parsed.version);
+    if (parsed.tag !== tag) {
+        throw new Error(`Next release manifest tag ${String(parsed.tag)} does not match ${tag}`);
+    }
+    if (typeof parsed.sha !== 'string' || !SHA_RE.test(parsed.sha)) {
+        throw new Error('Invalid commit SHA in Next release manifest');
+    }
+    if (!isPositiveInt(parsed.releaseId)) {
+        throw new Error('Invalid releaseId in Next release manifest');
+    }
+    if (!Array.isArray(parsed.files)) {
+        throw new Error('Next release manifest files must be an array');
+    }
+    const files = parsed.files
+        .map((entry) => parseManifestFile(entry, 'Next release manifest file'))
+        .sort((a, b) => compareStrings(a.name, b.name));
+    assert.deepEqual(
+        files.map((file) => file.name),
+        expectedNextAssetNames(version),
+        'Next release manifest asset names do not match nativeInstallerNames',
+    );
+    return { tag, sha: parsed.sha, version, releaseId: parsed.releaseId, files };
+}
+
+/**
+ * Shared verifier for both draft and published Next releases.
+ * Confirms release ID, tag, draft/prerelease flags, all nine uploaded assets
+ * (name, size, sha256 digest, state=uploaded) against nativeInstallerNames,
+ * and the remote Git tag commit SHA.
+ * @param {{
+ *   execute?: typeof run,
+ *   tag: string,
+ *   sha: string,
+ *   version: string,
+ *   releaseId: number,
+ *   files: INextReleaseFile[],
+ *   draft: boolean,
+ * }} params
+ */
+export function verifyNextRelease({ execute = run, tag, sha, version, releaseId, files, draft }) {
+    const expected = parseNextVersion(version);
+    assert.equal(tag, expected.tag, 'Next release tag mismatch');
+    assert.match(sha, SHA_RE, 'Invalid Next release commit SHA');
+    assert.ok(isPositiveInt(releaseId), 'Invalid Next release ID');
+    assert.equal(typeof draft, 'boolean', 'Expected boolean draft state');
+
+    const expectedFiles = files
+        .map((file) => parseManifestFile(file, 'expected Next asset'))
+        .sort((a, b) => compareStrings(a.name, b.name));
+    assert.deepEqual(
+        expectedFiles.map((file) => file.name),
+        expectedNextAssetNames(version),
+        'Expected Next asset names do not match nativeInstallerNames',
+    );
+
+    const remote = parseJson(execute('gh', ['api', `${API}/releases/${releaseId}`]), `GitHub release ${releaseId}`);
+    if (
+        !isPlainObject(remote) ||
+        !isPositiveInt(remote.id) ||
+        typeof remote.tag_name !== 'string' ||
+        typeof remote.draft !== 'boolean' ||
+        typeof remote.prerelease !== 'boolean' ||
+        !Array.isArray(remote.assets)
+    ) {
+        throw new Error(`Unexpected GitHub release payload for ${tag}`);
+    }
+
+    const remoteAssets = remote.assets
+        .map((asset) => {
+            if (
+                !isPlainObject(asset) ||
+                typeof asset.name !== 'string' ||
+                !isPositiveInt(asset.size) ||
+                (asset.digest !== null && typeof asset.digest !== 'string') ||
+                typeof asset.state !== 'string'
+            ) {
+                throw new Error(`Unexpected GitHub release asset payload for ${tag}`);
+            }
+            return { name: asset.name, size: asset.size, digest: asset.digest, state: asset.state };
+        })
+        .sort((a, b) => compareStrings(a.name, b.name));
+
+    assert.deepEqual(
+        {
+            id: remote.id,
+            tag_name: remote.tag_name,
+            draft: remote.draft,
+            prerelease: remote.prerelease,
+            assets: remoteAssets,
+        },
+        {
+            id: releaseId,
+            tag_name: tag,
+            draft,
+            prerelease: true,
+            assets: expectedFiles.map((file) => ({ ...file, state: 'uploaded' })),
+        },
+        'Unexpected Next release or asset digest',
+    );
+    assert.equal(readRemoteTagSha(tag, execute), sha, 'Next tag moved');
+}
 
 /**
  * @param {typeof run} execute
@@ -30,14 +263,14 @@ function inventory(execute, currentRun, ignoredTag = '') {
     const releases = execute('gh', [
         'api',
         '--paginate',
-        'repos/{owner}/{repo}/releases?per_page=100',
+        `${API}/releases?per_page=100`,
         '--jq',
         '.[] | select(.tag_name | startswith("next-v")) | .tag_name',
     ]).split('\n');
     const attempts = execute('gh', [
         'api',
         '--paginate',
-        'repos/{owner}/{repo}/actions/workflows/release.yml/runs?per_page=100',
+        `${API}/actions/workflows/release.yml/runs?per_page=100`,
         '--jq',
         '.workflow_runs[] | select(.event == "workflow_dispatch" and .head_branch == "main" and (.display_title | startswith("Next v"))) | [.id, .display_title[5:]] | @tsv',
     ]);
@@ -91,7 +324,7 @@ export function nextVersion(base, day, used) {
 export function planNext({ execute = run, date = new Date(), candidate, allowReservedTag = false } = {}) {
     if (!candidate) {
         assertNoReleaseInFlight({ runCommand: execute });
-    } else if (!/^[1-9]\d*$/u.test(candidate.runId) || !/^[a-f0-9]{40}$/u.test(candidate.sha)) {
+    } else if (!/^[1-9]\d*$/u.test(candidate.runId) || !SHA_RE.test(candidate.sha)) {
         throw new Error('Expected a hosted Next candidate');
     }
     const candidateTag = candidate && allowReservedTag ? 'next-v' + candidate.version : '';
@@ -124,20 +357,10 @@ export function planNext({ execute = run, date = new Date(), candidate, allowRes
     return { sha, version, tag: 'next-v' + version, ci: ci.id };
 }
 
-const VALIDATE_JOB_NAME = 'Validate release target and credentials';
-const RESERVE_TAG_JOB_NAME = 'Reserve EVB Viewer Next tag';
-const FINALIZE_NEXT_JOB_NAME = 'Verify and publish EVB Viewer Next';
-const BREAKPOINT_WORKFLOW = 'platform-breakpoint.yml';
-const BREAKPOINT_GATE_JOB_NAME = 'breakpoint_ok';
-const DEFAULT_WAIT_POLL_MS = 5_000;
-const DEFAULT_GATE_TIMEOUT_MS = 10 * 60_000;
-const DEFAULT_PUBLISH_TIMEOUT_MS = 90 * 60_000;
-const DEFAULT_BREAKPOINT_TIMEOUT_MS = 25 * 60_000;
-
 /**
  * Lists open PRs targeting `main` that touch `.github/` and have auto-merge
- * enabled, so `cut-next.mjs --wait-and-dispatch` can warn the operator before
- * dispatch (already-green PRs will not re-run the `Publication Policy` guard).
+ * enabled, so `cut-next.mjs --build` can warn the operator before dispatch
+ * (already-green PRs will not re-run the `Publication Policy` guard).
  * Never mutates PR state.
  * @param {{ runCommand?: typeof run | undefined }} [options]
  * @returns {Array<{number: number, url: string}>}
@@ -155,17 +378,17 @@ export function findOpenGithubAutoMergePrs({ runCommand = run } = {}) {
         '--json',
         'number,url,autoMergeRequest,files',
     ]);
-    const prs = JSON.parse(payload);
+    const prs = parseJson(payload, 'open PR list');
     if (!Array.isArray(prs)) {
         return [];
     }
     return prs
         .filter(
             (pr) =>
-                pr &&
+                isPlainObject(pr) &&
                 pr.autoMergeRequest != null &&
                 Array.isArray(pr.files) &&
-                pr.files.some((/** @type {{path?: unknown}} */ file) => typeof file?.path === 'string' && file.path.startsWith('.github/')),
+                pr.files.some((file) => isPlainObject(file) && typeof file.path === 'string' && file.path.startsWith('.github/')),
         )
         .map((pr) => ({ number: Number(pr.number), url: String(pr.url ?? '') }));
 }
@@ -173,28 +396,71 @@ export function findOpenGithubAutoMergePrs({ runCommand = run } = {}) {
 export { assertNoLiveReleaseInFlight };
 
 /**
- * Finds the latest `platform-breakpoint.yml` run on `main` for exact `sha`.
+ * Parses a GitHub workflow runs response array.
+ * @param {string} raw
+ * @param {string} label
+ */
+function parseWorkflowRuns(raw, label) {
+    const payload = parseJson(raw, label);
+    if (!isPlainObject(payload) || !Array.isArray(payload.workflow_runs)) {
+        throw new Error(`Unexpected GitHub API response while listing ${label}`);
+    }
+    return payload.workflow_runs.map((item) => {
+        if (!isPlainObject(item) || !isPositiveInt(item.id)) {
+            throw new Error(`Malformed workflow run entry in ${label}`);
+        }
+        return {
+            id: item.id,
+            status: typeof item.status === 'string' ? item.status : '',
+            conclusion: typeof item.conclusion === 'string' ? item.conclusion : null,
+            head_branch: typeof item.head_branch === 'string' ? item.head_branch : '',
+            head_sha: typeof item.head_sha === 'string' ? item.head_sha : '',
+            event: typeof item.event === 'string' ? item.event : '',
+            display_title: typeof item.display_title === 'string' ? item.display_title : '',
+            path: typeof item.path === 'string' ? item.path : '',
+            html_url: typeof item.html_url === 'string' ? item.html_url : '',
+            run_number: typeof item.run_number === 'number' ? item.run_number : 0,
+        };
+    });
+}
+
+/**
+ * Parses a GitHub workflow run jobs response array.
+ * @param {string} raw
+ * @param {string} label
+ */
+function parseWorkflowJobs(raw, label) {
+    const payload = parseJson(raw, label);
+    if (!isPlainObject(payload) || !Array.isArray(payload.jobs)) {
+        throw new Error(`Unexpected GitHub API response while reading ${label}`);
+    }
+    return payload.jobs.map((item) => {
+        if (!isPlainObject(item) || typeof item.name !== 'string' || typeof item.status !== 'string') {
+            throw new Error(`Malformed job entry in ${label}`);
+        }
+        return {
+            name: item.name,
+            status: item.status,
+            conclusion: typeof item.conclusion === 'string' ? item.conclusion : null,
+        };
+    });
+}
+
+/**
+ * Lists `platform-breakpoint.yml` runs on `main` for exact `sha`, newest first.
  * @param {string} sha
  * @param {typeof run} runCommand
- * @returns {{id: number, status?: string, conclusion?: string | null, html_url?: string, run_number?: number} | null}
  */
-function findLatestBreakpointRun(sha, runCommand) {
+function listBreakpointRunsForSha(sha, runCommand) {
     const payload = runCommand('gh', [
         'api',
         '-H',
         'Accept: application/vnd.github+json',
-        `repos/{owner}/{repo}/actions/workflows/${BREAKPOINT_WORKFLOW}/runs?head_sha=${sha}&branch=main&per_page=20`,
+        `${API}/actions/workflows/${BREAKPOINT_WORKFLOW}/runs?head_sha=${sha}&branch=main&per_page=20`,
     ]);
-    const runs = JSON.parse(payload)?.workflow_runs;
-    if (!Array.isArray(runs)) {
-        throw new Error('Unexpected GitHub API response while listing platform-breakpoint runs');
-    }
-    return (
-        runs
-            .filter((item) => item && item.head_branch === 'main' && item.head_sha === sha)
-            .sort((left, right) => (left.run_number ?? left.id ?? 0) - (right.run_number ?? right.id ?? 0))
-            .at(-1) ?? null
-    );
+    return parseWorkflowRuns(payload, 'platform-breakpoint runs')
+        .filter((item) => item.head_branch === 'main' && item.head_sha === sha)
+        .sort((left, right) => (right.run_number || right.id) - (left.run_number || left.id));
 }
 
 /**
@@ -207,91 +473,64 @@ function readBreakpointOkConclusion(runId, runCommand) {
         'api',
         '-H',
         'Accept: application/vnd.github+json',
-        `repos/{owner}/{repo}/actions/runs/${runId}/jobs?per_page=100`,
+        `${API}/actions/runs/${runId}/jobs?per_page=100`,
     ]);
-    const jobs = JSON.parse(payload)?.jobs;
-    if (!Array.isArray(jobs)) {
-        throw new Error('Unexpected GitHub API response while reading platform-breakpoint jobs');
-    }
-    const gate = jobs.find((item) => item?.name === BREAKPOINT_GATE_JOB_NAME);
-    return gate?.status === 'completed' ? (gate.conclusion ?? null) : null;
+    const jobs = parseWorkflowJobs(payload, 'platform-breakpoint jobs');
+    const gate = jobs.find((item) => item.name === BREAKPOINT_GATE_JOB_NAME);
+    return gate?.status === 'completed' ? gate.conclusion : null;
 }
 
 /**
- * Ensures `platform-breakpoint.yml` is green on exact candidate `sha` on `main`
- * before dispatching a Next Nightly release. Reuses an already-green exact-SHA
- * breakpoint run (for example from the 2-hourly schedule) or dispatches one on
- * `main` and waits for `breakpoint_ok` to succeed.
+ * Starts `platform-breakpoint.yml` on `main` for `sha` if none is already green
+ * or running, and returns immediately without waiting for completion.
  * @param {{
  *   runCommand?: typeof run | undefined,
  *   sha: string,
- *   pollIntervalMs?: number | undefined,
- *   timeoutMs?: number | undefined,
- *   nowFn?: (() => number) | undefined,
- *   sleepFn?: ((milliseconds: number) => Promise<unknown>) | undefined,
  *   stderr?: {write: (chunk: string) => unknown} | undefined,
  * }} options
  */
-export async function ensurePlatformBreakpointGreen({
-    runCommand = run,
-    sha,
-    pollIntervalMs = DEFAULT_WAIT_POLL_MS,
-    timeoutMs = DEFAULT_BREAKPOINT_TIMEOUT_MS,
-    nowFn = Date.now,
-    sleepFn = (milliseconds) => delay(milliseconds),
-    stderr = { write: (chunk) => process.stderr.write(chunk) },
-}) {
-    const startedAt = nowFn();
-    const existing = findLatestBreakpointRun(sha, runCommand);
-    if (existing?.status === 'completed' && existing.conclusion === 'success') {
-        const verdict = readBreakpointOkConclusion(existing.id, runCommand);
-        if (verdict === 'success') {
-            stderr.write(`Reusing green platform-breakpoint run ${existing.id} for ${sha}.\n`);
-            return { breakpointRunId: existing.id, breakpointUrl: existing.html_url ?? '', reusedBreakpoint: true };
-        }
-    }
-
-    let dispatched = false;
-    if (!existing || existing.status === 'completed') {
-        stderr.write(`Dispatching ${BREAKPOINT_WORKFLOW} on main for candidate ${sha}...\n`);
-        runCommand('gh', ['workflow', 'run', BREAKPOINT_WORKFLOW, '--ref', 'main']);
-        dispatched = true;
-    } else {
-        stderr.write(`Waiting for in-progress platform-breakpoint run ${existing.id} on ${sha}...\n`);
-    }
-
-    const minId = dispatched && existing ? existing.id : 0;
-    while (true) {
-        const latest = findLatestBreakpointRun(sha, runCommand);
-        if (latest && latest.id > minId && latest.status === 'completed') {
-            if (latest.conclusion !== 'success') {
-                throw new Error(
-                    `Platform breakpoint run ${latest.id} (${latest.html_url || BREAKPOINT_WORKFLOW}) for ${sha} concluded '${latest.conclusion ?? 'unknown'}'.`,
-                );
+export function startPlatformBreakpointIfNeeded({ runCommand = run, sha, stderr = { write: (chunk) => process.stderr.write(chunk) } }) {
+    const runs = listBreakpointRunsForSha(sha, runCommand);
+    for (const candidate of runs) {
+        if (candidate.status === 'completed' && candidate.conclusion === 'success') {
+            if (readBreakpointOkConclusion(candidate.id, runCommand) === 'success') {
+                stderr.write(`Reusing green platform-breakpoint run ${candidate.id} for ${sha}.\n`);
+                return { breakpointRunId: candidate.id, breakpointUrl: candidate.html_url, breakpointStatus: 'green' };
             }
-            const verdict = readBreakpointOkConclusion(latest.id, runCommand);
-            if (verdict !== 'success') {
-                throw new Error(
-                    `Platform breakpoint run ${latest.id} for ${sha} did not produce a green ${BREAKPOINT_GATE_JOB_NAME} job (saw '${verdict ?? 'missing'}').`,
-                );
-            }
-            stderr.write(`Platform breakpoint run ${latest.id} passed for ${sha}.\n`);
-            return { breakpointRunId: latest.id, breakpointUrl: latest.html_url ?? '', reusedBreakpoint: false };
         }
-
-        if (nowFn() - startedAt >= timeoutMs) {
-            throw new Error(`Platform breakpoint for ${sha} did not complete within ${Math.round(timeoutMs / 60_000)}m.`);
-        }
-        await sleepFn(pollIntervalMs);
     }
+    const active = runs.find((candidate) => ACTIVE_RELEASE_RUN_STATUSES.has(candidate.status));
+    if (active) {
+        stderr.write(`Platform breakpoint run ${active.id} is already running for ${sha}.\n`);
+        return { breakpointRunId: active.id, breakpointUrl: active.html_url, breakpointStatus: 'running' };
+    }
+    stderr.write(`Starting ${BREAKPOINT_WORKFLOW} on main for candidate ${sha} (runs in parallel with release build)...\n`);
+    runCommand('gh', ['workflow', 'run', BREAKPOINT_WORKFLOW, '--ref', 'main']);
+    return { breakpointStatus: 'dispatched' };
+}
+
+/**
+ * Requires a completed green `platform-breakpoint.yml` run on `main` for exact `sha`
+ * with a green `breakpoint_ok` job.
+ * @param {string} sha
+ * @param {typeof run} [runCommand]
+ */
+export function requireGreenBreakpoint(sha, runCommand = run) {
+    const runs = listBreakpointRunsForSha(sha, runCommand);
+    for (const candidate of runs) {
+        if (candidate.status === 'completed' && candidate.conclusion === 'success') {
+            if (readBreakpointOkConclusion(candidate.id, runCommand) === 'success') {
+                return candidate;
+            }
+        }
+    }
+    throw new Error(`No green ${BREAKPOINT_WORKFLOW} ${BREAKPOINT_GATE_JOB_NAME} run on main for ${sha}`);
 }
 
 /**
  * Polls `release.yml` until both the dispatched Next run's validation gate
  * (`Validate release target and credentials`) and tag reservation job
- * (`Reserve EVB Viewer Next tag`) succeed, so callers know the exact moment
- * main can be unfrozen (including workflow merges) without risking a 403 on
- * `POST git/refs` at publish time.
+ * (`Reserve EVB Viewer Next tag`) succeed.
  * @param {{
  *   runCommand?: typeof run | undefined,
  *   version: string,
@@ -315,7 +554,7 @@ export async function waitForNextValidationGate({
 }) {
     const expectedTitle = 'Next v' + version;
     const startedAt = nowFn();
-    /** @type {{id: number, html_url?: string} | null} */
+    /** @type {{id: number, html_url: string} | null} */
     let releaseRun = null;
 
     while (true) {
@@ -324,18 +563,15 @@ export async function waitForNextValidationGate({
                 'api',
                 '-H',
                 'Accept: application/vnd.github+json',
-                'repos/{owner}/{repo}/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main&per_page=20',
+                `${API}/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main&per_page=20`,
             ]);
-            const runs = JSON.parse(payload)?.workflow_runs;
-            if (!Array.isArray(runs)) {
-                throw new Error('Unexpected GitHub API response while locating dispatched Next release run');
-            }
+            const runs = parseWorkflowRuns(payload, 'dispatched Next release runs');
             const match = runs
                 .filter((item) => item.head_sha === sha && item.display_title === expectedTitle)
-                .sort((left, right) => (left.id ?? 0) - (right.id ?? 0))
+                .sort((left, right) => left.id - right.id)
                 .at(-1);
-            if (match?.id) {
-                releaseRun = { id: match.id, html_url: match.html_url ?? '' };
+            if (match) {
+                releaseRun = { id: match.id, html_url: match.html_url };
                 stderr.write(`Dispatched Next release run ${releaseRun.id} (${releaseRun.html_url || expectedTitle}).\n`);
             }
         }
@@ -345,12 +581,9 @@ export async function waitForNextValidationGate({
                 'api',
                 '-H',
                 'Accept: application/vnd.github+json',
-                `repos/{owner}/{repo}/actions/runs/${releaseRun.id}/jobs?per_page=100`,
+                `${API}/actions/runs/${releaseRun.id}/jobs?per_page=100`,
             ]);
-            const jobs = JSON.parse(jobsPayload)?.jobs;
-            if (!Array.isArray(jobs)) {
-                throw new Error('Unexpected GitHub API response while reading Next release jobs');
-            }
+            const jobs = parseWorkflowJobs(jobsPayload, 'Next release jobs');
             const gateJob = jobs.find((item) => item.name === VALIDATE_JOB_NAME);
             if (gateJob?.status === 'completed' && gateJob.conclusion !== 'success') {
                 throw new Error(`Next release run ${releaseRun.id} validation gate concluded '${gateJob.conclusion ?? 'unknown'}'.`);
@@ -364,7 +597,7 @@ export async function waitForNextValidationGate({
                 }
                 return {
                     releaseRunId: releaseRun.id,
-                    releaseUrl: releaseRun.html_url ?? '',
+                    releaseUrl: releaseRun.html_url,
                     gateConclusion: 'success',
                     tagReserved: true,
                 };
@@ -383,10 +616,10 @@ export async function waitForNextValidationGate({
 }
 
 /**
- * Polls `release.yml` until `Verify and publish EVB Viewer Next` (`finalize_next`)
- * succeeds, failing fast if any required job fails/cancels or if the workflow
- * run finishes without a green publish job. Used as Phase 2 of the two-phase
- * Next freeze so `.github/` changes stay frozen until publication completes.
+ * Polls `release.yml` until `Verify and draft EVB Viewer Next` (`draft_next`)
+ * succeeds, failing fast if any required job fails or cancels. Used as Phase 2
+ * of the two-phase Next freeze so `.github/` changes stay frozen until the
+ * draft release is created and verified.
  * @param {{
  *   runCommand?: typeof run | undefined,
  *   releaseRunId: number,
@@ -398,12 +631,12 @@ export async function waitForNextValidationGate({
  *   stderr?: {write: (chunk: string) => unknown} | undefined,
  * }} options
  */
-export async function waitForNextPublish({
+export async function waitForNextDraft({
     runCommand = run,
     releaseRunId,
     releaseUrl = '',
     pollIntervalMs = DEFAULT_WAIT_POLL_MS,
-    timeoutMs = DEFAULT_PUBLISH_TIMEOUT_MS,
+    timeoutMs = DEFAULT_DRAFT_TIMEOUT_MS,
     nowFn = Date.now,
     sleepFn = (milliseconds) => delay(milliseconds),
     stderr = { write: (chunk) => process.stderr.write(chunk) },
@@ -412,7 +645,7 @@ export async function waitForNextPublish({
     const runLabel = releaseUrl ? `Next release run ${releaseRunId} (${releaseUrl})` : `Next release run ${releaseRunId}`;
 
     while (true) {
-        /** @type {Array<{name?: string, status?: string, conclusion?: string | null}>} */
+        /** @type {Array<{name: string, status: string, conclusion: string | null}>} */
         let jobs = [];
         let pollFailed = false;
         try {
@@ -420,13 +653,9 @@ export async function waitForNextPublish({
                 'api',
                 '-H',
                 'Accept: application/vnd.github+json',
-                `repos/{owner}/{repo}/actions/runs/${releaseRunId}/jobs?per_page=100`,
+                `${API}/actions/runs/${releaseRunId}/jobs?per_page=100`,
             ]);
-            const parsedJobs = JSON.parse(jobsPayload)?.jobs;
-            if (!Array.isArray(parsedJobs)) {
-                throw new Error('Unexpected GitHub API response while reading Next release jobs');
-            }
-            jobs = parsedJobs;
+            jobs = parseWorkflowJobs(jobsPayload, 'Next release jobs');
         } catch (error) {
             if (!isTransientGitHubCliError(error)) {
                 throw error;
@@ -436,42 +665,40 @@ export async function waitForNextPublish({
         }
 
         if (!pollFailed) {
-            const finalizeJob = jobs.find((item) => item?.name === FINALIZE_NEXT_JOB_NAME);
-            if (finalizeJob?.status === 'completed') {
-                if (finalizeJob.conclusion === 'success') {
+            const draftJob = jobs.find((item) => item.name === DRAFT_NEXT_JOB_NAME);
+            if (draftJob?.status === 'completed') {
+                if (draftJob.conclusion === 'success') {
                     return {
-                        publishConclusion: 'success',
-                        published: true,
+                        draftConclusion: 'success',
+                        draftReady: true,
                     };
                 }
-                throw new Error(`${runLabel} publish job (${FINALIZE_NEXT_JOB_NAME}) concluded '${finalizeJob.conclusion ?? 'unknown'}'.`);
+                throw new Error(`${runLabel} draft job (${DRAFT_NEXT_JOB_NAME}) concluded '${draftJob.conclusion ?? 'unknown'}'.`);
             }
 
             const failedJob = jobs.find(
                 (item) =>
-                    item?.status === 'completed' &&
+                    item.status === 'completed' &&
                     item.conclusion != null &&
                     item.conclusion !== 'success' &&
                     item.conclusion !== 'skipped',
             );
             if (failedJob) {
-                throw new Error(
-                    `${runLabel} job '${failedJob.name ?? 'unknown'}' concluded '${failedJob.conclusion ?? 'unknown'}' before publish.`,
-                );
+                throw new Error(`${runLabel} job '${failedJob.name}' concluded '${failedJob.conclusion}' before draft.`);
             }
 
-            if (jobs.length > 0 && !finalizeJob && jobs.every((item) => item?.status === 'completed')) {
+            if (jobs.length > 0 && !draftJob && jobs.every((item) => item.status === 'completed')) {
                 try {
                     const runPayload = runCommand('gh', [
                         'api',
                         '-H',
                         'Accept: application/vnd.github+json',
-                        `repos/{owner}/{repo}/actions/runs/${releaseRunId}`,
+                        `${API}/actions/runs/${releaseRunId}`,
                     ]);
-                    const runInfo = JSON.parse(runPayload);
-                    if (runInfo?.status === 'completed') {
+                    const runInfo = parseJson(runPayload, 'Next release run status');
+                    if (isPlainObject(runInfo) && runInfo.status === 'completed') {
                         throw new Error(
-                            `${runLabel} completed with conclusion '${runInfo.conclusion ?? 'unknown'}' without running ${FINALIZE_NEXT_JOB_NAME}.`,
+                            `${runLabel} completed with conclusion '${String(runInfo.conclusion ?? 'unknown')}' without running ${DRAFT_NEXT_JOB_NAME}.`,
                         );
                     }
                 } catch (error) {
@@ -483,9 +710,7 @@ export async function waitForNextPublish({
         }
 
         if (nowFn() - startedAt >= timeoutMs) {
-            throw new Error(
-                `${runLabel} publish job (${FINALIZE_NEXT_JOB_NAME}) did not complete within ${Math.round(timeoutMs / 60_000)}m.`,
-            );
+            throw new Error(`${runLabel} draft job (${DRAFT_NEXT_JOB_NAME}) did not complete within ${Math.round(timeoutMs / 60_000)}m.`);
         }
         await sleepFn(pollIntervalMs);
     }
@@ -494,34 +719,32 @@ export async function waitForNextPublish({
 /**
  * Waits for `origin/main` (or an explicit pinned head SHA) to obtain a green
  * exact-SHA `ci.yml` `gates_ok` push verdict, verifies `origin/main` did not
- * move, runs `planNext()`, dispatches `release.yml` immediately, and enforces
+ * move, runs `planNext()`, starts `platform-breakpoint.yml` in parallel if
+ * none is green or running on that SHA, dispatches `release.yml`, and enforces
  * the two-phase Next freeze:
  * - Phase 1: once `Validate release target and credentials` and `Reserve EVB Viewer Next tag`
- *   succeed, prints `APP MERGES OK: ... .github/ changes stay frozen until publish.`
- * - Phase 2: keeps waiting until `Verify and publish EVB Viewer Next` (`finalize_next`)
+ *   succeed, prints `APP MERGES OK: ... .github/ changes stay frozen until the draft is ready.`
+ * - Phase 2: waits until `Verify and draft EVB Viewer Next` (`draft_next`)
  *   succeeds, then prints `FREEZE OVER` (or throws non-zero on failure).
- * Never weakens the exact-SHA or protected-main custody rules.
  * @param {{
  *   execute?: typeof run | undefined,
  *   date?: Date | undefined,
  *   targetSha?: string | undefined,
  *   pollIntervalMs?: number | undefined,
- *   waitGate?: boolean | undefined,
  *   gateTimeoutMs?: number | undefined,
- *   publishTimeoutMs?: number | undefined,
+ *   draftTimeoutMs?: number | undefined,
  *   nowFn?: (() => number) | undefined,
  *   sleepFn?: ((milliseconds: number) => Promise<unknown>) | undefined,
  *   stderr?: {write: (chunk: string) => unknown} | undefined,
  * }} [options]
  */
-export async function waitAndDispatchNext({
+export async function buildNext({
     execute = run,
     date = new Date(),
     targetSha,
     pollIntervalMs = DEFAULT_WAIT_POLL_MS,
-    waitGate = true,
     gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS,
-    publishTimeoutMs = DEFAULT_PUBLISH_TIMEOUT_MS,
+    draftTimeoutMs = DEFAULT_DRAFT_TIMEOUT_MS,
     nowFn = Date.now,
     sleepFn = (milliseconds) => delay(milliseconds),
     stderr = { write: (chunk) => process.stderr.write(chunk) },
@@ -530,7 +753,7 @@ export async function waitAndDispatchNext({
     execute('git', ['fetch', '--tags', 'origin', 'main']);
     const headSha = execute('git', ['rev-parse', 'origin/main']);
     const sha = targetSha ?? headSha;
-    if (!/^[a-f0-9]{40}$/u.test(sha)) {
+    if (!SHA_RE.test(sha)) {
         throw new Error('Expected a 40-character lowercase hex SHA for --sha');
     }
     if (sha !== headSha) {
@@ -546,12 +769,17 @@ export async function waitAndDispatchNext({
     });
 
     execute('git', ['fetch', '--no-tags', 'origin', 'main']);
-    let currentHead = execute('git', ['rev-parse', 'origin/main']);
+    const currentHead = execute('git', ['rev-parse', 'origin/main']);
     if (currentHead !== sha) {
         throw new Error(`origin/main moved from ${sha} to ${currentHead} while waiting for CI; aborting before dispatch.`);
     }
 
-    /** @type {{breakpointRunId?: number, breakpointUrl?: string, reusedBreakpoint?: boolean}} */
+    const plan = planNext({ execute, date });
+    if (plan.sha !== sha) {
+        throw new Error(`origin/main moved from ${sha} to ${plan.sha} during planning; aborting before dispatch.`);
+    }
+
+    /** @type {{breakpointRunId?: number, breakpointUrl?: string, breakpointStatus?: string}} */
     let breakpointInfo = {};
     let mode = /** @type {'desktop-focus' | 'full'} */ ('full');
     try {
@@ -561,26 +789,11 @@ export async function waitAndDispatchNext({
     }
     const releaseRequirements = selectReleaseGateRequirements('nightly-next', mode);
     if (releaseRequirements.requirePlatformBreakpoint) {
-        breakpointInfo = await ensurePlatformBreakpointGreen({
+        breakpointInfo = startPlatformBreakpointIfNeeded({
             runCommand: execute,
             sha,
-            pollIntervalMs,
-            nowFn,
-            sleepFn,
             stderr,
         });
-        execute('git', ['fetch', '--no-tags', 'origin', 'main']);
-        currentHead = execute('git', ['rev-parse', 'origin/main']);
-        if (currentHead !== sha) {
-            throw new Error(
-                `origin/main moved from ${sha} to ${currentHead} while waiting for platform-breakpoint; aborting before dispatch.`,
-            );
-        }
-    }
-
-    const plan = planNext({ execute, date });
-    if (plan.sha !== sha) {
-        throw new Error(`origin/main moved from ${sha} to ${plan.sha} during planning; aborting before dispatch.`);
     }
 
     /** @type {Array<{number: number, url: string}>} */
@@ -593,7 +806,7 @@ export async function waitAndDispatchNext({
     if (githubAutoMergePrs.length > 0) {
         const list = githubAutoMergePrs.map((pr) => (pr.url ? `#${pr.number} (${pr.url})` : `#${pr.number}`)).join(', ');
         stderr.write(
-            `WARNING: Open PR(s) touching .github/ have auto-merge enabled (pause auto-merge so they cannot merge before publish): ${list}\n`,
+            `WARNING: Open PR(s) touching .github/ have auto-merge enabled (pause auto-merge so they cannot merge before the draft is ready): ${list}\n`,
         );
     }
 
@@ -613,10 +826,6 @@ export async function waitAndDispatchNext({
         'version=' + plan.version,
     ]);
 
-    if (!waitGate) {
-        return { ...plan, ...breakpointInfo, dispatched: true, appMergesOk: false, freezeOver: false };
-    }
-
     const gate = await waitForNextValidationGate({
         runCommand: execute,
         version: plan.version,
@@ -628,60 +837,290 @@ export async function waitAndDispatchNext({
         stderr,
     });
     stderr.write(
-        `APP MERGES OK: ${plan.tag} validated and reserved on ${plan.sha} (release run ${gate.releaseRunId}); .github/ changes stay frozen until publish.\n`,
+        `APP MERGES OK: ${plan.tag} validated and reserved on ${plan.sha} (release run ${gate.releaseRunId}); .github/ changes stay frozen until the draft is ready.\n`,
     );
 
-    const publish = await waitForNextPublish({
+    const draft = await waitForNextDraft({
         runCommand: execute,
         releaseRunId: gate.releaseRunId,
         releaseUrl: gate.releaseUrl,
         pollIntervalMs,
-        timeoutMs: publishTimeoutMs,
+        timeoutMs: draftTimeoutMs,
         nowFn,
         sleepFn,
         stderr,
     });
-    stderr.write(`FREEZE OVER: ${plan.tag} published on ${plan.sha} (release run ${gate.releaseRunId}).\n`);
-    return { ...plan, ...breakpointInfo, dispatched: true, appMergesOk: true, freezeOver: true, ...gate, ...publish };
+    stderr.write(`FREEZE OVER: ${plan.tag} draft ready on ${plan.sha} (release run ${gate.releaseRunId}).\n`);
+    return { ...plan, ...breakpointInfo, dispatched: true, appMergesOk: true, freezeOver: true, ...gate, ...draft };
+}
+
+/**
+ * Lists all GitHub releases whose `tag_name` starts with `next-v`.
+ * @param {typeof run} execute
+ */
+function readNextReleases(execute) {
+    const raw = execute('gh', [
+        'api',
+        '--paginate',
+        `${API}/releases?per_page=100`,
+        '--jq',
+        '.[] | select(.tag_name | startswith("next-v")) | {id, tag_name, draft, prerelease} | @json',
+    ]);
+    return raw
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+            const item = parseJson(line, 'Next release inventory row');
+            if (
+                !isPlainObject(item) ||
+                !isPositiveInt(item.id) ||
+                typeof item.tag_name !== 'string' ||
+                typeof item.draft !== 'boolean' ||
+                typeof item.prerelease !== 'boolean'
+            ) {
+                throw new Error('Malformed GitHub Next release record');
+            }
+            return { id: item.id, tag_name: item.tag_name, draft: item.draft, prerelease: item.prerelease };
+        });
+}
+
+/**
+ * Merges withdrawn tags from environment and the repository variable
+ * `NUXT_RELEASE_WITHDRAWN_TAGS` (404 means unset).
+ * @param {typeof run} execute
+ * @param {string} [envText]
+ */
+function readWithdrawnTags(execute, envText = process.env.NUXT_RELEASE_WITHDRAWN_TAGS ?? '') {
+    const tags = withdrawnTags(envText);
+    try {
+        const raw = execute('gh', ['api', `${API}/actions/variables/NUXT_RELEASE_WITHDRAWN_TAGS`]);
+        const parsed = parseJson(raw, 'NUXT_RELEASE_WITHDRAWN_TAGS variable');
+        if (!isPlainObject(parsed) || typeof parsed.value !== 'string') {
+            throw new Error('Unexpected GitHub variable payload for NUXT_RELEASE_WITHDRAWN_TAGS');
+        }
+        for (const tag of withdrawnTags(parsed.value)) {
+            tags.add(tag);
+        }
+    } catch (error) {
+        if (!isGitHubNotFoundError(error)) {
+            throw error;
+        }
+    }
+    return tags;
+}
+
+/**
+ * Locates the unique successful `release.yml` `workflow_dispatch` build run on
+ * `main` at `sha` for `Next v<version>`.
+ * @param {string} version
+ * @param {string} sha
+ * @param {typeof run} execute
+ */
+function findNextBuildRun(version, sha, execute) {
+    const expectedTitle = 'Next v' + version;
+    const raw = execute('gh', [
+        'api',
+        '-H',
+        'Accept: application/vnd.github+json',
+        `${API}/actions/workflows/release.yml/runs?head_sha=${sha}&branch=main&event=workflow_dispatch&per_page=100`,
+    ]);
+    const matching = parseWorkflowRuns(raw, 'Next build runs').filter(
+        (item) =>
+            item.path === '.github/workflows/release.yml' &&
+            item.event === 'workflow_dispatch' &&
+            item.head_branch === 'main' &&
+            item.head_sha === sha &&
+            item.display_title === expectedTitle,
+    );
+    if (matching.length === 0) {
+        throw new Error(`No release.yml workflow_dispatch run on main found for ${expectedTitle} at ${sha}`);
+    }
+    const successful = matching.filter((item) => item.status === 'completed' && item.conclusion === 'success');
+    if (successful.length !== 1) {
+        throw new Error(
+            successful.length === 0
+                ? `Build run for ${expectedTitle} at ${sha} did not succeed (saw ${matching.map((r) => `${r.id}:${r.status}/${r.conclusion ?? 'none'}`).join(', ')})`
+                : `Expected one successful release.yml run for ${expectedTitle} at ${sha}, found ${successful.length}`,
+        );
+    }
+    return successful[0];
+}
+
+/**
+ * Downloads and validates the `next-release-<version>` JSON artifact produced
+ * by `buildRunId`.
+ * @param {number} buildRunId
+ * @param {string} version
+ * @param {typeof run} execute
+ * @returns {INextReleaseManifest}
+ */
+function readNextBuildManifest(buildRunId, version, execute) {
+    const artifactName = 'next-release-' + version;
+    const rawArtifacts = execute('gh', [
+        'api',
+        '-H',
+        'Accept: application/vnd.github+json',
+        `${API}/actions/runs/${buildRunId}/artifacts?per_page=100`,
+    ]);
+    const parsed = parseJson(rawArtifacts, `artifacts for run ${buildRunId}`);
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.artifacts)) {
+        throw new Error(`Unexpected GitHub API response while listing artifacts for run ${buildRunId}`);
+    }
+    const matches = parsed.artifacts.filter((item) => {
+        if (!isPlainObject(item) || !isPositiveInt(item.id) || typeof item.name !== 'string' || typeof item.expired !== 'boolean') {
+            throw new Error(`Malformed artifact entry on run ${buildRunId}`);
+        }
+        return item.name === artifactName && !item.expired;
+    });
+    if (matches.length !== 1) {
+        throw new Error(`Expected one non-expired ${artifactName} artifact on run ${buildRunId}, found ${matches.length}`);
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'evb-next-publish-'));
+    try {
+        execute('gh', ['run', 'download', String(buildRunId), '--name', artifactName, '--dir', dir]);
+        const expectedFile = artifactName + '.json';
+        const entries = readdirSync(dir);
+        assert.deepEqual(entries, [expectedFile], `Unexpected contents in artifact ${artifactName}`);
+        return parseNextManifest(readFileSync(join(dir, expectedFile), 'utf8'));
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+/**
+ * Publishes an already-built Next draft release locally by flipping `draft=false`
+ * after verifying every security, CI, breakpoint, inventory, and digest gate.
+ * A second call on an already published version verifies it, makes no changes,
+ * and reports that it is already published.
+ * @param {string} version
+ * @param {{
+ *   execute?: typeof run | undefined,
+ *   envText?: string | undefined,
+ *   stderr?: {write: (chunk: string) => unknown} | undefined,
+ * }} [options]
+ */
+export function publishNextRelease(
+    version,
+    {
+        execute = run,
+        envText = process.env.NUXT_RELEASE_WITHDRAWN_TAGS ?? '',
+        stderr = { write: (chunk) => process.stderr.write(chunk) },
+    } = {},
+) {
+    const { tag } = parseNextVersion(version);
+    const withdrawn = readWithdrawnTags(execute, envText);
+    if (withdrawn.has(tag)) {
+        throw new Error(`Next release ${tag} is withdrawn and cannot be published`);
+    }
+
+    const sha = readRemoteTagSha(tag, execute);
+    const nextReleases = readNextReleases(execute);
+    const matches = nextReleases.filter((item) => item.tag_name === tag);
+    if (matches.length !== 1) {
+        throw new Error(`Expected exactly one GitHub release for ${tag}, found ${matches.length}`);
+    }
+    const release = matches[0];
+    if (!release) {
+        throw new Error(`Missing GitHub release for ${tag}`);
+    }
+    if (!release.prerelease) {
+        throw new Error(`GitHub release ${tag} (id ${release.id}) is not a prerelease`);
+    }
+
+    const buildRun = findNextBuildRun(version, sha, execute);
+    if (!buildRun) {
+        throw new Error(`Missing build run for ${tag}`);
+    }
+    const manifest = readNextBuildManifest(buildRun.id, version, execute);
+    if (manifest.tag !== tag || manifest.version !== version || manifest.sha !== sha || manifest.releaseId !== release.id) {
+        throw new Error(
+            `Manifest from run ${buildRun.id} does not match ${tag} (expected sha=${sha} releaseId=${release.id}, saw sha=${manifest.sha} releaseId=${manifest.releaseId})`,
+        );
+    }
+
+    if (!release.draft) {
+        verifyNextRelease({ execute, tag, sha, version, releaseId: release.id, files: manifest.files, draft: false });
+        stderr.write(`Next release ${tag} (release ${release.id}) is already published; no changes made.\n`);
+        return {
+            tag,
+            version,
+            sha,
+            releaseId: release.id,
+            buildRunId: buildRun.id,
+            files: manifest.files,
+            alreadyPublished: true,
+            published: false,
+        };
+    }
+
+    assertNoLiveReleaseInFlight({ runCommand: execute });
+
+    for (const other of nextReleases) {
+        if (other.draft) {
+            continue;
+        }
+        const otherElectronShaped = other.tag_name.slice('next-'.length);
+        if (!parseNightlyTag(otherElectronShaped)) {
+            continue;
+        }
+        if (compareSemverTags('v' + version, otherElectronShaped) <= 0) {
+            throw new Error(`Next release ${tag} must be higher than already published ${other.tag_name}`);
+        }
+    }
+
+    requireGreenPush(sha, execute);
+    requireGreenBreakpoint(sha, execute);
+    verifyNextRelease({ execute, tag, sha, version, releaseId: release.id, files: manifest.files, draft: true });
+
+    execute('gh', [
+        'api',
+        '--method',
+        'PATCH',
+        `${API}/releases/${release.id}`,
+        '-F',
+        'draft=false',
+        '-F',
+        'prerelease=true',
+        '-f',
+        'make_latest=false',
+    ]);
+    verifyNextRelease({ execute, tag, sha, version, releaseId: release.id, files: manifest.files, draft: false });
+    stderr.write(`Published ${tag} (release ${release.id}) on ${sha}.\n`);
+    return {
+        tag,
+        version,
+        sha,
+        releaseId: release.id,
+        buildRunId: buildRun.id,
+        files: manifest.files,
+        alreadyPublished: false,
+        published: true,
+    };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const argv = process.argv.slice(2);
-    const [mode, sha, version] = argv;
+    const [mode, arg1, arg2] = argv;
     if (mode === '--plan' && argv.length === 1) {
         console.log(JSON.stringify(planNext()));
     } else if (mode === '--assert-no-live-release-in-flight' && argv.length === 1) {
         assertNoLiveReleaseInFlight();
-    } else if (mode === '--assert-candidate' && sha && version && argv.length === 3) {
-        console.log(JSON.stringify(planNext({ candidate: { sha, version, runId: process.env.GITHUB_RUN_ID ?? '' } })));
-    } else if (mode === '--wait-and-dispatch') {
+    } else if (mode === '--assert-candidate' && arg1 && arg2 && argv.length === 3) {
+        console.log(JSON.stringify(planNext({ candidate: { sha: arg1, version: arg2, runId: process.env.GITHUB_RUN_ID ?? '' } })));
+    } else if (mode === '--build') {
         /** @type {string | undefined} */
         let targetSha;
-        let waitGate = true;
-        let pollIntervalMs = DEFAULT_WAIT_POLL_MS;
-        for (let i = 1; i < argv.length; i++) {
-            const flag = argv[i];
-            if (flag === '--no-wait-gate') {
-                waitGate = false;
-            } else if (flag === '--sha' && argv[i + 1]) {
-                targetSha = argv[++i];
-            } else if (flag === '--poll-ms' && argv[i + 1]) {
-                const parsed = Number(argv[++i]);
-                if (!Number.isFinite(parsed) || parsed < 1_000) {
-                    throw new Error('--poll-ms must be >= 1000');
-                }
-                pollIntervalMs = parsed;
-            } else {
-                throw new Error(
-                    'Usage: node scripts/release/cut-next.mjs --plan | --assert-no-live-release-in-flight | --assert-candidate <sha> <version> | --wait-and-dispatch [--sha <sha>] [--no-wait-gate] [--poll-ms <ms>]',
-                );
-            }
+        if (argv.length === 3 && arg1 === '--sha' && arg2) {
+            targetSha = arg2;
+        } else if (argv.length !== 1) {
+            throw new Error(USAGE);
         }
-        const result = await waitAndDispatchNext({ targetSha, waitGate, pollIntervalMs });
+        const result = await buildNext({ targetSha });
+        console.log(JSON.stringify(result));
+    } else if (mode === '--publish' && arg1 && argv.length === 2) {
+        const result = publishNextRelease(arg1);
         console.log(JSON.stringify(result));
     } else {
-        throw new Error(
-            'Usage: node scripts/release/cut-next.mjs --plan | --assert-no-live-release-in-flight | --assert-candidate <sha> <version> | --wait-and-dispatch [--sha <sha>] [--no-wait-gate] [--poll-ms <ms>]',
-        );
+        throw new Error(USAGE);
     }
 }

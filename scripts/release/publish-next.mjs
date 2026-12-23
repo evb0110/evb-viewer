@@ -1,12 +1,14 @@
-// Publishes the Next prerelease after reserve_next_tag pins the tag at target_sha.
+// Stages the Next prerelease draft after reserve_next_tag pins the tag at target_sha.
+// Stops at a verified draft and writes next-release-<version>.json; publication is a
+// separate local switch (`cut-next.mjs --publish <version>`).
 // No package install, signing secrets, Electron release helpers, mirror writes or
 // execution of downloaded files.
 import assert from 'node:assert/strict';
-import { mkdir, readdir, rename } from 'node:fs/promises';
+import { mkdir, readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { run } from './cut-release.mjs';
-import { planNext } from './cut-next.mjs';
+import { isGitHubNotFoundError, planNext, readRemoteTagSha, verifyNextRelease } from './cut-next.mjs';
 import { nativeInstallerNames, nativeMatrix, verifyNativeMatrix } from './nativeArtifacts.ts';
 
 const api = 'repos/{owner}/{repo}';
@@ -36,16 +38,34 @@ async function collect(root, version) {
     return { assets, receipts };
 }
 
+/** @param {string} raw @returns {number} */
+function parseCreatedReleaseId(raw) {
+    let parsed;
+    try {
+        parsed = JSON.parse(raw);
+    } catch (error) {
+        throw new Error('Malformed JSON response when creating Next draft release', { cause: error });
+    }
+    const id = typeof parsed === 'object' && parsed !== null ? parsed.id : undefined;
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) {
+        throw new Error('Missing numeric release ID in GitHub create-release response');
+    }
+    return id;
+}
+
 /**
+ * Verifies all five signed Next build legs, creates the draft prerelease,
+ * uploads and verifies all nine assets and the tag, and writes the manifest
+ * JSON (`next-release-<version>.json`) without publishing the draft.
  * @param {{sha: string, version: string, tag: string}} plan
  * @param {string} root
  * @param {typeof run} [execute]
  */
-export async function publishNext({ sha, version, tag }, root, execute = run) {
+export async function draftNext({ sha, version, tag }, root, execute = run) {
     assert.equal(tag, 'next-v' + version);
     const { assets, receipts } = await collect(root, version);
     const verified = await verifyNativeMatrix(sha, version, assets, receipts);
-    const files = verified.map(({ name, size, sha256 }) => ({ name, size, digest: 'sha256:' + sha256, state: 'uploaded' }));
+    const files = verified.map(({ name, size, sha256 }) => ({ name, size, digest: 'sha256:' + sha256 }));
     files.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     const ref = 'refs/tags/' + tag;
     const title = 'EVB Viewer Next ' + version;
@@ -56,17 +76,9 @@ export async function publishNext({ sha, version, tag }, root, execute = run) {
     // recreate a tag, and never overwrite a release.
     let existingTagSha = '';
     try {
-        existingTagSha = execute('gh', ['api', api + '/git/ref/tags/' + tag, '--jq', '.object.sha']);
+        existingTagSha = readRemoteTagSha(tag, execute);
     } catch (error) {
-        const detail =
-            error instanceof Error
-                ? [
-                      error.message,
-                      'stderr' in error ? String(error.stderr ?? '') : '',
-                      'stdout' in error ? String(error.stdout ?? '') : '',
-                  ].join('\n')
-                : String(error);
-        if (!/\b404\b|Not Found/iu.test(detail)) {
+        if (!isGitHubNotFoundError(error)) {
             throw error;
         }
     }
@@ -78,7 +90,7 @@ export async function publishNext({ sha, version, tag }, root, execute = run) {
         // reserves its own version and leaves its draft intact.
         execute('gh', [...create, api + '/git/refs', '-f', 'ref=' + ref, '-f', 'sha=' + sha]);
     }
-    const id = execute('gh', [
+    const createdRaw = execute('gh', [
         ...create,
         api + '/releases',
         '-f',
@@ -95,31 +107,13 @@ export async function publishNext({ sha, version, tag }, root, execute = run) {
         'prerelease=true',
         '-f',
         'make_latest=false',
-        '--jq',
-        '.id',
     ]);
-    assert.match(id, /^[1-9]\d*$/u);
-    const release = api + '/releases/' + id;
+    const releaseId = parseCreatedReleaseId(createdRaw);
     execute('gh', ['release', 'upload', tag, ...files.map((file) => join(assets, file.name))]);
-    /** @param {boolean} draft */
-    function verify(draft) {
-        const remote = execute('gh', [
-            'api',
-            release,
-            '--jq',
-            '{tag_name, draft, prerelease, assets: [.assets[] | {name,size,digest,state}] | sort_by(.name)}',
-        ]);
-        assert.deepEqual(
-            JSON.parse(remote),
-            { tag_name: tag, draft, prerelease: true, assets: files },
-            'Unexpected Next release or asset digest',
-        );
-        assert.equal(execute('gh', ['api', api + '/git/ref/tags/' + tag, '--jq', '.object.sha']), sha, 'Next tag moved');
-    }
-    verify(true);
-    execute('gh', ['api', '--method', 'PATCH', release, '-F', 'draft=false', '-F', 'prerelease=true', '-f', 'make_latest=false']);
-    verify(false);
-    return { tag, sha, id, files };
+    verifyNextRelease({ execute, tag, sha, version, releaseId, files, draft: true });
+    const manifest = { tag, sha, version, releaseId, files };
+    await writeFile(join(root, `next-release-${version}.json`), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
+    return manifest;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -127,6 +121,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     assert.ok(sha && runId && version && root);
     assert.equal(run('git', ['rev-parse', 'HEAD']), sha);
     const plan = planNext({ candidate: { sha, version, runId }, allowReservedTag: true });
-    const result = await publishNext(plan, join(root, 'next-release'));
+    const result = await draftNext(plan, join(root, 'next-release'));
     console.log(JSON.stringify(result));
 }
