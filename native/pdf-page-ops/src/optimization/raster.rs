@@ -228,7 +228,8 @@ pub(super) fn replace(
                 Some((slice, plan)) => {
                     let weight = u64::from(plan.w)
                         .saturating_mul(u64::from(plan.h))
-                        .saturating_mul(channels);
+                        .saturating_mul(channels)
+                        .saturating_add(slice.len() as u64);
                     Ok(BatchStep::Work {
                         input: (number, name, slice, plan),
                         weight,
