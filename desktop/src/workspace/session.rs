@@ -669,9 +669,11 @@ pub fn reopen(cx: &mut App) {
 
 /// Run once a workspace window exists. On macOS the owner can remain
 /// running after the last window closes, and opening a new one is async.
+/// A menu's action arrives while its window is being updated and cannot be updated again, so
+/// `run` always comes after that.
 pub(crate) fn with_front_window(cx: &mut App, run: impl FnOnce(&mut App) + 'static) {
     if front(cx).is_some() {
-        run(cx);
+        cx.defer(run);
         return;
     }
     if !cx.has_global::<Session>() {
