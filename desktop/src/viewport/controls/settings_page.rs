@@ -2132,6 +2132,7 @@ impl Viewer {
                     ),
             );
 
+        let ring_bleed = tokens::FOCUS_RING_WIDTH * scale + 1.0;
         let mut bands = div()
             .id("settings-grid")
             .debug_selector(|| "settings-grid".into())
@@ -2140,6 +2141,8 @@ impl Viewer {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .mx(px(-ring_bleed))
+            .px(px(ring_bleed))
             .overflow_hidden()
             .overflow_y_scroll()
             .track_scroll(&page.scroll);
@@ -2171,7 +2174,6 @@ impl Viewer {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .overflow_hidden()
             .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
                 let had_text = viewer
                     .controls
@@ -2902,5 +2904,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    fn settings_search_focus_ring_is_unclipped_and_aligned_with_sections(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let options = crate::viewport::tab::tests::test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::workspace::session::install(
+                None,
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1280.0, 800.0),
+                cx,
+            );
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(options.clone(), "tab-settings-ring".into(), window, cx);
+            viewer.open_settings_page(window, cx);
+            viewer
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let page = cx.debug_bounds("settings-page").expect("settings-page");
+        let search = cx.debug_bounds("settings-search").expect("settings-search");
+        let general = cx
+            .debug_bounds("settings-section-general")
+            .expect("settings-section-general");
+        let ring = px(tokens::FOCUS_RING_WIDTH);
+        assert!(
+            search.left() - page.left() >= ring,
+            "settings-search left ({:?}) needs >= {ring:?} room inside settings-page ({:?})",
+            search.left(),
+            page.left()
+        );
+        assert!(
+            search.top() - page.top() >= ring,
+            "settings-search top ({:?}) needs >= {ring:?} room inside settings-page ({:?})",
+            search.top(),
+            page.top()
+        );
+        assert!(
+            (f32::from(search.left()) - f32::from(general.left())).abs() <= 0.75,
+            "settings-search ({:?}) must stay aligned with settings-section-general ({:?})",
+            search.left(),
+            general.left()
+        );
+        let grid = cx.debug_bounds("settings-grid").expect("settings-grid");
+        assert!(
+            general.left() - grid.left() >= ring,
+            "scrolling settings-grid ({:?}) must leave >= {ring:?} left bleed for focused fields inside ({:?})",
+            grid.left(),
+            general.left()
+        );
+        let _ = view;
     }
 }

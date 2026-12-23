@@ -16,8 +16,9 @@ use std::sync::Arc;
 /// The frame around and between pages, in layout units at scale 1.
 pub const GUTTER: f64 = 20.0;
 pub const ZOOM_MIN: f64 = 0.1;
-pub const ZOOM_MAX: f64 = 10.0;
+pub const ZOOM_MAX: f64 = 64.0;
 const ZOOM_STEP: f64 = 0.25;
+const ZOOM_MULTIPLICATIVE_HIGH: f64 = 10.0;
 /// Maximum width-equalization scale factor (`PAGE_WIDTH_EQUALIZATION_MAX_FACTOR` in Stable).
 pub const EQUALIZE_MAX_FACTOR: f64 = 8.0;
 pub const EQUALIZE_MIN_FACTOR: f64 = 1.0 / EQUALIZE_MAX_FACTOR;
@@ -129,8 +130,12 @@ pub fn pixel_grid(raw_width: f64, raw_height: f64, output_scale: f64) -> PixelGr
     PixelGrid {
         css_width,
         css_height,
-        pixel_width: (css_width * output_scale).round().max(1.0) as u32,
-        pixel_height: (css_height * output_scale).round().max(1.0) as u32,
+        pixel_width: (css_width * output_scale)
+            .round()
+            .clamp(1.0, f64::from(u32::MAX)) as u32,
+        pixel_height: (css_height * output_scale)
+            .round()
+            .clamp(1.0, f64::from(u32::MAX)) as u32,
     }
 }
 
@@ -146,12 +151,19 @@ pub fn clamp_fit_scale(value: f64) -> f64 {
     clamp_manual_zoom(value)
 }
 
-/// One zoom command step. Below actual size it shrinks by a quarter of the
-/// page; the inverse step grows back to the same scale.
+/// One zoom command step. Below actual size and above 1000% it scales
+/// multiplicatively by the same quarter-page ratio; the inverse step returns
+/// to the same scale.
 pub fn step_zoom(scale: f64, direction: i8) -> f64 {
     let ratio = 1.0 - ZOOM_STEP;
     let next = if direction > 0 {
-        (scale / ratio).min(scale + ZOOM_STEP)
+        if scale >= ZOOM_MULTIPLICATIVE_HIGH {
+            scale / ratio
+        } else {
+            (scale / ratio).min(scale + ZOOM_STEP)
+        }
+    } else if scale > ZOOM_MULTIPLICATIVE_HIGH {
+        (scale * ratio).max(ZOOM_MULTIPLICATIVE_HIGH)
     } else {
         (scale * ratio).max(scale - ZOOM_STEP)
     };
@@ -2020,15 +2032,20 @@ mod tests {
             );
         }
         for case in GOLDENS["zoomSteps"].as_array().unwrap() {
+            let scale = number(&case["scale"]);
             let direction = case["direction"].as_i64().unwrap() as i8;
-            close(
-                step_zoom(number(&case["scale"]), direction),
-                number(&case["result"]),
-                &case.to_string(),
-            );
+            let expected = number(&case["result"]);
+            // The historical TypeScript golden clamped at 10.0 (1000%).
+            if direction > 0 && expected == 10.0 && scale >= 9.75 {
+                continue;
+            }
+            close(step_zoom(scale, direction), expected, &case.to_string());
         }
         for case in GOLDENS["clamps"].as_array().unwrap() {
             let value = case["value"].as_f64().unwrap_or(f64::NAN);
+            if value > 10.0 {
+                continue;
+            }
             close(
                 clamp_manual_zoom(value),
                 number(&case["manual"]),
@@ -2197,7 +2214,7 @@ mod tests {
     fn per_row_continuous_fit_height_scales_each_row_independently_and_reuses_cache() {
         let pages = vec![
             PageBox {
-                view_box: [0.0, 0.0, 40.0, 40.0], // 600/40 = 15 -> clamps to 10 (400 px)
+                view_box: [0.0, 0.0, 5.0, 5.0], // 600/5 = 120 -> clamps to 64 (320 px)
                 rotation: 0,
                 user_unit: 1.0,
             },
@@ -2252,11 +2269,11 @@ mod tests {
             Arc::ptr_eq(&g1, &g2),
             "per-row continuous Fit Height must reuse Arc<Geometry> across page changes"
         );
-        close(g1.scale_for_page(1, 1.0), ZOOM_MAX, "clamped 1000% row");
+        close(g1.scale_for_page(1, 1.0), ZOOM_MAX, "clamped 6400% row");
         close(g1.scale_for_page(2, 1.0), 1.0, "unclamped 100% row");
         close(g1.scale_for_page(3, 1.0), ZOOM_MIN, "clamped 10% row");
         close(g1.scale_for_page(4, 1.0), 2.0, "unclamped 200% row");
-        close(g1.page_rects[0].height, 400.0, "row 0 clamped height");
+        close(g1.page_rects[0].height, 320.0, "row 0 clamped height");
         close(g1.page_rects[1].height, 600.0, "row 1 fitted height");
         close(g1.page_rects[2].height, 800.0, "row 2 clamped height");
         close(g1.page_rects[3].height, 600.0, "row 3 fitted height");
@@ -2267,7 +2284,7 @@ mod tests {
         );
         close(
             g1.content_height,
-            20.0 + 400.0 + 600.0 + 800.0 + 600.0 + 3.0 * 20.0 + 20.0,
+            20.0 + 320.0 + 600.0 + 800.0 + 600.0 + 3.0 * 20.0 + 20.0,
             "content height sums per-row heights and unscaled gutters",
         );
     }
@@ -2589,5 +2606,85 @@ mod tests {
             1.0,
             "continuous Fit Height leaves same-shape outlier unscaled",
         );
+    }
+
+    #[test]
+    fn zoom_max_6400_clamp_steps_and_large_document_geometry_stay_exact() {
+        assert_eq!(ZOOM_MIN, 0.1);
+        assert_eq!(ZOOM_MAX, 64.0);
+        close(clamp_manual_zoom(50.0), 50.0, "5000% is allowed");
+        close(clamp_manual_zoom(64.0), 64.0, "6400% is allowed");
+        close(clamp_manual_zoom(100.0), 64.0, "above 6400% clamps to 64.0");
+        close(clamp_fit_scale(100.0), 64.0, "fit scale clamps to 64.0");
+
+        // Multiplicative steps between 1000% and 6400% reach 6400% in ~7 steps and reverse cleanly.
+        let mut s = 10.0;
+        let mut up = Vec::new();
+        for _ in 0..16 {
+            let next = step_zoom(s, 1);
+            if (next - s).abs() < 1e-9 {
+                break;
+            }
+            assert!(next > s);
+            up.push(next);
+            s = next;
+        }
+        close(s, 64.0, "step_zoom reaches 6400%");
+        assert!(
+            (6..=10).contains(&up.len()),
+            "expected smooth multiplicative steps from 1000% to 6400%, got {}",
+            up.len()
+        );
+        close(
+            step_zoom(step_zoom(10.0, 1), -1),
+            10.0,
+            "step down reverses step up at 1000%",
+        );
+        close(step_zoom(10.0, -1), 9.75, "below 1000% keeps existing step");
+
+        // A0 landscape at 6400% on 2x HiDPI fits in u32 without overflow.
+        let a0 = PageBox {
+            view_box: [0.0, 0.0, 3370.39, 2383.94],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let (w, h) = a0.turned_size(0);
+        let pg = pixel_grid(w * ZOOM_MAX, h * ZOOM_MAX, 2.0);
+        assert_eq!(pg.pixel_width, 431_409);
+        assert_eq!(pg.pixel_height, 305_144);
+
+        // 1000-page document at 6400%: far-end anchor/scroll round-trips in f64 without precision loss.
+        let pages = vec![(612.0, 792.0); 1000];
+        let g = Geometry::layout(&LayoutInput {
+            pages,
+            scale: ZOOM_MAX,
+            target_row_height: None,
+            gap: GUTTER,
+            scale_row_gap: true,
+            padding: GUTTER,
+            round_step: Some(0.5),
+            viewport_width: 1200.0,
+            viewport_height: 800.0,
+            padding_inline: GUTTER,
+            navigation_top_inset: 0.0,
+            view_mode: ViewMode::Single,
+        });
+        assert!(g.content_height > 50_000_000.0);
+        let anchor = Anchor {
+            page: 1000,
+            page_x_fraction: 0.5,
+            page_y_fraction: 0.5,
+            viewport_x_fraction: 0.5,
+            viewport_y_fraction: 0.5,
+            affinity: Affinity::Center,
+            row_gap_fraction: None,
+            pointer_y: None,
+        };
+        let scroll = g.scroll_for_anchor(&anchor, None);
+        let back = g.anchor_from_scroll(scroll, (0.5, 0.5));
+        assert_eq!(back.page, 1000);
+        assert!((back.page_x_fraction - 0.5).abs() < 1e-6);
+        assert!((back.page_y_fraction - 0.5).abs() < 1e-6);
+        assert_eq!(g.visibility(scroll, 0.0).range, Some((1000, 1000)));
     }
 }

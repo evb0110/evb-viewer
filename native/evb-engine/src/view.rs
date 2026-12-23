@@ -67,6 +67,10 @@ enum Request {
         /// A thumbnail, which must not displace a page the viewer draws.
         #[serde(default)]
         preview: bool,
+        /// `[x, y, width, height]` around the tiles of this view still to be
+        /// requested, in pixels from this tile's corner. A page that costs as
+        /// much for a tile as for all of them draws them together.
+        view: Option<[i32; 4]>,
         slice: Box<RawValue>,
     },
     Read {
@@ -154,6 +158,7 @@ struct TilePayload<'a> {
     matrix: [f64; 6],
     revision: &'a str,
     preview: bool,
+    view: Option<[i32; 4]>,
     slice: &'a RawValue,
 }
 
@@ -291,6 +296,7 @@ impl View {
                 height,
                 opaque,
                 preview,
+                view,
                 slice,
             } => {
                 let document = self.document()?;
@@ -301,6 +307,7 @@ impl View {
                     matrix,
                     revision: &document.revision,
                     preview,
+                    view,
                     slice: &slice,
                 })?;
                 // The executor enforces the pixel limits before it writes.

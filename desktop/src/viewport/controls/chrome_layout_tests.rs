@@ -431,6 +431,7 @@ impl Render for DetailBars {
 }
 
 fn check_detail_bars(view: &Entity<Viewer>, cx: &mut VisualTestContext, failures: &mut Failures) {
+    cx.executor().allow_parking();
     for panel in [Panel::Search, Panel::Annotations] {
         let handle = cx.update(|window, cx| {
             window.replace_root(cx, |_, _| DetailBars(view.clone(), panel));

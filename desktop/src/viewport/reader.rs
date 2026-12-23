@@ -27,6 +27,9 @@ const POLL_STEP: Duration = Duration::from_millis(20);
 /// prepared, so an ordinary decode, such as a thumbnail of a large scan, must
 /// finish within it.
 const CANCEL_DRAIN: Duration = Duration::from_millis(150);
+/// The grace while nobody waits for another page. Then a restart gains
+/// nothing, and it costs the prepared page the next zoom step asks for.
+const IDLE_CANCEL_DRAIN: Duration = Duration::from_secs(2);
 
 /// Pinned DjVu identity carried across a cancel-triggered process restart so
 /// indirect DjVu siblings are verified and the view's epoch stays unbroken.
@@ -373,6 +376,31 @@ impl Queue {
             } else {
                 batch.views.iter().for_each(Interest::cancel);
             }
+        }
+    }
+
+    /// How long the engine may still work on `demand` after nobody wants it.
+    fn cancel_drain(&self, demand: &Demand) -> Duration {
+        let Work::Pdf(abandoned, _) = &demand.work else {
+            return CANCEL_DRAIN;
+        };
+        let mut other_page = false;
+        for batch in self.active.iter().chain(&self.pending) {
+            // A preview never hurries the page in view.
+            if let Work::Pdf(tile, _) = &batch.demand.work
+                && batch.wanted()
+                && (!tile.preview || abandoned.preview)
+            {
+                if tile.page == abandoned.page {
+                    return IDLE_CANCEL_DRAIN;
+                }
+                other_page = true;
+            }
+        }
+        if other_page {
+            CANCEL_DRAIN
+        } else {
+            IDLE_CANCEL_DRAIN
         }
     }
 
@@ -858,9 +886,11 @@ fn wait_pipelined(
                 }
             }
         }
-        let to_cancel = {
+        let (to_cancel, drain) = {
             let guard = queue.lock().unwrap();
-            pipelined_cancel_serials(in_flight, &guard)
+            let front = in_flight.front().expect("non-empty pipeline");
+            let drain = guard.cancel_drain(&front.demand);
+            (pipelined_cancel_serials(in_flight, &guard), drain)
         };
         for serial in to_cancel {
             let _ = session.cancel(serial);
@@ -868,7 +898,7 @@ fn wait_pipelined(
         let front = in_flight.front().expect("non-empty pipeline");
         if front
             .cancel_sent
-            .is_some_and(|sent_at| sent_at.elapsed() >= CANCEL_DRAIN)
+            .is_some_and(|sent_at| sent_at.elapsed() >= drain)
         {
             return Err(Error::new("cancelled", "No view still needs this decode"));
         }
@@ -911,7 +941,9 @@ fn execute(
                     let _ = session.cancel(serial);
                     cancel_sent = Some(Instant::now());
                 }
-                Some(sent_at) if sent_at.elapsed() >= CANCEL_DRAIN => {
+                Some(sent_at)
+                    if sent_at.elapsed() >= queue.lock().unwrap().cancel_drain(demand) =>
+                {
                     return Err(Error::new("cancelled", "No view still needs this decode"));
                 }
                 Some(_) => {}
@@ -1015,6 +1047,7 @@ mod tests {
                     width: 1,
                     height: 1,
                     preview: false,
+                    view: None,
                     slice: json!({"intent":"display"}),
                 },
                 Vec::new(),
@@ -1293,27 +1326,49 @@ mod tests {
         decode.join().unwrap();
     }
 
+    fn demand_for(page: u32, preview: bool) -> Demand {
+        let mut demand = demand();
+        demand.key.as_mut().unwrap().page = page;
+        if let Work::Pdf(tile, _) = &mut demand.work {
+            (tile.page, tile.preview) = (page, preview);
+        }
+        demand
+    }
+
+    /// Killing the engine drops its prepared pages, so an abandoned decode is
+    /// cut short only for somebody who waits for another page.
+    #[test]
+    fn only_a_view_waiting_for_another_page_cuts_an_abandoned_decode_short() {
+        let drain = |waiting: &[(u32, bool)]| {
+            let mut queue = Queue::default();
+            let (view, _replies) = interest(1);
+            let sender = view.sender.clone();
+            queue.submit(demand_for(1, false), view);
+            let abandoned = queue.next().unwrap();
+            queue.withdraw(&sender, Some(&[]));
+            for (page, preview) in waiting {
+                let (view, _replies) = interest(2);
+                queue.submit(demand_for(*page, *preview), view);
+            }
+            queue.cancel_drain(&abandoned)
+        };
+        assert_eq!(drain(&[]), IDLE_CANCEL_DRAIN);
+        assert_eq!(drain(&[(2, true)]), IDLE_CANCEL_DRAIN, "a thumbnail");
+        assert_eq!(drain(&[(2, false)]), CANCEL_DRAIN);
+        assert_eq!(drain(&[(2, false), (1, false)]), IDLE_CANCEL_DRAIN);
+    }
+
     #[test]
     fn pipelined_cancel_never_cancels_past_an_earlier_still_wanted_slot() {
         let mut queue = Queue::default();
-        let make_demand = |page: u32| {
-            let mut d = demand();
-            if let Some(k) = d.key.as_mut() {
-                k.page = page;
-            }
-            if let Work::Pdf(tile, _) = &mut d.work {
-                tile.page = page;
-            }
-            d
-        };
         let (a, _rx_a) = interest(1);
         let (b, _rx_b) = interest(2);
         let (c, _rx_c) = interest(3);
         let sender_a = a.sender.clone();
         let sender_b = b.sender.clone();
-        queue.submit(make_demand(1), a);
-        queue.submit(make_demand(2), b);
-        queue.submit(make_demand(3), c);
+        queue.submit(demand_for(1, false), a);
+        queue.submit(demand_for(2, false), b);
+        queue.submit(demand_for(3, false), c);
 
         let mut in_flight = VecDeque::new();
         for serial in [2u64, 3, 4] {

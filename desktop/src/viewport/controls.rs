@@ -241,6 +241,8 @@ pub(super) struct Controls {
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     recent_scroll: gpui::ScrollHandle,
+    pub(super) start_page_shown: bool,
+    pub(super) recent_click: Option<(PathBuf, std::time::Instant)>,
     /// Persistent focus handle for the status-bar update control so keyboard
     /// focus is preserved across idle/checking/available/ready swaps.
     update_status_focus: FocusHandle,
@@ -277,6 +279,8 @@ impl Controls {
             equalize_notice: None,
             recent_search: None,
             recent_scroll: gpui::ScrollHandle::new(),
+            start_page_shown: false,
+            recent_click: None,
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
             #[cfg(test)]
@@ -643,6 +647,7 @@ impl Viewer {
             crate::app_log::error(&format!("viewer error ({key}): {reason}"));
         }
         self.controls.error = Some((key, path, reason));
+        self.controls.recent_click = None;
         self.record(json!({"event":"open-failed","error":key}));
         cx.notify();
     }

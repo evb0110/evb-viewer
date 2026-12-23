@@ -870,6 +870,7 @@ mod tests {
 
     /// Two matches on each of 2,000 pages, shown in the panel.
     fn panel(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
+        cx.executor().allow_parking();
         cx.update(|window, cx| {
             window.activate_window();
             view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
