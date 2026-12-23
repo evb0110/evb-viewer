@@ -150,13 +150,16 @@ impl Proxy {
             .write_all(head.as_bytes())
             .map_err(|e| e.to_string())?;
         stream.write_all(body).map_err(|e| e.to_string())?;
+        let missing_reply = |error: io::Error| {
+            format!("Result unknown: {error}. Check the document before retrying.")
+        };
         let mut reader = BufReader::new(stream);
         let mut status = 0u16;
         let mut length = None;
         loop {
             let mut line = String::new();
-            if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-                return Err("connection closed".into());
+            if reader.read_line(&mut line).map_err(missing_reply)? == 0 {
+                return Err("Result unknown: connection closed before a reply. Check the document before retrying.".into());
             }
             let line = line.trim_end();
             if line.is_empty() {
@@ -185,16 +188,14 @@ impl Proxy {
         match length {
             Some(n) if n <= MAX_MESSAGE => {
                 response.resize(n, 0);
-                reader
-                    .read_exact(&mut response)
-                    .map_err(|e| e.to_string())?;
+                reader.read_exact(&mut response).map_err(missing_reply)?;
             }
             Some(_) => return Err("response too large".into()),
             None => {
                 reader
                     .take(MAX_MESSAGE as u64)
                     .read_to_end(&mut response)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(missing_reply)?;
             }
         }
         if (200..300).contains(&status) {
@@ -529,6 +530,60 @@ mod tests {
         assert!(target(&env(&[("EVB_MCP_URL", "https://127.0.0.1:4000")])).is_err());
         assert!(target(&env(&[("EVB_MCP_URL", "http://example.com:38671")])).is_err());
         assert!(target(&env(&[("EVB_MCP_URL", "http://10.0.0.1:38671")])).is_err());
+    }
+
+    #[test]
+    fn losing_a_reply_after_dispatch_is_not_a_failed_or_repeated_operation() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (finish, release) = mpsc::channel();
+        let edits = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let document = edits.clone();
+        let body = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"edit"}}"#;
+        let peer = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut header = String::new();
+            loop {
+                header.clear();
+                assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+                if header == "\r\n" {
+                    break;
+                }
+            }
+            let mut submitted = vec![0; body.len()];
+            reader.read_exact(&mut submitted).unwrap();
+            assert_eq!(submitted, body);
+            drop(reader);
+            release.recv().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            document.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let proxy = Proxy {
+            address: Ok(address),
+            token: String::new(),
+            url: format!("http://{address}"),
+            flights: Arc::default(),
+            out: Arc::new(Mutex::new(Box::new(Vec::<u8>::new()))),
+        };
+        let reply = proxy.dispatch_one(body.to_vec(), vec![1.into()]).unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();
+        assert_eq!(edits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        finish.send(()).unwrap();
+        peer.join().unwrap();
+        assert_eq!(edits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Result unknown"),
+            "{reply}"
+        );
     }
 
     #[test]

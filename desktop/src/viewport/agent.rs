@@ -38,13 +38,9 @@ pub struct AgentTab {
 /// Asked on the UI thread until it answers: the outcome of an action that runs on after its step.
 pub type Poll = Box<dyn FnMut(&mut App) -> Option<Result<Value, String>> + Send>;
 
-/// What a request that went away stops (`signal` in Electron's admission).
-pub type Abort = Box<dyn FnOnce(&mut App) + Send>;
-
 /// An action that finishes later: a job, a dialog the user answers, a page operation.
 pub struct Wait {
     pub poll: Poll,
-    pub abort: Option<Abort>,
     pub timeout: Duration,
 }
 
@@ -77,7 +73,6 @@ pub(super) fn later(timeout: Duration) -> (Answer, Wait) {
     let slot = answer.clone();
     let wait = Wait {
         poll: Box::new(move |_| slot.0.lock().unwrap().take()),
-        abort: None,
         timeout,
     };
     (answer, wait)
