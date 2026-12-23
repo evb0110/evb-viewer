@@ -1104,9 +1104,18 @@ impl Viewer {
                     shared
                 });
             let page_count = document.pages.len();
+            let catalog_metadata = document
+                .reader
+                .catalog
+                .as_ref()
+                .map(|catalog| catalog.metadata(page_count as u32));
+            let open_revision = document.revision.to_string();
             shared.update(cx, |shared, cx| {
                 shared.adopt_grant(&grant);
                 shared.set_total_pages(page_count);
+                if let Some(metadata) = catalog_metadata {
+                    shared.seed_catalog(&open_revision, metadata);
+                }
                 shared.import(cx);
             });
             let explicit = !self.tab.attached && self.tab.pending_view.is_none();
