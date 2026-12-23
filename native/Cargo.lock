@@ -444,6 +444,7 @@ dependencies = [
  "jbig2-codec",
  "jpeg-encoder",
  "lopdf",
+ "rayon",
  "scan-primitives",
  "serde",
  "serde_json",
