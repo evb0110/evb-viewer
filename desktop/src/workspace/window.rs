@@ -2763,18 +2763,7 @@ impl WorkspaceWindow {
                 let Some(handle) = WorkspaceHandle::of(window.window_handle()) else {
                     return;
                 };
-                let prompt = cx
-                    .global::<Settings>()
-                    .active
-                    .strings
-                    .text("toolbar.openPdf")
-                    .to_owned();
-                let response = cx.prompt_for_paths(gpui::PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: true,
-                    prompt: Some(prompt.into()),
-                });
+                let response = crate::shell::picker::Files::Open.pick(cx);
                 cx.spawn_in(window, async move |this, cx| {
                     let outcome = response.await;
                     let _ = this.update_in(cx, |workspace, window, cx| {

@@ -203,6 +203,12 @@ fn glyphless_program<S: ByteSource + ?Sized>(
 ) -> Option<bool> {
     use std::io::Read;
     const FONT: &[u8] = include_bytes!("../tesseract/pdf.ttf");
+    // Some Tesseract builds store the same program with a closing NUL.
+    let is_font = |program: &[u8]| {
+        program
+            .strip_prefix(FONT)
+            .is_some_and(|rest| rest.len() < 4 && rest.iter().all(|byte| *byte == 0))
+    };
     let font = target.ensure_resolved_object(Object::Reference(id)).ok()?;
     let font = font.as_dict().ok()?;
     if font.get(b"BaseFont").and_then(Object::as_name).ok()? != b"GlyphLessFont"
@@ -246,12 +252,12 @@ fn glyphless_program<S: ByteSource + ?Sized>(
         }
         let mut decoded = Vec::new();
         flate2::read::ZlibDecoder::new(&bytes[..])
-            .take(FONT.len() as u64 + 1)
+            .take(FONT.len() as u64 + 4)
             .read_to_end(&mut decoded)
             .ok()?;
-        return Some(decoded == FONT);
+        return Some(is_font(&decoded));
     }
-    Some(bytes == FONT)
+    Some(is_font(&bytes))
 }
 
 /// Reads compact `/PageLabels` ranges sparsely before any dense expansion.
@@ -584,48 +590,43 @@ mod tests {
             "unexpected error: {err}"
         );
     }
+    fn change_font_program(doc: &mut Document, font: ObjectId, change: impl FnOnce(&mut Vec<u8>)) {
+        let next = |doc: &Document, id: ObjectId, key: &[u8]| {
+            let value = doc.get_dictionary(id).unwrap().get(key).unwrap();
+            let value = value.as_array().map_or(value, |list| &list[0]);
+            value.as_reference().unwrap()
+        };
+        let child = next(doc, font, b"DescendantFonts");
+        let descriptor = next(doc, child, b"FontDescriptor");
+        let file = next(doc, descriptor, b"FontFile2");
+        change(
+            &mut doc
+                .get_object_mut(file)
+                .unwrap()
+                .as_stream_mut()
+                .unwrap()
+                .content,
+        );
+    }
+
     #[test]
     fn only_the_embedded_glyphless_program_opts_into_ocr_geometry() {
         let mut doc = Document::with_version("1.7");
         let pages = doc.new_object_id();
         let known = crate::ocr_layer::add_tesseract_font(&mut doc);
         let other = crate::ocr_layer::add_tesseract_font(&mut doc);
+        let padded = crate::ocr_layer::add_tesseract_font(&mut doc);
         // Same BaseFont, advances and descriptor. Change only the font program.
-        let child = doc
-            .get_dictionary(other)
-            .unwrap()
-            .get(b"DescendantFonts")
-            .unwrap()
-            .as_array()
-            .unwrap()[0]
-            .as_reference()
-            .unwrap();
-        let descriptor = doc
-            .get_dictionary(child)
-            .unwrap()
-            .get(b"FontDescriptor")
-            .unwrap()
-            .as_reference()
-            .unwrap();
-        let file = doc
-            .get_dictionary(descriptor)
-            .unwrap()
-            .get(b"FontFile2")
-            .unwrap()
-            .as_reference()
-            .unwrap();
-        doc.get_object_mut(file)
-            .unwrap()
-            .as_stream_mut()
-            .unwrap()
-            .content[0] ^= 1;
+        change_font_program(&mut doc, other, |program| program[0] ^= 1);
+        // Some Tesseract builds close the same program with a NUL.
+        change_font_program(&mut doc, padded, |program| program.push(0));
         let show = doc.add_object(Stream::new(
             dictionary! {},
-            b"BT 3 Tr /OCR 20 Tf 10 80 Td <0067> Tj ET BT /Other 20 Tf 40 80 Td <0079> Tj ET"
+            b"BT 3 Tr /OCR 20 Tf 10 80 Td <0067> Tj ET BT /Other 20 Tf 40 80 Td <0079> Tj ET BT /Padded 20 Tf 70 80 Td <0070> Tj ET"
                 .to_vec(),
         ));
         let page=doc.add_object(dictionary!{"Type"=>"Page","Parent"=>pages,"MediaBox"=>vec![0.into(),0.into(),200.into(),100.into()],
-            "Resources"=>dictionary!{"Font"=>dictionary!{"OCR"=>known,"Other"=>other}},"Contents"=>show});
+            "Resources"=>dictionary!{"Font"=>dictionary!{"OCR"=>known,"Other"=>other,"Padded"=>padded}},"Contents"=>show});
         doc.objects.insert(
             pages,
             dictionary! {"Type"=>"Pages","Count"=>1,"Kids"=>vec![page.into()]}.into(),
@@ -648,15 +649,17 @@ mod tests {
             styles[&format!("f_{}_{}", other.0, other.1)].get("glyphlessFont"),
             None
         );
-        assert_eq!(
-            styles
-                .get_mut(&format!("f_{}_{}", known.0, known.1))
-                .unwrap()
-                .as_object_mut()
-                .unwrap()
-                .remove("glyphlessFont"),
-            Some(Value::Bool(true))
-        );
+        for font in [known, padded] {
+            assert_eq!(
+                styles
+                    .get_mut(&format!("f_{}_{}", font.0, font.1))
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("glyphlessFont"),
+                Some(Value::Bool(true))
+            );
+        }
         assert_eq!(
             plain, witnessed,
             "identification must not change the text or any other style metric"

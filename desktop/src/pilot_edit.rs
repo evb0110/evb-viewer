@@ -2100,6 +2100,11 @@ impl PilotEdit {
         })
     }
 
+    /// Takes over the running Saves of `current`, the edits these replace.
+    pub fn keep_saves_of(&mut self, current: &Self) {
+        Arc::make_mut(&mut self.history).keep_saves_of(&current.history);
+    }
+
     /// S5: records what the store did, on the history the document holds now.
     pub fn finish_save(&mut self, done: SaveDone) -> Result<Saved, Error> {
         let settled = match &done.outcome {
@@ -2866,6 +2871,15 @@ fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
         "byteLength": bytes.len(), "sha256": sha256, "width": width, "height": height})
 }
 
+/// File name endings of the formats `places_image` takes, for the picker.
+pub(crate) const IMAGE_EXTENSIONS: [&str; 8] =
+    ["png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp"];
+
+pub(crate) fn places_image(format: image::ImageFormat) -> bool {
+    use image::ImageFormat::*;
+    matches!(format, Png | Jpeg | WebP | Tiff | Gif | Bmp)
+}
+
 /// Reads the picture formats `ACCEPTED_IMAGES` names and resolves EXIF orientation; those a PDF does
 /// not hold as they are become a PNG. Runs on a worker thread: conversion never blocks the UI thread.
 pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
@@ -2877,14 +2891,13 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         return Err(too_large());
     }
     let format = image::guess_format(bytes).map_err(|_| refuse())?;
+    if !places_image(format) {
+        return Err(refuse());
+    }
     let direct_mime = match format {
         image::ImageFormat::Png => Some("image/png"),
         image::ImageFormat::Jpeg => Some("image/jpeg"),
-        image::ImageFormat::WebP
-        | image::ImageFormat::Tiff
-        | image::ImageFormat::Gif
-        | image::ImageFormat::Bmp => None,
-        _ => return Err(refuse()),
+        _ => None,
     };
     if direct_mime.is_some() && bytes.len() > MAX_RASTER {
         return Err(too_large());

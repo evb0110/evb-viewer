@@ -23,8 +23,8 @@ use crate::{
     },
 };
 use gpui::{
-    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions,
-    Subscription, Window, prelude::*,
+    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Subscription,
+    Window, prelude::*,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -1708,7 +1708,8 @@ impl Viewer {
         self.close_zoom_popover(return_focus, window, cx);
     }
 
-    /// Single owner for committing every active inline editor when focus or
+    /// Single owner for committing every active inline editor, applied before it
+    /// returns (never through a queued event: Save reads the edits next), when focus or
     /// UI context leaves it (click elsewhere, Tab, panel/tab/mode switch,
     /// starting a command, Save, or closing). Escape cancels; empty/invalid
     /// values keep the previous value; open notes/labels keep their own lifecycle.
@@ -1728,8 +1729,14 @@ impl Viewer {
         }
         self.commit_zoom_popover(FocusReturn::None, window, cx);
         self.commit_style_inline_editors(window, cx);
-        if let Some(numbering) = self.tab.sidebar.as_ref().and_then(|s| s.numbering.as_ref()) {
-            numbering.commit_inline(window, cx);
+        if let Some(page) = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|sidebar| sidebar.numbering.as_ref())
+            .and_then(|numbering| numbering.commit_inline(cx))
+        {
+            self.set_opening_page(Some(page), cx);
         }
         self.commit_settings_inline_editors(window, cx);
         self.scan_commit_active_numbers(cx);
@@ -1848,19 +1855,7 @@ impl Viewer {
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let previous = window.focused(cx);
         self.controls.picker = true;
-        let response = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(
-                cx.global::<Settings>()
-                    .active
-                    .strings
-                    .text("toolbar.openPdf")
-                    .to_owned()
-                    .into(),
-            ),
-        });
+        let response = shell::picker::Files::Open.pick(cx);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = response.await;
             let _ = this.update_in(cx, |viewer, window, cx| {

@@ -422,7 +422,7 @@ impl SharedDocument {
     }
 
     /// Replaces the history after a change made in one view; every view projects it.
-    pub fn set_edits(&mut self, tab: &str, edits: PilotEdit, cx: &mut Context<Self>) {
+    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) {
         // Editing waits while a page operation runs; its result replaces the live state.
         if self.paging {
             session::log(
@@ -441,6 +441,11 @@ impl SharedDocument {
             if !edits.same_page_order() {
                 self.moved(edits.moved(), edits.moved_checkpoint());
             }
+        }
+        if self.saving
+            && let Some(current) = &self.edits
+        {
+            edits.keep_saves_of(current);
         }
         self.edits = Some(edits);
         self.persist_drafts(cx);

@@ -23,8 +23,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Role, ScrollHandle,
-    SharedString, Window, div, prelude::*, px, relative, svg,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role, ScrollHandle, SharedString, Window, div,
+    prelude::*, px, relative, svg,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use serde_json::json;
@@ -441,12 +441,7 @@ impl Viewer {
         if self.combine_busy() {
             return;
         }
-        let response = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(text(cx, "combinePdf.chooseFiles").into()),
-        });
+        let response = crate::shell::picker::Files::Combine.pick(cx);
         self.controls.set_picker(true);
         cx.spawn(async move |this, cx| {
             let outcome = response.await;

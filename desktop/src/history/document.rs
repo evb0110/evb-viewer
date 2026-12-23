@@ -444,6 +444,11 @@ impl DocumentHistory {
         plan::build(&dirty, &entities)
     }
 
+    /// Takes over the running Saves of `current`, the history this one replaces.
+    pub fn keep_saves_of(&mut self, current: &Self) {
+        self.annotations.keep_saves_of(&current.annotations);
+    }
+
     /// S5: records what the store did with this Save. A frontier settles once.
     pub fn settle(&mut self, save: PendingSave, settled: Settled<'_>) -> Result<(), Error> {
         let token = save.frontier.token.clone();

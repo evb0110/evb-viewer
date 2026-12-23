@@ -14,7 +14,7 @@ use crate::{
     },
     ui,
 };
-use gpui::{Context, Modifiers, PathPromptOptions, Window};
+use gpui::{Context, Modifiers, Window};
 use serde_json::json;
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
@@ -109,10 +109,6 @@ impl Selection {
 pub(super) struct Targets {
     pub pages: Vec<u32>,
     pub generation: u64,
-}
-
-fn text(cx: &gpui::App, key: &'static str) -> String {
-    cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
 impl Viewer {
@@ -558,21 +554,8 @@ impl Viewer {
         if self.editor.blocked() {
             return;
         }
-        let prompt = text(
-            cx,
-            if before {
-                "pageOps.insertBefore"
-            } else {
-                "pageOps.insertAfter"
-            },
-        );
-        let response = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            // PDFs, DjVu and images, made into one PDF first when they are not a single PDF (3b).
-            multiple: true,
-            prompt: Some(prompt.into()),
-        });
+        // PDFs, DjVu and images, made into one PDF first when they are not a single PDF (3b).
+        let response = crate::shell::picker::Files::InsertPages { before }.pick(cx);
         self.controls.set_picker(true);
         let id = self.document.as_ref().map(|doc| doc.id);
         cx.spawn(async move |this, cx| {

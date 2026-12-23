@@ -1540,7 +1540,7 @@ impl Viewer {
                     } else {
                         super::FocusReturn::None
                     };
-                    viewer.close_zoom_popover(return_focus, window, cx);
+                    viewer.commit_zoom_popover(return_focus, window, cx);
                 }),
             )
             .child(body);
@@ -4612,7 +4612,29 @@ mod tests {
             assert!((viewer.scale(viewer.viewport) - 2.1).abs() < 0.01);
         });
 
-        // 3. Empty or invalid text keeps previous zoom on blur.
+        // 3. A press on the page commits it too.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.open_zoom_popover(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input("240");
+        let popover = cx.debug_bounds("zoom-popover").unwrap();
+        let beside = popover.bottom_right() + gpui::point(px(30.), px(-10.));
+        cx.simulate_mouse_down(beside, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(beside, MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, _| {
+                assert!(viewer.controls.zoom_popover_field().is_none());
+                assert!((viewer.scale(viewer.viewport) - 2.4).abs() < 0.01);
+                let centre = viewer.centre();
+                viewer.zoom_to(crate::viewport::Zoom::Manual(2.1), centre);
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        // 4. Empty or invalid text keeps previous zoom on blur.
         for bad in ["", "not-a-zoom"] {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| viewer.open_zoom_popover(window, cx));
@@ -4634,7 +4656,7 @@ mod tests {
             });
         }
 
-        // 4. Escape cancels without committing.
+        // 5. Escape cancels without committing.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.open_zoom_popover(window, cx));
         });

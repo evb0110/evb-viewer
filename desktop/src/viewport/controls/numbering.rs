@@ -173,12 +173,16 @@ impl SidebarNumbering {
         &self.opening
     }
 
-    pub(in crate::viewport) fn commit_inline(&self, window: &mut Window, cx: &mut App) {
-        for field in [&self.start, &self.opening] {
-            if !field.read(cx).field().read(cx).is_composing() {
-                field.update(cx, |number, cx| number.commit(window, cx));
+    /// Commits both numbers and returns a new opening page, stored from zero, for the caller to
+    /// apply at once.
+    pub(in crate::viewport) fn commit_inline(&self, cx: &mut App) -> Option<u32> {
+        let [_, opening] = [&self.start, &self.opening].map(|field| {
+            if field.read(cx).field().read(cx).is_composing() {
+                return None;
             }
-        }
+            field.update(cx, |number, cx| number.commit_value(cx))
+        });
+        opening.flatten().map(|page| page as u32 - 1)
     }
 
     fn sync_locale(&mut self, cx: &mut App) {

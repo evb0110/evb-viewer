@@ -918,6 +918,15 @@ impl AnnotationStore {
         frontier
     }
 
+    /// Takes over the running Saves of `current`, the store this one replaces. A change prepared
+    /// before a Save froze its revisions does not know that Save, which must still settle here.
+    pub fn keep_saves_of(&mut self, current: &Self) {
+        for (key, saved) in &current.frontiers {
+            self.frontiers.entry(*key).or_insert_with(|| saved.clone());
+        }
+        self.next_frontier = self.next_frontier.max(current.next_frontier);
+    }
+
     /// The writer refused this save before it produced any working bytes.
     pub fn abandon(&mut self, frontier: Frontier) {
         self.frontiers.remove(&frontier.key);

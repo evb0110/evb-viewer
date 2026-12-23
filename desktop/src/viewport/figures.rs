@@ -616,12 +616,7 @@ impl Viewer {
         if self.editor.blocked() || !self.can_annotate() {
             return;
         }
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
+        let paths = crate::shell::picker::Files::Image.pick(cx);
         let id = self.document.as_ref().map(|doc| doc.id);
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {

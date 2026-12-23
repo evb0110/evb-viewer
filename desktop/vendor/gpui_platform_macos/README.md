@@ -5,6 +5,7 @@ This is the source, normalized Cargo manifest and Apache 2.0 license from
 (SHA-256 `c824aeadb7d718d6407c7cb61912844a89e948085419446b641af737657d3afd`).
 
 `Cargo.toml` adds the local `evb-pointer` dependency shared with the viewer.
+Its `picker` gives `prompt_for_paths` a title and the file types to list.
 
 `src/platform.rs` and the export of its two termination functions in
 `src/gpui_platform_macos.rs` carry the menu and shutdown patches.

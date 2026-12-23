@@ -34,7 +34,7 @@ pub(super) fn inverse([a, b, c, d, e, f]: [f64; 6], [x, y]: [f64; 2]) -> [f64; 2
 
 /// A GlyphLessFont shared by EVB and Tesseract describes cap height, not
 /// descender depth. As in Stable, infer a band only for words that actually
-/// share an upright baseline. Individually fitted words keep their PDF boxes.
+/// share a baseline. Individually fitted words keep their PDF boxes.
 pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec<Option<f64>> {
     let fonts: HashSet<_> = styles
         .iter()
@@ -45,14 +45,19 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
         return Vec::new();
     }
 
+    /// Words drawn on one baseline, measured along it and across it: a scan is often a little
+    /// askew, and its text layer with it.
     struct Row {
         members: Vec<usize>,
         words: usize,
-        y: f64,
+        up: [f64; 2],
+        origin: [f64; 2],
         cap: f64,
         left: f64,
         right: f64,
     }
+    let along = |up: [f64; 2], [x, y]: [f64; 2]| x * up[1] - y * up[0];
+    let across = |up: [f64; 2], [x, y]: [f64; 2]| x * up[0] + y * up[1];
     let mut rows: Vec<Row> = Vec::new();
     let mut ended = true;
     for (i, entry) in items.iter().enumerate() {
@@ -61,10 +66,11 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
             ended |= item.has_eol;
             continue;
         }
-        let [_, b, c, cap, x, y] = item.transform;
-        if b != 0.0
-            || c != 0.0
-            || cap <= 0.0
+        let [a, b, c, d, x, y] = item.transform;
+        let (advance, cap) = (a.hypot(b), c.hypot(d));
+        let up = [c / cap, d / cap];
+        if !(advance > 0.0 && cap > 0.0)
+            || (across(up, [a, b]) / advance).abs() > 0.01
             || item.dir == Direction::Ttb
             || !item
                 .font_name
@@ -75,23 +81,30 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
             continue;
         }
         let word = usize::from(!item.str.trim().is_empty());
+        let start = along(up, [x, y]);
+        let end = start + item.width.copysign(along(up, [a, b]));
+        // Rounding only: words fitted one by one differ by far more.
+        let same = |a: f64, b: f64| (a - b).abs() <= cap * 1e-3;
         if !ended
             && let Some(last) = rows.last_mut()
-            && last.y == y
-            && last.cap == cap
+            && same(last.cap, cap)
+            && same(last.up[0] * cap, up[0] * cap)
+            && same(last.up[1] * cap, up[1] * cap)
+            && same(across(up, last.origin), across(up, [x, y]))
         {
             last.members.push(i);
             last.words += word;
-            last.left = last.left.min(x);
-            last.right = last.right.max(x + item.width);
+            last.left = last.left.min(start.min(end));
+            last.right = last.right.max(start.max(end));
         } else {
             rows.push(Row {
                 members: vec![i],
                 words: word,
-                y,
+                up,
+                origin: [x, y],
                 cap,
-                left: x,
-                right: x + item.width,
+                left: start.min(end),
+                right: start.max(end),
             });
         }
         ended = item.has_eol;
@@ -105,8 +118,13 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
             .into_iter()
             .flatten()
         {
-            let gap = row.y - (next.y + next.cap);
-            if next.y < row.y && row.left < next.right && next.left < row.right {
+            // Lines of one block lean alike; text turned another way limits nothing.
+            if across(row.up, next.up) < 0.99 {
+                continue;
+            }
+            let below = across(row.up, row.origin) - across(row.up, next.origin);
+            let gap = below - next.cap;
+            if below > 0. && row.left < next.right && next.left < row.right {
                 descent = descent.min((gap - 1.0_f64.min(gap.max(0.) * 0.5)).max(0.));
             }
         }

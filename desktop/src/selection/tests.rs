@@ -2033,12 +2033,24 @@ fn shared_glyphless_rows_cover_descenders_without_moving_other_fonts() {
         page.occurrence(&hit).unwrap().quads,
         page.select(0, 1).unwrap().quads
     );
+    // A line of a scan that lies a little askew is one line too.
+    let mut askew = pairs();
+    askew[0]["transform"] = json!([24., 0.24, -0.24, 24., 10., 100.]);
+    askew[1]["transform"] = json!([24., 0.24, -0.24, 24., 22., 100.12]);
+    let askew = Inventory::from_data(reply("monospace", widths.clone(), askew)).unwrap();
+    assert_eq!(askew.hit([11., 94.]), Some(0));
+    assert_eq!(askew.hit([24., 94.]), Some(1));
+    // Words fitted one by one keep their own boxes.
+    let mut fitted = pairs();
+    fitted[1]["transform"] = json!([24., 0., 0., 24., 22., 98.]);
+    let fitted = Inventory::from_data(reply("monospace", widths.clone(), fitted)).unwrap();
+    assert_eq!(fitted.hit([11., 94.]), None);
     for (dir, transform, height, first_quad) in [
         (
             "ltr",
             [0., 24., -24., 0., 10., 100.],
             24.,
-            [-14., 100., -14., 112., 10.024, 100., 10.024, 112.],
+            [-14., 100., -14., 112., 18., 100., 18., 112.],
         ),
         (
             "ttb",

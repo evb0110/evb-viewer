@@ -34,6 +34,7 @@ enum NumberTarget {
 /// selection persist in place without replacing the inspector.
 pub(in crate::viewport) struct StyleNumberField {
     pub(super) field: &'static str,
+    stepper: Stepper,
     pub(super) entity: Entity<ui::NumberField>,
     target: Option<NumberTarget>,
     _subscriptions: [Subscription; 3],
@@ -156,44 +157,17 @@ impl Viewer {
             &entity,
             window,
             move |viewer, _, ui::NumberCommitted(value), _, cx| {
-                let Some(value) = *value else {
-                    return;
-                };
-                let raw = if stepper.percent {
-                    value / 100.0
-                } else {
-                    value
-                };
-                let value = json!(raw.clamp(stepper.min, stepper.max));
-                let target = viewer
-                    .editor
-                    .style_numbers
-                    .iter()
-                    .find(|entry| entry.field == stepper.field)
-                    .and_then(|entry| entry.target.clone());
-                match target {
-                    Some(NumberTarget::LabelDraft(id)) => {
-                        if viewer
-                            .editor
-                            .label_draft()
-                            .is_some_and(|draft| draft.id() == id)
-                        {
-                            viewer.restyle_label(stepper.field, value, cx);
-                        }
-                    }
-                    Some(NumberTarget::Selected(ids)) => {
-                        viewer.restyle_ids(&ids, stepper.field, value, cx);
-                    }
-                    None => viewer.restyle(stepper.field, value, cx),
-                }
+                viewer.apply_style_number(stepper, *value, cx);
             },
         );
         // The inspector can disappear on the same click that blurs its input.
         // Commit before a render can remove the field and its subscription.
         let on_blur = cx.on_blur(&focus_handle, window, {
             let entity = entity.clone();
-            move |_, window, cx| {
-                entity.update(cx, |field, cx| field.commit(window, cx));
+            move |viewer, window, cx| {
+                if let Some(value) = entity.update(cx, |field, cx| field.commit_value(cx)) {
+                    viewer.apply_style_number(stepper, value, cx);
+                }
                 cx.defer_in(window, move |viewer, _, cx| {
                     if let Some(entry) = viewer
                         .editor
@@ -209,6 +183,7 @@ impl Viewer {
         });
         self.editor.style_numbers.push(StyleNumberField {
             field: stepper.field,
+            stepper,
             entity: entity.clone(),
             target: None,
             _subscriptions: [on_focus, on_blur, committed],
@@ -216,29 +191,99 @@ impl Viewer {
         entity
     }
 
+    /// Writes a committed number to the annotations its field was focused for.
+    fn apply_style_number(&mut self, stepper: Stepper, value: Option<f64>, cx: &mut Context<Self>) {
+        let Some(value) = value else {
+            return;
+        };
+        let raw = if stepper.percent {
+            value / 100.0
+        } else {
+            value
+        };
+        let value = json!(raw.clamp(stepper.min, stepper.max));
+        let target = self
+            .editor
+            .style_numbers
+            .iter()
+            .find(|entry| entry.field == stepper.field)
+            .and_then(|entry| entry.target.clone());
+        match target {
+            Some(NumberTarget::LabelDraft(id)) => {
+                if self
+                    .editor
+                    .label_draft()
+                    .is_some_and(|draft| draft.id() == id)
+                {
+                    self.restyle_label(stepper.field, value, cx);
+                }
+            }
+            Some(NumberTarget::Selected(ids)) => {
+                self.restyle_ids(&ids, stepper.field, value, cx);
+            }
+            None => self.restyle(stepper.field, value, cx),
+        }
+    }
+
+    fn apply_style_color(&mut self, property: Property, color: &str, cx: &mut Context<Self>) {
+        match property {
+            Property::Color => self.pick_color(color, cx),
+            Property::Fill => self.pick_fill(Some(color), cx),
+        }
+    }
+
+    /// Applies what the style fields hold before this returns: the caller may be a Save, or may
+    /// change the selection next.
     pub(in crate::viewport) fn commit_style_inline_editors(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fields: Vec<Entity<ui::NumberField>> = self
+        let fields: Vec<_> = self
             .editor
             .style_numbers
             .iter()
-            .map(|entry| entry.entity.clone())
+            .map(|entry| (entry.stepper, entry.entity.clone()))
             .collect();
-        for field in fields {
-            if !field.read(cx).field().read(cx).is_composing() {
-                field.update(cx, |n, cx| n.commit(window, cx));
+        for (stepper, field) in fields {
+            if !field.read(cx).field().read(cx).is_composing()
+                && let Some(value) = field.update(cx, |field, cx| field.commit_value(cx))
+            {
+                self.apply_style_number(stepper, value, cx);
             }
         }
-        if let Some(picker) = self
+        if self.editor.style_entry.is_some() {
+            self.commit_style_color(window, cx);
+            self.close_style_color(window, cx);
+        }
+    }
+
+    /// Closes the open colour picker. Focus goes to the page only when the picker held it.
+    fn close_style_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.editor.style_entry.take() else {
+            return;
+        };
+        let held_focus = entry.picker.focus_handle(cx).contains_focused(window, cx);
+        let popover = self.ensure_style_popover(entry.property, cx);
+        popover.update(cx, |popover, cx| popover.close(false, window, cx));
+        if held_focus {
+            let page = self.focus_handle(cx);
+            window.focus(&page, cx);
+        }
+        cx.notify();
+    }
+
+    fn commit_style_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((property, picker)) = self
             .editor
             .style_entry
             .as_ref()
-            .map(|entry| entry.picker.clone())
-        {
-            picker.update(cx, |picker, cx| picker.commit_if_editing(window, cx));
+            .map(|entry| (entry.property, entry.picker.clone()))
+        else {
+            return;
+        };
+        if let Some(color) = picker.update(cx, |picker, cx| picker.commit_value(window, cx)) {
+            self.apply_style_color(property, &color, cx);
         }
     }
 
@@ -293,11 +338,7 @@ impl Viewer {
             move |viewer, _, ui::ColorCommitted(color), window, cx| {
                 viewer.editor.style_entry = None;
                 popover_for_commit.update(cx, |p, cx| p.close(false, window, cx));
-                if matches!(property, Property::Color) {
-                    viewer.pick_color(color, cx);
-                } else {
-                    viewer.pick_fill(Some(color), cx);
-                }
+                viewer.apply_style_color(property, color, cx);
                 let target = viewer.focus_handle(cx);
                 window.focus(&target, cx);
                 cx.notify();
@@ -322,23 +363,14 @@ impl Viewer {
             &popover,
             window,
             move |viewer, _, _: &ui::PopoverClosed, window, cx| {
-                if let Some(entry) = viewer
-                    .editor
-                    .style_entry
-                    .as_ref()
-                    .filter(|e| e.property == property)
-                {
-                    let picker = entry.picker.clone();
-                    picker.update(cx, |picker, cx| picker.commit_if_editing(window, cx));
-                }
                 if viewer
                     .editor
                     .style_entry
                     .as_ref()
                     .is_some_and(|e| e.property == property)
                 {
-                    viewer.editor.style_entry = None;
-                    cx.notify();
+                    viewer.commit_style_color(window, cx);
+                    viewer.close_style_color(window, cx);
                 }
             },
         );

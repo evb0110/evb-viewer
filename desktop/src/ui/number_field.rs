@@ -797,6 +797,8 @@ impl RenderOnce for NumberFieldElement {
         let cancel_entity = self.entity.clone();
         let disabled = self.disabled;
         let click_focus = field_focus.clone();
+        let press_focus = field_focus.clone();
+        let press_entity = self.entity.clone();
 
         let make_step_btn = |suffix: &'static str,
                              icon: &'static str,
@@ -929,6 +931,15 @@ impl RenderOnce for NumberFieldElement {
             .on_click(move |_, window, cx| {
                 if !disabled {
                     window.focus(&click_focus, cx);
+                }
+            })
+            // A press beside the field leaves it, also where nothing there takes the focus.
+            .on_mouse_down_out(move |_, window, cx| {
+                if !disabled
+                    && press_focus.is_focused(window)
+                    && !press_entity.read(cx).field().read(cx).is_composing()
+                {
+                    press_entity.update(cx, |this, cx| this.commit(window, cx));
                 }
             })
             .capture_action(move |_: &crate::field::Up, window, cx| {
