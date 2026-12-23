@@ -2446,7 +2446,6 @@ impl Viewer {
                         .w(px(self.scan.settings_width))
                         .h_full()
                         .min_h_0()
-                        .border_l_1()
                 }
             })
             .child(tab_bar)

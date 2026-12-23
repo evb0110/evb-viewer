@@ -431,7 +431,7 @@ mod tests {
             cx.executor().advance_clock(TICK);
             let (strip, asks) = view.update(cx, |viewer, cx| {
                 viewer.scroll_by(0.0, 4000.0);
-                (next(viewer, cx).strip.unwrap(), viewer.engine_asks())
+                (next(viewer, cx).strip.unwrap(), viewer.engine_asks(cx))
             });
             assert_eq!(strip.opacity, 1.0, "reduced motion has no fade");
             assert_eq!(

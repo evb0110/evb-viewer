@@ -118,8 +118,6 @@ pub struct Palette {
     pub nav_bg_active_hover: u32,
     pub nav_border_active: u32,
     pub editor_pane_grid_bg: u32,
-    pub editor_sash_bg: u32,
-    pub editor_sash_bg_hover: u32,
     pub status_bar_bg: u32,
     pub status_bar_divider: u32,
     pub status_folder_hover_bg: u32,
@@ -281,8 +279,6 @@ pub const LIGHT: Palette = Palette {
     nav_bg_active_hover: 0xd8dcdeff,
     nav_border_active: 0x00000000,
     editor_pane_grid_bg: 0xfcfbf8ff,
-    editor_sash_bg: 0xdcd9d2ad,
-    editor_sash_bg_hover: 0x8f98a0ff,
     status_bar_bg: 0xfcfbf8ff,
     status_bar_divider: 0xdcd9d2ff,
     status_folder_hover_bg: 0xeeede8ff,
@@ -438,8 +434,6 @@ pub const DARK: Palette = Palette {
     nav_bg_active_hover: 0x41474aff,
     nav_border_active: 0x00000000,
     editor_pane_grid_bg: 0x222321ff,
-    editor_sash_bg: 0x454541ad,
-    editor_sash_bg_hover: 0x83919cff,
     status_bar_bg: 0x222321ff,
     status_bar_divider: 0x454541ff,
     status_folder_hover_bg: 0x343533ff,
@@ -756,7 +750,6 @@ pub const CROP_MARGIN_INPUT_WIDTH: f32 = 96.0;
 pub const ZOOM_MENU_SEPARATOR_HEIGHT: f32 = 1.0;
 pub const ZOOM_CONTROL_MIN_HEIGHT: f32 = 30.0;
 pub const ZOOM_ICON_SIZE: f32 = 16.0;
-pub const EDITOR_SASH_WIDTH: f32 = 6.0;
 pub const PRIVACY_PAGE_PADDING: f32 = 48.0;
 pub const PRIVACY_INLINE_PADDING: f32 = 20.0;
 pub const PRIVACY_FOOTER_PADDING: f32 = 32.0;
@@ -775,7 +768,6 @@ pub const FONT_MONO: &[&str] = &[
     "monospace",
 ];
 pub const TOOLBAR_CONTROL_DISABLED_OPACITY: f32 = 0.4;
-pub const EDITOR_SASH_SIZE: f32 = 6.0;
 pub const START_MAIN_GAP: f32 = 20.0;
 pub const START_PANEL_GAP: f32 = 16.0;
 pub const START_PANEL_RADIUS: f32 = 6.0;

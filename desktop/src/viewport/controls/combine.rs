@@ -1193,7 +1193,7 @@ impl Viewer {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(20.0 * scale))
+                    .size(px(tokens::COMBINE_DRAG_HANDLE_WIDTH * scale))
                     .when(!locked, |d| d.cursor_grab())
                     .children(icon_svg("ph:dots-six-vertical", 14.0 * scale, theme.muted))
                     .app_tooltip(drag_tip.clone(), "")

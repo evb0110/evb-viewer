@@ -1788,7 +1788,6 @@ impl Viewer {
         let is_panning = self.scan.preview_ui.pan_drag.is_some();
         let overlay_colors = OverlayColors {
             primary: theme.primary,
-            paper_ink: rgba(palette.color_brand_700).into(),
             info: theme.info,
             warning: amber,
             chrome: theme.chrome,
@@ -1872,13 +1871,7 @@ impl Viewer {
                 let cutter_paint = rotation_matches
                     .then(|| {
                         self.scan_cutter_x(Some(shown), &own, current_record.as_ref())
-                            .map(|x| {
-                                (
-                                    x,
-                                    own.manual_split.is_some()
-                                        || self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved),
-                                )
-                            })
+                            .map(|x| (x, self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved)))
                     })
                     .flatten();
                 let live_zone_area = |kind: ZoneKind, idx: usize, fallback: Area| {
@@ -2001,7 +1994,7 @@ impl Viewer {
                                 });
                                 (fitted, original_image)
                             },
-                            move |stage, (fitted, image), window, _| {
+                            move |stage, (fitted, image), window, cx| {
                                 paint_paper_backdrop(window, fitted, dark);
                                 let _ = window.paint_image(
                                     fitted,
@@ -2014,6 +2007,7 @@ impl Viewer {
                                 paint_paper_border(window, fitted, border_color);
                                 paint_original_overlays(
                                     window,
+                                    cx,
                                     stage,
                                     fitted,
                                     show_original_boxes.then_some(&boxes[..]),
@@ -2171,7 +2165,6 @@ impl Viewer {
                     .size_full()
                     .overflow_hidden()
                     .when(is_panning, |el| el.cursor_grabbing())
-                    .when(!is_panning && cutter_dragging, |el| el.cursor_col_resize())
                     .when(!is_panning && !cutter_dragging && can_pan, |el| {
                         el.cursor_grab()
                     })
@@ -2208,7 +2201,7 @@ impl Viewer {
                                 });
                                 half_rects
                             },
-                            move |stage, half_rects, window, _| {
+                            move |stage, half_rects, window, cx| {
                                 if half_rects.is_empty() {
                                     return;
                                 }
@@ -2292,7 +2285,14 @@ impl Viewer {
                                         cutter_drag_offset,
                                     )
                                 {
-                                    paint_spread_cutter(window, line, stage, overlay_colors);
+                                    paint_spread_cutter(
+                                        window,
+                                        cx,
+                                        line,
+                                        stage,
+                                        cutter_dragging,
+                                        overlay_colors,
+                                    );
                                 }
                             },
                         )

@@ -10,9 +10,8 @@ use gpui::{
     Point, Role, Size, canvas, div, point, prelude::*, px, size,
 };
 
-// PdfImagePlacementOverlay uses 1.1 rem for the grip, its centre 2.4 rem
-// from the frame, and 0.6 rem of clearance around the actions.
-const GRIP_SIZE: f32 = 18.;
+// PdfImagePlacementOverlay places the rotation handle 2.4 rem from the frame
+// with 0.6 rem of clearance around the actions; catching size comes from `ui::handle`.
 const GRIP_DISTANCE: f32 = 38.4;
 const GAP: f32 = 9.6;
 
@@ -29,7 +28,7 @@ pub(super) fn rotate_handle(placed: &Placed, frame: Frame) -> Bounds<Pixels> {
     let center = placed.window(frame.at([0., 0.]));
     let top = placed.window(frame.at([0., -1.]));
     let offset = (top - center) * (GRIP_DISTANCE / distance(top, center));
-    Bounds::centered_at(top + offset, size(px(GRIP_SIZE), px(GRIP_SIZE)))
+    crate::ui::handle::catch_bounds(top + offset)
 }
 
 struct Controls {
@@ -155,16 +154,17 @@ impl Viewer {
             );
         let mut grip = div()
             .id("image-rotate")
+            .group("ui-handle-rotate")
             .role(Role::Button)
             .aria_label(strings.text("annotations.rotateImage").to_owned())
             .keyboard_control(theme)
             .cursor(CursorStyle::OpenHand)
-            .size(px(GRIP_SIZE))
+            .size(px(crate::ui::handle::CATCH))
             .rounded_full()
-            .border_1()
-            .border_color(theme.overlay)
-            .bg(theme.primary)
-            .shadow_sm()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(crate::ui::handle::rotate_visual(theme.primary))
             .on_click(cx.listener(|viewer, event: &ClickEvent, _, cx| {
                 // A pointer drag goes through the page's normal carry gesture.
                 if let ClickEvent::Keyboard(_) = event
