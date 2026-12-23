@@ -360,17 +360,39 @@ mod tests {
                 .or_else(|| rest.strip_prefix("&cx,"))
                 .unwrap_or(rest);
             let (key, _) = rest.trim_start().strip_prefix('"')?.split_once('"')?;
-            let is_key = key.contains('.')
-                && key.split('.').all(|part| {
-                    !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                });
-            is_key.then_some(key)
+            is_key(key).then_some(key)
         })
+    }
+
+    fn is_key(text: &str) -> bool {
+        text.contains('.')
+            && ![".json", ".asar"].iter().any(|end| text.ends_with(end))
+            && text.split('.').all(|part| {
+                !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+    }
+
+    /// Every other quoted text in `source` that reads as a key of one of `namespaces`.
+    fn keys_of_a_namespace<'a>(
+        source: &'a str,
+        namespaces: &std::collections::HashSet<&str>,
+    ) -> impl Iterator<Item = &'a str> {
+        source
+            .lines()
+            .flat_map(|line| line.split('"'))
+            .filter(|text| {
+                is_key(text) && namespaces.contains(text.split('.').next().unwrap_or_default())
+            })
     }
 
     #[test]
     fn every_literal_key_in_the_sources_is_in_the_english_catalogue() {
         let strings = Strings::new(language("en"));
+        let namespaces: std::collections::HashSet<&str> = strings
+            .entries
+            .keys()
+            .filter_map(|key| Some(key.split_once('.')?.0))
+            .collect();
         let mut folders = vec![std::path::PathBuf::from(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src"
@@ -399,6 +421,18 @@ mod tests {
                     checked += 1;
                     if !strings.entries.contains_key(key) {
                         missing.push(format!("{}: count {key}", path.display()));
+                    }
+                }
+                // A key can also reach the catalogue through a table or a helper of its own.
+                // Only the window's own code: elsewhere tools and stored settings have dotted names.
+                let draws = path.to_str().is_some_and(|path| {
+                    (path.contains("src/shell") || path.contains("src/viewport"))
+                        && !path.contains("viewport/agent")
+                });
+                for key in keys_of_a_namespace(&source, &namespaces) {
+                    checked += 1;
+                    if draws && !strings.entries.contains_key(key) {
+                        missing.push(format!("{}: literal {key}", path.display()));
                     }
                 }
             }

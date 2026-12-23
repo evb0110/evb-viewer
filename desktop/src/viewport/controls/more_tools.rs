@@ -383,7 +383,7 @@ impl Viewer {
             plain(reader(Command::Settings), "toolbar.settings"),
         ]);
         if focus.assistant_enabled {
-            workspace.extend(check(Action::ToggleAssistant, "toolbar.assistant"));
+            workspace.extend(check(Action::ToggleAssistant, "menu.assistant"));
         }
         let workspace_label = text(cx, "mobile.workspace");
         if focus.document.is_none() {
