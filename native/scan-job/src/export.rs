@@ -138,12 +138,12 @@ pub fn preserved(s: &Sheet, settings: &V, n: usize, page: &V, m: &V, evidence: &
         && !m["sourcePdfPlacement"]["contentTransform"].is_null()
         && !retained_mark(&s.view, page, m, evidence)
 }
-pub fn split(index: usize, rotation: &V, placement: &V) -> Result<V> {
+pub fn split(index: usize, half: &V, rotation: &V, placement: &V) -> Result<V> {
     if placement["cropRect"].is_null() {
         return Err("Missing source crop for lossless scan output".into());
     }
     Ok(
-        json!({"sourcePageIndex":index,"rotationQuarterTurns":rotation.as_i64().unwrap_or_default()/90,"outputs":[{"cropRect":placement["cropRect"],"sourceClipRect":placement["sourceClipRect"],"contentTransform":placement["contentTransform"]}]}),
+        json!({"sourcePageIndex":index,"wholePage":half=="full","rotationQuarterTurns":rotation.as_i64().unwrap_or_default()/90,"outputs":[{"cropRect":placement["cropRect"],"sourceClipRect":placement["sourceClipRect"],"contentTransform":placement["contentTransform"]}]}),
     )
 }
 pub fn link(index: usize, placement: &V) -> V {
