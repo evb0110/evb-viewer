@@ -2981,7 +2981,10 @@ impl Viewer {
             self.send_requests(cx);
         }
         let mut frame = self.frame(&placed, bounds, scale_factor);
-        if self.opening_indicator_shown(cx) {
+        // A page still opening has one loading mark, and a fast one has none.
+        if self.opening_indicator_shown(cx)
+            || (matches!(self.status, Status::Presenting) && self.opening_active(cx))
+        {
             frame.shell_labels.clear();
         }
         self.start_page_turn_deadline(cx);
@@ -4569,7 +4572,6 @@ impl Render for Viewer {
                 .then(|| settings.strings.text("zoom.zoomToAreaHint").to_owned())
         });
         let opening = self.opening_indicator(cx);
-        let opening_shown = opening.is_some();
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();
         self.style_buttons.clear();
@@ -4748,10 +4750,8 @@ impl Render for Viewer {
                             window.paint_drop_shadows(*page, Corners::default(), &shadow);
                             window.paint_quad(fill(*page, rgb(0xffffff)));
                         }
-                        if !opening_shown {
-                            for (page, label) in &frame.shell_labels {
-                                paint_shell_page_label(*page, _area, label, window, cx);
-                            }
+                        for (page, label) in &frame.shell_labels {
+                            paint_shell_page_label(*page, _area, label, window, cx);
                         }
                         let mut keys = Vec::with_capacity(frame.images.len());
                         // G08: a tile that cannot be painted is reported, not left white.
@@ -4940,7 +4940,6 @@ impl Render for Viewer {
                     if viewer.is_combine_page() {
                         viewer.combine_add_paths(paths.paths().to_vec(), cx);
                     } else {
-                        viewer.controls.start_page_shown = false;
                         application::submit(paths.paths().to_vec(), cx);
                     }
                 }
@@ -8047,7 +8046,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn start_page_stays_painted_while_opening_but_cold_start_and_drop_keep_blank(
+    fn start_page_stays_painted_while_opening_but_cold_start_keeps_blank(
         cx: &mut gpui::TestAppContext,
     ) {
         let options = tab::tests::test_options();
@@ -8135,23 +8134,20 @@ mod tests {
     }
 
     #[gpui::test]
-    fn presenting_hides_shell_page_number_while_opening_indicator_is_shown(
+    fn an_opening_page_never_swaps_its_number_for_the_opening_indicator(
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
             viewer.status = Status::Presenting;
             viewer.rested = false;
-            // Before 300ms: opening_indicator is hidden, shell page number is shown.
+            // Before 300ms the sheet stays plain: no mark is swapped for another.
             viewer.sync_loading_delays(cx);
             assert!(!viewer.opening_indicator_shown(cx));
             let early = viewer.prepare(bounds, 2.0, false, cx);
-            assert_eq!(
-                early.shell_labels.first().map(|(_, l)| l.as_ref()),
-                Some("1")
-            );
+            assert!(early.shell_labels.is_empty());
 
-            // After 300ms: opening_indicator is shown, shell page number is suppressed.
+            // After 300ms the opening indicator is the only mark.
             viewer
                 .opening_delay
                 .force_elapsed_for_test(LOADING_REVEAL_DELAY);
