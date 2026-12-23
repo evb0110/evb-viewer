@@ -4,6 +4,11 @@ import { registerHooks } from 'node:module';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { shellInputs } from '../../desktop-shell-inputs.ts';
+
+for (const input of shellInputs) {
+    console.log(`cargo:rerun-if-changed=../${input.replace(/\/\*\*$/u, '')}`);
+}
 
 const output = process.argv[2];
 const packages = new URL('../../packages/', import.meta.url);

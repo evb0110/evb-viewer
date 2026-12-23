@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { classifyChangedFiles } from '../../scripts/ci/classify-changed-areas.mjs';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+
+function fixture(t) {
+    const dir = mkdtempSync(join(tmpdir(), 'desktop-build-inputs-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const desktop = join(dir, 'desktop');
+    mkdirSync(join(desktop, 'src'), { recursive: true });
+    mkdirSync(join(desktop, 'scripts'));
+    for (const path of ['desktop-shell-inputs.ts', 'packages/contracts', 'packages/i18n-app', 'packages/i18n-core', 'desktop/build.rs', 'desktop/scripts/export-shell.mjs']) {
+        cpSync(join(root, path), join(dir, path), { recursive: true });
+    }
+    writeFileSync(join(desktop, 'Cargo.toml'), '[package]\nname="build-inputs-test"\nversion="0.1.0"\nedition="2024"\n');
+    writeFileSync(join(desktop, 'src/main.rs'), 'fn main() { println!("{}", env!("EVB_BUILD_COMMIT")); }\n');
+    const env = { ...process.env, CARGO_TARGET_DIR: join(dir, 'target') };
+    delete env.EVB_BUILD_GIT_SHA;
+    delete env.GITHUB_SHA;
+    const run = (overrides = {}) => spawnSync('cargo', ['run', '--offline', '--quiet'], { cwd: desktop, encoding: 'utf8', env: { ...env, ...overrides } });
+    return { dir, run };
+}
+
+test('changing a transitive export fails the same warm and clean build', (t) => {
+    const { dir, run } = fixture(t);
+    const initial = run();
+    assert.equal(initial.status, 0, initial.stderr);
+    const path = join(dir, 'packages/contracts/timestamps.ts');
+    writeFileSync(path, readFileSync(path, 'utf8').replace('function requireEpochMs(', 'function removedEpochExport('));
+    const warm = run();
+    const clean = run({ CARGO_TARGET_DIR: join(dir, 'clean-target') });
+    assert.notEqual(clean.status, 0, 'clean build must reject the missing export');
+    assert.match(clean.stderr, /requireEpochMs/);
+    assert.equal(warm.status, clean.status, 'warm build reused a stale generated shell');
+    assert.match(warm.stderr, /requireEpochMs/);
+});
+
+test('the planner covers all package modules loaded by the real exporter', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'shell-input-trace-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const packages = new URL('../../packages/', import.meta.url).href;
+    const preload = `import { registerHooks } from 'node:module';
+        registerHooks({ load(url, context, next) {
+            if (url.startsWith(${JSON.stringify(packages)})) console.log('loaded:packages/' + url.slice(${packages.length}));
+            return next(url, context);
+        } });`;
+    const result = spawnSync(process.execPath, [
+        '--import', 'data:text/javascript,' + encodeURIComponent(preload), join(root, 'desktop/scripts/export-shell.mjs'), dir,
+    ], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const inputs = result.stdout.split('\n').filter((line) => line.startsWith('loaded:')).map((line) => line.slice(7));
+    assert.ok(inputs.includes('packages/contracts/timestamps.ts'));
+    for (const input of inputs) {
+        assert.ok(classifyChangedFiles([input], { event: 'pull_request', lanes: [], readCargoWorkspace: () => [] }).selected.includes('desktop_native'), input);
+    }
+});
+
+test('individual shell dependencies select desktop CI but unrelated changes do not', () => {
+    for (const input of ['readerCommands', 'ocrLanguages', 'nativePdfMutationAdmission', 'nativePdfIdentityBindings', 'timestamps', 'runtimeGuards']) {
+        assert.ok(classifyChangedFiles([`packages/contracts/${input}.ts`], { event: 'pull_request', lanes: [], readCargoWorkspace: () => [] }).selected.includes('desktop_native'), input);
+    }
+    for (const file of ['docs/example.md', 'packages/contracts/unrelated.ts']) {
+        assert.ok(!classifyChangedFiles([file], { event: 'pull_request', lanes: [], readCargoWorkspace: () => [] }).selected.includes('desktop_native'), file);
+    }
+});
