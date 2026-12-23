@@ -40,8 +40,8 @@ mod rail;
 use controls::NARROW_SETTINGS_HEIGHT;
 use overlays::nudge_alignment;
 use preview::{
-    NARROW_PREVIEW_HEIGHT, PREVIEW_CACHE_LIMIT, PREVIEW_ZOOM_FIT, PREVIEW_ZOOM_STEP,
-    RAW_CACHE_LIMIT,
+    NARROW_PREVIEW_HEIGHT, PREVIEW_CACHE_LIMIT, PREVIEW_ZOOM_FIT, RAW_CACHE_LIMIT,
+    step_preview_zoom,
 };
 use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
 
@@ -50,7 +50,7 @@ use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
 const NARROW_PANE: f32 = 640.;
 const SETTINGS_WIDTH_DEFAULT: f32 = 320.;
 const SETTINGS_WIDTH_MIN: f32 = 240.;
-const SETTINGS_WIDTH_MAX: f32 = 480.;
+const SETTINGS_WIDTH_MAX: f32 = crate::shell::settings::PANEL_WIDTH_MAX as f32;
 const PREVIEW_MIN_WIDTH: f32 = 360.;
 const SASH_WIDTH: f32 = 6.;
 
@@ -869,11 +869,11 @@ impl Viewer {
             return true;
         }
         if command && matches!(key, "=" | "+") {
-            self.scan_set_zoom(self.scan.zoom + PREVIEW_ZOOM_STEP, cx);
+            self.scan_set_zoom(step_preview_zoom(self.scan.zoom, 1), cx);
             return true;
         }
         if command && key == "-" {
-            self.scan_set_zoom(self.scan.zoom - PREVIEW_ZOOM_STEP, cx);
+            self.scan_set_zoom(step_preview_zoom(self.scan.zoom, -1), cx);
             return true;
         }
         if command && key == "0" {
@@ -2145,9 +2145,9 @@ mod tests {
 
     #[test]
     fn preview_zoom_clamps_pan_and_requests_detail_by_device_pixels() {
-        assert_eq!(clamp_preview_zoom(0.1), PREVIEW_ZOOM_MIN);
+        assert_eq!(clamp_preview_zoom(0.05), PREVIEW_ZOOM_MIN);
         assert_eq!(clamp_preview_zoom(0.75), 0.75);
-        assert_eq!(clamp_preview_zoom(9.0), PREVIEW_ZOOM_MAX);
+        assert_eq!(clamp_preview_zoom(100.0), PREVIEW_ZOOM_MAX);
         assert_eq!(clamp_preview_pan(0.5, (1.0, -1.0)), (0.0, 0.0));
         assert_eq!(clamp_preview_pan(1.0, (1.0, -1.0)), (0.0, 0.0));
         assert_eq!(clamp_preview_pan(2.0, (2.0, -2.0)), (0.5, -0.5));

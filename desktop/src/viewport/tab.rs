@@ -4540,12 +4540,12 @@ pub(super) mod tests {
                 assert_eq!(cx.global::<Settings>().active.sidebar_width, 360.0);
                 assert!(viewer.tab.sidebar.as_ref().unwrap().live_width.is_none());
 
-                // Oversized drag clamps to SIDEBAR_WIDTH_MAX (520).
+                // Oversized drag clamps to SIDEBAR_WIDTH_MAX.
                 let sidebar = viewer.tab.sidebar.as_mut().unwrap();
                 sidebar.dragging = Some((px(360.0), 360.0));
                 viewer.move_sidebar_drag(
                     &MouseMoveEvent {
-                        position: gpui::point(px(1200.0), px(120.0)),
+                        position: gpui::point(px(2000.0), px(120.0)),
                         pressed_button: Some(gpui::MouseButton::Left),
                         modifiers: Default::default(),
                     },
@@ -4577,8 +4577,9 @@ pub(super) mod tests {
         use gpui::size;
 
         let (dir, view, cx) = editable_tab("docked-sidebar-min-page", cx);
+        let saved_wide = 520.0;
         cx.update(|window, cx| {
-            Settings::set_preference(PreferenceEdit::SidebarWidth(SIDEBAR_WIDTH_MAX), cx);
+            Settings::set_preference(PreferenceEdit::SidebarWidth(saved_wide), cx);
             view.update(cx, |viewer, cx| {
                 viewer.toggle_sidebar(window, cx);
             });
@@ -4593,10 +4594,7 @@ pub(super) mod tests {
                 page_w >= 320.0 && (page_w - (900.0 - 520.0 - 6.0)).abs() <= 2.0,
                 "wide docked pane should keep full 520 px sidebar width, got page width {page_w}"
             );
-            assert_eq!(
-                cx.global::<Settings>().active.sidebar_width,
-                SIDEBAR_WIDTH_MAX
-            );
+            assert_eq!(cx.global::<Settings>().active.sidebar_width, saved_wide);
         });
 
         // Narrower docked windows (600 px and 548 px threshold) clamp the rendered
@@ -4613,7 +4611,7 @@ pub(super) mod tests {
                 );
                 assert_eq!(
                     cx.global::<Settings>().active.sidebar_width,
-                    SIDEBAR_WIDTH_MAX,
+                    saved_wide,
                     "narrowing the window must not rewrite the saved sidebar width"
                 );
             });
@@ -4628,10 +4626,7 @@ pub(super) mod tests {
                 (page_w - (900.0 - 520.0 - 6.0)).abs() <= 2.0,
                 "widening back to 900 px should restore saved 520 px sidebar, got page width {page_w}"
             );
-            assert_eq!(
-                cx.global::<Settings>().active.sidebar_width,
-                SIDEBAR_WIDTH_MAX
-            );
+            assert_eq!(cx.global::<Settings>().active.sidebar_width, saved_wide);
         });
 
         let _ = fs::remove_dir_all(&dir);

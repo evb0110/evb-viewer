@@ -8682,4 +8682,47 @@ mod tests {
             assert!(!viewer.holds_picture(&held));
         });
     }
+
+    #[test]
+    fn class5_arbitrary_limits_are_raised_and_shared_across_surfaces() {
+        use crate::layout::{ZOOM_MAX, ZOOM_MIN};
+        use crate::scan::settings::MARGIN_MAX_MM;
+        use crate::shell::settings::{
+            ASSISTANT_WIDTH_MAX, AnnotationStyles, PANEL_WIDTH_MAX, SIDEBAR_WIDTH_MAX,
+            STROKE_WIDTH_MAX, STROKE_WIDTH_MIN, TEXT_SIZE_MAX, TEXT_SIZE_MIN,
+        };
+        use crate::workspace::{navigation, recent};
+
+        // 1. Annotation style ranges match native/pdf-page-ops instead of arbitrary small caps.
+        assert_eq!((TEXT_SIZE_MIN, TEXT_SIZE_MAX), (4.0, 512.0));
+        assert_eq!((STROKE_WIDTH_MIN, STROKE_WIDTH_MAX), (0.5, 200.0));
+        let wide_styles = AnnotationStyles {
+            ink_thickness: 64.0,
+            text_size: 240.0,
+            shape_stroke_width: 32.0,
+            ..AnnotationStyles::default()
+        }
+        .normalized();
+        assert_eq!(wide_styles.ink_thickness, 64.0);
+        assert_eq!(wide_styles.text_size, 240.0);
+        assert_eq!(wide_styles.shape_stroke_width, 32.0);
+        assert_eq!(styles::TEXT_SIZE.min, TEXT_SIZE_MIN);
+        assert_eq!(styles::TEXT_SIZE.max, TEXT_SIZE_MAX);
+
+        // 2. All docked side panels share PANEL_WIDTH_MAX = 1200 and wide thumbnail raster caps.
+        assert_eq!(PANEL_WIDTH_MAX, 1200.0);
+        assert_eq!(SIDEBAR_WIDTH_MAX, PANEL_WIDTH_MAX);
+        assert_eq!(ASSISTANT_WIDTH_MAX, PANEL_WIDTH_MAX);
+        assert_eq!(review::REVIEW_WIDTH_MAX, PANEL_WIDTH_MAX as f32);
+        assert!(thumbnails::MAX_THUMBNAIL_RASTER_PX >= 2048);
+
+        // 3. Scan Cleanup preview shares the reader's zoom range (10%..=6400%).
+        assert_eq!(ZOOM_MIN, 0.1);
+        assert_eq!(ZOOM_MAX, 64.0);
+
+        // 4. Recent Files, Back/Forward history, and Scan Cleanup margins exceed their old caps.
+        assert!(recent::LIMIT >= 50);
+        assert!(navigation::MAX_ENTRIES >= 200);
+        assert!(MARGIN_MAX_MM >= 100.0);
+    }
 }

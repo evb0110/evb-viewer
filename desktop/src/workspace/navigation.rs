@@ -9,7 +9,7 @@
 use crate::layout::{Anchor, ViewMode};
 use std::time::Duration;
 
-pub const MAX_ENTRIES: usize = 50;
+pub const MAX_ENTRIES: usize = 200;
 pub const SETTLE: Duration = Duration::from_millis(1000);
 const FAR_ROWS: usize = 3;
 
@@ -344,8 +344,8 @@ mod tests {
         assert_eq!(short.step(3, Step::Back, at(1), single(5)).unwrap().page, 5);
         let mut long = History::default();
         long.initial(4, at(1));
-        for page in (4..400).step_by(4) {
-            long.settle(4, at(page), single(500), Distance::Far);
+        for page in (4..1000).step_by(4) {
+            long.settle(4, at(page), single(1100), Distance::Far);
         }
         assert_eq!(long.back.len(), MAX_ENTRIES);
     }

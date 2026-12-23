@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 
 pub(super) const PAGE_LIST_DEFAULT: f32 = 224.;
 pub(super) const PAGE_LIST_MIN: f32 = 128.;
-pub(super) const PAGE_LIST_MAX: f32 = 520.;
+pub(super) const PAGE_LIST_MAX: f32 = crate::shell::settings::PANEL_WIDTH_MAX as f32;
 pub(super) const NARROW_PAGE_LIST: f32 = 128.;
 /// Virtualized thumbnail rail geometry constants (PR-S14).
 const SCAN_RAIL_INSET: f32 = 26.0;

@@ -77,10 +77,10 @@ const DRAG_START: f32 = 6.0;
 const DRAG_SOURCE_OPACITY: f32 = 0.35;
 /// Raster width quantization bucket (`DEFAULT_THUMBNAIL_RASTER_WIDTH_BUCKET`, SB-T4).
 pub(super) const RASTER_WIDTH_BUCKET: u32 = 32;
-/// Maximum single-tile thumbnail raster width (covers `SIDEBAR_WIDTH_MAX` 520 px at 2x DPR).
-pub(super) const MAX_THUMBNAIL_RASTER_PX: u32 = 1024;
+/// Maximum single-tile thumbnail raster width (covers wide sidebars up to `PANEL_WIDTH_MAX` at 2x DPR).
+pub(super) const MAX_THUMBNAIL_RASTER_PX: u32 = 2048;
 /// Maximum single-tile thumbnail raster height for tall aspect ratios.
-pub(super) const MAX_THUMBNAIL_RASTER_HEIGHT_PX: u32 = 1536;
+pub(super) const MAX_THUMBNAIL_RASTER_HEIGHT_PX: u32 = 3072;
 /// Auto-follow timing constants (`documentThumbnailViewport.ts`, SB-T6).
 pub(super) const AUTO_FOLLOW_COOLDOWN: Duration = Duration::from_millis(700);
 pub(super) const PROGRAMMATIC_SCROLL_GUARD: Duration = Duration::from_millis(160);

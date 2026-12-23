@@ -41,14 +41,17 @@ pub(super) const DETAIL_SETTLE: Duration = Duration::from_millis(250);
 /// Bounded preview cache capacities (PR-S13).
 pub(super) const RAW_CACHE_LIMIT: usize = 32;
 pub(super) const PREVIEW_CACHE_LIMIT: usize = 24;
-/// Preview zoom bounds and step (0.25 = 25%, 1.0 = Fit, 4.0 = 400%).
-pub(super) const PREVIEW_ZOOM_MIN: f32 = 0.25;
+/// Preview zoom bounds shared with the main reader (`layout::ZOOM_MIN`..=`layout::ZOOM_MAX`).
+pub(super) const PREVIEW_ZOOM_MIN: f32 = crate::layout::ZOOM_MIN as f32;
 pub(super) const PREVIEW_ZOOM_FIT: f32 = 1.0;
-pub(super) const PREVIEW_ZOOM_MAX: f32 = 4.0;
-pub(super) const PREVIEW_ZOOM_STEP: f32 = 0.25;
+pub(super) const PREVIEW_ZOOM_MAX: f32 = crate::layout::ZOOM_MAX as f32;
 const PREVIEW_ZOOM_EPSILON: f32 = 0.001;
 /// Double-click zoom target when toggling out of Fit.
 const PREVIEW_ZOOM_DOUBLE_CLICK: f32 = 2.0;
+
+pub(super) fn step_preview_zoom(zoom: f32, direction: i8) -> f32 {
+    clamp_preview_zoom(crate::layout::step_zoom(f64::from(zoom), direction) as f32)
+}
 /// Number of recent base-preview `MatchedSizeReview` entries kept per document generation.
 /// Active pointer pan gesture on a zoomed preview stage.
 #[derive(Clone, Copy, Debug)]
@@ -1226,7 +1229,7 @@ impl Viewer {
                         .disabled(!can_zoom_out || running)
                         .on_click(move |_, _, cx| {
                             zoom_out_entity.update(cx, |viewer, cx| {
-                                viewer.scan_set_zoom(viewer.scan.zoom - PREVIEW_ZOOM_STEP, cx);
+                                viewer.scan_set_zoom(step_preview_zoom(viewer.scan.zoom, -1), cx);
                             });
                         }),
                     ),
@@ -1280,7 +1283,7 @@ impl Viewer {
                         .disabled(!can_zoom_in || running)
                         .on_click(move |_, _, cx| {
                             zoom_in_entity.update(cx, |viewer, cx| {
-                                viewer.scan_set_zoom(viewer.scan.zoom + PREVIEW_ZOOM_STEP, cx);
+                                viewer.scan_set_zoom(step_preview_zoom(viewer.scan.zoom, 1), cx);
                             });
                         }),
                     ),

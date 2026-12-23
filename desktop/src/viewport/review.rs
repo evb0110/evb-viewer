@@ -32,7 +32,7 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 pub(crate) const REVIEW_WIDTH_DEFAULT: f32 = 400.0;
 pub(crate) const REVIEW_WIDTH_MIN: f32 = 280.0;
-pub(crate) const REVIEW_WIDTH_MAX: f32 = 1040.0;
+pub(crate) const REVIEW_WIDTH_MAX: f32 = crate::shell::settings::PANEL_WIDTH_MAX as f32;
 const REVIEW_MIN_VIEWER_WIDTH: f32 = 200.0;
 const REVIEW_MIN_NARROW_WIDTH: f32 = 120.0;
 /// Stable's `DocumentWorkspace.vue` vertical-stack threshold:
@@ -2370,9 +2370,9 @@ pub(super) mod tests {
         assert_eq!(clamp_review_width(1200.0, 0.0), REVIEW_WIDTH_MAX);
 
         // Wide pane permits the full width range.
-        assert_eq!(clamp_review_width(200.0, 1280.0), REVIEW_WIDTH_MIN);
-        assert_eq!(clamp_review_width(540.0, 1280.0), 540.0);
-        assert_eq!(clamp_review_width(1200.0, 1280.0), REVIEW_WIDTH_MAX);
+        assert_eq!(clamp_review_width(200.0, 1600.0), REVIEW_WIDTH_MIN);
+        assert_eq!(clamp_review_width(540.0, 1600.0), 540.0);
+        assert_eq!(clamp_review_width(1400.0, 1600.0), REVIEW_WIDTH_MAX);
 
         // Medium pane caps width so the document canvas keeps REVIEW_MIN_VIEWER_WIDTH.
         let medium_max = 600.0 - REVIEW_MIN_VIEWER_WIDTH - REVIEW_SASH_WIDTH;

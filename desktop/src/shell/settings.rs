@@ -309,15 +309,20 @@ impl AnnotationStyles {
             ink_thickness: clamp_finite(
                 Some(self.ink_thickness),
                 defaults.ink_thickness,
-                1.0,
-                24.0,
+                STROKE_WIDTH_MIN,
+                STROKE_WIDTH_MAX,
             ),
-            text_size: clamp_finite(Some(self.text_size), defaults.text_size, 8.0, 72.0),
+            text_size: clamp_finite(
+                Some(self.text_size),
+                defaults.text_size,
+                TEXT_SIZE_MIN,
+                TEXT_SIZE_MAX,
+            ),
             shape_stroke_width: clamp_finite(
                 Some(self.shape_stroke_width),
                 defaults.shape_stroke_width,
-                1.0,
-                10.0,
+                STROKE_WIDTH_MIN,
+                STROKE_WIDTH_MAX,
             ),
         }
     }
@@ -386,20 +391,20 @@ impl AnnotationStyles {
             ink_thickness: clamp_finite(
                 obj.get("inkThickness").and_then(Value::as_f64),
                 defaults.ink_thickness,
-                1.0,
-                24.0,
+                STROKE_WIDTH_MIN,
+                STROKE_WIDTH_MAX,
             ),
             text_size: clamp_finite(
                 obj.get("textSize").and_then(Value::as_f64),
                 defaults.text_size,
-                8.0,
-                72.0,
+                TEXT_SIZE_MIN,
+                TEXT_SIZE_MAX,
             ),
             shape_stroke_width: clamp_finite(
                 obj.get("shapeStrokeWidth").and_then(Value::as_f64),
                 defaults.shape_stroke_width,
-                1.0,
-                10.0,
+                STROKE_WIDTH_MIN,
+                STROKE_WIDTH_MAX,
             ),
         }
     }
@@ -428,15 +433,23 @@ impl AnnotationStyles {
     }
 }
 
-/// Stable's sidebar width bounds (`SIDEBAR.MIN_WIDTH`, `MAX_WIDTH`, `DEFAULT_WIDTH`, W34).
+/// Shared annotation stroke-width and text-size limits (matching `native/pdf-page-ops`).
+pub const STROKE_WIDTH_MIN: f64 = 0.5;
+pub const STROKE_WIDTH_MAX: f64 = 200.0;
+pub const TEXT_SIZE_MIN: f64 = 4.0;
+pub const TEXT_SIZE_MAX: f64 = 512.0;
+
+/// Shared upper bound for resizable docked side panels (dynamically clamped to pane width).
+pub const PANEL_WIDTH_MAX: f64 = 1200.0;
+
+/// Sidebar width bounds (`SIDEBAR.MIN_WIDTH`, `DEFAULT_WIDTH`, W34).
 pub const SIDEBAR_WIDTH_MIN: f64 = 220.0;
-pub const SIDEBAR_WIDTH_MAX: f64 = 520.0;
+pub const SIDEBAR_WIDTH_MAX: f64 = PANEL_WIDTH_MAX;
 pub const SIDEBAR_WIDTH_DEFAULT: f64 = 272.0;
 
-/// Assistant panel width bounds (`320..=560`, `24 rem` default = 384 px, matching
-/// Stable's `useAssistantPanelResize.ts`, W34 / R07.7).
+/// Assistant panel width bounds (`320..=PANEL_WIDTH_MAX`, `24 rem` default = 384 px).
 pub const ASSISTANT_WIDTH_MIN: f64 = 320.0;
-pub const ASSISTANT_WIDTH_MAX: f64 = 560.0;
+pub const ASSISTANT_WIDTH_MAX: f64 = PANEL_WIDTH_MAX;
 pub const ASSISTANT_WIDTH_DEFAULT: f64 = 384.0;
 
 pub fn clamp_panel_width(value: Option<f64>, min: f64, max: f64, default: f64) -> f64 {
@@ -1653,9 +1666,9 @@ mod tests {
                     squiggly_opacity: 0.6,
                     ink_opacity: 0.85,
                     shape_opacity: 0.95,
-                    ink_thickness: 50.0,
-                    text_size: 4.0,
-                    shape_stroke_width: 15.0,
+                    ink_thickness: 500.0,
+                    text_size: 2.0,
+                    shape_stroke_width: 500.0,
                 },
                 cx,
             );
@@ -1679,18 +1692,18 @@ mod tests {
         assert_eq!(styles.squiggly_opacity, 0.6);
         assert_eq!(styles.ink_opacity, 0.85);
         assert_eq!(styles.shape_opacity, 0.95);
-        assert_eq!(styles.ink_thickness, 24.0);
-        assert_eq!(styles.text_size, 8.0);
-        assert_eq!(styles.shape_stroke_width, 10.0);
+        assert_eq!(styles.ink_thickness, STROKE_WIDTH_MAX);
+        assert_eq!(styles.text_size, TEXT_SIZE_MIN);
+        assert_eq!(styles.shape_stroke_width, STROKE_WIDTH_MAX);
 
         // Verify camelCase keys on disk.
         let on_disk = &reloaded.data["annotationStyles"];
         assert_eq!(on_disk["highlightColor"], "#aabbcc");
         assert!(on_disk["underlineColor"].is_null());
         assert!(on_disk["shapeFillColor"].is_null());
-        assert_eq!(on_disk["inkThickness"], 24.0);
-        assert_eq!(on_disk["textSize"], 8.0);
-        assert_eq!(on_disk["shapeStrokeWidth"], 10.0);
+        assert_eq!(on_disk["inkThickness"], STROKE_WIDTH_MAX);
+        assert_eq!(on_disk["textSize"], TEXT_SIZE_MIN);
+        assert_eq!(on_disk["shapeStrokeWidth"], STROKE_WIDTH_MAX);
     }
 
     #[gpui::test]
@@ -1709,7 +1722,10 @@ mod tests {
         cx.update(|cx| {
             cx.set_global(initial);
             Settings::set_preference(PreferenceEdit::SidebarWidth(340.4), cx);
-            Settings::set_preference(PreferenceEdit::AssistantWidth(999.0), cx);
+            Settings::set_preference(
+                PreferenceEdit::AssistantWidth(ASSISTANT_WIDTH_MAX + 500.0),
+                cx,
+            );
         });
         cx.run_until_parked();
 

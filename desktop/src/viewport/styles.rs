@@ -10,7 +10,10 @@ use crate::{
         AnnotationEdit,
         kinds::handles::{self, Frame},
     },
-    shell::settings::{AnnotationStyles, Settings},
+    shell::settings::{
+        AnnotationStyles, STROKE_WIDTH_MAX, STROKE_WIDTH_MIN, Settings, TEXT_SIZE_MAX,
+        TEXT_SIZE_MIN,
+    },
     ui,
 };
 use gpui::{Context, Entity, Subscription, Window};
@@ -59,40 +62,35 @@ pub(super) fn draw_preset(width: f64, opacity: f64) -> &'static str {
     }
 }
 
-/// `ANNOTATION_PROPERTY_RANGES.inkThickness`.
+/// Ink draw thickness stepper sharing [`STROKE_WIDTH_MIN`]..=[`STROKE_WIDTH_MAX`].
 const INK_WIDTH: Stepper = Stepper {
     field: "strokeWidth",
     label: "annotations.drawThickness",
     hint: None,
     less: WIDTH_LESS,
     more: WIDTH_MORE,
-    min: 1.,
-    max: 24.,
+    min: STROKE_WIDTH_MIN,
+    max: STROKE_WIDTH_MAX,
     step: 1.,
     percent: false,
 };
 
-/// `ANNOTATION_PROPERTY_RANGES.shapeStrokeWidth`.
+/// Shape stroke width stepper sharing [`STROKE_WIDTH_MIN`]..=[`STROKE_WIDTH_MAX`].
 const SHAPE_WIDTH: Stepper = Stepper {
     label: "annotations.stroke",
-    max: 10.,
     step: 0.5,
     ..INK_WIDTH
 };
 
 /// The width field on a selection accepts the full range for both figures and ink.
-const SELECTED_WIDTH: Stepper = Stepper {
-    min: 0.5,
-    max: 24.,
-    ..SHAPE_WIDTH
-};
+const SELECTED_WIDTH: Stepper = Stepper { ..SHAPE_WIDTH };
 
-/// `ANNOTATION_PROPERTY_RANGES.textSize`.
+/// Text size stepper sharing [`TEXT_SIZE_MIN`]..=[`TEXT_SIZE_MAX`] (`native/pdf-page-ops` bounds).
 pub(super) const TEXT_SIZE: Stepper = Stepper {
     field: "fontSize",
     label: "annotations.textSize",
-    min: 8.,
-    max: 72.,
+    min: TEXT_SIZE_MIN,
+    max: TEXT_SIZE_MAX,
     ..INK_WIDTH
 };
 
