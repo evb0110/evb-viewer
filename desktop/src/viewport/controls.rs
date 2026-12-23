@@ -2383,18 +2383,7 @@ impl Viewer {
                 if matches!(source, Origin::Toolbar) {
                     self.open_more_tools(window, cx);
                 } else {
-                    let mut entries = self.app_menu_entries(window, cx);
-                    if !cfg!(target_os = "macos") {
-                        let strings = &cx.global::<Settings>().active.strings;
-                        for entry in &mut entries {
-                            if let ui::MenuEntry::Submenu { label, .. } = entry
-                                && let Some(key) =
-                                    shell::menus::section_access_key(strings, label.as_ref())
-                            {
-                                *label = format!("{label} (Alt+{})", key.to_uppercase()).into();
-                            }
-                        }
-                    }
+                    let entries = self.app_menu_entries(window, cx);
                     let anchor = match self.controls.app_menu_at.take() {
                         Some(anchor) => anchor,
                         None => self.menu_button_anchor(window),

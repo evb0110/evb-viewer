@@ -393,11 +393,11 @@ impl Rig {
 
     fn divider(&mut self) -> Point<Pixels> {
         self.handle
-            .update(&mut self.view, |w, _, _| {
+            .update(&mut self.view, |w, window, _| {
                 let Node::Split { id, .. } = &w.model.layout else {
                     panic!("the window is not split");
                 };
-                w.split_divider_center_for_test(id)
+                w.split_divider_center_for_test(id, window)
             })
             .unwrap()
             .unwrap()

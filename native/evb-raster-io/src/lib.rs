@@ -186,21 +186,25 @@ pub fn read_png_passthrough_or_metadata<R: Read>(
         let row_bytes = (parsed.header.width as usize)
             .checked_mul(parsed.header.color_type.channels())
             .ok_or_else(|| RasterError::invalid("PNG row overflow"))?;
-        validate_inflated_rows(
+        // Data that cannot be embedded as it is still goes to the decoder, which reads more.
+        if validate_inflated_rows(
             &parsed.idat,
             parsed.header.expected_data_len()?,
             row_bytes,
             parsed.header.height as usize,
-        )?;
-        return Ok(PngPassthroughOrMetadata::Passthrough(CompressedPng {
-            width: parsed.header.width,
-            height: parsed.header.height,
-            color_type: parsed.header.color_type,
-            density: parsed.density,
-            idat: parsed.idat,
-            icc_profile: parsed.icc_profile,
-            transparency: parsed.transparency,
-        }));
+        )
+        .is_ok()
+        {
+            return Ok(PngPassthroughOrMetadata::Passthrough(CompressedPng {
+                width: parsed.header.width,
+                height: parsed.header.height,
+                color_type: parsed.header.color_type,
+                density: parsed.density,
+                idat: parsed.idat,
+                icc_profile: parsed.icc_profile,
+                transparency: parsed.transparency,
+            }));
+        }
     }
     Ok(PngPassthroughOrMetadata::Metadata(parsed.into_metadata()))
 }
