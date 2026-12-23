@@ -632,7 +632,7 @@ impl Viewer {
             .py(px(8.))
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&field_focus, cx);
+                crate::ui::focus_on_press(&field_focus, window, cx);
             })
             .child(draft.field.clone());
         #[cfg(target_os = "linux")]

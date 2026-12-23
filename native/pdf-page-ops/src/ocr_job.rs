@@ -22,7 +22,7 @@ use evb_pdf_reader::{
     viewer_text::{TextBox, TextOptions},
 };
 #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
-use evb_pdf_tile::{SinglePageSlice, TileBackground};
+use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -72,7 +72,6 @@ pub fn bounded_ocr_dpi(width_pts: f64, height_pts: f64, requested_dpi: f64) -> O
     (dpi >= 1.0).then_some(dpi)
 }
 #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
-const TILE_SIZE_PX: u32 = 1024;
 const DEFAULT_PDF_FONT_ASCENT: f64 = 0.8;
 
 struct ChainedSource<'a, H> {
@@ -169,9 +168,10 @@ impl PreparedOcrPageRaster {
                 slice,
                 width,
                 height,
-                mut matrix,
+                matrix,
             } => {
-                let mut page = SinglePageSlice::open(slice)?;
+                let mut page =
+                    SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())?;
                 let total_bytes = width
                     .checked_mul(height)
                     .and_then(|px| px.checked_mul(3))
@@ -185,26 +185,13 @@ impl PreparedOcrPageRaster {
                 let h = u32::try_from(height).map_err(|_| {
                     domain_error(NativeErrorCode::TooLarge, "OCR raster height overflow")
                 })?;
-                let [_, _, _, _, tx, ty] = matrix;
-                for y in (0..h).step_by(TILE_SIZE_PX as usize) {
-                    let tile_h = TILE_SIZE_PX.min(h - y);
-                    matrix[5] = ty - f64::from(y);
-                    for x in (0..w).step_by(TILE_SIZE_PX as usize) {
-                        let tile_w = TILE_SIZE_PX.min(w - x);
-                        matrix[4] = tx - f64::from(x);
-                        let rgba =
-                            page.render_tile(tile_w, tile_h, TileBackground::OpaqueWhite, matrix)?;
-                        for (row_idx, row) in rgba.chunks_exact(tile_w as usize * 4).enumerate() {
-                            let dst_start = ((y as usize + row_idx) * width + x as usize) * 3;
-                            for (dst, src) in rgb[dst_start..dst_start + tile_w as usize * 3]
-                                .chunks_exact_mut(3)
-                                .zip(row.chunks_exact(4))
-                            {
-                                dst.copy_from_slice(&src[..3]);
-                            }
-                        }
+                let mut target = rgb.chunks_exact_mut(3);
+                page.render_rows(w, h, TileBackground::OpaqueWhite, matrix, |rows| {
+                    for (dst, src) in target.by_ref().zip(rows.chunks_exact(4)) {
+                        dst.copy_from_slice(&src[..3]);
                     }
-                }
+                    Ok::<_, crate::NativeError>(())
+                })?;
                 Ok((width, height, rgb))
             }
         }

@@ -29,6 +29,8 @@ pub(super) fn image_budget(
     evb_pdf_tile::ImageBudget::new(bytes, cancelled)
         .with_scan_bytes(320 << 20)
         .with_cache_bytes(image_cache_bytes(memory_mb))
+        // A page of many instructions is one such picture's worth of memory.
+        .with_content_bytes(bytes)
 }
 
 /// The host supplies its effective job allowance, including any low-memory
