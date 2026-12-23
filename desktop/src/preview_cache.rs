@@ -79,6 +79,12 @@ impl DocCache {
         self.disk_bytes.load(Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = max_bytes;
+        self
+    }
+
     /// Writes one GPUI BGRA8 preview tile as a compact JPEG atomically into the
     /// cache and returns the encoded JPEG bytes for bounded in-memory lookup.
     /// Refuses the write once this document would exceed `max_bytes` (R04.4).

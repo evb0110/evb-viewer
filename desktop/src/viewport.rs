@@ -238,6 +238,10 @@ struct Document {
     preview_cached_jpeg_bytes: usize,
     /// 1-based pages currently being read/decoded from `preview_cache`.
     preview_loading_pages: std::collections::HashSet<u32>,
+    /// 1-based pages whose background `preview_cache` write is in flight.
+    preview_writing_pages: std::collections::HashSet<u32>,
+    /// 1-based pages whose `preview_cache` write failed or was refused in this open pass.
+    preview_warm_failed_pages: std::collections::HashSet<u32>,
     /// Active idle background preview render, outside the visible tile ledger.
     idle_preview_in_flight: Option<(u64, TileKey)>,
     /// Background initialization (SHA-256 hash + directory scan + pruning).
@@ -278,6 +282,14 @@ impl Document {
     fn preview_refused(&self, page: u32) -> bool {
         self.idle_preview_key(page)
             .is_none_or(|key| self.tiles.refused(&key))
+    }
+
+    /// A page the idle warm skips during this open pass: write already pending,
+    /// write failed/refused on disk, or render permanently refused.
+    fn preview_skip_warm(&self, page: u32) -> bool {
+        self.preview_writing_pages.contains(&page)
+            || self.preview_warm_failed_pages.contains(&page)
+            || self.preview_refused(page)
     }
 
     fn set_edits(&mut self, edits: PilotEdit) {
@@ -1388,6 +1400,8 @@ impl Viewer {
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
             preview_loading_pages: std::collections::HashSet::new(),
+            preview_writing_pages: std::collections::HashSet::new(),
+            preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
             _preview_init_task: preview_init_task,
             _preview_warm_task: None,
@@ -1503,7 +1517,7 @@ impl Viewer {
                     let width = tile.width;
                     let height = tile.height;
                     let pixels = tile.pixels.clone();
-                    document.preview_cached_pages.insert(page);
+                    document.preview_writing_pages.insert(page);
                     let doc_id = document.id;
                     cx.spawn(async move |this, cx| {
                         let written = cx
@@ -1512,27 +1526,36 @@ impl Viewer {
                                 async move { cache.write_page_bgra(page, width, height, &pixels) },
                             )
                             .await;
-                        let Ok(jpeg) = written else {
-                            return;
-                        };
-                        let _ = this.update(cx, |viewer, _| {
+                        let _ = this.update(cx, |viewer, cx| {
                             let Some(doc) = viewer.document.as_mut().filter(|d| d.id == doc_id)
                             else {
                                 return;
                             };
-                            if !doc.preview_cached_jpegs.contains_key(&page)
-                                && doc.preview_cached_jpeg_bytes.saturating_add(jpeg.len())
-                                    <= crate::preview_cache::MAX_IN_MEMORY_BYTES
-                            {
-                                doc.preview_cached_jpeg_bytes += jpeg.len();
-                                doc.preview_cached_jpegs.insert(page, jpeg);
+                            doc.preview_writing_pages.remove(&page);
+                            match written {
+                                Ok(jpeg) => {
+                                    doc.preview_cached_pages.insert(page);
+                                    if !doc.preview_cached_jpegs.contains_key(&page)
+                                        && doc.preview_cached_jpeg_bytes.saturating_add(jpeg.len())
+                                            <= crate::preview_cache::MAX_IN_MEMORY_BYTES
+                                    {
+                                        doc.preview_cached_jpeg_bytes += jpeg.len();
+                                        doc.preview_cached_jpegs.insert(page, jpeg);
+                                    }
+                                    if viewer.can_warm_preview_cache() {
+                                        viewer.schedule_preview_warm(
+                                            crate::preview_cache::PAGE_PACE_DELAY,
+                                            cx,
+                                        );
+                                    }
+                                }
+                                Err(_) => {
+                                    doc.preview_warm_failed_pages.insert(page);
+                                }
                             }
                         });
                     })
                     .detach();
-                }
-                if self.can_warm_preview_cache() {
-                    self.schedule_preview_warm(crate::preview_cache::PAGE_PACE_DELAY, cx);
                 }
                 return;
             }
@@ -3603,16 +3626,25 @@ impl Viewer {
         };
         matches!(doc.source, Source::Pdf(_))
             && doc.changed_pages.is_empty()
-            && doc.preview_cache.is_some()
+            && doc
+                .preview_cache
+                .as_ref()
+                .is_some_and(|cache| !cache.budget_reached())
             && (crate::preview_cache::next_missing_sidebar_page(
                 self.page,
                 doc.pages.len(),
                 &doc.preview_cached_pages,
-                |page| doc.preview_refused(page),
+                |page| doc.preview_skip_warm(page),
             )
             .is_some()
                 || (doc.pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM
-                    && doc.preview_cached_pages.len() < doc.pages.len()))
+                    && crate::preview_cache::next_missing_page(
+                        self.page,
+                        doc.pages.len(),
+                        &doc.preview_cached_pages,
+                        |page| doc.preview_skip_warm(page),
+                    )
+                    .is_some()))
     }
 
     fn can_warm_preview_cache(&self) -> bool {
@@ -3631,7 +3663,7 @@ impl Viewer {
         let Some(doc) = self.document.as_mut() else {
             return;
         };
-        if doc.idle_preview_in_flight.is_some() {
+        if doc.idle_preview_in_flight.is_some() || !doc.preview_writing_pages.is_empty() {
             return;
         }
         let doc_id = doc.id;
@@ -3658,7 +3690,7 @@ impl Viewer {
                         anchor,
                         doc.pages.len(),
                         &doc.preview_cached_pages,
-                        |page| doc.preview_refused(page),
+                        |page| doc.preview_skip_warm(page),
                     ),
                     doc.pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM,
                 ),
@@ -3681,6 +3713,7 @@ impl Viewer {
             return;
         };
         if document.idle_preview_in_flight.is_some()
+            || !document.preview_writing_pages.is_empty()
             || document.session.process_id() == 0
             || document
                 .preview_cache
@@ -3703,7 +3736,7 @@ impl Viewer {
                         anchor,
                         document.pages.len(),
                         &document.preview_cached_pages,
-                        |page| document.preview_refused(page),
+                        |page| document.preview_skip_warm(page),
                     )
                 })
                 .flatten()
@@ -7669,5 +7702,191 @@ mod tests {
             assert_eq!(viewer.ledger.leases(), 1);
             assert!(viewer.document.as_ref().unwrap().tiles.at_rest());
         });
+    }
+
+    #[gpui::test]
+    fn warmed_preview_membership_publishes_only_after_write_success_and_suppresses_refused_writes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("warm-write-ack", cx);
+        let pdf_path = dir.join("book.pdf");
+        fs::write(&pdf_path, b"%PDF-1.4\n").unwrap();
+        let page = PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let pages = vec![page; 4];
+        let opened = Readers::default().inert_pdf_pages(pdf_path, pages.clone());
+        let bgra = vec![235u8; 128 * 166 * 4];
+        let rail_bounds = Bounds::new(point(px(0.), px(0.)), size(px(260.), px(400.)));
+
+        // 1. Refused write (budget smaller than one JPEG): while held AND after failure,
+        // page 1 must never be published or offered to a disk reader, pacing must not resume,
+        // page 1 must not be retried, and on-demand engine rendering stays eligible.
+        let tiny_hash = format!("{:064x}", 0x1111u64);
+        let tiny_cache = Arc::new(
+            crate::preview_cache::open_document_with_hash(&dir, &tiny_hash, pages.len(), 1_000)
+                .unwrap()
+                .cache
+                .with_max_bytes(200),
+        );
+        let doc_id = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = pages.clone();
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                doc.session = opened.reader.subscribe().0;
+                doc.preview_cache = Some(Arc::clone(&tiny_cache));
+                doc.tiles.close(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                let key = doc.idle_preview_key(1).unwrap();
+                doc.idle_preview_in_flight = Some((501, key));
+                let id = doc.id;
+                viewer.rested = true;
+                viewer.backdate_last_input_for_test(Duration::from_secs(3));
+                viewer.reply(
+                    id,
+                    None,
+                    Ok(Reply::Tile(crate::engine::Tile {
+                        generation: 501,
+                        width: 128,
+                        height: 166,
+                        reused: false,
+                        pixels: bgra.clone(),
+                    })),
+                    None,
+                    cx,
+                );
+                // While the background write is still held (before run_until_parked):
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(
+                    !doc.preview_cached_pages.contains(&1),
+                    "page must not count as cached before disk write succeeds"
+                );
+                assert!(
+                    doc._preview_warm_task.is_none(),
+                    "pacing must wait for write acknowledgement"
+                );
+                viewer.prepare_rail(rail_bounds, 1.0, cx);
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(
+                    !doc.preview_loading_pages.contains(&1),
+                    "uncommitted page must never be offered to a disk reader"
+                );
+                id
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(!doc.preview_cached_pages.contains(&1));
+                assert!(doc._preview_warm_task.is_none());
+                viewer.prepare_rail(rail_bounds, 1.0, cx);
+                assert!(!viewer.document.as_ref().unwrap().preview_loading_pages.contains(&1));
+                // Trying to warm again must not retry the refused page in this open pass.
+                let before_queued = opened.reader.queued_tiles().len();
+                viewer.dispatch_next_idle_preview(doc_id, cx);
+                let after_queued = opened.reader.queued_tiles();
+                assert!(
+                    !after_queued[before_queued..].iter().any(|&(p, _)| p == 1),
+                    "refused warm page must not be retried in the same open pass: {after_queued:?}"
+                );
+                // On-demand engine rendering of page 1 remains eligible (not refused in Tiles).
+                let doc = viewer.document.as_ref().unwrap();
+                let key = doc.idle_preview_key(1).unwrap();
+                assert!(!doc.tiles.refused(&key));
+            });
+        });
+
+        // 2. Successful write publishes membership and resumes pacing only after acknowledgement.
+        let ok_hash = format!("{:064x}", 0x2222u64);
+        let ok_cache = Arc::new(
+            crate::preview_cache::open_document_with_hash(&dir, &ok_hash, pages.len(), 1_000)
+                .unwrap()
+                .cache,
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.id += 1;
+                doc.preview_cache = Some(Arc::clone(&ok_cache));
+                doc.preview_cached_pages.clear();
+                doc.preview_cached_jpegs.clear();
+                doc.preview_cached_jpeg_bytes = 0;
+                doc.preview_writing_pages.clear();
+                doc.preview_warm_failed_pages.clear();
+                doc.idle_preview_in_flight = Some((502, doc.idle_preview_key(1).unwrap()));
+                doc._preview_warm_task = None;
+                let id = doc.id;
+                viewer.reply(
+                    id,
+                    None,
+                    Ok(Reply::Tile(crate::engine::Tile {
+                        generation: 502,
+                        width: 128,
+                        height: 166,
+                        reused: false,
+                        pixels: bgra.clone(),
+                    })),
+                    None,
+                    cx,
+                );
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(!doc.preview_cached_pages.contains(&1));
+                assert!(doc._preview_warm_task.is_none());
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.preview_cached_pages.contains(&1));
+            assert!(doc.preview_cached_jpegs.contains_key(&1));
+            if viewer.can_warm_preview_cache() {
+                assert!(doc._preview_warm_task.is_some());
+            }
+        });
+
+        // 3. Reopen before write acknowledgement ignores the stale callback.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.preview_cached_pages.clear();
+                doc.preview_cached_jpegs.clear();
+                doc.preview_cached_jpeg_bytes = 0;
+                doc.idle_preview_in_flight = Some((503, doc.idle_preview_key(2).unwrap()));
+                doc._preview_warm_task = None;
+                let stale_id = doc.id;
+                viewer.reply(
+                    stale_id,
+                    None,
+                    Ok(Reply::Tile(crate::engine::Tile {
+                        generation: 503,
+                        width: 128,
+                        height: 166,
+                        reused: false,
+                        pixels: bgra.clone(),
+                    })),
+                    None,
+                    cx,
+                );
+                // Reopen (new document id) before background write completes.
+                let doc = viewer.document.as_mut().unwrap();
+                doc.id = stale_id + 1;
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            assert!(
+                !doc.preview_cached_pages.contains(&2),
+                "stale write acknowledgement from closed document must not publish into reopened one"
+            );
+            assert!(!doc.preview_cached_jpegs.contains_key(&2));
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
