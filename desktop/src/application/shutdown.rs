@@ -563,7 +563,7 @@ pub fn install(cx: &mut App) {
                                 serde_json::json!({"event": "shutdown-preserved", "written": written}),
                                 cx,
                             );
-                            session::settle_quit_preservation(attempt, written, allow_unpreserved, cx)
+                            session::end_quit(attempt, written, allow_unpreserved, cx)
                         });
                         let _ = done.send(outcome);
                     })

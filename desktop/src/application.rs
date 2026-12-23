@@ -664,7 +664,7 @@ pub fn run(
             presenting: true,
         });
         cx.on_window_closed(move |cx, _| {
-            if cx.windows().is_empty() {
+            if cx.windows().is_empty() && !session::quit_ended(cx) {
                 if should_quit_when_last_window_closes(diagnostic, session::is_quitting(cx)) {
                     shutdown::quit(cx);
                 } else {

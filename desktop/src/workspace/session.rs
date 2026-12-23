@@ -235,6 +235,8 @@ struct Quitting {
     answers: Confirmations,
     allow_unpreserved: bool,
     preserving: bool,
+    /// The windows closed; only the background jobs still end.
+    ended: bool,
 }
 
 pub struct Session {
@@ -572,6 +574,12 @@ pub fn unsaved(cx: &App) -> bool {
 
 pub fn is_quitting(cx: &App) -> bool {
     cx.global::<Session>().quitting.is_some()
+}
+
+/// The last check passed and the windows are gone, so the running shutdown exits by itself.
+pub fn quit_ended(cx: &App) -> bool {
+    let session = cx.global::<Session>();
+    session.quitting.as_ref().is_some_and(|quit| quit.ended)
 }
 
 pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
@@ -1006,6 +1014,7 @@ fn start_quit(allow_unpreserved: bool, cx: &mut App) {
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: false,
+        ended: false,
     });
     cx.defer(continue_quit);
 }
@@ -1060,11 +1069,12 @@ fn continue_quit(cx: &mut App) {
             let written = preserved.await;
             cx.update(|cx| {
                 use crate::application::shutdown::QuitPreserve;
-                match settle_quit_preservation(attempt, written, allow_unpreserved, cx) {
+                match end_quit(attempt, written, allow_unpreserved, cx) {
                     QuitPreserve::WriteFailed => quit_held(attempt, cx),
                     QuitPreserve::Reconfirm => {}
-                    QuitPreserve::Ready { clean } => {
-                        finish_quit(clean, cx);
+                    QuitPreserve::Ready { .. } => {
+                        // No background jobs to wait for: this quit is over.
+                        cx.global_mut::<Session>().quitting = None;
                         cx.quit();
                     }
                 }
@@ -1074,10 +1084,25 @@ fn continue_quit(cx: &mut App) {
     }
 }
 
+/// Makes the last check and, if it passes, closes the windows in the same turn. No edit can
+/// arrive unasked while the background jobs end.
+pub(crate) fn end_quit(
+    attempt: u64,
+    written: bool,
+    allow_unpreserved: bool,
+    cx: &mut App,
+) -> crate::application::shutdown::QuitPreserve {
+    let outcome = settle_quit_preservation(attempt, written, allow_unpreserved, cx);
+    if let crate::application::shutdown::QuitPreserve::Ready { clean } = outcome {
+        finish_quit(clean, cx);
+    }
+    outcome
+}
+
 /// Evaluates the result of preserving workspace state for a session quit. Re-checks close
 /// readiness right before exiting so edits typed or busy work started while preserving return
 /// to the normal question or busy flow instead of being dropped.
-pub(crate) fn settle_quit_preservation(
+fn settle_quit_preservation(
     attempt: u64,
     written: bool,
     allow_unpreserved: bool,
@@ -1124,13 +1149,15 @@ pub(crate) fn settle_quit_preservation(
 /// Holds an ordinary quit after workspace preservation fails or times out, keeping windows open
 /// and offering one explicit choice to quit anyway.
 pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
-    let matches = cx
-        .global::<Session>()
-        .quitting
-        .as_ref()
-        .is_some_and(|quitting| quitting.attempt == attempt);
-    if !matches {
-        return;
+    // A late result can come before this notice. It either closed the windows, and only the exit
+    // is missing, or it asked about new edits, and the answer continues this quit.
+    match &cx.global::<Session>().quitting {
+        Some(quitting) if quitting.attempt == attempt && quitting.ended => {
+            crate::application::shutdown::quit(cx);
+            return;
+        }
+        Some(quitting) if quitting.attempt == attempt && quitting.preserving => {}
+        _ => return,
     }
     cx.global_mut::<Session>().quitting = None;
     crate::application::shutdown::quit_cancelled();
@@ -1185,19 +1212,16 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
 /// unrefused drafts and checkpoints stay intact for recovery, while edits the user explicitly
 /// chose Don't Save on are retired so they do not return on the next start.
 pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
-    let answers = cx
-        .global_mut::<Session>()
-        .quitting
-        .take()
-        .map(|quitting| quitting.answers)
-        .unwrap_or_default();
+    let Some(quitting) = &mut cx.global_mut::<Session>().quitting else {
+        return;
+    };
+    if std::mem::replace(&mut quitting.ended, true) {
+        return;
+    }
+    let answers = std::mem::take(&mut quitting.answers);
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
-            // The last jobs end between the question and here, so an edit can still arrive. It was
-            // never asked about: its checkpoint stays and brings it back.
-            let settled = clean
-                && workspace.prepare_close(Scope::Quit, &answers, window, cx) == Decision::Ready;
-            if settled {
+            if clean {
                 workspace.finish_close(cx);
             } else if !answers.is_empty() {
                 workspace.discard_confirmed_for_quit(&answers, cx);

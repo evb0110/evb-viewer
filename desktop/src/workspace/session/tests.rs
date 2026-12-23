@@ -8244,7 +8244,7 @@ fn dont_save_before_failed_checkpoint_retires_refused_edits_on_explicit_quit_kee
 }
 
 #[gpui::test]
-fn an_edit_made_after_the_last_question_survives_the_end_of_a_quit(cx: &mut gpui::TestAppContext) {
+fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpui::TestAppContext) {
     use crate::store::directory::{Change, Init, Mutation, MutationResult, Name};
 
     let root = crate::store::testing::scratch("quit-edit-before-exit");
@@ -8289,15 +8289,60 @@ fn an_edit_made_after_the_last_question_survives_the_end_of_a_quit(cx: &mut gpui
     });
     cx.run_until_parked();
 
-    // The files were kept and nothing was unsaved then; the edit came while the last jobs ended.
-    cx.update(|cx| finish_quit(true, cx));
-    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    let shared = cx.read(|cx| viewer.read(cx).shared().unwrap().clone());
+    let quitting = |allow_unpreserved| Quitting {
+        attempt: 7,
+        answers: Confirmations::default(),
+        allow_unpreserved,
+        preserving: true,
+        ended: false,
+    };
 
-    assert!(cx.read(workspaces).is_empty());
-    assert!(
-        checkpoint::holds_unsaved_work(store.root(), "late-dir"),
-        "an edit nobody was asked about must come back on the next start"
+    // The write ended just after its deadline, and an edit had come meanwhile: the question about
+    // it stays open, and the late notice of the held quit does not take its answer away.
+    cx.update(|cx| {
+        cx.global_mut::<Session>().quitting = Some(quitting(false));
+        let outcome = end_quit(7, true, false, cx);
+        assert!(matches!(
+            outcome,
+            crate::application::shutdown::QuitPreserve::Reconfirm
+        ));
+        quit_held(7, cx);
+        assert!(is_quitting(cx), "the open question still belongs to a quit");
+    });
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
     );
+
+    // Don't Save covers the edit, not a note begun after it: their directory stays.
+    let changes = cx.read(|cx| {
+        let doc = shared.read(cx);
+        crate::workspace::close::Changes {
+            document: Some((doc.key, doc.edits.as_ref().unwrap().generation())),
+            note: None,
+        }
+    });
+    cx.update(|cx| {
+        let mut quit = quitting(true);
+        quit.answers.record(&changes);
+        cx.global_mut::<Session>().quitting = Some(quit);
+        shared.update(cx, |doc, cx| {
+            let mut note =
+                crate::pilot_edit::NoteDraft::new(0, page, [72., 80., 192., 118.], 18.).unwrap();
+            note.text = "Not asked about".into();
+            doc.set_note("tab", Some(note), cx);
+        });
+        finish_quit(false, cx);
+        // The windows are gone in this same turn, before any background job ends.
+        assert!(workspaces(cx).is_empty());
+        assert!(quit_ended(cx));
+    });
+    assert!(checkpoint::holds_unsaved_work(store.root(), "late-dir"));
     std::fs::remove_dir_all(root).unwrap();
 }
 
