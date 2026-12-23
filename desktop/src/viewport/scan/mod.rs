@@ -379,7 +379,7 @@ pub(super) struct Workspace {
     /// Why the last Clean up was refused.
     refused: Option<&'static str>,
     /// Virtualized thumbnail page rail state (PR-S14).
-    rail: ScanRail,
+    pub(in crate::viewport) rail: ScanRail,
     _preview: Option<Task<()>>,
 }
 
@@ -564,6 +564,8 @@ impl Viewer {
             return;
         };
         let focus = self.scan.focus.take().unwrap_or_else(|| cx.focus_handle());
+        self.scan.rail.stretched.clear();
+        self.retire_stretched();
         let page = self.page.max(1) as u32;
         self.scan = Workspace {
             open: true,
@@ -592,6 +594,8 @@ impl Viewer {
             });
         }
         let focus = self.scan.focus.take();
+        self.scan.rail.stretched.clear();
+        self.retire_stretched();
         self.scan = Workspace {
             focus,
             ..Default::default()
@@ -629,6 +633,8 @@ impl Viewer {
             return;
         };
         let focus = self.scan.focus.take().unwrap_or_else(|| cx.focus_handle());
+        self.scan.rail.stretched.clear();
+        self.retire_stretched();
         let page = self.page.max(1) as u32;
         self.scan = Workspace {
             open: true,

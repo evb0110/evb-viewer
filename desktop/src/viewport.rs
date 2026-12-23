@@ -2072,6 +2072,7 @@ impl Viewer {
     fn retire_stretched(&mut self) {
         let mut left = std::mem::take(&mut self.stretched.left);
         left.append(&mut self.rail.stretched.left);
+        left.append(&mut self.scan.rail.stretched.left);
         left.append(&mut self.quiet.shown.left);
         self.retire_unowned(left);
     }
@@ -2080,6 +2081,7 @@ impl Viewer {
     fn holds_picture(&self, image: &Arc<RenderImage>) -> bool {
         self.stretched.holds(image)
             || self.rail.stretched.holds(image)
+            || self.scan.rail.stretched.holds(image)
             || self.quiet.shown.holds(image)
     }
 
@@ -8551,5 +8553,133 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn class4_whole_page_base_survives_revision_rotation_and_scan_rail_fades_stretched(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ledger::{Ledger, Policy};
+        use crate::tiles::{PageReveal, TileKey, Tiles};
+
+        // 1. A whole-page base from a prior revision OR prior rotation still backs a partial
+        // zoomed-in stand-in when zooming out instead of painting a partial patch on white paper.
+        for (base_rev, base_rot, partial_rev, partial_rot, target_rev, target_rot) in [
+            ("r1", 0u16, "r2", 0u16, "r2", 0u16),
+            ("r1", 0u16, "r1", 90u16, "r1", 90u16),
+        ] {
+            let mut ledger = Ledger::new(Policy::CONSTRAINED);
+            let mut tiles: Tiles<u32> = Tiles::default();
+            let whole = TileKey {
+                document: 1,
+                page: 1,
+                revision: Arc::from(base_rev),
+                appearance: 0,
+                rotation: base_rot,
+                scale: 1000,
+                raster: (600, 800),
+                rect: [0, 0, 600, 800],
+            };
+            tiles.plan(vec![whole.clone()], &mut ledger);
+            let _ = tiles.next_request(1, &ledger);
+            let _ = tiles.delivered(1, true, &mut ledger);
+            tiles.uploaded(&whole, 10, &mut ledger);
+            tiles.painted(&whole, &mut ledger);
+            tiles.frame_painted(&mut ledger);
+
+            // Zoom in: only a partial corner tile is rendered at the new revision/rotation.
+            let partial = TileKey {
+                document: 1,
+                page: 1,
+                revision: Arc::from(partial_rev),
+                appearance: 0,
+                rotation: partial_rot,
+                scale: 4000,
+                raster: (2400, 3200),
+                rect: [0, 0, 512, 512],
+            };
+            tiles.plan(vec![partial.clone()], &mut ledger);
+            let _ = tiles.next_request(2, &ledger);
+            let _ = tiles.delivered(2, true, &mut ledger);
+            tiles.uploaded(&partial, 20, &mut ledger);
+            tiles.painted(&partial, &mut ledger);
+            tiles.frame_painted(&mut ledger);
+
+            // Zoom out to a new whole-page target while its tiles are still pending.
+            let target = TileKey {
+                document: 1,
+                page: 1,
+                revision: Arc::from(target_rev),
+                appearance: 0,
+                rotation: target_rot,
+                scale: 1200,
+                raster: (720, 960),
+                rect: [0, 0, 720, 960],
+            };
+            tiles.plan(vec![target.clone()], &mut ledger);
+            let page_keys = [target.clone()];
+            let PageReveal::StandIns(stand_ins) = tiles.reveal_page(&target, &page_keys) else {
+                panic!("expected StandIns while target is pending");
+            };
+            let ids: Vec<u32> = stand_ins.iter().map(|(_, v)| **v).collect();
+            assert_eq!(
+                ids,
+                vec![10, 20],
+                "whole-page base (10) must paint beneath partial stand-in (20) across revision/rotation change"
+            );
+        }
+
+        // 2. Scan Cleanup thumbnail rail keeps stretched thumbnails across widening and fades them cleanly.
+        let narrow = Bounds::new(point(px(0.), px(0.)), size(px(180.), px(600.)));
+        let wide = Bounds::new(point(px(0.), px(0.)), size(px(360.), px(600.)));
+        let deliver_all_rail = |viewer: &mut Viewer, mut seq: u64, px_size: u32| {
+            let doc = viewer.document.as_mut().unwrap();
+            while let Some(k) = doc.tiles.next_rail_request(seq, &viewer.ledger) {
+                let _ = doc.tiles.delivered(seq, true, &mut viewer.ledger);
+                let img = Arc::new(gpui::RenderImage::new([image::Frame::new(
+                    image::RgbaImage::new(px_size, px_size),
+                )]));
+                doc.tiles.uploaded(&k, img, &mut viewer.ledger);
+                doc.tiles.painted(&k, &mut viewer.ledger);
+                seq += 1;
+            }
+        };
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.prepare_scan_rail(narrow, 2.0, cx);
+            let narrow_key = viewer.scan.rail.items[0].key.clone().unwrap();
+            deliver_all_rail(viewer, 300, 4);
+            assert!(viewer.fade_scan_rail(2.0, cx).is_empty());
+            assert!(viewer.scan.rail.stretched.is_empty());
+
+            // Widen rail: narrow thumbnails are stretched and retained in scan.rail.stretched.
+            viewer.prepare_scan_rail(wide, 2.0, cx);
+            let wide_key = viewer.scan.rail.items[0].key.clone().unwrap();
+            assert_ne!(wide_key.raster, narrow_key.raster);
+            assert!(viewer.fade_scan_rail(2.0, cx).is_empty());
+            assert!(
+                !viewer.scan.rail.stretched.is_empty(),
+                "widening scan rail must hold stretched thumbnail until sharp replacement arrives"
+            );
+            let held = Arc::clone(&viewer.scan.rail.stretched.get_mut(1).unwrap().images[0].1);
+            assert!(viewer.holds_picture(&held));
+
+            // Deliver sharp wide thumbnails: fade starts cleanly and completes after SHARPEN_FADE.
+            deliver_all_rail(viewer, 400, 8);
+            let visible_count = viewer
+                .scan
+                .rail
+                .items
+                .iter()
+                .filter(|item| item.visible)
+                .count();
+            let start_fade = viewer.fade_scan_rail(2.0, cx);
+            assert_eq!(start_fade.len(), visible_count);
+            assert!(start_fade.iter().all(|(op, _)| *op == 1.0));
+            cx.background_executor().advance_clock(SHARPEN_FADE);
+            assert!(viewer.fade_scan_rail(2.0, cx).is_empty());
+            assert!(viewer.scan.rail.stretched.is_empty());
+            viewer.retire_stretched();
+            assert!(!viewer.holds_picture(&held));
+        });
     }
 }

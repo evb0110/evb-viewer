@@ -1,7 +1,7 @@
 //! Scan cleanup thumbnail rail: virtualization, filtering, badges, and page selection.
 
-use super::super::{Placed, Viewer, thumbnails};
-use super::{EditScope, SettingsTab, controls::short_mode_key};
+use super::super::{Placed, StretchedImages, Viewer, stretched::StretchedPictures, thumbnails};
+use super::{EditScope, PanelResize, SettingsTab, controls::short_mode_key};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -36,12 +36,12 @@ pub(super) const SCAN_RAIL_MIN_THUMB: f64 = 24.0;
 
 /// One mounted virtualized row in the scan-cleanup thumbnail rail (PR-S14).
 #[derive(Clone)]
-pub(super) struct ScanRailItem {
+pub(in crate::viewport) struct ScanRailItem {
     pub(super) page: u32,
     pub(super) position: usize,
     pub(super) bounds: Bounds<Pixels>,
-    pub(super) visible: bool,
-    pub(super) key: Option<TileKey>,
+    pub(in crate::viewport) visible: bool,
+    pub(in crate::viewport) key: Option<TileKey>,
 }
 
 #[derive(Clone, Copy)]
@@ -124,13 +124,13 @@ pub(super) fn scan_rail_caption_color(theme: &Theme) -> gpui::Hsla {
 
 /// Virtualized scan-cleanup thumbnail rail state (PR-S14).
 #[derive(Default)]
-pub(super) struct ScanRail {
+pub(in crate::viewport) struct ScanRail {
     pub(super) scroll: f32,
     pub(super) followed_page: u32,
     pub(super) needs_review_only: bool,
     pub(super) origin: Point<Pixels>,
     pub(super) shown: Option<Bounds<Pixels>>,
-    pub(super) items: Vec<ScanRailItem>,
+    pub(in crate::viewport) items: Vec<ScanRailItem>,
     pub(super) wanted_visible: Vec<TileKey>,
     pub(super) wanted_overscan: Vec<TileKey>,
     /// `(page, row_top, thumb_height)` for each currently displayed page.
@@ -139,6 +139,10 @@ pub(super) struct ScanRail {
     pub(super) thumb_drag: Option<f64>,
     /// Last laid-out inner width in quarter-pixels, for width-only scroll anchoring (A4/Q97).
     pub(super) inner_quarter_px: u32,
+    /// Stepped raster width bucket held across sash drags so widening never thrashes.
+    pub(super) raster_w: Option<u32>,
+    /// Stretched stand-in thumbnails kept across width increases until sharp ones cross-fade in.
+    pub(in crate::viewport) stretched: StretchedPictures<TileKey>,
     /// Displayed page sequence for the last layout, so width-only anchoring only runs when unchanged.
     pub(super) displayed_pages: Vec<u32>,
 }
@@ -333,8 +337,7 @@ impl Viewer {
         &self,
         page: u32,
         extra_rotation: u16,
-        inner: f64,
-        scale_factor: f32,
+        bucket_w: u32,
     ) -> Option<TileKey> {
         let index = page.checked_sub(1)? as usize;
         let page_box = self.pages().get(index)?;
@@ -342,15 +345,15 @@ impl Viewer {
         if turned_w <= 0.0 || turned_h <= 0.0 {
             return None;
         }
-        let sf = f64::from(scale_factor);
-        let tile_cap = self.options.tile.max(thumbnails::RASTER_WIDTH_BUCKET);
-        let bucket_w = thumbnails::raster_width_bucket(inner, sf).min(tile_cap);
+        let max_w = thumbnails::MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
+        let max_h = thumbnails::MAX_THUMBNAIL_RASTER_HEIGHT_PX.max(self.options.tile);
+        let bucket_w = bucket_w.clamp(thumbnails::RASTER_WIDTH_BUCKET, max_w);
         let mut scale = f64::from(bucket_w) / turned_w;
         let mut pixel_w = bucket_w;
         let mut pixel_h = (turned_h * scale).round().max(1.0) as u32;
-        if pixel_h > tile_cap {
-            scale = f64::from(tile_cap) / turned_h;
-            pixel_h = tile_cap;
+        if pixel_h > max_h {
+            scale = f64::from(max_h) / turned_h;
+            pixel_h = max_h;
             pixel_w = (turned_w * scale).round().max(1.0) as u32;
         }
         let placed = Placed {
@@ -361,14 +364,42 @@ impl Viewer {
             rotation: (page_box.rotation + extra_rotation) % 360,
         };
         let full = [0, 0, i64::from(pixel_w), i64::from(pixel_h)];
-        tiles::grid(pixel_w, pixel_h, full, tile_cap)
+        let single_tile = pixel_w.max(pixel_h).max(self.options.tile);
+        tiles::grid(pixel_w, pixel_h, full, single_tile)
             .first()
             .and_then(|rect| self.key(&placed, *rect))
     }
 
+    /// Stretched scan-rail thumbnails to cross-fade over sharp replacements.
+    pub(in crate::viewport) fn fade_scan_rail(
+        &mut self,
+        scale_factor: f32,
+        cx: &App,
+    ) -> Vec<(f32, StretchedImages)> {
+        let Some(document) = &self.document else {
+            return Vec::new();
+        };
+        let rows: std::collections::HashMap<_, _> = self
+            .scan
+            .rail
+            .items
+            .iter()
+            .filter_map(|item| {
+                let key = item.key.as_ref().filter(|_| item.visible)?;
+                let (shown, image) = document.tiles.thumbnail_image(key)?;
+                let width = f32::from(item.bounds.size.width) * scale_factor;
+                let enlarged = shown.raster != key.raster && width > shown.raster.0 as f32;
+                let same = shown.same_picture(key) && !cx.reduce_motion();
+                same.then_some((item.page as usize, (item.bounds, shown, image, enlarged)))
+            })
+            .collect();
+        let now = cx.background_executor().now();
+        self.scan.rail.stretched.fade_thumbnails(rows, now)
+    }
+
     /// Virtualizes the scan-cleanup thumbnail rail and plans its thumbnails onto B4's
     /// dedicated thumbnail render lane (PR-S14).
-    pub(super) fn prepare_scan_rail(
+    pub(in crate::viewport) fn prepare_scan_rail(
         &mut self,
         bounds: Bounds<Pixels>,
         scale_factor: f32,
@@ -443,6 +474,24 @@ impl Viewer {
         self.scan.rail.content_height = tops.last().map_or(0.0, |&(_, top, height)| {
             top + ScanRail::row_total_height(height) + f64::from(SCAN_RAIL_TOP)
         });
+        let prev_quarter_px = self.scan.rail.inner_quarter_px;
+        let max_w = thumbnails::MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
+        let live_bucket_w =
+            thumbnails::raster_width_bucket(inner, f64::from(scale_factor)).min(max_w);
+        let resizing = self
+            .scan
+            .resizing_panel
+            .is_some_and(|(which, _, _)| which == PanelResize::PageList);
+        let widening = prev_quarter_px != 0 && prev_quarter_px < inner_quarter_px;
+        let request_bucket_w = thumbnails::next_rail_raster_width(
+            self.scan.rail.raster_w,
+            live_bucket_w,
+            max_w,
+            resizing,
+            widening,
+        );
+        self.scan.rail.raster_w = Some(request_bucket_w);
+
         self.scan.rail.tops = tops;
         self.scan.rail.inner_quarter_px = inner_quarter_px;
         self.scan.rail.displayed_pages = displayed;
@@ -510,7 +559,7 @@ impl Viewer {
             let in_render_band = render_range.contains(&position);
             let extra_rot = options.page(page).rotation_degrees;
             let key = if in_render_band {
-                self.scan_thumbnail_key_for(page, extra_rot, inner, scale_factor)
+                self.scan_thumbnail_key_for(page, extra_rot, request_bucket_w)
             } else {
                 None
             };
@@ -1308,11 +1357,23 @@ impl Viewer {
                                     cx.notify();
                                 }
                             });
+                            let fading = entity
+                                .update(cx, |viewer, cx| viewer.fade_scan_rail(scale_factor, cx))
+                                .into_iter()
+                                .map(|(opacity, images)| {
+                                    super::super::fading_picture(
+                                        opacity, images, bounds, window, cx,
+                                    )
+                                })
+                                .collect::<Vec<_>>();
+                            if !fading.is_empty() {
+                                window.request_animation_frame();
+                            }
                             let rows = entity.update(cx, |viewer, cx| rows(viewer, cx));
-                            thumbnails::rows_layer(rows, bounds, window, cx)
+                            (thumbnails::rows_layer(rows, bounds, window, cx), fading)
                         }
                     },
-                    move |bounds, mut rows, window, cx| {
+                    move |bounds, (mut rows, fading), window, cx| {
                         let mut painted = Vec::new();
                         {
                             let viewer = entity.read(cx);
@@ -1404,6 +1465,9 @@ impl Viewer {
                                     ));
                                 }
                             }
+                        }
+                        for mut picture in fading {
+                            picture.paint(window, cx);
                         }
                         if !painted.is_empty() || !entity.read(cx).closing.is_empty() {
                             let dropped = entity

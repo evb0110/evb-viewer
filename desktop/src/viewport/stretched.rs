@@ -84,3 +84,39 @@ impl<P> StretchedPictures<P> {
         self.pages.is_empty()
     }
 }
+
+impl StretchedPictures<crate::tiles::TileKey> {
+    /// Shared fade transition for thumbnail rails (reader Pages rail and Scan Cleanup rail):
+    /// holds enlarged stand-in pictures until sharp replacements arrive, then cross-fades out.
+    pub(super) fn fade_thumbnails(
+        &mut self,
+        rows: std::collections::HashMap<
+            usize,
+            (
+                gpui::Bounds<gpui::Pixels>,
+                &crate::tiles::TileKey,
+                &Arc<RenderImage>,
+                bool,
+            ),
+        >,
+        now: Instant,
+    ) -> Vec<(f32, StretchedImages)> {
+        let fading = self.fade(now, |page, stretched| {
+            let Some((bounds, key, image, enlarged)) = rows.get(&page) else {
+                return false;
+            };
+            stretched.sharp |= !enlarged;
+            stretched.images[0].0 = *bounds;
+            stretched.sharp
+                && stretched.place.same_picture(key)
+                && !Arc::ptr_eq(&stretched.images[0].1, image)
+        });
+        for (page, (bounds, key, image, enlarged)) in rows {
+            if enlarged && self.get_mut(page).is_none() {
+                let images = vec![(bounds, Arc::clone(image))];
+                self.keep(page, key.clone(), images);
+            }
+        }
+        fading
+    }
+}
