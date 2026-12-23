@@ -66,6 +66,7 @@ export const DOCS_INPUTS = ['docs/**', '**/*.md'] as const satisfies readonly st
 export const DESKTOP_NATIVE_OWN_INPUTS = ['desktop/**'] as const satisfies readonly string[];
 
 export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
+    'packages/contracts/text_markup_stroke.rs',
     'public/fonts/annotation/**',
     'packages/i18n-app/messages/**',
     'packages/i18n-app/locales.ts',

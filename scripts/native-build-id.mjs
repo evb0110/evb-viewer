@@ -36,6 +36,7 @@ export function getNativeExternalBuildInputs(crateName) {
             'public/fonts/annotation/NotoSansSyriac-Regular.ttf',
             'public/fonts/annotation/DejaVuSans.ttf',
             'packages/contracts/annotationFontCoverage.json',
+            'packages/contracts/text_markup_stroke.rs',
         );
     }
     return inputs;

@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 mod eraser;
 mod placement;
 mod settling;
+#[path = "../../../packages/contracts/text_markup_stroke.rs"]
+mod strokes;
 pub(super) use eraser::Eraser;
 pub(super) use settling::Settling;
 
@@ -1211,12 +1213,6 @@ impl Placed {
     }
 }
 
-fn lerp(start: Point<Pixels>, end: Point<Pixels>, at: f32) -> Point<Pixels> {
-    let (x0, y0) = (f32::from(start.x), f32::from(start.y));
-    let (x1, y1) = (f32::from(end.x), f32::from(end.y));
-    point(px(x0 + (x1 - x0) * at), px(y0 + (y1 - y0) * at))
-}
-
 fn distance(a: Point<Pixels>, b: Point<Pixels>) -> f32 {
     let (dx, dy) = (f32::from(b.x - a.x), f32::from(b.y - a.y));
     (dx * dx + dy * dy).sqrt()
@@ -1357,43 +1353,46 @@ fn paint_entity(
             let Some(ink) = color(entity.fields.get("color"), opacity * alpha) else {
                 return;
             };
-            for line in lines {
-                let [tl, tr, br, bl] = placed.corners(line);
-                let height = distance(tl, bl);
-                let width = (height / 14.).max(1.0);
-                match subtype {
-                    "Underline" => stroke_path(
-                        window,
-                        &[lerp(tl, bl, 0.9), lerp(tr, br, 0.9)],
-                        width,
-                        false,
-                        ink,
-                    ),
-                    "StrikeOut" => stroke_path(
-                        window,
-                        &[lerp(tl, bl, 0.5), lerp(tr, br, 0.5)],
-                        width,
-                        false,
-                        ink,
-                    ),
-                    "Squiggly" => {
-                        let (low, high) = (lerp(tl, bl, 0.95), lerp(tl, bl, 0.8));
-                        let (low_end, high_end) = (lerp(tr, br, 0.95), lerp(tr, br, 0.8));
-                        let steps =
-                            (distance(tl, tr) / (height / 4.).max(2.)).ceil().max(2.) as usize;
-                        let wave: Vec<Point<Pixels>> = (0..=steps)
-                            .map(|i| {
-                                let at = i as f32 / steps as f32;
-                                if i % 2 == 1 {
-                                    lerp(high, high_end, at)
-                                } else {
-                                    lerp(low, low_end, at)
-                                }
-                            })
-                            .collect();
-                        stroke_path(window, &wave, width, false, ink);
+            if !matches!(subtype, "Underline" | "StrikeOut" | "Squiggly") {
+                for line in lines {
+                    fill(window, &placed.corners(line), ink);
+                }
+                return;
+            }
+            let quads = lines.into_iter().map(|r| {
+                let (l, t, right, bottom) = (r.left, r.top, r.left + r.width, r.top + r.height);
+                [[l, t], [right, t], [l, bottom], [right, bottom]].map(|p| {
+                    let [x, y] = pdf_point(placed.page, p);
+                    (x, y)
+                })
+            });
+            let [a, b, c, d, e, f] = placed.placement.matrix;
+            let project = |(x, y)| {
+                point(
+                    px((a * x + c * y + e) as f32),
+                    px((b * x + d * y + f) as f32),
+                )
+            };
+            for stroke in strokes::strokes(subtype, quads) {
+                let mut path = PathBuilder::default().with_style(gpui::PathStyle::Stroke(
+                    gpui::StrokeOptions {
+                        line_width: stroke.width as f32 * placed.scale(),
+                        line_cap: gpui::LineCap::Round,
+                        line_join: gpui::LineJoin::Round,
+                        ..Default::default()
+                    },
+                ));
+                path.move_to(project(stroke.start));
+                for segment in stroke.segments() {
+                    match segment {
+                        strokes::Segment::Line(end) => path.line_to(project(end)),
+                        strokes::Segment::Curve(a, b, end) => {
+                            path.cubic_bezier_to(project(end), project(a), project(b))
+                        }
                     }
-                    _ => fill(window, &[tl, tr, br, bl], ink),
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, ink);
                 }
             }
         }
