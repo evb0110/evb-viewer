@@ -6,7 +6,7 @@ use evb_native_support::job::{Host, Input};
 use std::{io::Write, path::Path};
 
 #[cfg(not(target_family = "wasm"))]
-const MAX_PARALLEL_BATCH_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PARALLEL_BATCH_BYTES: u64 = 64 * 1024 * 1024;
 #[cfg(not(target_family = "wasm"))]
 const MAX_PARALLEL_BATCH_ITEMS: usize = 8;
 
@@ -34,6 +34,7 @@ pub fn write_images(
             if batch_limit > 1 && names.len() > 1 {
                 use rayon::prelude::*;
                 let mut offset = 0usize;
+                let mut pending = None;
                 while offset < names.len() {
                     if name_has_extension(&names[offset], &["tif", "tiff"]) {
                         let index = first + offset;
@@ -59,7 +60,7 @@ pub fn write_images(
                     // the calling thread, decode/encode them in parallel, then
                     // write pages and report progress in exact input order.
                     let mut batch: Vec<(usize, &str, Vec<u8>)> = Vec::with_capacity(batch_limit);
-                    let mut batch_bytes = 0usize;
+                    let mut batch_bytes = 0u64;
                     let mut deferred_load_err: Option<Box<dyn std::error::Error>> = None;
                     while offset < names.len() && batch.len() < batch_limit {
                         let name = &names[offset];
@@ -80,20 +81,41 @@ pub fn write_images(
                             )));
                             break;
                         }
-                        let len_usize = len as usize;
                         if !batch.is_empty()
-                            && batch_bytes.saturating_add(len_usize) > MAX_PARALLEL_BATCH_BYTES
+                            && batch_bytes.saturating_add(len) > MAX_PARALLEL_BATCH_BYTES
                         {
                             break;
                         }
-                        let data = match host.input(index) {
-                            Ok(data) => data,
-                            Err(err) => {
-                                deferred_load_err = Some(err.into());
-                                break;
-                            }
+                        let (data, charge) = if let Some(next) = pending.take() {
+                            next
+                        } else {
+                            let data = match host.input(index) {
+                                Ok(data) => data,
+                                Err(err) => {
+                                    deferred_load_err = Some(err.into());
+                                    break;
+                                }
+                            };
+                            let working = if name_has_extension(name, &["png"]) {
+                                image::estimate_image_bytes_decode_bytes(
+                                    "png",
+                                    &data,
+                                    image::PdfImageCompression::Auto,
+                                    DEFAULT_MAX_IMAGE_PIXELS,
+                                )
+                            } else {
+                                0
+                            };
+                            let charge = (data.len() as u64).saturating_add(working);
+                            (data, charge)
                         };
-                        batch_bytes = batch_bytes.saturating_add(data.len());
+                        if !batch.is_empty()
+                            && batch_bytes.saturating_add(charge) > MAX_PARALLEL_BATCH_BYTES
+                        {
+                            pending = Some((data, charge));
+                            break;
+                        }
+                        batch_bytes = batch_bytes.saturating_add(charge);
                         batch.push((index, name.as_str(), data));
                         offset += 1;
                     }

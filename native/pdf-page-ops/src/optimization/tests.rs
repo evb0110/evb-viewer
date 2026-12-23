@@ -266,3 +266,75 @@ fn parallel_raster_replace_matches_sequential_bytes_and_keeps_progress_monotonic
     assert_pdf_eq(&outputs[0].1, &outputs[1].1);
     Ok(())
 }
+
+#[test]
+fn custom_color_respects_the_selected_scope() -> Result<()> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("optimize-colors-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&root)?;
+    for (scope, color, scan, expected_bits) in [
+        ("embeddedImagesOnly", "blackAndWhite", false, None),
+        ("embeddedImagesOnly", "grayscale", false, Some(8)),
+        ("all", "grayscale", false, Some(8)),
+        ("all", "blackAndWhite", true, Some(1)),
+    ] {
+        let name = if scan {
+            "optimize-searchable-ccitt.pdf"
+        } else {
+            "optimize-typeset-photo.pdf"
+        };
+        let host = Fixture {
+            bytes: fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures")
+                    .join(name),
+            )?,
+            root: root.clone(),
+        };
+        let options = serde_json::from_value(json!({
+            "preset": "custom",
+            "settings": {"mode":"lossy", "scope":scope, "colorMode":color, "maxDpi":150}
+        }))?;
+        let result = optimize(&host, &options);
+        if let Some(bits) = expected_bits {
+            assert_eq!(result?.outcome, OptimizeOutcome::Ready);
+            let file = root.join("output");
+            let pdf = Document::load(&file)?;
+            let images: Vec<_> = pdf
+                .objects
+                .values()
+                .filter_map(|obj| obj.as_stream().ok().map(|s| &s.dict))
+                .filter(|dict| {
+                    dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Image")
+                })
+                .collect();
+            assert!(!images.is_empty());
+            for image in images {
+                assert_eq!(image.get(b"BitsPerComponent")?.as_i64()?, bits);
+                assert_eq!(image.get(b"ColorSpace")?.as_name()?, b"DeviceGray");
+            }
+            let mark = if scan {
+                "Synthetic searchable scan page 1"
+            } else {
+                "A typeset book"
+            };
+            assert!(pdf.extract_text(&[1])?.contains(mark));
+            fs::remove_file(file)?;
+        } else {
+            assert!(
+                result.is_err(),
+                "embedded-only bilevel must not publish 8-bit grayscale: {result:?}"
+            );
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<NativeError>().map(|err| err.code),
+                Some(NativeErrorCode::InvalidRequest)
+            );
+            assert!(host.scratch("output")?.is_none());
+        }
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

@@ -93,6 +93,14 @@ fn recompress(
 /// Two ticks per page (render, assemble), then images, rewrite, validation and completion.
 pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
     let settings = options.resolve();
+    if settings.scope == OptimizeScope::EmbeddedImagesOnly
+        && settings.color_mode == OptimizeColor::BlackAndWhite
+    {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "Black and white (1-bit) is unavailable for embedded images only. Choose grayscale or change the scope.",
+        ));
+    }
     let original_bytes = host.input_len(0)?;
     if original_bytes > MAX_ENCODED_PDF_BYTES as u64 {
         if settings.mode == OptimizeMode::Lossy {

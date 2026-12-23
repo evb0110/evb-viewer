@@ -163,18 +163,23 @@ pub(crate) fn estimate_image_bytes_decode_bytes(
             let pixels = u64::from(meta.width).saturating_mul(u64::from(meta.height));
             match compression {
                 PdfImageCompression::Auto => {
-                    if meta.transparency.is_some()
-                        || matches!(
-                            meta.color_type,
-                            PngColorType::Indexed | PngColorType::GrayAlpha8 | PngColorType::Rgba8
-                        )
-                    {
-                        // Compositing onto white decodes into a 3 Bpp RGB buffer and may
-                        // also allocate a 1 Bpp grayscale copy while RGB is still live.
-                        pixels.saturating_mul(4)
-                    } else {
-                        // Fast IDAT passthrough allocates only the compressed IDAT bytes.
+                    if meta.idat_passthrough {
                         bytes.len() as u64
+                    } else {
+                        // The decoder may hold the IDAT and a reconstructed
+                        // PNG while expanding four channels. Conversion may
+                        // then hold those samples, RGB and gray together.
+                        let profile = meta.icc_profile.as_ref().map_or(0, |p| p.len() as u64);
+                        let expanded = pixels.saturating_mul(4);
+                        let decode = expanded
+                            .saturating_add(expanded.max((bytes.len() as u64).saturating_mul(4)))
+                            .saturating_add(profile);
+                        decode.max(estimate_decoded_raster_encode_peak_bytes(
+                            meta.width,
+                            meta.height,
+                            profile,
+                            compression,
+                        ))
                     }
                 }
                 PdfImageCompression::Jpeg { .. }
