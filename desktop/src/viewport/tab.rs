@@ -1473,11 +1473,16 @@ impl Viewer {
         self.tab.cold = None;
         self.remember(cx);
         let discard = self.unsaved(cx);
+        self.discard_open_note(cx);
+        self.close_document(discard, cx);
+    }
+
+    /// Drops an open note composition whose discard the user already confirmed.
+    pub(crate) fn discard_open_note(&mut self, cx: &mut Context<Self>) {
         if self.editor.composing() {
             self.editor = super::editor::Editor::default();
             self.sync_note(cx);
         }
-        self.close_document(discard, cx);
     }
 
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.

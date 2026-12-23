@@ -3113,6 +3113,42 @@ impl WorkspaceWindow {
         }
     }
 
+    /// Retires only the unsaved edits and note drafts that `answers` explicitly confirmed
+    /// discarding, leaving unrefused work and window checkpoints on disk for recovery.
+    pub(super) fn discard_confirmed_for_quit(
+        &mut self,
+        answers: &Confirmations,
+        cx: &mut Context<Self>,
+    ) {
+        for tab in self.model.tabs() {
+            let Some(viewer) = self.tabs.get(&tab).cloned() else {
+                continue;
+            };
+            let note_confirmed = viewer
+                .read(cx)
+                .unsaved_note_draft(cx)
+                .is_some_and(|note| answers.covers_note(&tab, &note));
+            if note_confirmed {
+                viewer.update(cx, |viewer, cx| viewer.discard_open_note(cx));
+            }
+            let Some(shared) = viewer.read(cx).shared().cloned() else {
+                continue;
+            };
+            let should_retire = {
+                let doc = shared.read(cx);
+                let doc_confirmed = doc
+                    .edits
+                    .as_ref()
+                    .filter(|edits| edits.dirty())
+                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
+                doc_confirmed || (note_confirmed && !doc.unsaved())
+            };
+            if should_retire {
+                shared.update(cx, |doc, cx| doc.discard_for_restart(cx));
+            }
+        }
+    }
+
     fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if session::is_quitting(cx) {
             return false;
