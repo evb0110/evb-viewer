@@ -255,12 +255,11 @@ pub(crate) fn build_text_box_appearance_pdf(
             .text_box
             .original_appearance
             .as_ref()
-            .is_some_and(|a| a.source_annotation_id.is_some())
+            .is_some_and(|a| a.source_annotation_id.is_some() && a.source_graph.is_none())
             || !names.insert(input.text_box.stable_key.clone())
         {
             return Err(
-                "Text box appearance input must have unique keys and inline or derived paint"
-                    .into(),
+                "Text box appearance input must have unique keys and resolved paint".into(),
             );
         }
         if let Some(source) = &input.source {

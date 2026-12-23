@@ -1929,9 +1929,7 @@ impl Viewer {
                 }
                 let show_original_boxes = shown_matches_page
                     && rotation_matches
-                    && (options.preserve_original_quality
-                        || self.scan.drag.is_some()
-                        || crop_focus.is_some());
+                    && self.scan_original_boxes_shown(&options);
                 let (original_image, (orig_w, orig_h)) = (shown.original.clone(), shown.turned);
                 let zoom = self.scan.zoom;
                 let pan = self.scan.pan;

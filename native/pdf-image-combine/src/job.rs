@@ -55,7 +55,8 @@ fn decoded_image_weight(name: &str, data: &[u8], max_pixels: u64) -> u64 {
             image::PdfImageCompression::Auto,
             max_pixels,
         )
-        .max(data.len() as u64)
+        // The packed bytes stay in memory next to the unpacked ones.
+        .saturating_add(data.len() as u64)
     }
 }
 

@@ -85,6 +85,7 @@ fn validate(data: &[u8], expected_pages: u32) -> Result<Vec<String>> {
 fn recompress(
     input: &mut Vec<u8>,
     instructions: RecompressImagesFile,
+    workers: usize,
     check_cancel: impl Fn() -> Result<()>,
 ) -> Result<PassReport> {
     let mut pdf = SourcePdf::open_append_base(input.as_slice(), input.len() as u64)?;
@@ -94,6 +95,7 @@ fn recompress(
         Some(&pdf as StructuralSource),
         &instructions,
         MAX_PIN_TRAVERSAL_NODES,
+        workers,
         check_cancel,
     )?;
     if report.changed {
@@ -105,6 +107,14 @@ fn recompress(
 /// Two ticks per page (render, assemble), then images, rewrite, validation and completion.
 pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
     let settings = options.resolve();
+    if settings.scope == OptimizeScope::EmbeddedImagesOnly
+        && settings.color_mode == OptimizeColor::BlackAndWhite
+    {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "Black and white (1-bit) is unavailable for embedded images only. Choose grayscale or change the scope.",
+        ));
+    }
     let original_bytes = host.input_len(0)?;
     if original_bytes > MAX_ENCODED_PDF_BYTES as u64 {
         if settings.raster() {
@@ -195,7 +205,7 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
             strip_thumbnails: metadata && settings.strip_thumbnails,
             strip_pdfa: metadata && strip_pdfa,
         };
-        let report = recompress(&mut input, instructions, || {
+        let report = recompress(&mut input, instructions, host.workers(), || {
             Ok(host.progress(total - 3, total)?)
         })?;
         if !lossless && !report.has_remaining_lossless_candidates {
@@ -379,6 +389,7 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
             Some(&pdf as StructuralSource),
             &instructions,
             MAX_PIN_TRAVERSAL_NODES,
+            host.workers(),
             || Ok(host.progress(total - 3, total)?),
         )?;
         if !report.has_remaining_lossless_candidates {
@@ -417,6 +428,7 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
             Some(&pdf2 as StructuralSource),
             &instructions,
             MAX_PIN_TRAVERSAL_NODES,
+            host.workers(),
             || Ok(host.progress(total - 3, total)?),
         )?;
         diagnostics.record_pass(&mut changed, &report);
@@ -433,6 +445,7 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
             Some(&pdf as StructuralSource),
             &instructions,
             MAX_PIN_TRAVERSAL_NODES,
+            host.workers(),
             || Ok(host.progress(total - 3, total)?),
         )?;
         diagnostics.record_pass(&mut changed, &report);

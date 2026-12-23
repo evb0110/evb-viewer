@@ -2,7 +2,7 @@ export default {
     app: {
         title: 'EVB Viewer',
         description:
-            'Herramientas sin conexión para limpiar escaneos sin procesar y archivos DjVu, hacer OCR, añadir anotaciones y exportar PDF en macOS, Windows y Linux. Gratis y con licencia MIT.',
+            'Herramientas sin conexión para limpiar escaneos sin procesar y archivos DjVu, hacer OCR, añadir anotaciones y exportar PDF en el navegador y en macOS, Windows, Linux y Android. Gratis y con licencia MIT.',
         seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
@@ -85,11 +85,9 @@ export default {
     home: {
         seo: {
             title: 'Aplicación web de EVB Viewer y descargas de escritorio',
-            androidDescription:
+            description:
                 'Usa EVB Viewer en la web o descárgalo para Android, macOS, Windows o Linux. Abre documentos escaneados, aplica OCR y guarda PDF con texto buscable.',
             ogTitle: 'EVB Viewer para trabajo documental en web y escritorio',
-            ogDescription:
-                'Convierte escaneos sin procesar y archivos DjVu en PDF buscables y anotables con limpieza, OCR, anotación y exportación sin conexión en macOS, Windows y Linux. Gratis y con licencia MIT.',
         },
         hero: {
             lede: 'EVB Viewer limpia escaneos sin procesar y archivos DjVu, reconoce su texto y guarda PDF con búsqueda y anotaciones. Funciona sin conexión en macOS, Windows y Linux, y es gratuito con licencia MIT.',

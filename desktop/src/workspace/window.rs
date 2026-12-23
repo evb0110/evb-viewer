@@ -473,13 +473,12 @@ fn pane_title_row_reserve_end(
 
 /// The length a split shares between its two sides, and the length each side gets. The layout puts
 /// edges on device pixels, so the lengths are whole ones.
-fn split_lengths(ratio: f64, length: Pixels, window: &Window) -> (f64, Pixels, Pixels) {
-    let gap = window.pixel_snap(px(ui::Sash::GAP));
-    let available = f64::from(f32::from(length - gap)).max(0.0);
+pub(super) fn split_lengths(ratio: f64, length: Pixels, window: &Window) -> (f64, Pixels, Pixels) {
+    let free = (length - window.pixel_snap(px(ui::Sash::GAP))).max(px(0.));
+    let available = f64::from(free);
     let share = Node::clamp_ratio_for_size(ratio, available) as f32;
-    let first = window.pixel_snap(px(available as f32 * share));
-    let second = length - first - gap;
-    (available, first, second.max(px(0.)))
+    let first = window.pixel_snap(free * share).min(free);
+    (available, first, free - first)
 }
 
 fn window_options(frame: Frame, cx: &App) -> WindowOptions {
@@ -2850,27 +2849,25 @@ impl WorkspaceWindow {
     }
 
     #[cfg(test)]
-    pub(super) fn split_divider_center_for_test(&self, split_id: &str) -> Option<Point<Pixels>> {
+    pub(super) fn split_divider_center_for_test(
+        &self,
+        split_id: &str,
+        window: &Window,
+    ) -> Option<Point<Pixels>> {
         let (orientation, bounds) = self.split_bounds.get(split_id)?;
         let ratio = self.model.layout.ratio(split_id)?;
         let horizontal = matches!(orientation, Orientation::Horizontal);
         let axis = if horizontal {
-            f64::from(bounds.size.width)
+            bounds.size.width
         } else {
-            f64::from(bounds.size.height)
+            bounds.size.height
         };
-        let available = (axis - f64::from(ui::Sash::GAP)).max(0.0);
-        let share = Node::clamp_ratio_for_size(ratio, available) as f32;
+        let (_, first, _) = split_lengths(ratio, axis, window);
+        let half_sash = window.pixel_snap(px(ui::Sash::GAP)) * 0.5;
         let center = if horizontal {
-            point(
-                bounds.origin.x + px(available as f32 * share) + px(ui::Sash::GAP * 0.5),
-                bounds.origin.y + bounds.size.height * 0.5,
-            )
+            point(bounds.origin.x + first + half_sash, bounds.center().y)
         } else {
-            point(
-                bounds.origin.x + bounds.size.width * 0.5,
-                bounds.origin.y + px(available as f32 * share) + px(ui::Sash::GAP * 0.5),
-            )
+            point(bounds.center().x, bounds.origin.y + first + half_sash)
         };
         Some(center)
     }
@@ -3839,7 +3836,12 @@ impl WorkspaceWindow {
                             .min_w_0()
                             .child(self.top_strips_element(first, first_width, window, cx)),
                     )
-                    .child(div().flex_none().w(px(ui::Sash::GAP)).bg(theme.border))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(window.pixel_snap(px(ui::Sash::GAP)))
+                            .bg(theme.border),
+                    )
                     .child(div().flex_1().min_w_0().child(self.top_strips_element(
                         second,
                         second_width,
@@ -4873,7 +4875,16 @@ impl WorkspaceWindow {
                     .size_full()
                     .child(bounds)
                     .child(first)
-                    .child(ui::Sash::placeholder(sash_axis))
+                    .child({
+                        // The same whole device pixels `split_lengths` leaves free.
+                        let gap = window.pixel_snap(px(ui::Sash::GAP));
+                        let placeholder = ui::Sash::placeholder(sash_axis);
+                        if horizontal {
+                            placeholder.w(gap)
+                        } else {
+                            placeholder.h(gap)
+                        }
+                    })
                     .child(second)
                     .child(divider)
                     .into_any_element()

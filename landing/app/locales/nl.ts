@@ -2,7 +2,7 @@ export default {
     app: {
         title: 'EVB Viewer',
         description:
-            'Offlinegereedschap om ruwe scans en DjVu-bestanden op te schonen, OCR uit te voeren, annotaties toe te voegen en PDF-bestanden te exporteren op macOS, Windows en Linux. Gratis en onder de MIT-licentie.',
+            'Offlinegereedschap om ruwe scans en DjVu-bestanden op te schonen, OCR uit te voeren, annotaties toe te voegen en PDF-bestanden te exporteren in de browser en op macOS, Windows, Linux en Android. Gratis en onder de MIT-licentie.',
         seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
@@ -85,11 +85,9 @@ export default {
     home: {
         seo: {
             title: 'EVB Viewer web-app en desktopdownloads',
-            androidDescription:
+            description:
                 'Gebruik EVB Viewer op het web of download het voor Android, macOS, Windows of Linux. Open scans, voer OCR uit en sla doorzoekbare pdf’s op.',
             ogTitle: 'EVB Viewer voor documentwerk op web en desktop',
-            ogDescription:
-                'Zet ruwe scans en DjVu-bestanden om in doorzoekbare en annoteerbare PDF-bestanden met offline opschoning, OCR, annotaties en export op macOS, Windows en Linux. Gratis en onder de MIT-licentie.',
         },
         hero: {
             lede: 'EVB Viewer schoont ruwe scans en DjVu-bestanden op, herkent hun tekst en slaat doorzoekbare PDF’s met annotaties op. Het werkt offline op macOS, Windows en Linux, is gratis en heeft een MIT-licentie.',

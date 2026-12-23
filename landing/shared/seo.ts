@@ -2,7 +2,10 @@ const DEFAULT_SITE_URL = 'https://evb-viewer.com';
 const DEFAULT_WEB_APP_URL = 'https://web.evb-viewer.com';
 const DEFAULT_GITHUB_OWNER = 'evb0110';
 const DEFAULT_GITHUB_REPO = 'evb-viewer';
-export const SEO_IMAGE_PATH = '/evb-viewer-seo.png';
+const CHROME_WEB_STORE_URL = 'https://chromewebstore.google.com/detail/evb-viewer/emheppcmboellngecbpoclbkhoonkaem';
+export const SEO_IMAGE_PATH = '/evb-viewer-og.png';
+export const SEO_IMAGE_WIDTH = 1200;
+export const SEO_IMAGE_HEIGHT = 630;
 
 export interface ILandingLlmsTxtOptions {
     readonly siteUrl: string;
@@ -63,6 +66,7 @@ export function buildLandingLlmsTxt(options: ILandingLlmsTxtOptions): string {
         '## Site pages',
         '',
         `- [Home and installers](${buildAbsoluteUrl(siteUrl, '/')}): Overview and platform downloads for macOS, Windows, Linux, Android, and browser.`,
+        `- [Chrome extension](${CHROME_WEB_STORE_URL}): Open PDF and DjVu links from Chrome in EVB Viewer.`,
         `- [Web app](${webAppUrl}): Run the same PDF, DjVu, scan-cleanup, and OCR workspace in a browser tab with no install or account.`,
         `- [Features](${buildAbsoluteUrl(siteUrl, '/features')}): Scan cleanup, OCR, annotation, page editing, search, and export capabilities.`,
         `- [Documentation](${buildAbsoluteUrl(siteUrl, '/docs')}): Reference guide for workspace navigation, panels, OCR, exports, and shortcuts.`,

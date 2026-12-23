@@ -66,6 +66,7 @@ pub(crate) fn validate_browser_page_numbers(
 #[derive(Clone, Copy)]
 pub(crate) enum PageStructureEdit<'a> {
     Delete(&'a [u32]),
+    DeleteAndPruneBookmarks(&'a [u32]),
     Extract(&'a [u32]),
     Reorder(&'a [u32]),
     Insert { after_page: u32 },
@@ -190,7 +191,7 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
         page_id: *page_id,
     };
     let mut subset = match edit {
-        PageStructureEdit::Delete(pages) => {
+        PageStructureEdit::Delete(pages) | PageStructureEdit::DeleteAndPruneBookmarks(pages) => {
             let (raw_sources, docs, page_lists) = single("deletePages")?;
             let removed =
                 validate_browser_page_numbers(pages, "deletePages", page_count, true, false)?;
@@ -203,7 +204,7 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
                 .filter(|(index, _)| !removed.contains(&(*index as u32 + 1)))
                 .map(|(_, page_id)| primary(page_id))
                 .collect::<Vec<_>>();
-            page_subset(raw_sources, docs, page_lists, &kept, false, false)?
+            page_subset(raw_sources, docs, page_lists, &kept, edit)?
         }
         PageStructureEdit::Extract(pages) | PageStructureEdit::Reorder(pages) => {
             let reorder = matches!(edit, PageStructureEdit::Reorder(_));
@@ -214,14 +215,7 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
             };
             let (raw_sources, docs, page_lists) = single(label)?;
             validate_browser_page_numbers(pages, label, page_count, true, reorder)?;
-            page_subset(
-                raw_sources,
-                docs,
-                page_lists,
-                &selected(pages)?,
-                false,
-                false,
-            )?
+            page_subset(raw_sources, docs, page_lists, &selected(pages)?, edit)?
         }
         PageStructureEdit::Insert { after_page } => {
             let [insertion_pages] = other_page_lists else {
@@ -240,14 +234,7 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
                 }))
                 .chain(after.iter().map(primary))
                 .collect::<Vec<_>>();
-            page_subset(
-                sources,
-                &documents,
-                &source_page_lists,
-                &sequence,
-                true,
-                false,
-            )?
+            page_subset(sources, &documents, &source_page_lists, &sequence, edit)?
         }
         PageStructureEdit::Merge => merge_pages(sources, &documents, &source_page_lists)?,
     };
@@ -405,8 +392,7 @@ fn merge_pages<S: ByteSource>(
         documents,
         source_page_lists,
         &sequence,
-        false,
-        true,
+        PageStructureEdit::Merge,
     )
 }
 
@@ -456,16 +442,15 @@ impl crate::split_catalog::StructureTarget for PageCloneContext<'_> {
     }
 }
 
-/// With `insertion`, a source after the first that defines no page labels
-/// joins the label range its pages land in. With `merge_outlines`, all
+/// For insertion, a source after the first that defines no page labels
+/// joins the label range its pages land in. For a merge, all
 /// contributing sources' remapped outlines are concatenated in source order.
 fn page_subset<S: ByteSource>(
     raw_sources: &[SourcePdf<S>],
     sources: &[&Document],
     source_page_lists: &[&[ObjectId]],
     page_sequence: &[PageCloneSource],
-    insertion: bool,
-    merge_outlines: bool,
+    edit: PageStructureEdit,
 ) -> Result<PageSubset> {
     if page_sequence.is_empty() {
         return Err("A page subset must contain at least one page".into());
@@ -553,10 +538,17 @@ fn page_subset<S: ByteSource>(
 
     // Rebuild outlines directly from the PDF outline graph (primary only for
     // single/insert edits; all contributing sources concatenated in order for merge).
-    let outline_sources: &[usize] = if merge_outlines {
+    let outline_sources: &[usize] = if matches!(edit, PageStructureEdit::Merge) {
         &contributing_indices
     } else {
         &[0]
+    };
+    let deleted_leaves = match edit {
+        PageStructureEdit::DeleteAndPruneBookmarks(pages) => pages
+            .iter()
+            .map(|&page| source_page_lists[0][page as usize - 1])
+            .collect::<HashSet<_>>(),
+        _ => HashSet::new(),
     };
     let mut outline_trees = Vec::new();
     for &source_index in outline_sources {
@@ -571,9 +563,43 @@ fn page_subset<S: ByteSource>(
             let mut remap_dest = |dest: &Object| -> Result<Option<Object>> {
                 Ok(named.remap_local_subset(dest, &|id| retained.get(&id).copied(), expand_names))
             };
-            collect_remapped_outline(source_doc, &outlines_obj, &mut remap_dest, &mut |val| {
-                Ok(val.clone())
-            })?
+            let promotes_children = |node: &Dictionary| {
+                if deleted_leaves.is_empty() {
+                    return false;
+                }
+                // Only a definite local destination is grounds for removing the heading.
+                let destination = match (node.get(b"Dest").ok(), node.get(b"A").ok()) {
+                    (Some(dest), None) => Some(dest),
+                    (None, Some(action)) => deref_local(source_doc, action)
+                        .and_then(|value| value.as_dict().ok())
+                        .filter(|action| {
+                            action
+                                .get(b"S")
+                                .ok()
+                                .and_then(|value| deref_local(source_doc, value))
+                                .and_then(|value| value.as_name().ok())
+                                == Some(b"GoTo")
+                        })
+                        .and_then(|action| action.get(b"D").ok()),
+                    _ => None,
+                };
+                destination.is_some_and(|dest| {
+                    named
+                        .remap_local_subset(
+                            dest,
+                            &|id| deleted_leaves.contains(&id).then_some(id),
+                            false,
+                        )
+                        .is_some()
+                })
+            };
+            collect_remapped_outline(
+                source_doc,
+                &outlines_obj,
+                &mut remap_dest,
+                &mut |val| Ok(val.clone()),
+                promotes_children,
+            )?
         };
         if let Some(mut tree) = tree {
             // Clone any indirect references carried inside kept outline values
@@ -714,7 +740,7 @@ fn page_subset<S: ByteSource>(
         sources,
         source_page_lists,
         page_sequence,
-        insertion,
+        matches!(edit, PageStructureEdit::Insert { .. }),
     )?;
     clone_context.target.prune_objects();
     let mut origins = clone_context

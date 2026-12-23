@@ -5945,6 +5945,54 @@ mod tests {
         )
     }
 
+    #[test]
+    fn png_decode_reservation_follows_actual_image_route() {
+        // Eight pixels on each axis cover all seven Adam7 passes. The sum of
+        // their row counts is 15; an ordinary image instead has eight rows.
+        for (depth, kind, interlaced, channels, passthrough) in [
+            (8, 2, 0, 3, true),
+            (16, 2, 0, 3, false),
+            (8, 2, 1, 3, false),
+            (8, 6, 0, 4, false),
+        ] {
+            let mut header = vec![0, 0, 0, 8, 0, 0, 0, 8];
+            header.extend_from_slice(&[depth, kind, 0, 0, interlaced]);
+            let row_count = if interlaced == 0 { 8 } else { 15 };
+            let raw = vec![0; 64 * channels * usize::from(depth / 8) + row_count];
+            let input = [
+                b"\x89PNG\r\n\x1a\n".as_slice(),
+                &png_chunk(b"IHDR", &header),
+                &png_chunk(b"IDAT", &zlib(&raw)),
+                &png_chunk(b"IEND", &[]),
+            ]
+            .concat();
+            let (pdf, metrics) = write_pdf_impl(
+                Vec::new(),
+                [image_page(
+                    "plate.png",
+                    &input,
+                    None,
+                    FramePolicy::ExactlyOne,
+                )],
+                &PdfBuildOptions {
+                    worker_threads: 2,
+                    max_in_flight_bytes: 256 * 1024,
+                    ..Default::default()
+                },
+                |_| {},
+            )
+            .unwrap();
+            assert!(String::from_utf8_lossy(&pdf).contains("/Count 1"));
+            // A normalization needs a live Flate encoder larger than this
+            // budget, so it must run alone. Raw IDAT fits without expanding.
+            assert_eq!(
+                metrics.exclusive_admissions != 0,
+                !passthrough,
+                "depth {depth}, color {kind}, interlace {interlaced}: {metrics:?}"
+            );
+        }
+    }
+
     fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
         let mut chunk = Vec::new();
         chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());

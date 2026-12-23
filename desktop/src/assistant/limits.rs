@@ -21,8 +21,8 @@ pub const SAVE_TIMEOUT: Duration = Duration::from_secs(600);
 pub const OCR_TIMEOUT: Duration = Duration::from_secs(4 * 3600);
 
 /// Outer MCP tool-call timeout used by Codex, Pi, and the stdio proxy.
-/// Always covers the longest assistant-started job (`OCR_TIMEOUT`) so a running
-/// Save or OCR is never reported as failed while the app is still running it.
+/// Measured from the request, not the start of the document job. Expiry
+/// ends the reply wait without deciding whether the operation completed.
 pub const TOOL_CALL_TIMEOUT: Duration = OCR_TIMEOUT;
 pub const TOOL_TIMEOUT_SECONDS: u32 = TOOL_CALL_TIMEOUT.as_secs() as u32;
 pub const TOOL_CALL_TIMEOUT_MS: u64 = TOOL_CALL_TIMEOUT.as_millis() as u64;

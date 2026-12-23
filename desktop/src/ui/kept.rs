@@ -713,8 +713,8 @@ mod tests {
 
         // Allowed files referencing `DelayedLoading` outside `src/ui/`:
         // - `viewport.rs`: document open (`opening_delay`), page-op job busy (`busy_loading`,
-        //   `tab_busy_loading`), and streaming search (`search_loading`; `search/mod.rs` is owned
-        //   by an outside agent).
+        //   `tab_busy_loading`), a locked Text Review (`review_loading`), and streaming search
+        //   (`search_loading`; `search/mod.rs` is owned by an outside agent).
         // - `assistant/runtime.rs`: provider checking delay (`desktop/src/assistant/**` is owned
         //   by an outside stream).
         const ALLOWED_DELAYED_LOADING: &[&str] = &["viewport.rs", "assistant/runtime.rs"];

@@ -73,6 +73,8 @@ pub struct PngDensity {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PngMetadata {
+    /// The header and transparency permit direct embedding of validated IDAT.
+    pub idat_passthrough: bool,
     pub width: u32,
     pub height: u32,
     pub color_type: PngColorType,
@@ -180,17 +182,11 @@ pub fn read_png_passthrough_or_metadata<R: Read>(
     limits: PassthroughLimits,
 ) -> Result<PngPassthroughOrMetadata, RasterError> {
     let parsed = walk_chunks(reader, WalkMode::PassthroughOrMetadata(limits))?;
-    let can_passthrough = parsed.header.bit_depth == 8
-        && parsed.header.interlace_method == 0
-        && matches!(
-            parsed.header.color_type,
-            PngColorType::Gray8 | PngColorType::Rgb8
-        )
-        && parsed.transparency.is_none();
-    if can_passthrough {
+    if parsed.header.can_embed_idat(parsed.transparency) {
         let row_bytes = (parsed.header.width as usize)
             .checked_mul(parsed.header.color_type.channels())
             .ok_or_else(|| RasterError::invalid("PNG row overflow"))?;
+        // Data that cannot be embedded as it is still goes to the decoder, which reads more.
         if validate_inflated_rows(
             &parsed.idat,
             parsed.header.expected_data_len()?,
@@ -210,29 +206,14 @@ pub fn read_png_passthrough_or_metadata<R: Read>(
             }));
         }
     }
-    Ok(PngPassthroughOrMetadata::Metadata(PngMetadata {
-        width: parsed.header.width,
-        height: parsed.header.height,
-        color_type: parsed.header.color_type,
-        density: parsed.density,
-        icc_profile: parsed.icc_profile,
-        transparency: parsed.transparency,
-    }))
+    Ok(PngPassthroughOrMetadata::Metadata(parsed.into_metadata()))
 }
 
 pub fn read_png_metadata<R: Read>(
     reader: R,
     limits: PassthroughLimits,
 ) -> Result<PngMetadata, RasterError> {
-    let parsed = walk_chunks(reader, WalkMode::Metadata(limits))?;
-    Ok(PngMetadata {
-        width: parsed.header.width,
-        height: parsed.header.height,
-        color_type: parsed.header.color_type,
-        density: parsed.density,
-        icc_profile: parsed.icc_profile,
-        transparency: parsed.transparency,
-    })
+    Ok(walk_chunks(reader, WalkMode::Metadata(limits))?.into_metadata())
 }
 pub fn read_png_dimensions<R: Read>(
     reader: R,
@@ -1723,6 +1704,13 @@ const ADAM7_PASSES: [(u32, u32, u32, u32); 7] = [
 ];
 
 impl PngHeader {
+    fn can_embed_idat(self, transparency: Option<PngTransparencyKey>) -> bool {
+        self.bit_depth == 8
+            && self.interlace_method == 0
+            && matches!(self.color_type, PngColorType::Gray8 | PngColorType::Rgb8)
+            && transparency.is_none()
+    }
+
     /// Filtered image data length: one filter byte and the packed samples of
     /// every row, and with Adam7 the rows of every nonempty pass.
     fn expected_data_len(self) -> Result<usize, RasterError> {
@@ -1773,6 +1761,18 @@ struct WalkedPng {
     transparency: Option<PngTransparencyKey>,
 }
 impl WalkedPng {
+    fn into_metadata(self) -> PngMetadata {
+        PngMetadata {
+            idat_passthrough: self.header.can_embed_idat(self.transparency),
+            width: self.header.width,
+            height: self.header.height,
+            color_type: self.header.color_type,
+            density: self.density,
+            icc_profile: self.icc_profile,
+            transparency: self.transparency,
+        }
+    }
+
     fn reconstruct_for_decode(&self) -> Result<Vec<u8>, RasterError> {
         let mut png = PNG_SIGNATURE.to_vec();
         append_png_chunk(&mut png, b"IHDR", &self.header.ihdr)?;
@@ -1948,13 +1948,7 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 let skip_idat = match mode {
                     WalkMode::Metadata(_) => true,
                     WalkMode::PassthroughOrMetadata(_) => {
-                        parsed_header.bit_depth != 8
-                            || parsed_header.interlace_method != 0
-                            || !matches!(
-                                parsed_header.color_type,
-                                PngColorType::Gray8 | PngColorType::Rgb8
-                            )
-                            || transparency.is_some()
+                        !parsed_header.can_embed_idat(transparency)
                     }
                     WalkMode::Passthrough(_) | WalkMode::Decode(_) => false,
                     WalkMode::Dimensions(_) => unreachable!(),

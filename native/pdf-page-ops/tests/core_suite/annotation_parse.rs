@@ -431,6 +431,101 @@ fn metadata_command(operation: Op, input: &Path, output: Option<&Path>) -> Value
     }
 }
 
+#[test]
+fn opening_catalog_preserves_the_first_page_without_loading_bookmarks() {
+    use evb_pdf_reader::pdf_source::{
+        reset_source_pdf_loaded_object_count, source_pdf_loaded_object_count,
+    };
+    use serde_json::json;
+
+    let open = |bookmarks: usize, named: bool, damaged_labels: bool| {
+        let input = temporary_path("opening-catalog", "pdf");
+        let _cleanup = RemoveOnDrop(vec![input.clone()]);
+        let mut doc = Document::with_version("1.4");
+        let pages = doc.new_object_id();
+        let page1 = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        });
+        let page2 = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 320.into(), 480.into()],
+        });
+        doc.set_object(
+            pages,
+            dictionary! {
+                "Type" => "Pages", "Count" => 2,
+                "Kids" => vec![Object::Reference(page1), Object::Reference(page2)],
+            },
+        );
+        let root = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages});
+        doc.trailer.set("Root", root);
+        let dest = Object::Array(vec![page2.into(), Object::Name(b"Fit".to_vec())]);
+        let action = if named {
+            let names = doc.add_object(dictionary! {
+                "Names" => vec![Object::string_literal("start"), dest],
+            });
+            doc.catalog_mut()
+                .unwrap()
+                .set("Names", dictionary! { "Dests" => names });
+            Object::string_literal("start")
+        } else {
+            dest
+        };
+        let catalog = doc.catalog_mut().unwrap();
+        catalog.set("OpenAction", action);
+        catalog.set(
+            "AcroForm",
+            dictionary! { "XFA" => Object::Array(vec![]), "Fields" => Object::Array(vec![]) },
+        );
+        catalog.set("PageLabels", if damaged_labels {
+            Object::Integer(42)
+        } else {
+            dictionary! { "Nums" => vec![0.into(), Object::Dictionary(dictionary! { "S" => "r" })] }.into()
+        });
+        for i in 0..bookmarks {
+            doc.add_bookmark(
+                lopdf::Bookmark::new(format!("Section {i}"), [0.; 3], 0, page1),
+                None,
+            );
+        }
+        if let Some(root) = doc.build_outline() {
+            doc.catalog_mut().unwrap().set("Outlines", root);
+        }
+        doc.save(&input).unwrap();
+        let run = |operation| metadata_command(operation, &input, None);
+        reset_source_pdf_loaded_object_count();
+        let opening = run(Op::ReadOpeningCatalog);
+        let loaded = source_pdf_loaded_object_count();
+        let full = run(Op::ReadCatalog);
+        assert_eq!(full["bookmarks"].as_array().unwrap().len(), bookmarks);
+        assert_eq!(opening["openingPageIndex"], 1);
+        assert_eq!(opening["xfaForm"], "pure");
+        if damaged_labels {
+            assert_eq!(opening["pageLabels"], json!([]));
+        } else {
+            assert_eq!(opening["pageLabels"][0]["style"], "r");
+        }
+        assert_eq!(opening["pageLabels"], full["pageLabels"]);
+        let geometry = run(Op::ReadPageSizes);
+        assert_eq!(geometry["pages"][1]["widthPoints"], json!(320.0));
+        assert_eq!(geometry["pages"][1]["heightPoints"], json!(480.0));
+        assert!(
+            opening.get("bookmarks").is_none(),
+            "the opening reply must not carry the editor outline"
+        );
+        loaded
+    };
+    for named in [false, true] {
+        assert_eq!(
+            open(256, named, false),
+            open(0, named, false),
+            "unopened outlines should not add first-page work"
+        );
+    }
+    open(1, true, true);
+}
+
 const EAGER_PDF_BYTE_CEILING: usize = 512 * 1024 * 1024;
 const STRUCTURAL_METADATA_STREAM_BYTES: i64 = EAGER_PDF_BYTE_CEILING as i64 + 1;
 

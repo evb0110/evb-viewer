@@ -543,6 +543,23 @@ describe('PdfOptimizeDialog', () => {
         expect(events.submit.at(-1)).toStrictEqual({ preset: 'smallScanned' });
     });
 
+    it('never asks for 1-bit embedded images, which the engine refuses', async () => {
+        const { host, events } = await openDialog();
+        presetButton(host, 'highQuality').click();
+        await nextTick();
+        byTestId(host, 'optimize-pdf-custom-toggle')!.click();
+        await nextTick();
+        const choose = async (id: string) => {
+            byTestId<HTMLButtonElement>(host, id)!.click();
+            await nextTick();
+            byTestId<HTMLButtonElement>(host, 'optimize-pdf-submit')!.click();
+            return events.submit.at(-1);
+        };
+        await choose('optimize-pdf-scope-embeddedImagesOnly');
+        expect(await choose('optimize-pdf-color-blackAndWhite')).toMatchObject({ settings: { colorMode: 'blackAndWhite', scope: 'all' } });
+        expect(await choose('optimize-pdf-scope-embeddedImagesOnly')).toMatchObject({ settings: { colorMode: 'grayscale', scope: 'embeddedImagesOnly' } });
+    });
+
     it('shows a ready candidate with its sizes and saves it from the click', async () => {
         const { host, events } = await openDialog({
             candidate: READY_CANDIDATE,

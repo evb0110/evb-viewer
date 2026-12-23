@@ -408,6 +408,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn explicit_scale_keeps_the_view_until_a_fresh_wheel_contact(cx: &mut gpui::TestAppContext) {
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
+        use gpui::TouchPhase::{Moved, Started};
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            let modified = |phase| {
+                let mut event = packet(-25., phase);
+                event.modifiers.platform = cfg!(target_os = "macos");
+                event.modifiers.control = !event.modifiers.platform;
+                event
+            };
+            for command in [
+                Command::ActualSize,
+                Command::FitWidth,
+                Command::FitHeight,
+                Command::Zoom,
+            ] {
+                viewer.on_wheel(&modified(Started), cx);
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::Reader(command),
+                    Origin::Keyboard,
+                    target,
+                    window,
+                    cx,
+                );
+                let chosen = viewer.zoom;
+                viewer.on_wheel(&modified(Moved), cx);
+                assert_eq!(viewer.zoom, chosen);
+                viewer.on_wheel(&modified(Started), cx);
+                assert_ne!(viewer.zoom, chosen);
+            }
+        });
+    }
+
+    #[gpui::test]
     fn a_flick_turns_one_fitted_page(cx: &mut gpui::TestAppContext) {
         use gpui::TouchPhase::{Moved, Started};
         super::super::tab::tests::with_reader(cx, |viewer, _, cx| {

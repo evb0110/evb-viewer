@@ -289,10 +289,16 @@ fn pump(
                     _ => continue,
                 }
             }
-            "tool_execution_start" => {
-                Event::Tool(message["toolName"].as_str().unwrap_or("tool").to_owned())
-            }
-            "tool_execution_end" => Event::ToolDone,
+            "tool_execution_start" => Event::Tool {
+                call: message["toolCallId"].as_str().map(str::to_owned),
+                name: message["toolName"].as_str().unwrap_or("tool").to_owned(),
+            },
+            "tool_execution_end" => Event::ToolDone {
+                call: message["toolCallId"].as_str().map(str::to_owned),
+                failed: message["isError"]
+                    .as_bool()
+                    .or_else(|| message["result"]["isError"].as_bool()),
+            },
             "message_end" if message["message"]["role"] == "assistant" => {
                 let said = &message["message"];
                 for (index, block) in said["content"].as_array().into_iter().flatten().enumerate() {
@@ -570,7 +576,44 @@ mod tests {
         assert_eq!(said.len(), 2, "{out:?}");
         assert_eq!((said[0].1.as_str(), said[1].1.as_str()), ("alpha", "beta"));
         assert_ne!(said[0].0, said[1].0);
-        assert!(out.contains(&Event::ToolDone), "{out:?}");
+        assert!(
+            out.contains(&Event::ToolDone {
+                call: None,
+                failed: None
+            }),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn overlapping_calls_keep_their_ids_and_reported_failures() {
+        let out = events(&[
+            json!({"type":"tool_execution_start","toolName":"read","toolCallId":"a"}),
+            json!({"type":"tool_execution_start","toolName":"read","toolCallId":"b"}),
+            json!({"type":"tool_execution_end","toolCallId":"b","isError":true}),
+            json!({"type":"tool_execution_end","toolCallId":"a","isError":false}),
+        ]);
+        assert_eq!(
+            out,
+            vec![
+                Event::Tool {
+                    call: Some("a".into()),
+                    name: "read".into()
+                },
+                Event::Tool {
+                    call: Some("b".into()),
+                    name: "read".into()
+                },
+                Event::ToolDone {
+                    call: Some("b".into()),
+                    failed: Some(true)
+                },
+                Event::ToolDone {
+                    call: Some("a".into()),
+                    failed: Some(false)
+                },
+            ]
+        );
     }
 
     #[test]

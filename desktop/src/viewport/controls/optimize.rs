@@ -243,12 +243,6 @@ fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
-fn count_localized(strings: &Strings, key: &'static str, count: u32) -> String {
-    strings
-        .count(key, count as usize)
-        .replace(&count.to_string(), &strings.format_uint(u64::from(count)))
-}
-
 fn image_of(rgba: image::RgbaImage) -> Arc<RenderImage> {
     let mut rgba = rgba;
     super::super::rgba_to_bgra(&mut rgba);
@@ -607,14 +601,18 @@ fn step(row: &str, values: &mut Values, delta: i32, coarse: bool) {
                 .unwrap_or(0);
             values.image_scale = SCALE_CHOICES[cycle(at, SCALE_CHOICES.len())];
         }
-        "color" => values.color = cycle(values.color, COLORS.len()),
+        "color" => values.color = cycle(values.color, if values.all { COLORS.len() } else { 2 }),
         "quality" => {
             let by = if coarse { 10 } else { 1 };
             values.jpeg_quality = (i32::from(values.jpeg_quality) + by * delta)
                 .clamp(i32::from(QUALITY_BOUNDS.0), i32::from(QUALITY_BOUNDS.1))
                 as u8;
         }
-        "scope" => values.all = !values.all,
+        "scope" => {
+            if values.color != 2 {
+                values.all = !values.all;
+            }
+        }
         "flate" => values.recompress_flate = !values.recompress_flate,
         "lossless-images" => values.lossless_images = !values.lossless_images,
         _ => values.strip_thumbnails = !values.strip_thumbnails,
@@ -2424,7 +2422,8 @@ impl Viewer {
                         strings
                             .text("optimizePdf.custom.colorBlackAndWhite")
                             .to_owned(),
-                    ),
+                    )
+                    .disabled(!values.all),
                 ],
                 values.color,
             )
@@ -2450,7 +2449,8 @@ impl Viewer {
                         strings
                             .text("optimizePdf.custom.scopeEmbeddedImagesOnly")
                             .to_owned(),
-                    ),
+                    )
+                    .disabled(values.color == 2),
                 ],
                 values.all,
             )
@@ -3367,7 +3367,7 @@ fn render_summary_header(
             format!(
                 "{} · {}",
                 strings.format_bytes(found.file_bytes),
-                count_localized(strings, "optimizePdf.summary.pages", found.page_count),
+                strings.count("optimizePdf.summary.pages", found.page_count as usize),
             )
         });
 
@@ -3474,10 +3474,9 @@ fn render_summary_header(
                     parts.push(counts.join(", "));
                 }
                 if found.scanned_pages > 0 {
-                    parts.push(count_localized(
-                        strings,
+                    parts.push(strings.count(
                         "optimizePdf.summary.scannedPages",
-                        found.scanned_pages,
+                        found.scanned_pages as usize,
                     ));
                 }
                 parts.join(" · ")
@@ -3757,6 +3756,25 @@ mod tests {
             },
             changed_pages: (1..=pages).collect(),
         })
+    }
+
+    #[test]
+    fn custom_controls_do_not_offer_embedded_bilevel() {
+        let mut values = Values::of_preset(1);
+        values.all = false;
+        values.color = 1;
+        step("color", &mut values, 1, false);
+        assert_eq!(values.color, 0);
+        step("color", &mut values, -1, false);
+        assert_eq!(values.color, 1);
+        values.all = true;
+        step("color", &mut values, 1, false);
+        assert_eq!(values.color, 2);
+        step("scope", &mut values, 1, false);
+        assert!(values.all);
+        step("color", &mut values, -1, false);
+        step("scope", &mut values, 1, false);
+        assert!(!values.all);
     }
 
     #[gpui::test]
