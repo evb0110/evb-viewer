@@ -16,7 +16,8 @@ pub enum RevealError {
     Missing,
 }
 
-/// Validates that `path` names an existing absolute file or directory on disk.
+/// Validates that `path` names an existing absolute file or directory on disk. The result has the
+/// plain spelling: Explorer refuses the `\\?\` one that `canonicalize` gives on Windows.
 pub fn validate(path: &Path) -> Result<PathBuf, RevealError> {
     if path.as_os_str().is_empty() {
         return Err(RevealError::Empty);
@@ -27,7 +28,7 @@ pub fn validate(path: &Path) -> Result<PathBuf, RevealError> {
     if !path.exists() {
         return Err(RevealError::Missing);
     }
-    Ok(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
+    Ok(crate::store::fsio::resolve_destination(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
 /// Opens a saved file in its default application when it is a valid on-disk file.
@@ -130,6 +131,7 @@ mod tests {
         std::fs::write(&file, b"%PDF-1.4\n").unwrap();
         let resolved = validate(&file).expect("existing absolute file must validate");
         assert!(resolved.is_absolute());
+        assert!(!resolved.to_string_lossy().starts_with(r"\\?\"));
         assert!(resolved.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

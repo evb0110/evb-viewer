@@ -3923,6 +3923,71 @@ fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::Tes
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A menu's Settings, Combine Files and Task Manager open beside the document, never over it.
+#[gpui::test]
+fn a_tool_page_opens_beside_the_document(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{catalog::Command, commands::Action};
+
+    let root = crate::store::testing::scratch("tool-pages");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("open.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![page; 2]);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let shown = |cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| handle.read(cx).unwrap().agent_tabs().0.unwrap().clone())
+    };
+    let document = shown(cx);
+
+    for action in [
+        Action::Reader(Command::Settings),
+        Action::CombineFiles,
+        Action::TaskManager,
+    ] {
+        handle
+            .update(cx, |workspace, window, cx| {
+                workspace.activate(&document, window, cx);
+                workspace.dispatch_viewer_action(
+                    action,
+                    crate::shell::commands::Origin::Platform,
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_ne!(shown(cx), document, "{action:?} took the document's tab");
+        cx.read(|cx| {
+            let tabs = handle.read(cx).unwrap().agent_tabs().1;
+            let viewer = tabs
+                .into_iter()
+                .find(|(id, ..)| **id == document)
+                .unwrap()
+                .3;
+            let viewer = viewer.read(cx);
+            assert!(
+                !viewer.is_settings_page()
+                    && !viewer.is_combine_page()
+                    && !viewer.is_task_manager_page(),
+                "{action:?} lies over the document"
+            );
+        });
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui::test]
 fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
     cx: &mut gpui::TestAppContext,

@@ -2296,7 +2296,13 @@ impl Viewer {
                 window,
                 cx,
             ),
-            CombineFiles => self.open_combine_page(window, cx),
+            CombineFiles => {
+                if self.document.is_none() && matches!(self.status, Status::Empty) {
+                    self.open_combine_page(window, cx);
+                } else {
+                    cx.emit(super::TabEvent::Workspace(Action::CombineFiles));
+                }
+            }
             TaskManager => {
                 if self.document.is_none() && matches!(self.status, Status::Empty) {
                     self.open_task_manager_page(window, cx);
