@@ -103,6 +103,7 @@ export const ANDROID_BRIDGE_METHODS = {
             file: v.optional(savedFile),
             savedUri: v.optional(mediaStoreUri),
             savedName: v.optional(safeFileName),
+            replaced: v.optional(v.boolean()),
         }),
     },
     statDocument: {

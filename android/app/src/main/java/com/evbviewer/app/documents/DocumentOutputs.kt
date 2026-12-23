@@ -32,6 +32,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val EVB_DOWNLOADS_SUBDIR = "EVB Viewer"
 private val MEDIA_DOWNLOADS_PATH = Regex("^/(?:external|external_primary)/downloads/[0-9]+$")
@@ -112,6 +113,7 @@ internal class PendingDownload(
 ) {
     val writer = DocumentWriter(handle.output, size)
     var published: Boolean = false
+    var replaced: Boolean = false
 
     fun abort() {
         handle.closeQuietly()
@@ -153,21 +155,19 @@ internal class DownloadsPublication(private val store: DownloadsMediaStore) {
     fun finish(pending: PendingDownload): Pair<String, String> {
         pending.handle.finishWrite(pending.size)
         requireNotNull(store.openPendingInput(pending.uri)).use(pending.writer::verify)
-        val replaceUri = pending.replaceUri
-        if (replaceUri != null) {
-            val currentWitness = runCatching { store.openPublishedInput(replaceUri)?.use(::contentWitnessV2) }.getOrNull()
-            check(
-                currentWitness == null ||
-                    pending.replaceExpectedWitness == null ||
-                    currentWitness == pending.replaceExpectedWitness,
-            )
+        // Only a file that still reads as the one this Save started from may go. One that cannot be
+        // read now stays, and the new copy is saved beside it.
+        val replaceUri = pending.replaceUri?.takeIf { uri ->
+            val current = runCatching { store.openPublishedInput(uri)?.use(::contentWitnessV2) }.getOrNull()
+            check(current == null || current == pending.replaceExpectedWitness)
+            current != null
         }
         // Publish the verified new row before deleting the old one so Downloads holds a
         // complete PDF at every moment, even if the process is killed between steps.
         store.publishPending(pending.uri)
         pending.published = true
         if (replaceUri != null) {
-            runCatching { store.delete(replaceUri) }
+            pending.replaced = runCatching { store.delete(replaceUri) }.isSuccess
             runCatching { store.rename(pending.uri, pending.targetName) }
         }
         return pending.uri to (store.displayName(pending.uri) ?: pending.targetName)
@@ -202,6 +202,10 @@ internal class DocumentOutputs(
             file?.delete()
             file?.parentFile?.delete()
         }
+    }
+
+    private companion object {
+        val orphansCleaned = AtomicBoolean()
     }
 
     private val snapshots = mutableMapOf<String, File>()
@@ -300,7 +304,9 @@ internal class DocumentOutputs(
                 root.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86400000L }
                     ?.forEach { it.deleteRecursively() }
             }
-            cleanupOrphanedPendingDownloads()
+            // Unfinished rows of this process belong to a save that may still run, also after the
+            // activity was recreated: only an earlier process leaves orphans.
+            if (!orphansCleaned.getAndSet(true)) cleanupOrphanedPendingDownloads()
         }
         if (supported) {
             WebViewCompat.addWebMessageListener(webView, "EvbDocumentOutput", setOf("https://localhost")) { _, message, _, main, reply ->
@@ -463,6 +469,7 @@ internal class DocumentOutputs(
                         put("ok", true)
                         put("savedUri", savedUri)
                         put("savedName", savedName)
+                        put("replaced", transfer.download.replaced)
                     })
                     return@execute
                 }

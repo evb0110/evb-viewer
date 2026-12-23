@@ -27,6 +27,7 @@ class DocumentOutputsTest {
         val rows = linkedMapOf<String, Row>()
         var failWriteAfterBytes: Int? = null
         var onBeforePublish: (() -> Unit)? = null
+        var unreadable: String? = null
 
         private fun uniquePublishedName(requested: String, ignoreUri: String? = null): String {
             val taken = rows.values.filter { !it.pending && it.uri != ignoreUri }.map { it.displayName }.toSet()
@@ -82,7 +83,7 @@ class DocumentOutputsTest {
 
         override fun openPublishedInput(uri: String): InputStream? {
             val row = rows[uri] ?: return null
-            if (row.pending) return null
+            if (row.pending || uri == unreadable) return null
             return ByteArrayInputStream(row.file.readBytes())
         }
 
@@ -239,6 +240,24 @@ class DocumentOutputsTest {
         }
         assertEquals(1, store.visibleRows().size)
         assertArrayEquals(foreign2, store.bytesOf(uri1))
+    }
+
+    @Test fun originalThatCannotBeReadAtTheEndStaysBesideTheNewCopy() {
+        val store = FakeDownloadsMediaStore(tmp.newFolder("unreadable"))
+        val pub = DownloadsPublication(store)
+        val v1 = "%PDF-1.7\nversion-1\n%%EOF\n".toByteArray()
+        val v2 = "%PDF-1.7\nversion-2\n%%EOF\n".toByteArray()
+        val (uri1, _) = saveFull(pub, "doc.pdf", v1)
+
+        val begun = pub.begin("document.pdf", "application/pdf", v2.size.toLong(), uri1, witness(v1)) as BeginDownloadsResult.Started
+        begun.pending.writer.append(0, v2, 0)
+        store.unreadable = uri1
+        val (uri2, name2) = pub.finish(begun.pending)
+
+        assertFalse(begun.pending.replaced)
+        assertEquals("doc (1).pdf", name2)
+        assertArrayEquals(v1, store.bytesOf(uri1))
+        assertArrayEquals(v2, store.bytesOf(uri2))
     }
 
     @Test fun normalRepeatSaveTwiceAndReopenPreservesNameAndReplacesOldRow() {

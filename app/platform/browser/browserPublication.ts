@@ -275,7 +275,8 @@ export const browserPublication: IPublicationPort = {
         // Two documents can name one file (it was opened twice). Every publication to a file takes one lock, so
         // the check sees what another document's save wrote.
         return runBrowserPublishLock(async () => {
-            if (expected !== null && !(await fileMatchesExpectedWitness(await handle.getFile(), expected))) {
+            const before = await handle.getFile();
+            if (expected !== null && !(await fileMatchesExpectedWitness(before, expected))) {
                 return { status: 'conflict' } as const;
             }
             await stage(witness);
@@ -287,6 +288,11 @@ export const browserPublication: IPublicationPort = {
             } catch (error) {
                 await writable.abort().catch(() => undefined);
                 throw error;
+            }
+            // `close` replaces the file. Writing a long document leaves time for another program to change it.
+            if (expected !== null && fileFact(await handle.getFile()) !== fileFact(before)) {
+                await writable.abort().catch(() => undefined);
+                return { status: 'conflict' } as const;
             }
             await writable.close();
             // One snapshot of the file names what it holds now: another program may have written it since the close.

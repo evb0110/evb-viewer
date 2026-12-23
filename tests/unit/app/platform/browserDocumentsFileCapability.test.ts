@@ -1200,14 +1200,19 @@ describe('createBrowserDocumentsFileCapability', () => {
         let sharedBytes = Uint8Array.of(37, 80, 68, 70);
         const createWritable = vi.fn(async () => {
             const index = writableIndex++;
+            let written = sharedBytes;
             return createFileSystemWritableFileStream({
+                // As in a browser: the file changes when the writable closes.
+                close: vi.fn(async () => {
+                    sharedBytes = written;
+                }),
                 write: vi.fn(async (chunk: FileSystemWriteChunkType) => {
                     const nextBytes = new Uint8Array(requireArrayBufferChunk(chunk));
                     if (index === 0) {
                         firstWriteStarted.resolve(undefined);
                         await releaseFirstWrite.promise;
                     }
-                    sharedBytes = nextBytes;
+                    written = nextBytes;
                 }),
             });
         });

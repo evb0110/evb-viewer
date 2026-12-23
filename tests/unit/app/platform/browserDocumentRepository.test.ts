@@ -786,6 +786,20 @@ it('refuses a repeat Save when the file has the same size and mtime but differen
     expect(createWritable).not.toHaveBeenCalled();
     expect(decode(picked.disk.bytes)).toBe('BBBBXXXXXXXX');
 
+    // Another program replaces the file while the new bytes are being written: it wins too.
+    const slow = pickedFile('slow.pdf', '1234');
+    const slowWorking = await repo.cloneAsWorkingCopy(await repo.registerFile(slow.file(), { saveHandle: slow.handle }));
+    const slowEntry = await repo.requireEntry(slowWorking);
+    const slowEdit = await stageText(repo, slowWorking, repo.tokenOf(slowEntry), '9');
+    const openWritable = slow.handle.createWritable.bind(slow.handle);
+    vi.spyOn(slow.handle, 'createWritable').mockImplementation(async () => {
+        const writable = await openWritable();
+        Object.assign(slow.disk, { bytes: encode('elsewhere'), lastModified: 200 });
+        return writable;
+    });
+    expect(await repo.save(slowWorking, repo.tokenOf(slowEntry), { commit: slowEdit })).toEqual({ status: 'conflict' });
+    expect(decode(slow.disk.bytes)).toBe('elsewhere');
+
     // Legacy metadata-only baseline without content-v2 still checks size/mtime only without hashing file bytes.
     const legacy = pickedFile('legacy.pdf', '1234');
     const legacyWorking = await repo.cloneAsWorkingCopy(await repo.registerFile(legacy.file(), { saveHandle: legacy.handle }));

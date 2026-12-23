@@ -466,7 +466,7 @@ describe('Android SAF publication', () => {
             await file.writeAt(0, v2);
             const w2 = await file.witness(v2.length);
             shell.beginDocument.mockResolvedValueOnce({ id: 'tx-2', uri: uri2 });
-            shell.finishDocument.mockResolvedValueOnce({ ok: true, savedUri: uri2, savedName: 'report.pdf' });
+            shell.finishDocument.mockResolvedValueOnce({ ok: true, savedUri: uri2, savedName: 'report.pdf', replaced: true });
             const stage2 = vi.fn().mockResolvedValue(undefined);
             const second = await androidSafPublication.publish(
                 androidDownloadsDestination(uri),
