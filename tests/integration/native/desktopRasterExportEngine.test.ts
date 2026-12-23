@@ -190,6 +190,23 @@ describe('desktop evb-engine raster export contract', () => {
         }
     });
 
+    it('keeps the ordinary TIFF page at full resolution and reports one reduced page', async () => {
+        const book = await PDFDocument.create();
+        book.addPage([72, 72]);
+        book.addPage([10_000, 1]);
+        const source = join(workDir, 'one-banner.pdf');
+        writeFileSync(source, await book.save());
+        const target = join(workDir, 'one-banner.tif');
+        const result = await runDesktopEngine(
+            { kind: 'image-export', options: { source: 'pdf', format: 'multipage-tiff', desktop: true } },
+            [source],
+            { outputPath: target },
+        );
+        const frames = decodeTiff(readFileSync(target));
+        expect(frames.map(readTiffDpi)).toEqual([PAGE_DPI, { x: 235, y: 235 }]);
+        expect(result.report.dpiClamped).toEqual({ requestedDpi: 300, usedDpi: 235, pageCount: 1 });
+    });
+
     it('encodes a 1 by 2 inch PDF page into a 300 by 600 pixel TIFF at 300 DPI', async () => {
         const target = join(workDir, 'pdf-density.tif');
         const result = await runDesktopEngine(

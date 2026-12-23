@@ -5,14 +5,14 @@ mod tiff;
 
 use crate::Result;
 use evb_native_support::{
-    batch::{decoded_batch_budget, run_ordered_batch, BatchOutput, BatchStep},
-    job::Host,
     NativeError, NativeErrorEnvelope,
+    batch::{BatchOutput, BatchStep, decoded_batch_budget, run_ordered_batch},
+    job::Host,
 };
 use jpeg_encoder::{ColorType, Encoder, PixelDensity, PixelDensityUnit};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
-use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -88,6 +88,7 @@ pub struct ExportFile {
 pub struct ExportDpiLimit {
     pub requested_dpi: u32,
     pub used_dpi: u32,
+    pub page_count: u32,
 }
 
 #[derive(Serialize, Default)]
@@ -423,7 +424,7 @@ fn encode(options: &ExportOptions, size: RasterSize, mut rgba: Vec<u8>) -> Resul
 #[cfg(all(test, not(target_family = "wasm")))]
 #[test]
 fn export_display_annotations() {
-    use evb_raster_io::{decode_png, DecodeLimits};
+    use evb_raster_io::{DecodeLimits, decode_png};
     use serde_json::json;
     use std::{cell::RefCell, fs, path::Path};
 
@@ -475,7 +476,7 @@ fn export_display_annotations() {
 #[cfg(all(test, not(target_family = "wasm")))]
 #[test]
 fn export_print_annotations_layers_and_jfif_density() {
-    use evb_raster_io::{decode_png, DecodeLimits};
+    use evb_raster_io::{DecodeLimits, decode_png};
     use serde_json::json;
     use std::{fs, path::Path};
 

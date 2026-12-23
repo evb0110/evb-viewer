@@ -1,16 +1,16 @@
 use super::{
-    export_encoded, tiff, ExportDpiLimit, ExportFormat, ExportOptions, ExportPageSize,
-    ExportReport, RasterSize, Result,
+    ExportDpiLimit, ExportFormat, ExportOptions, ExportPageSize, ExportReport, RasterSize, Result,
+    export_encoded, tiff,
 };
-use evb_native_support::{job::Host, NativeError, NativeErrorCode};
+use evb_native_support::{NativeError, NativeErrorCode, job::Host};
 use evb_pdf_page_ops::{job_source, page_slice, page_source_dpi};
 use evb_pdf_reader::{
     page_geometry::{resolve_page_rotation, resolve_page_user_unit, resolve_page_view},
-    pdf_source::viewer::{appearances::Intent, PageRead, ViewerSourceSession},
+    pdf_source::viewer::{PageRead, ViewerSourceSession, appearances::Intent},
     types::{PageTreeResolver, PdfRect},
 };
 use evb_pdf_tile::{
-    ImageBudget, SinglePageSlice, TileBackground, MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH,
+    ImageBudget, MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH, SinglePageSlice, TileBackground,
 };
 use jpeg_encoder::{ColorType, Encoder, PixelDensity, PixelDensityUnit};
 use std::io::Write;
@@ -88,6 +88,7 @@ fn resolution_for_pages(
         Some(ExportDpiLimit {
             requested_dpi: requested,
             used_dpi: dpi,
+            page_count: pages.len().try_into()?,
         }),
     ))
 }
@@ -305,7 +306,6 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
     }
     let pages = options.pages(count)?;
     let mut geometry = std::collections::HashMap::new();
-    let mut page_dims = Vec::with_capacity(pages.len());
     let mut total_print_pixels = 0u64;
     let mut page_sizes = print.then(|| Vec::with_capacity(pages.len()));
     for &page in &pages {
@@ -340,11 +340,10 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                     height_pts,
                 });
             }
-        } else {
-            page_dims.push(info.physical_points());
         }
         geometry.insert(page, info);
     }
+    let mut resolutions = std::collections::HashMap::new();
     let (dpi, max_edge, max_pixels, intent, dpi_clamped) = if print {
         (
             PRINT_DPI,
@@ -365,13 +364,36 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             }
             ExportFormat::Jpeg | ExportFormat::Zip => EXPORT_BUFFERED_MAX_PIXELS,
         };
-        let (dpi, clamped) = resolution_for_pages(detected, &page_dims, MAX_EDGE, max_pixels)?;
-        (dpi, MAX_EDGE, max_pixels, Intent::Display, clamped)
+        let mut clamped: Option<ExportDpiLimit> = None;
+        for &page in &pages {
+            let (dpi, limit) = resolution_for_pages(
+                detected,
+                &[geometry[&page].physical_points()],
+                MAX_EDGE,
+                max_pixels,
+            )?;
+            resolutions.insert(page, dpi);
+            if let Some(limit) = limit {
+                if let Some(report) = &mut clamped {
+                    report.used_dpi = report.used_dpi.min(limit.used_dpi);
+                    report.page_count += 1;
+                } else {
+                    clamped = Some(limit);
+                }
+            }
+        }
+        (0, MAX_EDGE, max_pixels, Intent::Display, clamped)
     };
     let mut report = export_encoded(host, options, &pages, |page| {
         let slice = page_slice(&mut session, page, intent)?;
         session.finish_request();
-        geometry[&page].encode_page(options, dpi, max_edge, max_pixels, slice)
+        geometry[&page].encode_page(
+            options,
+            resolutions.get(&page).copied().unwrap_or(dpi),
+            max_edge,
+            max_pixels,
+            slice,
+        )
     })?;
     report.page_sizes = page_sizes;
     report.dpi_clamped = dpi_clamped;
@@ -420,9 +442,9 @@ fn recorded_resolution() {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod print_tests {
-    use super::{resolution_for_pages, ExportDpiLimit, EXPORT_STRIP_MAX_PIXELS, MAX_EDGE};
-    use evb_raster_io::{decode_png, DecodeLimits};
-    use serde_json::{json, Value};
+    use super::{EXPORT_STRIP_MAX_PIXELS, ExportDpiLimit, MAX_EDGE, resolution_for_pages};
+    use evb_raster_io::{DecodeLimits, decode_png};
+    use serde_json::{Value, json};
     use std::fs;
 
     fn build_raw_pdf(pages_extra: &str, page_defs: &[(&str, &str)]) -> Vec<u8> {
@@ -795,6 +817,7 @@ mod print_tests {
             Some(ExportDpiLimit {
                 requested_dpi: 300,
                 used_dpi: banner_dpi,
+                page_count: 1,
             })
         );
 
