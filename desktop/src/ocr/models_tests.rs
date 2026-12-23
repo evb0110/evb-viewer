@@ -404,20 +404,18 @@ fn cancel_retry_never_joins_aborted_download_preserves_siblings_and_serializes_p
     let body2 = traineddata(22);
     let server2 = serve(200, vec![Reply::Slow(body2.clone())]);
     let store2 = models(dir2.path(), &server2.url, &body2);
-    let cancel_a = Cancel::default();
-    let stopper_a = cancel_a.clone();
-    let store2_a = store2.clone();
-    let t_a = thread::spawn(move || {
-        store2_a.ensure(&["eng"], &cancel_a, &mut |p| {
-            if p.received > 0 {
-                stopper_a.cancel();
-            }
-        })
+    // The sibling is registered before the other waiter can cancel.
+    let sibling = store2.join("eng");
+    let cancel = Cancel::default();
+    let stopper = cancel.clone();
+    let cancelled = store2.ensure(&["eng"], &cancel, &mut |p| {
+        if p.received > 0 {
+            stopper.cancel();
+        }
     });
-    let store2_b = store2.clone();
-    let t_b = thread::spawn(move || ensure(&store2_b, "eng").0);
-    assert!(t_a.join().unwrap().unwrap_err().cancelled());
-    assert_eq!(t_b.join().unwrap(), Ok(()));
+    assert!(cancelled.unwrap_err().cancelled());
+    let survivor = store2.wait(&[("eng", sibling)], &Cancel::default(), &mut |_| {});
+    assert_eq!(survivor, Ok(()));
     assert_eq!(fs::read(store2.path("eng")).unwrap(), body2);
     assert_eq!(server2.gets.load(Ordering::SeqCst), 1);
 
