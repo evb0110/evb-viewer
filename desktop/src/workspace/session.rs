@@ -230,6 +230,12 @@ struct Restarting {
     reopen_wait: Option<ReopenWait>,
 }
 
+struct Quitting {
+    answers: Confirmations,
+    allow_unpreserved: bool,
+    preserving: bool,
+}
+
 pub struct Session {
     writer: Option<Writer>,
     pub store: Option<Store>,
@@ -244,7 +250,7 @@ pub struct Session {
     waiting: Vec<Inspected>,
     log: Option<Rc<Trace>>,
     pub(crate) viewer_log: Option<Rc<Trace>>,
-    quitting: Option<Confirmations>,
+    quitting: Option<Quitting>,
     restarting: Option<Restarting>,
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
@@ -947,30 +953,52 @@ pub fn add_kept_notice(original: PathBuf, kept: PathBuf, cx: &mut App) {
 /// Obtain every answer before releasing any window. While a prompt is
 /// visible another window can still change, so check every revision again.
 pub fn quit(cx: &mut App) {
+    start_quit(false, cx);
+}
+
+/// Quits after the user explicitly chooses to proceed despite a preservation failure.
+pub fn quit_anyway(cx: &mut App) {
+    start_quit(true, cx);
+}
+
+fn start_quit(allow_unpreserved: bool, cx: &mut App) {
     crate::application::update::interrupt_install(cx);
-    if !is_quitting(cx) {
-        // A prompt can wait for the reader while the system ends the session.
-        write_checkpoints(cx);
-        cx.global_mut::<Session>().quitting = Some(Confirmations::default());
-        cx.defer(continue_quit);
+    let session = cx.global_mut::<Session>();
+    if let Some(quitting) = &mut session.quitting {
+        if allow_unpreserved {
+            quitting.allow_unpreserved = true;
+        }
+        return;
     }
+    // A prompt can wait for the reader while the system ends the session.
+    write_checkpoints(cx);
+    cx.global_mut::<Session>().quitting = Some(Quitting {
+        answers: Confirmations::default(),
+        allow_unpreserved,
+        preserving: false,
+    });
+    cx.defer(continue_quit);
 }
 
 pub fn confirm_quit(changes: &Changes, cx: &mut App) {
-    if let Some(answers) = &mut cx.global_mut::<Session>().quitting {
-        answers.record(changes);
+    if let Some(quitting) = &mut cx.global_mut::<Session>().quitting {
+        quitting.answers.record(changes);
         cx.defer(continue_quit);
     }
 }
 
 fn continue_quit(cx: &mut App) {
-    let Some(answers) = cx.global_mut::<Session>().quitting.take() else {
+    let Some(mut quitting) = cx.global_mut::<Session>().quitting.take() else {
         return;
     };
+    if quitting.preserving {
+        cx.global_mut::<Session>().quitting = Some(quitting);
+        return;
+    }
     let windows = workspaces(cx);
     for handle in &windows {
         let decision = handle.update(cx, |workspace, window, cx| {
-            let decision = workspace.prepare_close(Scope::Quit, &answers, window, cx);
+            let decision = workspace.prepare_close(Scope::Quit, &quitting.answers, window, cx);
             if decision == Decision::Prompted {
                 window.activate_window();
             }
@@ -979,7 +1007,7 @@ fn continue_quit(cx: &mut App) {
         match decision {
             Ok(Decision::Ready) => {}
             Ok(Decision::Prompted) => {
-                cx.global_mut::<Session>().quitting = Some(answers);
+                cx.global_mut::<Session>().quitting = Some(quitting);
                 return;
             }
             Ok(Decision::Blocked) | Err(_) => {
@@ -988,14 +1016,97 @@ fn continue_quit(cx: &mut App) {
             }
         }
     }
-    for handle in windows {
+    if windows.is_empty() {
+        crate::application::shutdown::quit(cx);
+        return;
+    }
+    quitting.preserving = true;
+    let allow_unpreserved = quitting.allow_unpreserved;
+    cx.global_mut::<Session>().quitting = Some(quitting);
+    if !crate::application::shutdown::quit_session(allow_unpreserved, cx) {
+        let preserved = preserve(cx);
+        cx.spawn(async move |cx| {
+            let written = preserved.await;
+            cx.update(|cx| {
+                let Some(quitting) = cx.global::<Session>().quitting.as_ref() else {
+                    return;
+                };
+                let force = allow_unpreserved || quitting.allow_unpreserved;
+                if !written && !force {
+                    quit_held(cx);
+                } else {
+                    finish_quit(written, cx);
+                    cx.quit();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+/// Holds an ordinary quit after workspace preservation fails, keeping windows open and offering
+/// one explicit choice to quit anyway.
+pub(crate) fn quit_held(cx: &mut App) {
+    cx.global_mut::<Session>().quitting = None;
+    crate::application::shutdown::quit_cancelled();
+    log(json!({"event": "quit-held"}), cx);
+    let (title, description, quit_label) = {
+        let strings = &cx
+            .global::<crate::shell::settings::Settings>()
+            .active
+            .strings;
+        (
+            strings
+                .text("errors.workspace.recoveryProtectionTitle")
+                .to_owned(),
+            strings.text("errors.save.writeFailed").to_owned(),
+            strings.text("menu.quit").to_owned(),
+        )
+    };
+    if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
-            workspace.finish_close(cx);
-            window.remove_window();
+            window.activate_window();
+            workspace.toasts().update(cx, |host, cx| {
+                host.push(
+                    crate::ui::ToastItem::new(
+                        "quit-preservation-held",
+                        crate::ui::ToastTone::Error,
+                        title,
+                    )
+                    .description(description)
+                    .lifetime(crate::ui::ToastLifetime::Persistent)
+                    .action(crate::ui::ToastAction::new(
+                        "quit-anyway",
+                        quit_label,
+                        |window, cx| {
+                            if let Some(handle) = WorkspaceHandle::of(window.window_handle()) {
+                                let _ = handle.update(cx, |workspace, window, cx| {
+                                    workspace.toasts().update(cx, |host, cx| {
+                                        host.dismiss("quit-preservation-held", window, cx);
+                                    });
+                                });
+                            }
+                            quit_anyway(cx);
+                        },
+                    )),
+                    cx,
+                );
+            });
         });
     }
-    if cx.windows().is_empty() {
-        crate::application::shutdown::quit(cx);
+}
+
+/// Closes remaining workspace windows as a session quit finishes. When `clean` is false,
+/// checkpoints and drafts are left intact on disk for recovery.
+pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
+    cx.global_mut::<Session>().quitting = None;
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            if clean {
+                workspace.finish_close(cx);
+            }
+            window.remove_window();
+        });
     }
 }
 

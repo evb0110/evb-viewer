@@ -11,7 +11,7 @@
 //! (`ShutdownBlockReasonCreate`), and it refuses the query if preservation has
 //! not settled within Windows' answer time; the process then exits on the
 //! system clock and the end continues.
-use std::{sync::mpsc, thread, time::Duration};
+use std::{cell::RefCell, sync::mpsc, thread, time::Duration};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     System::{
@@ -29,6 +29,10 @@ use windows_sys::Win32::{
 const ASK: Duration = Duration::from_millis(500);
 /// Within Windows' five seconds for an answer to the query.
 const QUERY: Duration = Duration::from_millis(3_500);
+
+thread_local! {
+    static STATE: RefCell<super::EndSession> = RefCell::new(super::EndSession::default());
+}
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
@@ -48,20 +52,28 @@ fn unsaved_reason() -> Option<String> {
 }
 
 fn query(window: HWND, lparam: LPARAM) -> LRESULT {
-    let reason = unsaved_reason().map(|reason| wide(&reason));
-    super::system_shutdown();
-    if let Some(reason) = &reason {
-        // SAFETY: `window` belongs to this thread, and `reason` outlives the call.
-        unsafe { ShutdownBlockReasonCreate(window, reason.as_ptr()) };
-    }
-    // GPUI's own window exits the process on WM_ENDSESSION, which follows this answer.
-    let preserved = super::wait_preserved(QUERY);
-    if preserved && reason.is_some() {
-        // SAFETY: as above.
-        unsafe { ShutdownBlockReasonDestroy(window) };
-    }
-    // Only unsaved work refuses, and a critical end cannot be refused.
-    LRESULT::from(preserved || reason.is_none() || lparam as u32 & ENDSESSION_CRITICAL != 0)
+    let critical = lparam as u32 & ENDSESSION_CRITICAL != 0;
+    let allow = STATE.with(|state| {
+        state.borrow_mut().query(
+            critical,
+            unsaved_reason,
+            |reason| {
+                let wide_reason = wide(reason);
+                // SAFETY: `window` belongs to this thread, and `wide_reason` outlives the call.
+                unsafe { ShutdownBlockReasonCreate(window, wide_reason.as_ptr()) };
+            },
+            || {
+                // SAFETY: `window` belongs to this thread.
+                unsafe { ShutdownBlockReasonDestroy(window) };
+            },
+            || super::preserve_for_query(QUERY),
+            || {
+                super::system_shutdown();
+                super::wait_preservation_settled(QUERY)
+            },
+        )
+    });
+    LRESULT::from(allow)
 }
 
 unsafe extern "system" fn procedure(
@@ -73,11 +85,20 @@ unsafe extern "system" fn procedure(
     match message {
         WM_QUERYENDSESSION => query(window, lparam),
         WM_ENDSESSION => {
-            if wparam != 0 {
-                // The session ends once this returns: hold it until the work is durable.
-                super::system_shutdown();
-                super::wait_preserved(super::Clocks::BASE.system);
-            }
+            STATE.with(|state| {
+                state.borrow_mut().end(
+                    wparam != 0,
+                    || {
+                        // SAFETY: `window` belongs to this thread.
+                        unsafe { ShutdownBlockReasonDestroy(window) };
+                    },
+                    || {
+                        // The session ends once this returns: hold it until preservation settles.
+                        super::system_shutdown();
+                        let _ = super::wait_preservation_settled(super::Clocks::BASE.system);
+                    },
+                );
+            });
             0
         }
         // SAFETY: the default procedure for this window's other messages.

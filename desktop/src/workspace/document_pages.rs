@@ -28,6 +28,7 @@ pub struct Forgotten;
 impl SharedDocument {
     /// Keeps the page map of the change that made the current generation, if it moved pages.
     pub(super) fn moved(&mut self, map: Option<Arc<PageMap>>, checkpoint: Option<u64>) {
+        self.review.moved(map.as_deref(), checkpoint);
         if let Some(map) = map {
             self.scan.moved(&map, checkpoint);
             self.moves.push((self.generation, map));

@@ -829,6 +829,14 @@ fn quarantine_corrupt_file(path: &Path) -> io::Result<PathBuf> {
 }
 
 impl Settings {
+    /// Non-mutating schema predicate shared with the one-time Stable importer: accepts a JSON
+    /// object whose optional `version` is a non-negative integer no newer than `VERSION`.
+    pub(crate) fn is_supported_schema(data: &Value) -> bool {
+        data.is_object()
+            && data.get("version").is_none_or(Value::is_u64)
+            && data["version"].as_u64().is_none_or(|v| v <= VERSION)
+    }
+
     pub fn load(profile: Option<&Path>) -> Self {
         let profile = profile.map(Path::to_path_buf);
         let path = profile.as_deref().map(|dir| dir.join("settings.json"));
@@ -851,11 +859,9 @@ impl Settings {
                 );
             }
         };
-        let parsed = serde_json::from_slice::<Value>(&bytes).ok().filter(|data| {
-            data.is_object()
-                && data.get("version").is_none_or(Value::is_u64)
-                && data["version"].as_u64().is_none_or(|v| v <= VERSION)
-        });
+        let parsed = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .filter(Self::is_supported_schema);
         if let Some(data) = parsed {
             return Self::from_state(profile, path, data, Some(bytes), None, None, true);
         }

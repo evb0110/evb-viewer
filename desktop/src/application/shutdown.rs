@@ -29,10 +29,22 @@ use crate::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::App;
 use std::{
-    sync::{Condvar, Mutex, OnceLock, mpsc as std_mpsc},
+    sync::{
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc as std_mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Preservation {
+    #[default]
+    Pending,
+    Written,
+    Failed,
+}
 
 enum Request {
     /// Make the session durable; answer whether all of it reached the disk.
@@ -43,93 +55,333 @@ enum Request {
     /// The system asked to terminate: the reader's quit, with its prompts.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Quit,
-    /// Shutdown has finished: GPUI quits.
-    Exit,
+    /// An ordinary quit was held because preservation did not reach disk.
+    QuitHeld,
+    /// Shutdown has finished: finish closing windows for a session quit, then quit GPUI.
+    Exit { finish_quit: Option<bool> },
+}
+
+#[derive(Default)]
+struct PreservationState {
+    result: Preservation,
+    finish_quit: Option<bool>,
+}
+
+struct Shared {
+    requests: mpsc::UnboundedSender<Request>,
+    /// Preservation result and exit disposition for the active shutdown run.
+    preserved: (Mutex<PreservationState>, Condvar),
+    /// Set by `quit_session` when the user explicitly chose to quit despite failed preservation.
+    allow_unpreserved: AtomicBool,
+    /// Set by `quit_session` so a completed graceful quit closes workspace windows.
+    session_quit: AtomicBool,
+    /// Set once `system_shutdown` starts so repeated system notifications do not reset its result.
+    system_started: AtomicBool,
+}
+
+impl Shared {
+    fn new(requests: mpsc::UnboundedSender<Request>) -> Arc<Self> {
+        Arc::new(Self {
+            requests,
+            preserved: (Mutex::new(PreservationState::default()), Condvar::new()),
+            allow_unpreserved: AtomicBool::new(false),
+            session_quit: AtomicBool::new(false),
+            system_started: AtomicBool::new(false),
+        })
+    }
+
+    fn send(&self, request: Request) -> bool {
+        self.requests.unbounded_send(request).is_ok()
+    }
+
+    fn reset_preservation(&self) {
+        let (preserved, _) = &self.preserved;
+        let mut state = preserved
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.result = Preservation::Pending;
+        state.finish_quit = None;
+    }
+
+    fn record_preservation(&self, result: Preservation) {
+        let (preserved, wake) = &self.preserved;
+        let mut state = preserved
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.result = result;
+        wake.notify_all();
+    }
+
+    fn settle_preservation(&self, context: Option<Context>) -> Option<bool> {
+        let (preserved, wake) = &self.preserved;
+        let mut state = preserved
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if state.result == Preservation::Pending {
+            state.result = Preservation::Failed;
+        }
+        if let Some(context) = context {
+            state.finish_quit = (context.reason == Reason::Graceful
+                && self.session_quit.load(Ordering::SeqCst))
+            .then_some(state.result == Preservation::Written);
+        }
+        let finish_quit = state.finish_quit;
+        wake.notify_all();
+        finish_quit
+    }
+
+    /// Waits at most `bound` for preservation to settle and returns its result.
+    fn wait_preservation_settled(&self, bound: Duration) -> Preservation {
+        let (preserved, wake) = &self.preserved;
+        let guard = preserved
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let (guard, _) = wake
+            .wait_timeout_while(guard, bound, |state| state.result == Preservation::Pending)
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.result
+    }
+
+    /// Runs workspace preservation for a non-critical OS session-end query without ending the
+    /// process if the query is refused or later cancelled.
+    fn preserve_for_query(&self, bound: Duration) -> Preservation {
+        let (done, written) = std_mpsc::channel();
+        if !self.send(Request::Preserve(done)) {
+            return Preservation::Failed;
+        }
+        match written.recv_timeout(bound) {
+            Ok(true) => Preservation::Written,
+            Ok(false) | Err(std_mpsc::RecvTimeoutError::Disconnected) => Preservation::Failed,
+            Err(std_mpsc::RecvTimeoutError::Timeout) => Preservation::Pending,
+        }
+    }
 }
 
 struct Owner {
     coordinator: Coordinator,
-    requests: mpsc::UnboundedSender<Request>,
-    /// Preservation has settled.
-    preserved: (Mutex<bool>, Condvar),
+    shared: Arc<Shared>,
+}
+
+impl Owner {
+    fn new(
+        clocks: Clocks,
+        requests: mpsc::UnboundedSender<Request>,
+        stop_jobs: impl Fn() -> bool + Send + Sync + 'static,
+        sweep_jobs: impl Fn() + Send + Sync + 'static,
+        on_exit: impl Fn(Exit, Option<bool>) + Send + Sync + 'static,
+    ) -> Self {
+        let shared = Shared::new(requests);
+        let preserve_shared = shared.clone();
+        let cleanup_shared = shared.clone();
+        let exit_shared = shared.clone();
+        let stop_jobs = Arc::new(stop_jobs);
+        let sweep_jobs = Arc::new(sweep_jobs);
+        let coordinator = Coordinator::new(
+            clocks,
+            Phases {
+                preservation: Box::new(move |context| {
+                    let shared = preserve_shared.clone();
+                    let stop_jobs = stop_jobs.clone();
+                    vec![
+                        Step::new("workspace", move || {
+                            let (done, written) = std_mpsc::channel();
+                            if !shared.send(Request::Preserve(done)) {
+                                shared.record_preservation(Preservation::Failed);
+                                return Err(StepError::Failed(
+                                    "the application has stopped".into(),
+                                ));
+                            }
+                            match written.recv() {
+                                Ok(true) => {
+                                    shared.record_preservation(Preservation::Written);
+                                    Ok(())
+                                }
+                                Ok(false) => {
+                                    shared.record_preservation(Preservation::Failed);
+                                    let message =
+                                        "a draft or checkpoint was not written".to_owned();
+                                    if context.reason == Reason::Graceful
+                                        && !shared.allow_unpreserved.load(Ordering::SeqCst)
+                                    {
+                                        Err(StepError::Retryable(message))
+                                    } else {
+                                        Err(StepError::Failed(message))
+                                    }
+                                }
+                                Err(_) => {
+                                    shared.record_preservation(Preservation::Failed);
+                                    Err(StepError::Failed(
+                                        "the application stopped before it was preserved".into(),
+                                    ))
+                                }
+                            }
+                        }),
+                        Step::new("jobs", move || {
+                            if stop_jobs() {
+                                Ok(())
+                            } else {
+                                Err(StepError::Failed("a job outlived its stop".into()))
+                            }
+                        }),
+                    ]
+                }),
+                cleanup: Box::new(move |context| {
+                    cleanup_shared.settle_preservation(Some(context));
+                    let sweep_jobs = sweep_jobs.clone();
+                    vec![Step::new("scratch", move || {
+                        sweep_jobs();
+                        Ok(())
+                    })]
+                }),
+                log: Box::new(|line| stderr_line!("evb-viewer-next: {line}")),
+            },
+            move |exit| {
+                let finish_quit = exit_shared.settle_preservation(None);
+                on_exit(exit, finish_quit);
+            },
+        );
+        Self {
+            coordinator,
+            shared,
+        }
+    }
+
+    fn quit_session(&self, allow_unpreserved: bool) {
+        self.shared
+            .allow_unpreserved
+            .store(allow_unpreserved, Ordering::SeqCst);
+        self.shared.session_quit.store(true, Ordering::SeqCst);
+        self.shared.reset_preservation();
+        let held_shared = self.shared.clone();
+        self.coordinator.request_quit(
+            Reason::Graceful,
+            None,
+            Some(Box::new(move || {
+                held_shared.session_quit.store(false, Ordering::SeqCst);
+                let _ = held_shared.send(Request::QuitHeld);
+            })),
+        );
+    }
+
+    fn quit_without_windows(&self) {
+        self.shared.allow_unpreserved.store(true, Ordering::SeqCst);
+        self.shared.session_quit.store(false, Ordering::SeqCst);
+        self.shared.reset_preservation();
+        self.coordinator.request_quit(Reason::Graceful, None, None);
+    }
+
+    fn relaunch(&self) {
+        self.shared.allow_unpreserved.store(true, Ordering::SeqCst);
+        self.shared.session_quit.store(false, Ordering::SeqCst);
+        self.shared.reset_preservation();
+        self.coordinator
+            .request_quit(Reason::RecoveryRelaunch, None, None);
+    }
+
+    fn system_shutdown(&self) {
+        if !self.shared.system_started.swap(true, Ordering::SeqCst) {
+            self.shared.reset_preservation();
+        }
+        self.coordinator.request_system_shutdown();
+    }
+}
+
+/// Decision state for Windows `WM_QUERYENDSESSION` and `WM_ENDSESSION`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[derive(Default)]
+struct EndSession {
+    block_reason_active: bool,
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+impl EndSession {
+    /// Handles `WM_QUERYENDSESSION`. Returns `true` to allow ending the session, `false` to
+    /// refuse and keep the block reason active.
+    fn query<FUnsaved, FCreate, FDestroy, FPreserve, FSystem>(
+        &mut self,
+        critical: bool,
+        unsaved_reason: FUnsaved,
+        mut create_block_reason: FCreate,
+        mut destroy_block_reason: FDestroy,
+        preserve_for_query: FPreserve,
+        start_system_shutdown: FSystem,
+    ) -> bool
+    where
+        FUnsaved: FnOnce() -> Option<String>,
+        FCreate: FnMut(&str),
+        FDestroy: FnMut(),
+        FPreserve: FnOnce() -> Preservation,
+        FSystem: FnOnce() -> Preservation,
+    {
+        let reason = unsaved_reason();
+        if let Some(reason) = &reason {
+            create_block_reason(reason);
+            self.block_reason_active = true;
+        }
+        let result = if critical {
+            start_system_shutdown()
+        } else {
+            preserve_for_query()
+        };
+        let preserved = result == Preservation::Written;
+        // Only unsaved work refuses, and a critical end cannot be refused.
+        let allow = preserved || reason.is_none() || critical;
+        if allow && self.block_reason_active {
+            destroy_block_reason();
+            self.block_reason_active = false;
+        }
+        allow
+    }
+
+    /// Handles `WM_ENDSESSION`. `ending == false` means a query was cancelled.
+    fn end<FDestroy, FSystem>(
+        &mut self,
+        ending: bool,
+        mut destroy_block_reason: FDestroy,
+        start_system_shutdown: FSystem,
+    ) where
+        FDestroy: FnMut(),
+        FSystem: FnOnce(),
+    {
+        if self.block_reason_active {
+            destroy_block_reason();
+            self.block_reason_active = false;
+        }
+        if ending {
+            start_system_shutdown();
+        }
+    }
 }
 
 static OWNER: OnceLock<Owner> = OnceLock::new();
 
 fn send(request: Request) -> bool {
-    OWNER
-        .get()
-        .is_some_and(|owner| owner.requests.unbounded_send(request).is_ok())
+    OWNER.get().is_some_and(|owner| owner.shared.send(request))
 }
 
-fn settle_preservation() {
-    if let Some(owner) = OWNER.get() {
-        let (preserved, wake) = &owner.preserved;
-        *preserved
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = true;
-        wake.notify_all();
+/// Runs workspace preservation for a non-critical OS session-end query.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn preserve_for_query(bound: Duration) -> Preservation {
+    match OWNER.get() {
+        Some(owner) => owner.shared.preserve_for_query(bound),
+        None => Preservation::Written,
     }
 }
 
-/// Waits at most `bound` for preservation to settle.
+/// Waits at most `bound` for shutdown preservation to settle and returns its result.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn wait_preserved(bound: Duration) -> bool {
-    let Some(owner) = OWNER.get() else {
-        return true;
-    };
-    let (preserved, wake) = &owner.preserved;
-    let guard = preserved
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let (guard, _) = wake
-        .wait_timeout_while(guard, bound, |preserved| !*preserved)
-        .unwrap_or_else(|poison| poison.into_inner());
-    *guard
+fn wait_preservation_settled(bound: Duration) -> Preservation {
+    match OWNER.get() {
+        Some(owner) => owner.shared.wait_preservation_settled(bound),
+        None => Preservation::Written,
+    }
 }
 
-fn preservation(_: Context) -> Vec<Step> {
-    vec![
-        Step::new("workspace", || {
-            let (done, written) = std_mpsc::channel();
-            if !send(Request::Preserve(done)) {
-                return Err(StepError::Failed("the application has stopped".into()));
-            }
-            match written.recv() {
-                Ok(true) => Ok(()),
-                Ok(false) => Err(StepError::Failed(
-                    "a draft or checkpoint was not written".into(),
-                )),
-                Err(_) => Err(StepError::Failed(
-                    "the application stopped before it was preserved".into(),
-                )),
-            }
-        }),
-        Step::new("jobs", || match jobs::existing_app() {
-            Some(supervisor) if !supervisor.stop_all(true, Instant::now() + Clocks::BASE.step) => {
-                Err(StepError::Failed("a job outlived its stop".into()))
-            }
-            _ => Ok(()),
-        }),
-    ]
-}
-
-fn cleanup(_: Context) -> Vec<Step> {
-    settle_preservation();
-    vec![Step::new("scratch", || {
-        if let Some(supervisor) = jobs::existing_app() {
-            supervisor.sweep();
-        }
-        Ok(())
-    })]
-}
-
-fn exit(exit: Exit) {
-    settle_preservation();
+fn process_exit(exit: Exit, finish_quit: Option<bool>) {
     match exit {
         Exit::Finished { code } => {
             // GPUI's quit gives its handlers 200 ms; the margin bounds a stalled one.
-            let quitting = send(Request::Exit);
+            let quitting = send(Request::Exit { finish_quit });
             let _ = thread::Builder::new()
                 .name("evb-shutdown-exit".into())
                 .spawn(move || {
@@ -146,20 +398,20 @@ fn exit(exit: Exit) {
 /// Becomes the shutdown owner of this process and installs the system's end-session handlers.
 pub fn install(cx: &mut App) {
     let (requests, mut receiver) = mpsc::unbounded();
-    let coordinator = Coordinator::new(
+    let owner = Owner::new(
         Clocks::BASE,
-        Phases {
-            preservation: Box::new(preservation),
-            cleanup: Box::new(cleanup),
-            log: Box::new(|line| stderr_line!("evb-viewer-next: {line}")),
-        },
-        exit,
-    );
-    let owner = Owner {
-        coordinator,
         requests,
-        preserved: (Mutex::new(false), Condvar::new()),
-    };
+        || match jobs::existing_app() {
+            Some(supervisor) => supervisor.stop_all(true, Instant::now() + Clocks::BASE.step),
+            None => true,
+        },
+        || {
+            if let Some(supervisor) = jobs::existing_app() {
+                supervisor.sweep();
+            }
+        },
+        process_exit,
+    );
     if OWNER.set(owner).is_err() {
         return;
     }
@@ -193,7 +445,13 @@ pub fn install(cx: &mut App) {
                     let _ = done.send(reason);
                 }
                 Request::Quit => session::quit(cx),
-                Request::Exit => cx.quit(),
+                Request::QuitHeld => session::quit_held(cx),
+                Request::Exit { finish_quit } => {
+                    if let Some(clean) = finish_quit {
+                        session::finish_quit(clean, cx);
+                    }
+                    cx.quit();
+                }
             });
         }
     })
@@ -210,10 +468,22 @@ pub fn install(cx: &mut App) {
     });
 }
 
+/// The reader's quit while workspace windows are still open. Returns `false` when no shutdown
+/// owner is installed (such as in unit tests).
+pub fn quit_session(allow_unpreserved: bool, _cx: &mut App) -> bool {
+    match OWNER.get() {
+        Some(owner) => {
+            owner.quit_session(allow_unpreserved);
+            true
+        }
+        None => false,
+    }
+}
+
 /// The reader's quit after every window closed: graceful.
 pub fn quit(cx: &mut App) {
     match OWNER.get() {
-        Some(owner) => owner.coordinator.request_quit(Reason::Graceful, None, None),
+        Some(owner) => owner.quit_without_windows(),
         None => cx.quit(),
     }
 }
@@ -221,9 +491,7 @@ pub fn quit(cx: &mut App) {
 /// An update install's exit: the windows stay for the next start.
 pub fn relaunch(cx: &mut App) {
     match OWNER.get() {
-        Some(owner) => owner
-            .coordinator
-            .request_quit(Reason::RecoveryRelaunch, None, None),
+        Some(owner) => owner.relaunch(),
         None => cx.quit(),
     }
 }
@@ -233,7 +501,7 @@ pub fn relaunch(cx: &mut App) {
 fn system_shutdown() {
     if let Some(owner) = OWNER.get() {
         stderr_line!("evb-viewer-next: the system ends the session; preserving it before exit");
-        owner.coordinator.request_system_shutdown();
+        owner.system_shutdown();
     }
 }
 
@@ -272,19 +540,13 @@ fn sighup_requests_preservation_with_a_broken_stderr_pipe() {
 
     let (requests, mut receiver) = mpsc::unbounded();
     OWNER
-        .set(Owner {
-            coordinator: Coordinator::new(
-                Clocks::BASE,
-                Phases {
-                    preservation: Box::new(preservation),
-                    cleanup: Box::new(|_| Vec::new()),
-                    log: Box::new(|_| {}),
-                },
-                |_| {},
-            ),
+        .set(Owner::new(
+            Clocks::BASE,
             requests,
-            preserved: (Mutex::new(false), Condvar::new()),
-        })
+            || true,
+            || {},
+            |_, _| {},
+        ))
         .ok()
         .unwrap();
     signals::install().unwrap();
@@ -301,4 +563,333 @@ fn sighup_requests_preservation_with_a_broken_stderr_pipe() {
     preserved
         .recv_timeout(Clocks::BASE.step)
         .expect("SIGHUP must request preservation");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    const SCALED: Clocks = Clocks {
+        step: Duration::from_millis(80),
+        cleanup: Duration::from_millis(200),
+        force_margin: Duration::from_millis(30),
+        preservation: Duration::from_millis(900),
+        system: Duration::from_millis(45),
+    };
+
+    struct Harness {
+        owner: Owner,
+        requests: mpsc::UnboundedReceiver<Request>,
+        exits: std_mpsc::Receiver<(Exit, Option<bool>)>,
+        jobs_stopped: Arc<AtomicUsize>,
+        sweeps: Arc<AtomicUsize>,
+    }
+
+    fn harness(stop_ok: bool) -> Harness {
+        let (tx, requests) = mpsc::unbounded();
+        let (exit_tx, exits) = std_mpsc::channel();
+        let exit_tx = Mutex::new(exit_tx);
+        let jobs_stopped = Arc::new(AtomicUsize::new(0));
+        let sweeps = Arc::new(AtomicUsize::new(0));
+        let stopped = jobs_stopped.clone();
+        let swept = sweeps.clone();
+        let owner = Owner::new(
+            SCALED,
+            tx,
+            move || {
+                stopped.fetch_add(1, Ordering::SeqCst);
+                stop_ok
+            },
+            move || {
+                swept.fetch_add(1, Ordering::SeqCst);
+            },
+            move |exit, finish_quit| {
+                let _ = exit_tx.lock().unwrap().send((exit, finish_quit));
+            },
+        );
+        Harness {
+            owner,
+            requests,
+            exits,
+            jobs_stopped,
+            sweeps,
+        }
+    }
+
+    #[test]
+    fn ordinary_quit_write_failure_holds_until_explicit_choice_or_retry_success() {
+        let mut h = harness(true);
+        h.owner.quit_session(false);
+
+        let Some(Request::Preserve(done)) = futures::executor::block_on(h.requests.next()) else {
+            panic!("expected preservation request");
+        };
+        done.send(false).unwrap();
+
+        let held = futures::executor::block_on(h.requests.next());
+        assert!(
+            matches!(held, Some(Request::QuitHeld)),
+            "write failure on ordinary quit must hold and notify the app"
+        );
+        assert!(
+            h.exits.recv_timeout(Duration::from_millis(250)).is_err(),
+            "held quit must not exit or arm a force clock"
+        );
+        assert_eq!(h.jobs_stopped.load(Ordering::SeqCst), 0);
+        assert_eq!(h.sweeps.load(Ordering::SeqCst), 0);
+
+        // One explicit choice lets the user quit even when the disk stays unwritable,
+        // leaving recovery state intact (`finish_quit = Some(false)`).
+        h.owner.quit_session(true);
+        let Some(Request::Preserve(done)) = futures::executor::block_on(h.requests.next()) else {
+            panic!("expected second preservation request");
+        };
+        done.send(false).unwrap();
+        let (exit, finish_quit) = h
+            .exits
+            .recv_timeout(Duration::from_secs(5))
+            .expect("explicit quit must finish");
+        assert_eq!(exit, Exit::Finished { code: 0 });
+        assert_eq!(finish_quit, Some(false));
+        assert_eq!(h.jobs_stopped.load(Ordering::SeqCst), 1);
+        assert_eq!(h.sweeps.load(Ordering::SeqCst), 1);
+
+        // Positive control: after a held quit, a normal retry that writes cleanly closes cleanly.
+        let mut retry = harness(true);
+        retry.owner.quit_session(false);
+        let Some(Request::Preserve(done)) = futures::executor::block_on(retry.requests.next())
+        else {
+            panic!("expected first preservation request");
+        };
+        done.send(false).unwrap();
+        assert!(matches!(
+            futures::executor::block_on(retry.requests.next()),
+            Some(Request::QuitHeld)
+        ));
+
+        retry.owner.quit_session(false);
+        let Some(Request::Preserve(done)) = futures::executor::block_on(retry.requests.next())
+        else {
+            panic!("expected retry preservation request");
+        };
+        done.send(true).unwrap();
+        let (exit, finish_quit) = retry
+            .exits
+            .recv_timeout(Duration::from_secs(5))
+            .expect("clean retry quit must finish");
+        assert_eq!(exit, Exit::Finished { code: 0 });
+        assert_eq!(finish_quit, Some(true));
+    }
+
+    #[test]
+    fn job_outliving_stop_and_updater_relaunch_keep_their_rules() {
+        // A job that outlives its stop does not hold an ordinary quit.
+        let mut h = harness(false);
+        h.owner.quit_session(false);
+        let Some(Request::Preserve(done)) = futures::executor::block_on(h.requests.next()) else {
+            panic!("expected preservation request");
+        };
+        done.send(true).unwrap();
+        let (exit, finish_quit) = h
+            .exits
+            .recv_timeout(Duration::from_secs(5))
+            .expect("job timeout must not hold ordinary quit");
+        assert_eq!(exit, Exit::Finished { code: 0 });
+        assert_eq!(finish_quit, Some(true));
+
+        // Updater relaunch after installer launch is irrevocable even if workspace write fails.
+        let mut relaunch = harness(true);
+        relaunch.owner.relaunch();
+        let Some(Request::Preserve(done)) = futures::executor::block_on(relaunch.requests.next())
+        else {
+            panic!("expected relaunch preservation request");
+        };
+        done.send(false).unwrap();
+        let (exit, finish_quit) = relaunch
+            .exits
+            .recv_timeout(Duration::from_secs(5))
+            .expect("updater relaunch must still exit");
+        assert_eq!(exit, Exit::Finished { code: 0 });
+        assert_eq!(finish_quit, None);
+    }
+
+    #[test]
+    fn end_session_query_write_failure_keeps_block_reason_until_cancel_or_forced_end() {
+        let mut h = harness(true);
+        let mut end_session = EndSession::default();
+        let mut block_reasons = Vec::new();
+        let mut destroyed = 0usize;
+
+        let shared = h.owner.shared.clone();
+        let responder = thread::spawn(move || {
+            // 1. Non-critical query: write fails.
+            let Some(Request::Preserve(done)) = futures::executor::block_on(h.requests.next())
+            else {
+                panic!("expected first query preservation");
+            };
+            done.send(false).unwrap();
+            // 2. Retry query after cancel: write succeeds.
+            let Some(Request::Preserve(done)) = futures::executor::block_on(h.requests.next())
+            else {
+                panic!("expected second query preservation");
+            };
+            done.send(true).unwrap();
+            // 3. Another non-critical query: write fails, then forced WM_ENDSESSION arrives.
+            let Some(Request::Preserve(done)) = futures::executor::block_on(h.requests.next())
+            else {
+                panic!("expected third query preservation");
+            };
+            done.send(false).unwrap();
+            let Some(Request::Preserve(done)) = futures::executor::block_on(h.requests.next())
+            else {
+                panic!("expected forced end-session preservation");
+            };
+            done.send(false).unwrap();
+        });
+
+        // 1. Write failure on non-critical log-off query with unsaved work: refuses and keeps block reason.
+        let allow = end_session.query(
+            false,
+            || Some("Saving recovery copy".into()),
+            |reason| block_reasons.push(reason.to_owned()),
+            || destroyed += 1,
+            || shared.preserve_for_query(Duration::from_secs(1)),
+            || unreachable!("non-critical query must not start system shutdown"),
+        );
+        assert!(
+            !allow,
+            "write failure with unsaved work must refuse log-off"
+        );
+        assert_eq!(block_reasons.len(), 1);
+        assert_eq!(destroyed, 0, "block reason must stay active while refusing");
+        assert!(
+            h.exits.recv_timeout(Duration::from_millis(200)).is_err(),
+            "refused non-critical query must not exit on its own"
+        );
+
+        // 2. Cancelled query (WM_ENDSESSION wparam == 0): clears block reason, does not exit.
+        end_session.end(
+            false,
+            || destroyed += 1,
+            || unreachable!("cancelled query must not start system shutdown"),
+        );
+        assert_eq!(destroyed, 1, "cancelled query must clear the block reason");
+        assert!(
+            h.exits.recv_timeout(Duration::from_millis(200)).is_err(),
+            "cancelled query must keep the app alive"
+        );
+
+        // 3. Subsequent non-critical query succeeds: clears block reason and allows log-off.
+        let allow = end_session.query(
+            false,
+            || Some("Saving recovery copy".into()),
+            |reason| block_reasons.push(reason.to_owned()),
+            || destroyed += 1,
+            || shared.preserve_for_query(Duration::from_secs(1)),
+            || unreachable!(),
+        );
+        assert!(allow, "written preservation must allow log-off");
+        assert_eq!(destroyed, 2, "success must destroy the block reason");
+
+        // 4. Write failure followed by forced end (WM_ENDSESSION wparam != 0): exits cleanly.
+        let allow = end_session.query(
+            false,
+            || Some("Saving recovery copy".into()),
+            |reason| block_reasons.push(reason.to_owned()),
+            || destroyed += 1,
+            || shared.preserve_for_query(Duration::from_secs(1)),
+            || unreachable!(),
+        );
+        assert!(!allow);
+        assert_eq!(destroyed, 2);
+        end_session.end(
+            true,
+            || destroyed += 1,
+            || {
+                h.owner.system_shutdown();
+                let result = h.owner.shared.wait_preservation_settled(SCALED.system);
+                assert_eq!(result, Preservation::Failed);
+            },
+        );
+        assert_eq!(destroyed, 3);
+        let (exit, finish_quit) = h
+            .exits
+            .recv_timeout(Duration::from_secs(5))
+            .expect("forced end-session must exit");
+        assert_eq!(exit, Exit::Finished { code: 0 });
+        assert_eq!(finish_quit, None);
+        responder.join().unwrap();
+    }
+
+    #[test]
+    fn end_session_critical_and_stalled_forced_shutdown_exit_on_their_rules() {
+        // Critical query with write failure still allows and exits.
+        let mut critical = harness(true);
+        let mut end_session = EndSession::default();
+        let mut destroyed = 0usize;
+        let responder = thread::spawn(move || {
+            let Some(Request::Preserve(done)) =
+                futures::executor::block_on(critical.requests.next())
+            else {
+                panic!("expected critical preservation");
+            };
+            done.send(false).unwrap();
+        });
+        let allow = end_session.query(
+            true,
+            || Some("Saving recovery copy".into()),
+            |_| {},
+            || destroyed += 1,
+            || unreachable!("critical query starts system shutdown directly"),
+            || {
+                critical.owner.system_shutdown();
+                critical
+                    .owner
+                    .shared
+                    .wait_preservation_settled(Duration::from_secs(1))
+            },
+        );
+        assert!(allow, "critical shutdown cannot be refused");
+        assert_eq!(destroyed, 1);
+        let (exit, finish_quit) = critical
+            .exits
+            .recv_timeout(Duration::from_secs(5))
+            .expect("critical shutdown must exit");
+        assert_eq!(exit, Exit::Finished { code: 0 });
+        assert_eq!(finish_quit, None);
+        responder.join().unwrap();
+
+        // Forced shutdown whose preservation stalls hits the system deadline and exits.
+        let mut stalled = harness(true);
+        let mut end_session = EndSession::default();
+        let _keep_receiver = thread::spawn(move || {
+            let _req = futures::executor::block_on(stalled.requests.next());
+            thread::sleep(Duration::from_millis(400));
+        });
+        end_session.end(
+            true,
+            || {},
+            || {
+                stalled.owner.system_shutdown();
+                let result = stalled
+                    .owner
+                    .shared
+                    .wait_preservation_settled(Duration::from_secs(2));
+                assert_eq!(result, Preservation::Failed);
+            },
+        );
+        let (exit, finish_quit) = stalled
+            .exits
+            .recv_timeout(Duration::from_secs(5))
+            .expect("system deadline must force exit");
+        assert_eq!(
+            exit,
+            Exit::Forced {
+                clock: crate::jobs::shutdown::Clock::System,
+                code: 0
+            }
+        );
+        assert_eq!(finish_quit, None);
+    }
 }

@@ -7556,3 +7556,490 @@ fn reopen_closed_tab_restores_page_and_zoom_skips_missing_files_and_updates_menu
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_recovery(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("quit-held-checkpoint");
+    let store = Store::open(&root).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (sender, writes) = mpsc::channel();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            checkpoints: checkpoints.clone(),
+        });
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    // Establish an earlier on-disk checkpoint before disk writes start failing.
+    cx.update(write_checkpoints);
+    write_queued(&writes, &checkpoints);
+    assert_eq!(checkpoints.read_all().unwrap().len(), 1);
+
+    // 1. Ordinary quit when checkpoint write fails: stays open and shows the held toast.
+    cx.update(quit);
+    for _ in 0..8 {
+        cx.run_until_parked();
+        for job in writes.try_iter() {
+            match job {
+                Job::Write { written, .. } => {
+                    if let Some(done) = written {
+                        let _ = done.send(false);
+                    }
+                }
+                Job::Remove { .. } => {}
+                Job::Barrier(done) => {
+                    let _ = done.send(false);
+                }
+            }
+        }
+    }
+    assert_eq!(
+        cx.read(workspaces).len(),
+        1,
+        "failed preservation must keep the window open"
+    );
+    assert!(!cx.read(is_quitting), "held quit must clear quitting state");
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let has_held_toast = cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts();
+        toasts
+            .read(cx)
+            .item_for_test("quit-preservation-held")
+            .is_some_and(|item| item.actions.iter().any(|action| action.id == "quit-anyway"))
+    });
+    assert!(
+        has_held_toast,
+        "held quit must show a persistent notice with a quit action"
+    );
+    assert_eq!(
+        checkpoints.read_all().unwrap().len(),
+        1,
+        "held quit must keep the earlier checkpoint intact"
+    );
+
+    // 2. Explicit choice (`quit_anyway`) when writes still fail: closes window and keeps recovery.
+    cx.update(quit_anyway);
+    for _ in 0..8 {
+        cx.run_until_parked();
+        for job in writes.try_iter() {
+            match job {
+                Job::Write { written, .. } => {
+                    if let Some(done) = written {
+                        let _ = done.send(false);
+                    }
+                }
+                Job::Remove { .. } => {}
+                Job::Barrier(done) => {
+                    let _ = done.send(false);
+                }
+            }
+        }
+    }
+    assert!(
+        cx.read(workspaces).is_empty(),
+        "explicit quit choice must not stay stuck when disk writes fail"
+    );
+    assert_eq!(
+        checkpoints.read_all().unwrap().len(),
+        1,
+        "forced quit after failed write must retain earlier recovery checkpoint"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_enters_recent(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::directory::{Change, Init, Mutation, MutationResult, Name};
+    use crate::store::drill::{Forced, testing as hooks};
+    use crate::workspace::document::FailedSave;
+
+    cx.executor().allow_parking();
+    const ORIG: &[u8] = b"%PDF-1.7\n% original\n%%EOF\n";
+    const EDIT: &[u8] = b"\n% first edit\n%%EOF\n";
+    const EDIT2: &[u8] = b"\n% second edit\n%%EOF\n";
+
+    let root = std::fs::canonicalize(crate::store::testing::scratch("save-as-unadopted")).unwrap();
+    let store = Store::open(&root.join("document-store")).unwrap();
+    let make_doc = |name: &str, dir_id: &str, cx: &mut gpui::TestAppContext| {
+        let source = root.join(name);
+        std::fs::write(&source, ORIG).unwrap();
+        let mut dir = DocumentDirectory::create(
+            &store,
+            Name::File(name),
+            Some(dir_id.into()),
+            Init::Destination(&source),
+        )
+        .unwrap();
+        assert!(matches!(
+            dir.mutate(None, Mutation::new(Change::Append(EDIT)))
+                .unwrap(),
+            MutationResult::Committed(_)
+        ));
+        drop(dir);
+        let dir = DocumentDirectory::open(&store, dir_id).unwrap();
+        let (edits, _) = PilotEdit::recover(source.clone(), &store, dir, "tab", |_| None).unwrap();
+        let doc =
+            cx.update(|cx| document::recovered(source.clone(), edits, Default::default(), cx));
+        (source, doc)
+    };
+
+    cx.update(|cx| {
+        let _ = test_session(cx);
+        cx.global_mut::<Session>().profile = Some(root.join("profile"));
+    });
+
+    // 1. Final manifest refusal after B appears on disk: B is written, message says the tab still
+    // uses the original, Recent does not record B, and a follow-up Save still targets A.
+    let (source_a, doc_a) = make_doc("source-a.pdf", "doc-a", cx);
+    let copy_b = root.join("copy-b.pdf");
+    let watch_b = copy_b.clone();
+    hooks::on("commit", move || {
+        if watch_b.exists() {
+            Err(std::io::Error::other(Forced))
+        } else {
+            Ok(())
+        }
+    });
+    let ticket = cx
+        .update(|cx| {
+            doc_a.update(cx, |doc, cx| {
+                doc.begin_save(
+                    FailedSave::SaveAs {
+                        path: copy_b.clone(),
+                        fact: None,
+                    },
+                    "",
+                    std::sync::Arc::from([]),
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+        .unwrap();
+    let done = ticket.run();
+    hooks::clear();
+    let message = cx
+        .update(|cx| doc_a.update(cx, |doc, cx| doc.finish_save(done, cx)))
+        .expect("published Save As copy must settle as success with unadopted notice");
+    assert!(
+        message.contains("still uses the original"),
+        "expected unadopted message, got: {message}"
+    );
+    assert_eq!(std::fs::read(&copy_b).unwrap(), [ORIG, EDIT].concat());
+    assert_eq!(cx.read(|cx| doc_a.read(cx).destination()), source_a);
+    // Let the Recent worker drain any queued opens.
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        !cx.read(recent_files).iter().any(|(_, p)| p == &copy_b),
+        "unadopted Save As target must not enter Recent as opened"
+    );
+    // Next ordinary Save on the live directory (without cold recovery) still targets A and leaves B untouched.
+    {
+        let source_live = root.join("source-live.pdf");
+        let copy_live_b = root.join("copy-live-b.pdf");
+        std::fs::write(&source_live, ORIG).unwrap();
+        let mut dir = DocumentDirectory::create(
+            &store,
+            Name::File("source-live.pdf"),
+            Some("doc-live".into()),
+            Init::Destination(&source_live),
+        )
+        .unwrap();
+        assert!(matches!(
+            dir.mutate(None, Mutation::new(Change::Append(EDIT)))
+                .unwrap(),
+            MutationResult::Committed(_)
+        ));
+        let expected = dir.state().current.map(|r| r.id);
+        let watch_live_b = copy_live_b.clone();
+        hooks::on("commit", move || {
+            if watch_live_b.exists() {
+                Err(std::io::Error::other(Forced))
+            } else {
+                Ok(())
+            }
+        });
+        let saved = dir.save(crate::store::directory::SaveOptions {
+            expected,
+            save_as: Some(&copy_live_b),
+            ..Default::default()
+        });
+        hooks::clear();
+        assert!(saved.is_err());
+        assert_eq!(
+            dir.state().destination.as_deref(),
+            Some(source_live.to_string_lossy().as_ref()),
+            "live manifest must still target original A after unadopted Save As"
+        );
+        let expected = dir.state().current.map(|r| r.id);
+        assert!(matches!(
+            dir.mutate(expected, Mutation::new(Change::Append(EDIT2)))
+                .unwrap(),
+            MutationResult::Committed(_)
+        ));
+        let expected = dir.state().current.map(|r| r.id);
+        assert!(matches!(
+            dir.save(crate::store::directory::SaveOptions {
+                expected,
+                ..Default::default()
+            })
+            .unwrap(),
+            crate::store::directory::SaveResult::Saved { .. }
+        ));
+        assert_eq!(
+            std::fs::read(&source_live).unwrap(),
+            [ORIG, EDIT, EDIT2].concat(),
+            "next ordinary Save after unadopted Save As must write to original A"
+        );
+        assert_eq!(
+            std::fs::read(&copy_live_b).unwrap(),
+            [ORIG, EDIT].concat(),
+            "previously published copy B must remain unchanged"
+        );
+    }
+
+    // 2. Post-commit warning after B2's manifest landed: B2 IS adopted and enters Recent.
+    let (_source_c, doc_c) = make_doc("source-c.pdf", "doc-c", cx);
+    let copy_b2 = root.join("copy-b2.pdf");
+    let watch_b2 = copy_b2.clone();
+    hooks::on("s6-before-release", move || {
+        if watch_b2.exists() {
+            Err(std::io::Error::other(Forced))
+        } else {
+            Ok(())
+        }
+    });
+    let ticket2 = cx
+        .update(|cx| {
+            doc_c.update(cx, |doc, cx| {
+                doc.begin_save(
+                    FailedSave::SaveAs {
+                        path: copy_b2.clone(),
+                        fact: None,
+                    },
+                    "",
+                    std::sync::Arc::from([]),
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+        .unwrap();
+    let done2 = ticket2.run();
+    hooks::clear();
+    let message2 = cx
+        .update(|cx| doc_c.update(cx, |doc, cx| doc.finish_save(done2, cx)))
+        .expect("landed Save As with post-commit warning must succeed");
+    assert!(
+        message2.contains("Recording the save failed"),
+        "landed warning must keep Unacknowledged wording, got: {message2}"
+    );
+    assert_eq!(std::fs::read(&copy_b2).unwrap(), [ORIG, EDIT].concat());
+    assert_eq!(cx.read(|cx| doc_c.read(cx).destination()), copy_b2);
+    for _ in 0..30 {
+        cx.run_until_parked();
+        if cx.read(recent_files).iter().any(|(_, p)| p == &copy_b2) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        cx.read(recent_files).iter().any(|(_, p)| p == &copy_b2),
+        "adopted Save As with post-commit warning must still enter Recent"
+    );
+
+    // 3. Positive control: ordinary successful Save As adopts B3 and enters Recent.
+    let (_source_d, doc_d) = make_doc("source-d.pdf", "doc-d", cx);
+    let copy_b3 = root.join("copy-b3.pdf");
+    let ticket3 = cx
+        .update(|cx| {
+            doc_d.update(cx, |doc, cx| {
+                doc.begin_save(
+                    FailedSave::SaveAs {
+                        path: copy_b3.clone(),
+                        fact: None,
+                    },
+                    "",
+                    std::sync::Arc::from([]),
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+        .unwrap();
+    let done3 = ticket3.run();
+    let message3 = cx
+        .update(|cx| doc_d.update(cx, |doc, cx| doc.finish_save(done3, cx)))
+        .expect("ordinary Save As must succeed");
+    assert_eq!(message3, "Saved");
+    assert_eq!(std::fs::read(&copy_b3).unwrap(), [ORIG, EDIT].concat());
+    assert_eq!(cx.read(|cx| doc_d.read(cx).destination()), copy_b3);
+    for _ in 0..30 {
+        cx.run_until_parked();
+        if cx.read(recent_files).iter().any(|(_, p)| p == &copy_b3) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        cx.read(recent_files).iter().any(|(_, p)| p == &copy_b3),
+        "ordinary successful Save As must enter Recent"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_deduplicate(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::{
+        OpenTarget, queued_requests_for_test, submit, submit_in_new_tab, submit_in_pane,
+    };
+
+    let (root, handle, mut view) = window_of("two-pane-open-queue", &[], cx);
+    let pdf = root.join("shared.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+
+    // Split into two live panes.
+    view.dispatch_action(crate::shell::commands::NewPaneRight);
+    view.run_until_parked();
+    let (pane_a, pane_b) = handle
+        .update(&mut view, |w, _, _| {
+            let tabs = w.agent_tabs().1;
+            let a = tabs[0].1.clone();
+            let b = tabs.last().unwrap().1.clone();
+            assert_ne!(a, b);
+            (a, b)
+        })
+        .unwrap();
+    let target_a = OpenTarget {
+        window: handle,
+        pane: pane_a.clone(),
+    };
+    let target_b = OpenTarget {
+        window: handle,
+        pane: pane_b.clone(),
+    };
+
+    // 1. While probes are held, requesting the same file into both panes keeps both destinations,
+    //    whereas repeated identical pane or untargeted requests deduplicate, and submit_in_new_tab
+    //    keeps its own request without mutating an earlier untargeted request.
+    view.update(|_, cx| {
+        submit_in_pane(vec![pdf.clone()], target_a.clone(), cx);
+        submit_in_pane(vec![pdf.clone()], target_b.clone(), cx);
+        submit_in_pane(vec![pdf.clone()], target_a.clone(), cx);
+        submit(vec![pdf.clone()], cx);
+        submit(vec![pdf.clone()], cx);
+        submit_in_new_tab(pdf.clone(), cx);
+        submit_in_new_tab(pdf.clone(), cx);
+    });
+    let queued = view.update(|_, cx| queued_requests_for_test(cx));
+    assert_eq!(
+        queued,
+        vec![
+            (pdf.clone(), false, Some(target_a.clone())),
+            (pdf.clone(), false, Some(target_b.clone())),
+            (pdf.clone(), false, None),
+            (pdf.clone(), true, None),
+        ],
+        "distinct targets and new_tab modes must stay queued while identical requests deduplicate"
+    );
+
+    // 2. Reverse order (pane B then pane A) also preserves both destinations and delivers to both panes.
+    view.update(|_, cx| {
+        crate::application::cancel(cx);
+        submit_in_pane(vec![pdf.clone()], target_b.clone(), cx);
+        submit_in_pane(vec![pdf.clone()], target_a.clone(), cx);
+    });
+    let reverse = view.update(|_, cx| queued_requests_for_test(cx));
+    assert_eq!(
+        reverse,
+        vec![
+            (pdf.clone(), false, Some(target_b.clone())),
+            (pdf.clone(), false, Some(target_a.clone())),
+        ]
+    );
+    for (path, new_tab, target) in reverse {
+        cx.update(|cx| {
+            let opened = cx.global::<Session>().readers.inert_pdf(path, page);
+            present_in(opened, new_tab, target, cx);
+        });
+    }
+    cx.run_until_parked();
+    let (tabs_in_a, tabs_in_b) = handle
+        .update(&mut view, |w, _, cx| {
+            let count_in = |pane: &str| {
+                w.agent_tabs()
+                    .1
+                    .into_iter()
+                    .filter(|(_, p, _, viewer)| {
+                        *p == pane
+                            && viewer
+                                .read(cx)
+                                .shared()
+                                .is_some_and(|s| s.read(cx).destination() == pdf)
+                    })
+                    .count()
+            };
+            (count_in(&pane_a), count_in(&pane_b))
+        })
+        .unwrap();
+    assert_eq!(tabs_in_a, 1, "pane A must receive the file");
+    assert_eq!(tabs_in_b, 1, "pane B must receive the file");
+
+    // 3. Cap enforcement still counts distinct queued targets against MAX_FILES (256).
+    view.update(|_, cx| {
+        crate::application::cancel(cx);
+        for i in 0..256 {
+            submit_in_pane(
+                vec![pdf.clone()],
+                OpenTarget {
+                    window: handle,
+                    pane: format!("pane-{i}"),
+                },
+                cx,
+            );
+        }
+        assert_eq!(crate::application::pending(cx), 256);
+        submit_in_pane(
+            vec![pdf.clone()],
+            OpenTarget {
+                window: handle,
+                pane: "pane-overflow".into(),
+            },
+            cx,
+        );
+        assert_eq!(
+            crate::application::pending(cx),
+            256,
+            "distinct pane targets must still honor the 256-item queue cap"
+        );
+    });
+
+    std::fs::remove_dir_all(root).unwrap();
+}

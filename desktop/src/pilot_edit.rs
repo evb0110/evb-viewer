@@ -153,6 +153,8 @@ pub enum Saved {
     KeptOriginal(PathBuf),
     /// Written, but recording it failed; recovery settles it on the next start.
     Unacknowledged,
+    /// Save As wrote the new copy, but the tab could not adopt it and still uses the original.
+    Unadopted,
 }
 
 /// One document's store directory, created at the first Save or the first unsaved edit, whichever comes
@@ -2488,7 +2490,11 @@ fn publish(
         Err(StoreError::Publication(failure)) if failure.external_write_committed == Some(true) => {
             (
                 Outcome::Published(bindings),
-                Ok(Saved::Unacknowledged),
+                Ok(if save_as.is_some() {
+                    Saved::Unadopted
+                } else {
+                    Saved::Unacknowledged
+                }),
                 kept_originals,
             )
         }
