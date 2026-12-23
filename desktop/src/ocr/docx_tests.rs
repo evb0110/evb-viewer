@@ -109,3 +109,24 @@ fn a_stop_ends_the_write() {
     let error = write(Vec::new(), pages, false, &|| true).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Interrupted);
 }
+
+#[test]
+fn structured_table_keeps_physical_columns_and_cell_directions() {
+    for direction in ["rtl", "ltr"] {
+        let table = page(&serde_json::json!({
+            "text":"", "layout":{"regions":[{"direction":direction,"kind":"table","columns":[],
+            "table":{"rows":1,"cols":3,"cells":[
+                {"row":0,"col":2,"paragraphs":["Right"]},
+                {"row":0,"col":0,"colSpan":2,"paragraphs":["שמאל"]}]}}]}
+        }));
+        let mut output = DocumentXml::new(false);
+        let xml = output.page(&table);
+        assert!(xml.contains("<w:gridSpan w:val=\"2\"/>"));
+        assert!(xml.find(">שמאל<").unwrap() < xml.find(">Right<").unwrap());
+        assert!(xml.contains("<w:bidi/>"));
+        assert!(
+            !xml.contains("<w:bidiVisual/>"),
+            "physical columns must not mirror"
+        );
+    }
+}

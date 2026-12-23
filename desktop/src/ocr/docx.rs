@@ -217,7 +217,7 @@ fn columns_table_start(columns: usize, rtl: bool) -> String {
     )
 }
 
-fn structured_table_start(columns: u32, rtl: bool) -> String {
+fn structured_table_start(columns: u32) -> String {
     let borders: String = ["top", "left", "bottom", "right", "insideH", "insideV"]
         .iter()
         .map(|edge| {
@@ -225,8 +225,7 @@ fn structured_table_start(columns: u32, rtl: bool) -> String {
         })
         .collect();
     format!(
-        "<w:tbl><w:tblPr>{}<w:tblW w:w=\"{FULL_WIDTH}\" w:type=\"pct\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders>{borders}</w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>{}</w:tblGrid>",
-        if rtl { "<w:bidiVisual/>" } else { "" },
+        "<w:tbl><w:tblPr><w:tblW w:w=\"{FULL_WIDTH}\" w:type=\"pct\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders>{borders}</w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>{}</w:tblGrid>",
         format!("<w:gridCol w:w=\"{}\"/>", TEXT_WIDTH_TWIPS / columns).repeat(columns as usize),
     )
 }
@@ -372,7 +371,7 @@ impl Body {
         false
     }
 
-    fn table(&mut self, out: &mut Vec<Part>, table: &Table, rtl: bool, region: usize) {
+    fn table(&mut self, out: &mut Vec<Part>, table: &Table, region: usize) {
         #[derive(Clone)]
         enum Slot {
             Start {
@@ -423,7 +422,7 @@ impl Body {
             }
         }
         let unit = FULL_WIDTH / table.cols;
-        out.push(Part::Markup(structured_table_start(table.cols, rtl)));
+        out.push(Part::Markup(structured_table_start(table.cols)));
         for row in &grid {
             out.push(Part::Markup("<w:tr>".into()));
             for slot in row {
@@ -570,7 +569,7 @@ impl Body {
             if region.kind == Some(Kind::Table)
                 && let Some(table) = &region.table
             {
-                self.table(&mut out, table, region.direction == Direction::Rtl, index);
+                self.table(&mut out, table, index);
                 continue;
             }
             if region.columns.len() == 1 {
