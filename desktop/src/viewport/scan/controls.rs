@@ -771,7 +771,7 @@ fn setting_label(
         .child(
             div()
                 .min_w_0()
-                .truncate()
+                .whitespace_normal()
                 .text_size(s(if as_heading {
                     tokens::TEXT_SIZE_BODY_SM
                 } else {
@@ -2603,7 +2603,12 @@ impl Viewer {
                                 .flex_1()
                                 .min_w_0()
                                 .gap_x(s(tokens::SPACE_MD))
-                                .child(div().whitespace_normal().child(t("scanCleanup.imageOnly")))
+                                .child(
+                                    div()
+                                        .max_w_full()
+                                        .whitespace_normal()
+                                        .child(t("scanCleanup.imageOnly")),
+                                )
                                 .child(
                                     popover(
                                         &handles.output_info_popover,
@@ -2727,7 +2732,8 @@ impl Viewer {
                                 ],
                                 options.reading_order,
                             )
-                            .equal_widths(true)
+                            // Long names wrap to a row of their own in a narrow panel.
+                            .equal_widths(!stacked_rows)
                             .on_change(move |order, _, cx| {
                                 viewer_ro.update(cx, |viewer, cx| {
                                     viewer.scan_edit(|o| o.reading_order = order, cx);
