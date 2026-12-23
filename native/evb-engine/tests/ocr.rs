@@ -947,3 +947,54 @@ fn ocr_admits_new_pages_under_a_lowered_worker_limit() {
         );
     }
 }
+
+#[test]
+fn ocr_vector_page_quality_is_independent_of_selected_scan_pages() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("English OCR model not available");
+        return;
+    };
+    let pdf = read_fixture("tests/fixtures/ocr-resolution/vector-and-low-dpi.pdf");
+    let run_case = |pages, render_dpi| {
+        let host = MemoryHost::new(vec![pdf.clone(), eng.clone()], 1);
+        let report = run(
+            &host,
+            &OcrOptions {
+                pages,
+                models: vec!["eng".into()],
+                render_dpi,
+                quality_profile: Some(OcrQualityProfile::Balanced),
+                preprocessing_mode: Some(OcrPreprocessingMode::Off),
+                page_segmentation_mode: None,
+                supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+                replace_all_acknowledged: None,
+                select_only: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(report.outcome, OcrOutcome::Written);
+        let saved = MemoryHost::new(vec![host.output().unwrap()], 1);
+        let mut session = OcrPdfSession::open(&saved).unwrap();
+        session.probe_page_texts(&[1, 2]).unwrap()
+    };
+    let current = run_case(
+        OcrPageSelection::Pages {
+            pages: vec![OcrPageRequest {
+                page_number: 1,
+                languages: vec!["eng".into()],
+            }],
+        },
+        None,
+    );
+    let all = || OcrPageSelection::All {
+        page_count: None,
+        languages: vec!["eng".into()],
+    };
+    let explicit = run_case(all(), Some(300));
+    assert!(current[&1].contains("QF 247"));
+    assert!(current[&1].contains("86753"));
+    assert_eq!(explicit[&1], current[&1]);
+    let automatic = run_case(all(), None);
+    assert_eq!(automatic[&1], current[&1]);
+    assert!(automatic[&2].contains("Directory page"));
+}

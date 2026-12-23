@@ -452,10 +452,13 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         let mut page_errors: BTreeMap<usize, String> = BTreeMap::new();
 
         let prepare_page = |pdf: &mut OcrPdfSession<'_, _>, page: &PolicyPageRequest| {
-            let requested_page_dpi = policy_raster::page_dpi(
-                extraction_dpi,
-                source_dpi_by_page.get(&page.page_number).copied(),
-            );
+            let source_dpi = source_dpi_by_page.get(&page.page_number).copied();
+            let extraction_dpi = if source_dpi.is_none() {
+                policy_raster::extraction_dpi(options.render_dpi.map(f64::from))
+            } else {
+                extraction_dpi
+            };
+            let requested_page_dpi = policy_raster::page_dpi(extraction_dpi, source_dpi);
             let mut init_diags = Vec::new();
             if requested_page_dpi < extraction_dpi {
                 init_diags.push(OcrDiagnostic {
