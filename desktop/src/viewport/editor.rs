@@ -1153,12 +1153,11 @@ impl Viewer {
             finish(self, result, window, cx);
             return;
         }
+        let shape = edits.prepare_note(note, page);
         self.editor.busy = Some(BusyKind::Other);
         self.editor.feedback_key("noteWindow.saving");
         self.sync_loading_delays(cx);
-        let worker = cx
-            .background_executor()
-            .spawn(async move { PilotEdit::prepare_note(note, page) });
+        let worker = cx.background_executor().spawn(async move { shape() });
         cx.spawn_in(window, async move |this, cx| {
             let result = worker.await;
             let _ = this.update_in(cx, |viewer, window, cx| {

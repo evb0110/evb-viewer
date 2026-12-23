@@ -198,7 +198,7 @@ fn first_unsaved_note_is_in_the_image_without_saving_the_pdf() {
     let mut draft = NoteDraft::new(0, page, [72., 80., 192., 118.], 18.).unwrap();
     draft.text = "Pending".into();
     edits
-        .accept_note(PilotEdit::prepare_note(draft, page).unwrap())
+        .accept_note(edits.prepare_note(draft, page)().unwrap())
         .unwrap();
     let plain = root.join("plain.png");
     let dirty = root.join("dirty.png");

@@ -1722,3 +1722,61 @@ fn large_placed_image_preserves_30_earlier_steps_in_undo_and_roundtrips_recovery
         Some(small_b64.as_str())
     );
 }
+
+#[test]
+fn late_label_text_does_not_republish_paint_in_the_old_color() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let original = entity(
+        Kind::TextBox,
+        0,
+        None,
+        json!({
+            "text": "Before", "rect": {"left": 0.1, "top": 0.2, "width": 0.4, "height": 0.3},
+            "fontSize": 14, "rotation": 0, "color": "#ff0000"
+        }),
+    );
+    let id = original.identity.id.clone();
+    edits.push(original.clone()).unwrap();
+    let mut proposal = original;
+    proposal.fields["text"] = "After".into();
+    let held = PreparedNote {
+        document: edits.document.clone(),
+        byte_revision: edits.bytes,
+        entity: proposal,
+        style: Default::default(),
+        rect_before: None,
+        appearance: Arc::new(Appearance {
+            digest: "red".into(),
+            document: "red paint".into(),
+        }),
+        bytes: Vec::new(),
+    };
+    edits
+        .update(
+            &id,
+            json!({"color": "#0000ff"}).as_object().unwrap().clone(),
+        )
+        .unwrap();
+    edits.accept_note(held).unwrap();
+    assert_eq!(edits.get(&id).unwrap().fields["text"], "After");
+    assert_eq!(edits.get(&id).unwrap().fields["color"], "#0000ff");
+    assert!(
+        edits.appearances().is_empty(),
+        "the display must not use the red label"
+    );
+    assert!(
+        edits.stale_previews(),
+        "the merged blue label needs a fresh preview"
+    );
+    // A display refusal for this merged state must survive the worker handoff.
+    let mut refused = edits.clone();
+    let fingerprint = refused.get(&id).unwrap().fingerprint();
+    refused
+        .shaped
+        .insert(id.clone(), format!("refused:{fingerprint}"));
+    edits.adopt_previews(&refused);
+    assert!(edits.appearances().is_empty() && !edits.stale_previews());
+    assert!(edits.undo());
+    assert_eq!(edits.get(&id).unwrap().fields["text"], "Before");
+    assert_eq!(edits.get(&id).unwrap().fields["color"], "#0000ff");
+}
