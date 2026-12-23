@@ -240,11 +240,18 @@ impl Checkpoints {
 
     pub(super) fn plan_claim(&self) -> io::Result<Claim> {
         let root = self.store.root();
-        Ok(plan(
+        let mut kept_originals = Vec::new();
+        let mut claim = plan(
             self.read_all()?,
             &|dir| holds_unsaved_work(root, dir),
-            |shown| self.unshown(shown),
-        ))
+            |shown| {
+                let (recovered, kept) = self.unshown_settled(shown);
+                kept_originals = kept;
+                recovered
+            },
+        );
+        claim.kept_originals = kept_originals;
+        Ok(claim)
     }
 
     /// The document directories a crash left behind that hold nothing to restore: private copies whose
@@ -279,7 +286,15 @@ impl Checkpoints {
     /// Document directories with unsaved work that no surviving tab shows, offered as recovered tabs
     /// (`findUnshownUnsavedDirectories`). Only PDFs, as the old app offers them.
     pub fn unshown(&self, named: &BTreeSet<String>) -> Vec<Recovered> {
+        self.unshown_settled(named).0
+    }
+
+    fn unshown_settled(
+        &self,
+        named: &BTreeSet<String>,
+    ) -> (Vec<Recovered>, Vec<(PathBuf, PathBuf)>) {
         let mut found = Vec::new();
+        let mut kept_originals = Vec::new();
         let dir = self.store.root().join(DOCUMENTS_DIR);
         for id in fsio::list(&dir).unwrap_or_default() {
             if !manifest::is_store_id(&id) || named.contains(&id) {
@@ -302,6 +317,28 @@ impl Checkpoints {
                 }
             };
             // M18: an open's own copy nobody edited is not offered; `remove_leftovers` takes it.
+            if !manifest.is_dirty() || manifest.is_unedited_prepared_open() {
+                continue;
+            }
+            // Settle an unshown publish receipt (for example an unadopted Save As whose tab was
+            // closed cleanly) before offering recovery: if nothing unsaved remains, clean up the
+            // directory without reopening a tab the user closed.
+            let manifest = if manifest.pending_publish.is_some() || manifest.unsettled.is_some() {
+                match DocumentDirectory::open(&self.store, &id) {
+                    Ok(mut document) => {
+                        kept_originals.extend(document.take_kept_originals());
+                        let state = document.state();
+                        if !state.damaged && !state.dirty {
+                            let _ = document.remove();
+                            continue;
+                        }
+                        document.snapshot().clone()
+                    }
+                    Err(_) => manifest,
+                }
+            } else {
+                manifest
+            };
             if !manifest.is_dirty() || manifest.is_unedited_prepared_open() || manifest.ext != "pdf"
             {
                 continue;
@@ -326,7 +363,7 @@ impl Checkpoints {
                 directory: id,
             });
         }
-        found
+        (found, kept_originals)
     }
 }
 
@@ -347,6 +384,8 @@ pub struct Claim {
     pub taken: Vec<String>,
     /// Checkpoints kept as they are because they cannot be read.
     pub unreadable: Vec<String>,
+    /// Kept-original copies produced while settling pending publish receipts for unshown directories.
+    pub kept_originals: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Claim {
@@ -930,6 +969,120 @@ mod tests {
             }]
         );
         assert_eq!(fs::read(doc.join(MANIFEST_NAME)).unwrap(), b"not json");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unadopted_save_as_then_clean_close_settles_without_reopening_tab() {
+        use crate::store::{
+            directory::{Change, DraftsAfter, Init, Mutation, Name, SaveOptions, Source},
+            drill::testing as hooks,
+        };
+
+        let root = crate::store::testing::scratch("unadopted-save-as-settles");
+        let root = fs::canonicalize(&root).unwrap_or(root);
+        let store = Store::open(&root.join("store")).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+
+        let original = root.join("original.pdf");
+        let copy = root.join("copy.pdf");
+        let bytes = b"%PDF-1.7 saved-as-bytes\n%%EOF\n";
+        fs::write(&original, b"%PDF-1.7 original\n%%EOF\n").unwrap();
+
+        let mut dir = DocumentDirectory::create(
+            &store,
+            Name::File("original.pdf"),
+            None,
+            Init::Destination(&original),
+        )
+        .unwrap();
+        let id = dir.id().to_owned();
+        let _ = dir
+            .mutate(
+                None,
+                Mutation {
+                    change: Change::Rewrite {
+                        source: Source::Bytes(bytes),
+                        imported: false,
+                        open_only: false,
+                        destination: None,
+                    },
+                    drafts: DraftsAfter::Clear,
+                    inherit_text_identity: false,
+                },
+            )
+            .unwrap();
+        let revision = dir.state().current.unwrap().id;
+
+        // Write Save As target `copy` but fail before manifest acknowledgment, leaving the
+        // `pending_publish` receipt on disk while `copy` holds the saved bytes.
+        hooks::on("s5-before-acknowledge", || {
+            Err(std::io::Error::other("stop"))
+        });
+        let saved = dir.save(SaveOptions {
+            expected: Some(revision),
+            save_as: Some(&copy),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert!(saved.is_err());
+        assert!(dir.snapshot().pending_publish.is_some());
+        drop(dir);
+
+        // User closed the tab cleanly: no window checkpoint names `id`. Next start settles the
+        // receipt, removes the leftover directory, and does NOT reopen a tab the user closed.
+        checkpoints.remove_leftovers();
+        let claim = checkpoints.plan_claim().unwrap();
+        assert!(
+            claim.windows.is_empty(),
+            "settled unadopted Save As with no unsaved work must not reopen a closed tab"
+        );
+        assert!(
+            !store.root().join(DOCUMENTS_DIR).join(&id).exists(),
+            "settled clean directory should be removed"
+        );
+        assert_eq!(fs::read(&copy).unwrap(), bytes);
+
+        // Positive control: if unsaved drafts still exist alongside an unsettled publish receipt,
+        // recovery settles the receipt but still offers the tab for the unsaved drafts.
+        let copy2 = root.join("copy2.pdf");
+        let mut dir2 = DocumentDirectory::create(
+            &store,
+            Name::File("original.pdf"),
+            None,
+            Init::Destination(&original),
+        )
+        .unwrap();
+        let id2 = dir2.id().to_owned();
+        hooks::on("s5-before-acknowledge", || {
+            Err(std::io::Error::other("stop"))
+        });
+        let _ = dir2.save(SaveOptions {
+            commit: Some(Mutation {
+                change: Change::Rewrite {
+                    source: Source::Bytes(bytes),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                },
+                drafts: DraftsAfter::Replace(json!({"unsaved": true})),
+                inherit_text_identity: false,
+            }),
+            save_as: Some(&copy2),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert!(dir2.snapshot().pending_publish.is_some());
+        drop(dir2);
+
+        let claim2 = checkpoints.plan_claim().unwrap();
+        assert_eq!(
+            claim2.documents(),
+            1,
+            "directory with remaining unsaved drafts must still be offered for recovery"
+        );
+        assert!(store.root().join(DOCUMENTS_DIR).join(&id2).exists());
+
         fs::remove_dir_all(root).unwrap();
     }
 }

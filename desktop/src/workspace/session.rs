@@ -1423,9 +1423,9 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
     checkpoints.remove_leftovers();
-    let claim = checkpoints.plan_claim()?;
+    let mut claim = checkpoints.plan_claim()?;
     let mut recovered = BTreeMap::new();
-    let mut kept_originals = Vec::new();
+    let mut kept_originals = std::mem::take(&mut claim.kept_originals);
     for stored in &claim.windows {
         for tab in &stored.workspace.tabs {
             let Some(directory) = stored.directories.get(&tab.tab_id) else {
