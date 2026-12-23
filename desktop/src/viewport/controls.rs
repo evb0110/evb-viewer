@@ -2004,7 +2004,7 @@ impl Viewer {
 
     /// `dispatch` with the pages a page command acts on, when they were taken before (T1); otherwise
     /// they are the selection or the current page now.
-    fn dispatch_on(
+    pub(super) fn dispatch_on(
         &mut self,
         action: Action,
         source: Origin,
@@ -2024,7 +2024,11 @@ impl Viewer {
         if !focus.editable
             && matches!(
                 action,
-                DeletePages | RotatePagesClockwise | RotatePagesCounterclockwise
+                DeletePages
+                    | RotatePagesClockwise
+                    | RotatePagesCounterclockwise
+                    | SetOpeningPage
+                    | ResetOpeningPage
             )
             && let Some(targets) = &pages
             && targets.generation == self.shown_generation()
@@ -2032,6 +2036,14 @@ impl Viewer {
             && shared.current(targets.generation).is_err()
         {
             focus.editable = shared.edits.as_ref().is_some_and(PilotEdit::editable);
+        }
+        if matches!(action, SetOpeningPage | ResetOpeningPage)
+            && let Some(targets) = &pages
+        {
+            let [page] = targets.pages[..] else {
+                return;
+            };
+            focus.here = page;
         }
         let state = action.state(focus);
         if !state.enabled || state.target != target {
@@ -2335,7 +2347,17 @@ impl Viewer {
                     self.set_opening_page(Some(page), cx)
                 }
             }
-            ResetOpeningPage => self.set_opening_page(None, cx),
+            ResetOpeningPage => match pages {
+                Some(targets) => {
+                    if let [page] = targets.pages[..]
+                        && self.targets_current(targets.generation, cx)
+                        && focus.opening.flatten() == Some(page)
+                    {
+                        self.set_opening_page(None, cx);
+                    }
+                }
+                None => self.set_opening_page(None, cx),
+            },
             NewTab | ReopenClosedTab | NewWhiteboard | NextTab | PreviousTab | NewPaneRight
             | NewPaneDown | SplitRight | SplitDown | MoveTabToNewWindow | MergeWindows
             | ToggleAssistant | MaximizePane | CloseWindow | Quit => {
