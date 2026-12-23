@@ -114,71 +114,62 @@ a release that users can already download.
 ## Standalone EVB Viewer Next
 
 Next installs alongside the Electron app. It has its own profile and accepts
-only Next updates. Keep the existing Stable and Nightly commands, Android,
-mirrors and Store separate. The shared release workflow permits one run at a time.
+only Next updates. Keep Stable, Electron Nightly, Android, mirrors and Store
+separate. The shared release workflow permits one run at a time.
 
 For the private installation and recovery rehearsal, dispatch `release.yml`
 on protected `main` with `channel=nightly`, the exact green `candidate_sha`,
 `dry_run=true` and `native_drill=true`. Leave the version and tag blank and
-both `android` and `publish_next` off. The five jobs keep their installations,
-loopback feeds and test credentials on the runners.
+both `android` and `publish_next` off.
 
-After M27 sign-off and publication clearance, use a clean checkout and run
-`node scripts/release/cut-next.mjs --plan`. This checks the shared slot and
-push CI, updates Git refs and prints the candidate SHA, version and tag.
-It never dispatches. Next uses `next-v<next-patch>-nightly.YYYYMMDD.N`.
-Its sequence starts at 1 each UTC day. Failed attempts, drafts, withdrawn
-releases and tags reserve their slots independently of Electron.
+For a live Next release, use `next-v<next-patch>-nightly.YYYYMMDD.N` (sequence
+starts at 1 each UTC day; failed attempts, abandoned drafts, withdrawn releases
+and tags reserve their slots independently of Electron). Use an up-to-date
+`origin/main` checkout and run the four steps in order:
 
-Dispatch `release.yml` once on `main` with `channel=nightly`, `publish_next=true`,
-`candidate_sha` and `version` from the plan, from an up-to-date `origin/main`
-checkout. Leave `tag` blank and all other switches off. The Next cut uses a
-**two-phase freeze**:
+1. **Merge to `main`.** Optional read-only check:
+   `node scripts/release/cut-next.mjs --plan`.
+2. **Build the draft and run the breakpoint in parallel:**
+   `node scripts/release/cut-next.mjs --build [--sha <sha>]`.
+   This checks the shared release lock, waits for the exact `origin/main`
+   head's `ci.yml` `gates_ok` push verdict, confirms `origin/main` did not move,
+   starts `platform-breakpoint.yml` if no green or running breakpoint exists on
+   that SHA (without waiting for it), warns about open `.github/` auto-merge
+   PRs, and dispatches `release.yml` (`channel=nightly`, `publish_next=true`,
+   `candidate_sha`, `version`).
+   - **Full freeze (Phase 1):** Keep `main` fixed until `Validate release target
+     and credentials` and `Reserve EVB Viewer Next tag` succeed (`APP MERGES OK`);
+     app/code merges may then resume.
+   - **`.github/` freeze (Phase 2):** Keep `.github/` unchanged until `Verify
+     and draft EVB Viewer Next` (`draft_next`) finishes (`FREEZE OVER`),
+     reinforced on PRs by `Publication Policy`
+     (`scripts/release/live-release-freeze.mjs`, also exposed as
+     `cut-next.mjs --assert-no-live-release-in-flight`). `draft_next` verifies
+     all five signed legs, uploads the nine assets to a draft prerelease, checks
+     all nine GitHub digests and the tag commit, and uploads the 30-day
+     `next-release-<version>` JSON manifest artifact. Because the tag and draft
+     already exist and publication uses a local `gh` login rather than a
+     workflow token, `.github/` freezes end as soon as the draft is ready.
+3. **Hands-on check on the draft's files.** Test the exact signed installers
+   from the draft release while `platform-breakpoint.yml` finishes. If a build
+   is rejected, leave the draft unpublished (it only uses up its number) and
+   build a fresh version.
+4. **Publish by one local switch:**
+   `node scripts/release/cut-next.mjs --publish <version>` (uses your local `gh`
+   login, no workflow run). It refuses unless the `release.yml`
+   `workflow_dispatch` build on `main` succeeded at the tag SHA, push CI and
+   `breakpoint_ok` are green on that SHA, the tag points at that SHA, exactly
+   one draft prerelease exists for the tag whose nine assets match the build
+   manifest (name, size, digest) and `nativeInstallerNames`, the version is not
+   withdrawn and is higher than every already published Next version, and no
+   live release run is active. It then flips `draft=false`, `prerelease=true`,
+   `make_latest=false` and re-verifies with the shared verifier. Repeating
+   `--publish` on an already published version makes no changes.
 
-1. **Full freeze (Phase 1):** Keep `main` fixed through `Validate release target and credentials`
-   and `Reserve EVB Viewer Next tag` so the candidate stays at `origin/main` while the
-   tag is pinned. Once `Reserve EVB Viewer Next tag` succeeds, app/code merges may
-   resume freely (`APP MERGES OK`).
-2. **`.github/` freeze (Phase 2):** Keep `.github/` unchanged on `main` until
-   `Verify and publish EVB Viewer Next` (`finalize_next`) publishes the GitHub Release
-   (`FREEZE OVER`). GitHub enforces a workflow-token restriction on both `POST git/refs`
-   and `POST /releases` when `.github/` diverges from the target commit: N1 (`50814806743`)
-   published cleanly while `main` had a `ci.yml` edit (#2710), whereas N3 (`50859322086`,
-   `POST git/refs` after #2787/#2791) and N4 (`50871560023`, `POST /releases` after
-   `reserve_next_tag` succeeded and #2804/#2806 merged) both returned
-   `403 Resource not accessible by integration`. Because GitHub's exact rule is narrower
-   than "any workflow diff", freezing all of `.github/` until publish is the safe superset,
-   reinforced on PRs by the `Publication Policy` check (`scripts/release/live-release-freeze.mjs`,
-   also exposed as `cut-next.mjs --assert-no-live-release-in-flight`),
-   which blocks `.github/` PRs while any live Stable, Electron Nightly, or Next `release.yml`
-   run is in flight (ignoring drill runs). The PR guard only catches `.github/` PRs whose CI
-   runs during the freeze; already-green auto-merge PRs must be paused by whoever cuts the
-   release (`cut-next.mjs --wait-and-dispatch` prints a warning listing any open `.github/`
-   PRs with auto-merge enabled before dispatch without modifying them).
-
-Record the run ID before retrying any interrupted request. To run the full cut with
-minimum freeze time and without weakening the exact-SHA gate, run
-`node scripts/release/cut-next.mjs --wait-and-dispatch`: it waits (5 s poll)
-for the exact `origin/main` head's `ci.yml` `gates_ok` push verdict (and
-`platform-breakpoint.yml` when required by `scripts/ci/lanes.ts`), confirms
-`origin/main` did not move (`tests/unit/scripts/nextRelease.test.ts`),
-dispatches `release.yml` immediately, prints `APP MERGES OK` once `Reserve EVB
-Viewer Next tag` succeeds (keeping `.github/` frozen), continues polling
-`release.yml`, and prints `FREEZE OVER` only when `Verify and publish EVB
-Viewer Next` succeeds (exiting non-zero on failure).
-
-The protected Nightly environment signs and notarizes the macOS build.
-Windows follows the repository publisher enrollment. Each package job checks
-its update metadata against the final bytes. The publisher verifies five
-build records, then checks all nine GitHub asset digests and the tag commit
-both before and after publishing the prerelease. Check `/api/releases/next`,
-GitHub Latest and the Electron feeds after publication. The Next endpoint
-must select the new tag and the other feeds must keep their existing releases.
-
-If an upload stops after creating a tag or draft, preserve it for inspection
-and plan a fresh version. To withdraw a public release, add its full
-`next-v` tag to `NUXT_RELEASE_WITHDRAWN_TAGS` on the landing service. Verify
-the endpoint no longer selects it and deliver a higher known-good Next build.
+Check `/api/releases/next`, GitHub Latest and the Electron feeds after
+publication. To withdraw a public release, add its full `next-v` tag to
+`NUXT_RELEASE_WITHDRAWN_TAGS` on the landing service and publish a higher
+known-good Next build.
 
 ### EVB Viewer Next CI lanes, breakpoints, and Windows artifacts
 
@@ -204,8 +195,8 @@ Stable/Android releases in one line.
   (`-O1` leaf over `-O2` deps on `windows-2025`, enforcing the Windows DLL
   allowlist), and unsigned `package.mjs --check-only` dry-runs across Linux,
   macOS, and Windows. Triggered every 2 hours on `main` (skipped when `main`
-  HEAD already passed green), automatically before every Next Nightly via
-  `cut-next.mjs --wait-and-dispatch`, and via `workflow_dispatch`. A red
+  HEAD already passed green), started in parallel with Next builds by
+  `cut-next.mjs --build` (and required green by `cut-next.mjs --publish`), and via `workflow_dispatch`. A red
   scheduled run syncs a public `ci-breakpoint-failure` GitHub issue and
   auto-closes it on the next green run.
 - **How to get a Windows x64 executable on a branch (D25):** apply the

@@ -167,6 +167,16 @@ describe('GET /api/releases/next', () => {
         );
     });
 
+    it('never serves a draft Next release even when it has all nine assets and a higher version', async () => {
+        const draftRelease = { ...githubRelease(newest, { draft: true }), published_at: null };
+        const { handler } = await nextHandler([draftRelease, githubRelease(newer)]);
+        expect((await handler(eventStub)).release.tag).toBe(newer);
+
+        vi.resetModules();
+        const { handler: draftOnlyHandler } = await nextHandler([draftRelease, githubRelease(newer, { draft: true })]);
+        await expect(draftOnlyHandler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+    });
+
     it('answers 503 when no complete Next prerelease exists', async () => {
         const { handler } = await nextHandler([electronNightly, githubRelease(newest, { omit: 'next-win-arm64.yml' })]);
         await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });

@@ -4,7 +4,7 @@ name: Platform Breakpoint
 # clippy/tests, Windows x64 exe + DLL policy gate, and unsigned package.mjs
 # dry-runs across Linux, macOS, and Windows) at breakpoints:
 #   1. Every 2 hours on main (skipped when main HEAD already passed green).
-#   2. Before every Next Nightly dispatch via `cut-next.mjs --wait-and-dispatch`.
+#   2. In parallel with Next Nightly builds via `cut-next.mjs --build` (required green by `--publish`).
 #   3. On demand via `workflow_dispatch` on main or any pushed topic branch
 #      (producing the `evb-viewer-next-x86_64-pc-windows-msvc` artifact).
 # Lane selection and tier definitions live in scripts/ci/lanes.ts.

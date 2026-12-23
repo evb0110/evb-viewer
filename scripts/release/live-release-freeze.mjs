@@ -48,8 +48,8 @@ export function assertNoLiveReleaseInFlight({ runCommand = run, listWorkflowRuns
         const label = activeLiveRun.displayTitle || `run ${activeLiveRun.databaseId ?? 'unknown'}`;
         throw new Error(
             `Active live release in flight (${label}, status: ${activeLiveRun.status}, ${activeLiveRun.url}). ` +
-                '.github/ changes stay frozen until publish because GitHub rejects workflow-token POST git/refs and POST /releases with 403 when .github/ diverges from the release commit. ' +
-                'Re-run Publication Policy after the release publishes.',
+                '.github/ changes stay frozen while release.yml is active (until the Next draft is ready or Electron/Stable publishes) because GitHub rejects workflow-token POST git/refs and POST /releases with 403 when .github/ diverges from the release commit. ' +
+                'Re-run Publication Policy after the release run finishes.',
         );
     }
 }
