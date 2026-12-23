@@ -1992,9 +1992,11 @@ impl Viewer {
                                     ));
                                     viewer.scan_painted(Some(fitted), scale_factor, cx);
                                 });
-                                (fitted, original_image)
+                                let over =
+                                    window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                (fitted, original_image, over)
                             },
-                            move |stage, (fitted, image), window, cx| {
+                            move |_, (fitted, image, over), window, cx| {
                                 paint_paper_backdrop(window, fitted, dark);
                                 let _ = window.paint_image(
                                     fitted,
@@ -2008,7 +2010,7 @@ impl Viewer {
                                 paint_original_overlays(
                                     window,
                                     cx,
-                                    stage,
+                                    &over,
                                     fitted,
                                     show_original_boxes.then_some(&boxes[..]),
                                     cutter_paint,
@@ -2199,9 +2201,11 @@ impl Viewer {
                                     }
                                     viewer.scan_refresh_detail(cx);
                                 });
-                                half_rects
+                                let over =
+                                    window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                (half_rects, over)
                             },
-                            move |stage, half_rects, window, cx| {
+                            move |_, (half_rects, over), window, cx| {
                                 if half_rects.is_empty() {
                                     return;
                                 }
@@ -2262,6 +2266,7 @@ impl Viewer {
                                     if show_content_boxes {
                                         paint_content_box(
                                             window,
+                                            &over,
                                             fitted_half,
                                             item.crop_outline_content,
                                             item.crop_focused,
@@ -2288,8 +2293,8 @@ impl Viewer {
                                     paint_spread_cutter(
                                         window,
                                         cx,
+                                        &over,
                                         line,
-                                        stage,
                                         cutter_dragging,
                                         overlay_colors,
                                     );

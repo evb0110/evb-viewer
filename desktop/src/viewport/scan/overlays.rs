@@ -15,8 +15,9 @@ use crate::scan::{
 };
 use crate::ui;
 use gpui::{
-    App, BorderStyle, Bounds, Context, Corners, Edges, Hsla, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Window, fill as fill_quad, point, px, quad, rgb, rgba, size,
+    App, BorderStyle, Bounds, Context, Corners, Edges, Hitbox, Hsla, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, fill as fill_quad, point, px, quad, rgb,
+    rgba, size,
 };
 use serde_json::{Value, json};
 
@@ -368,7 +369,7 @@ pub(super) fn paint_paper_border(window: &mut Window, fitted: Bounds<Pixels>, bo
 pub(super) fn paint_original_overlays(
     window: &mut Window,
     cx: &App,
-    stage: Bounds<Pixels>,
+    over: &Hitbox,
     fitted: Bounds<Pixels>,
     boxes: Option<&[BoxOverlay]>,
     cutter: Option<(f64, bool)>,
@@ -444,6 +445,7 @@ pub(super) fn paint_original_overlays(
             };
             paint_crop_outline(
                 window,
+                over,
                 to_bounds(item.area),
                 stroke,
                 item.dragging || item.focused,
@@ -455,11 +457,11 @@ pub(super) fn paint_original_overlays(
     if let Some((cut_x, dragging)) = cutter
         && let Some(line) = CutterLine::for_original(fitted, cut_x)
     {
-        paint_spread_cutter(window, cx, line, stage, dragging, colors);
+        paint_spread_cutter(window, cx, over, line, dragging, colors);
     }
 
     // 4. Manual picture & fill zone rectangles (`ZoneEditorOverlay.vue`).
-    let mouse = window.mouse_position();
+    let mouse = pointer_over(over, window.mouse_position(), window);
     for zone in zones {
         let b = to_bounds(zone.area);
         let accent = if zone.kind == ZoneKind::Fill || zone.is_eraser {
@@ -494,20 +496,20 @@ pub(super) fn paint_original_overlays(
             ];
             let hovered_corner = corners
                 .iter()
-                .position(|(pt, _)| ui::handle::hits(*pt, mouse));
+                .position(|(pt, _)| mouse.is_some_and(|mouse| ui::handle::hits(*pt, mouse)));
             for (index, (pt, (dx, dy))) in corners.iter().enumerate() {
                 let hovered = hovered_corner == Some(index);
                 ui::handle::paint(window, *pt, colors.primary, hovered);
                 if hovered {
-                    window.set_window_cursor_style(ui::handle::resize_cursor(*dx, *dy));
+                    window.set_cursor_style(ui::handle::resize_cursor(*dx, *dy), over);
                 }
             }
             let watch: Vec<Point<Pixels>> = corners.iter().map(|(pt, _)| *pt).collect();
+            let over = over.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
                 if phase.capture() {
-                    let next = watch
-                        .iter()
-                        .position(|pt| ui::handle::hits(*pt, event.position));
+                    let next = pointer_over(&over, event.position, window)
+                        .and_then(|at| watch.iter().position(|pt| ui::handle::hits(*pt, at)));
                     if next != hovered_corner {
                         window.refresh();
                     }
@@ -561,20 +563,36 @@ pub(super) fn projected_cleaned_content(output: &Shown, drag: Option<&Drag>) -> 
 
 pub(super) fn paint_content_box(
     window: &mut Window,
+    over: &Hitbox,
     fitted: Bounds<Pixels>,
     canvas_content: Area,
     focused: bool,
     colors: OverlayColors,
 ) {
     let bounds = cleaned_content_bounds(fitted, canvas_content);
-    paint_crop_outline(window, bounds, colors.primary, focused);
+    paint_crop_outline(window, over, bounds, colors.primary, focused);
 }
 
-fn crop_grips_visible(hit_bounds: Bounds<Pixels>, mouse: Point<Pixels>, active: bool) -> bool {
-    active || hit_bounds.contains(&mouse)
+/// `position` while nothing covers the preview there, so a menu above it keeps its own pointer.
+fn pointer_over(over: &Hitbox, position: Point<Pixels>, window: &Window) -> Option<Point<Pixels>> {
+    over.is_hovered(window).then_some(position)
 }
 
-fn paint_crop_outline(window: &mut Window, bounds: Bounds<Pixels>, stroke: Hsla, active: bool) {
+fn crop_grips_visible(
+    hit_bounds: Bounds<Pixels>,
+    mouse: Option<Point<Pixels>>,
+    active: bool,
+) -> bool {
+    active || mouse.is_some_and(|mouse| hit_bounds.contains(&mouse))
+}
+
+fn paint_crop_outline(
+    window: &mut Window,
+    over: &Hitbox,
+    bounds: Bounds<Pixels>,
+    stroke: Hsla,
+    active: bool,
+) {
     let (bw, bh) = (bounds.size.width, bounds.size.height);
     if bw < px(4.0) || bh < px(4.0) {
         return;
@@ -583,16 +601,21 @@ fn paint_crop_outline(window: &mut Window, bounds: Bounds<Pixels>, stroke: Hsla,
     let hit_bounds = bounds
         .dilate(px(GRIP))
         .intersect(&window.content_mask().bounds);
-    let mouse = window.mouse_position();
+    let mouse = pointer_over(over, window.mouse_position(), window);
     let show_grips = crop_grips_visible(hit_bounds, mouse, active);
     if !show_grips {
-        if !active {
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                if phase.capture() && hit_bounds.contains(&event.position) {
-                    window.refresh();
-                }
-            });
-        }
+        let over = over.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+            if phase.capture()
+                && crop_grips_visible(
+                    hit_bounds,
+                    pointer_over(&over, event.position, window),
+                    false,
+                )
+            {
+                window.refresh();
+            }
+        });
         return;
     }
 
@@ -610,23 +633,23 @@ fn paint_crop_outline(window: &mut Window, bounds: Bounds<Pixels>, stroke: Hsla,
     ];
     let hovered_handle = handle_points
         .iter()
-        .position(|(pt, _)| ui::handle::hits(*pt, mouse));
+        .position(|(pt, _)| mouse.is_some_and(|mouse| ui::handle::hits(*pt, mouse)));
     for (index, (pt, (dx, dy))) in handle_points.iter().enumerate() {
         let hovered = hovered_handle == Some(index);
         ui::handle::paint(window, *pt, stroke, hovered);
         if hovered {
-            window.set_window_cursor_style(ui::handle::resize_cursor(*dx, *dy));
+            window.set_cursor_style(ui::handle::resize_cursor(*dx, *dy), over);
         }
     }
     if !active {
         let watch: Vec<Point<Pixels>> = handle_points.iter().map(|(pt, _)| *pt).collect();
+        let over = over.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
             if phase.capture() {
-                let inside = hit_bounds.contains(&event.position);
-                let next_handle = watch
-                    .iter()
-                    .position(|pt| ui::handle::hits(*pt, event.position));
-                if inside != show_grips || next_handle != hovered_handle {
+                let mouse = pointer_over(&over, event.position, window);
+                let next_handle =
+                    mouse.and_then(|at| watch.iter().position(|pt| ui::handle::hits(*pt, at)));
+                if !crop_grips_visible(hit_bounds, mouse, false) || next_handle != hovered_handle {
                     window.refresh();
                 }
             }
@@ -639,11 +662,12 @@ fn paint_crop_outline(window: &mut Window, bounds: Bounds<Pixels>, stroke: Hsla,
 pub(super) fn paint_spread_cutter(
     window: &mut Window,
     cx: &App,
+    over: &Hitbox,
     line: CutterLine,
-    stage: Bounds<Pixels>,
     dragging: bool,
     colors: OverlayColors,
 ) {
+    let stage = over.bounds;
     let Some((y_top, y_bottom)) = line.clipped_to(stage) else {
         return;
     };
@@ -651,14 +675,20 @@ pub(super) fn paint_spread_cutter(
     if line_h <= 0.0 {
         return;
     }
-    let hovered = line.hit_test(stage, window.mouse_position());
+    let hit =
+        move |mouse: Option<Point<Pixels>>| mouse.is_some_and(|mouse| line.hit_test(stage, mouse));
+    let hovered = hit(pointer_over(over, window.mouse_position(), window));
     let lit = dragging || hovered;
-    if lit {
-        window.set_window_cursor_style(ui::handle::resize_cursor(1.0, 0.0));
-    }
-    if !dragging {
+    let cursor = ui::handle::resize_cursor(1.0, 0.0);
+    if dragging {
+        window.set_window_cursor_style(cursor);
+    } else {
+        if hovered {
+            window.set_cursor_style(cursor, over);
+        }
+        let over = over.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-            if phase.capture() && line.hit_test(stage, event.position) != hovered {
+            if phase.capture() && hit(pointer_over(&over, event.position, window)) != hovered {
                 window.refresh();
             }
         });
@@ -1914,8 +1944,12 @@ mod tests {
         let bounds =
             Bounds::new(point(px(20.0), px(30.0)), size(px(100.0), px(120.0))).dilate(px(GRIP));
         let away = point(px(0.0), px(0.0));
-        assert!(!crop_grips_visible(bounds, away, false));
-        assert!(crop_grips_visible(bounds, point(px(18.0), px(40.0)), false));
-        assert!(crop_grips_visible(bounds, away, true));
+        assert!(!crop_grips_visible(bounds, Some(away), false));
+        assert!(crop_grips_visible(
+            bounds,
+            Some(point(px(18.0), px(40.0))),
+            false
+        ));
+        assert!(crop_grips_visible(bounds, None, true));
     }
 }

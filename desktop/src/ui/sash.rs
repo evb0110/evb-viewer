@@ -380,6 +380,7 @@ impl RenderOnce for Sash {
         let down_id = id.clone();
         let down_cb = self.on_change.clone();
         let key_cb = self.on_change.clone();
+        #[cfg(test)]
         let paint_id = id.clone();
         #[cfg(test)]
         let paint_focus = focus.clone();
@@ -428,17 +429,10 @@ impl RenderOnce for Sash {
                 );
 
                 // Register capture listeners on the sash itself so same-frame down+move/up
-                // never drops an event even before the next paint.
-                let move_id = paint_id.clone();
+                // never drops an event even before the next paint. Every sash of the window
+                // follows the one drag, so it also ends when its own sash goes away.
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
-                        return;
-                    }
-                    let active = cx
-                        .try_global::<ActiveSashes>()
-                        .and_then(|s| s.drag.as_ref())
-                        .is_some_and(|d| d.window == window_id && d.id == move_id);
-                    if !active {
                         return;
                     }
                     if event.dragging() {
@@ -447,16 +441,8 @@ impl RenderOnce for Sash {
                         finish_drag(window_id, false, window, cx);
                     }
                 });
-                let up_id = paint_id.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
-                        return;
-                    }
-                    let active = cx
-                        .try_global::<ActiveSashes>()
-                        .and_then(|s| s.drag.as_ref())
-                        .is_some_and(|d| d.window == window_id && d.id == up_id);
-                    if active {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                         finish_drag(window_id, false, window, cx);
                     }
                 });
@@ -770,6 +756,56 @@ mod tests {
         assert_eq!(state(cx).0, 200.0);
         cx.simulate_keystrokes("end");
         assert_eq!(state(cx).0, 500.0);
+    }
+
+    /// A panel can close under its own drag, for example with its tab.
+    #[gpui::test]
+    fn a_drag_ends_when_its_sash_is_gone(cx: &mut TestAppContext) {
+        struct Two {
+            first_shown: bool,
+        }
+        impl Render for Two {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let sash = |id: &'static str, at: f32| {
+                    Sash::new(
+                        id,
+                        id,
+                        Axis::Horizontal,
+                        at,
+                        SashPanel::Before,
+                        [SashAdjacent::Panel; 2],
+                        at,
+                        50.0..=600.0,
+                        at,
+                        |_, _, _, _| {},
+                    )
+                };
+                div()
+                    .size_full()
+                    .relative()
+                    .children(self.first_shown.then(|| sash("first", 100.0)))
+                    .child(sash("second", 400.0))
+            }
+        }
+        cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, _| Two { first_shown: true });
+        cx.simulate_resize(size(px(1000.0), px(600.0)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let none = Modifiers::none();
+        let at = |x: f32| point(px(x), px(300.0));
+        cx.simulate_mouse_down(at(100.0), MouseButton::Left, none);
+        assert!(cx.read(|cx| Sash::is_dragging("first", cx)));
+        view.update(cx, |two, cx| {
+            two.first_shown = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_up(at(150.0), MouseButton::Left, none);
+        assert!(!cx.read(Sash::is_any_dragging));
     }
 
     /// Table-driven proof over ALL 7 real panel edges in the real `WorkspaceWindow`:
