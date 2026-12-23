@@ -4116,6 +4116,7 @@ mod tests {
     fn needs_review_parts_preserves_count_and_narrow_header_does_not_overlap(
         cx: &mut gpui::TestAppContext,
     ) {
+        use crate::scan::job;
         assert_eq!(
             rail::needs_review_parts("Needs review · 6", 6),
             ("Needs review · ".to_owned(), "6".to_owned(), String::new())
@@ -4140,23 +4141,36 @@ mod tests {
                 viewer.scan.page_list_width = 128.0;
                 if let Some(shared) = viewer.shared().cloned() {
                     shared.update(cx, |doc, _| {
-                        doc.scan.set_records_for_test(
-                            doc.generation,
-                            vec![crate::scan::job::PageRecord {
-                                page: 1,
-                                layout: Layout::Single,
-                                confidence: 0.4,
-                                rotation: 0,
-                                split: None,
-                                content: Default::default(),
-                                recommended: Some(OutputMode::Grayscale),
-                                reason: None,
-                                layout_review: Some(crate::scan::job::LayoutReview {
-                                    code: "weak-gutter".into(),
-                                    suggested_half: None,
-                                }),
-                            }],
-                        );
+                        let basis = job::Basis {
+                            input: dir.join("sample.pdf"),
+                            generation: doc.generation,
+                            file_revision: None,
+                        };
+                        let detection = doc.scan.options.detection_signature();
+                        let serial = doc.scan.begin(basis.clone(), 1).serial;
+                        assert!(doc.scan.settle(
+                            serial,
+                            Ok(job::Records::for_test(
+                                &dir,
+                                basis,
+                                detection,
+                                vec![job::PageRecord {
+                                    page: 1,
+                                    layout: Layout::Single,
+                                    confidence: 0.4,
+                                    recommended: Some(OutputMode::Grayscale),
+                                    reason: None,
+                                    rotation: 0,
+                                    content: Default::default(),
+                                    cut: None,
+                                    conflict: true,
+                                    cohort_conflict: None,
+                                    decision_basis: None,
+                                    text_axis_sideways: false,
+                                    suggested_keep_half: None,
+                                }],
+                            ))
+                        ));
                     });
                 }
                 viewer.scan_review_size_page(1, cx);
@@ -4176,7 +4190,9 @@ mod tests {
     fn size_warning_banner_hides_on_sole_warned_page_without_shifting_stage(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::scan::job::{MatchedSizeReview, MatchedSizeReviewEntry};
+        use crate::scan::job::{
+            MatchedSizeEntry, MatchedSizeReview, SizeReviewAxes, SizeReviewRole,
+        };
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-size-banner-hide", cx);
         cx.update(|window, cx| {
@@ -4190,12 +4206,21 @@ mod tests {
                         doc.generation,
                         sig,
                         MatchedSizeReview {
-                            reference_width_pt: 400.0,
-                            reference_height_pt: 600.0,
-                            entries: vec![MatchedSizeReviewEntry {
+                            settled: true,
+                            target_width_points: Some(400.0),
+                            target_height_points: Some(600.0),
+                            reference_width_points: Some(400.0),
+                            reference_height_points: Some(600.0),
+                            width_driver: None,
+                            height_driver: None,
+                            total_count: 1,
+                            entries: vec![MatchedSizeEntry {
                                 page: 2,
-                                kind: "scaled-down".into(),
-                                scale_percent: Some(80),
+                                half: Half::Full,
+                                role: SizeReviewRole::FittedToCanvas,
+                                axes: SizeReviewAxes::Both,
+                                width_points: 500.0,
+                                height_points: 750.0,
                             }],
                         },
                     );
@@ -4225,6 +4250,7 @@ mod tests {
     fn zone_editor_shows_mixed_note_for_resolved_auto_and_switches_in_one_undo(
         cx: &mut gpui::TestAppContext,
     ) {
+        use crate::scan::job;
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-zone-mixed-auto", cx);
         cx.update(|window, cx| {
@@ -4232,20 +4258,36 @@ mod tests {
                 viewer.toggle_scan(window, cx);
                 let shared = viewer.shared().cloned().unwrap();
                 shared.update(cx, |doc, _| {
-                    doc.scan.set_records_for_test(
-                        doc.generation,
-                        vec![crate::scan::job::PageRecord {
-                            page: 1,
-                            layout: Layout::Single,
-                            confidence: 0.95,
-                            rotation: 0,
-                            split: None,
-                            content: Default::default(),
-                            recommended: Some(OutputMode::Grayscale),
-                            reason: None,
-                            layout_review: None,
-                        }],
-                    );
+                    let basis = job::Basis {
+                        input: dir.join("sample.pdf"),
+                        generation: doc.generation,
+                        file_revision: None,
+                    };
+                    let detection = doc.scan.options.detection_signature();
+                    let serial = doc.scan.begin(basis.clone(), 1).serial;
+                    assert!(doc.scan.settle(
+                        serial,
+                        Ok(job::Records::for_test(
+                            &dir,
+                            basis,
+                            detection,
+                            vec![job::PageRecord {
+                                page: 1,
+                                layout: Layout::Single,
+                                confidence: 0.95,
+                                recommended: Some(OutputMode::Grayscale),
+                                reason: None,
+                                rotation: 0,
+                                content: Default::default(),
+                                cut: None,
+                                conflict: false,
+                                cohort_conflict: None,
+                                decision_basis: None,
+                                text_axis_sideways: false,
+                                suggested_keep_half: None,
+                            }],
+                        ))
+                    ));
                 });
                 let options = viewer.scan_options(cx);
                 assert_eq!(options.output_mode, OutputMode::Auto);
@@ -4265,7 +4307,7 @@ mod tests {
                 );
 
                 // One undo reverts the whole switch back to inherited Auto.
-                viewer.scan_undo(false, cx);
+                viewer.scan_step(false, cx);
                 assert_eq!(viewer.scan_options(cx).page(1).output_mode_override, None);
             });
         });
@@ -4358,7 +4400,7 @@ mod tests {
                 assert!(viewer.scan_rotation_matches(&viewer.scan_options(cx).page(1), cx));
 
                 // Undo returns page to 0° while `shown` still carries the 90° render.
-                viewer.scan_undo(false, cx);
+                viewer.scan_step(false, cx);
                 let page_after_undo = viewer.scan_options(cx).page(1);
                 assert_eq!(page_after_undo.rotation_degrees, 0);
                 assert!(
