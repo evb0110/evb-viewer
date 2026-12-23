@@ -7727,7 +7727,10 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
     const EDIT: &[u8] = b"\n% first edit\n%%EOF\n";
     const EDIT2: &[u8] = b"\n% second edit\n%%EOF\n";
 
-    let root = std::fs::canonicalize(crate::store::testing::scratch("save-as-unadopted")).unwrap();
+    let root = crate::store::fsio::resolve_destination(&crate::store::testing::scratch(
+        "save-as-unadopted",
+    ))
+    .unwrap();
     let store = Store::open(&root.join("document-store")).unwrap();
     let make_doc = |name: &str, dir_id: &str, cx: &mut gpui::TestAppContext| {
         let source = root.join(name);
