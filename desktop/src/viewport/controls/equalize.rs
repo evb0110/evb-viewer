@@ -409,12 +409,12 @@ pub(crate) fn bucket_pages(
         .filter(|&(&(_, _, has_vp), _)| !has_non_vp || !has_vp)
         .map(|(&(kw, kh, _), acc)| {
             let mut neighborhood = acc.pages.len();
-            for dw in -1..=1 {
-                for dh in -1..=1 {
-                    if dw == 0 && dh == 0 {
+            for w in kw.saturating_sub(1)..=kw.saturating_add(1) {
+                for h in kh.saturating_sub(1)..=kh.saturating_add(1) {
+                    if (w, h) == (kw, kh) {
                         continue;
                     }
-                    if let Some(other) = map.get(&(kw + dw, kh + dh, !has_non_vp))
+                    if let Some(other) = map.get(&(w, h, !has_non_vp))
                         && (other.width - acc.width).abs() <= SIZE_TOLERANCE_PT
                         && (other.height - acc.height).abs() <= SIZE_TOLERANCE_PT
                     {
@@ -1750,6 +1750,16 @@ impl Viewer {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn an_extreme_page_cannot_outvote_two_normal_pages_for_the_equalize_target() {
+        let normal = (600.0, 800.0);
+        for extreme in [(1e19, 800.0), (600.0, 1e19), (1e19, 1e19)] {
+            let (_, target, all_equal) = bucket_pages(&[extreme, normal, normal], &[]);
+            assert!(!all_equal);
+            assert_eq!(target, normal);
+        }
+    }
 
     #[test]
     fn most_common_excludes_viewport_pages_and_breaks_ties_by_first_appearance() {
