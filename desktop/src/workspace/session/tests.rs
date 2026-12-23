@@ -3227,9 +3227,10 @@ fn a_recent_file_that_cannot_open_leaves_no_empty_tab(cx: &mut gpui::TestAppCont
                 let host = toasts.read(cx);
                 let error = host.ids().iter().any(|id| {
                     host.item_for_test(id).is_some_and(|item| {
-                        item.details
-                            .as_ref()
-                            .is_some_and(|details| details.as_ref() == path.to_string_lossy())
+                        // The path first, then what went wrong.
+                        item.details.as_ref().is_some_and(|details| {
+                            details.lines().next() == Some(&*path.to_string_lossy())
+                        })
                     })
                 });
                 (w.agent_tabs().1.len(), error)
