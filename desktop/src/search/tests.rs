@@ -571,6 +571,7 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
     };
     let work = Work {
         request: None,
+        placed: None,
         stop: Arc::new(AtomicBool::new(false)),
         events: events_tx,
     };
@@ -621,6 +622,7 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
     let mut provisional_pages: Vec<Vec<u32>> = Vec::new();
     let final_window = loop {
         match futures::executor::block_on(receiver.next()).unwrap() {
+            Event::Placed { .. } => panic!("no placement was requested"),
             Event::Progress { .. } => continue,
             Event::Results {
                 generation,
@@ -677,6 +679,7 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
         });
         let win = loop {
             match futures::executor::block_on(receiver.next()).unwrap() {
+                Event::Placed { .. } => panic!("no placement was requested"),
                 Event::Progress { .. } => continue,
                 Event::Results {
                     generation: g,
@@ -727,6 +730,7 @@ fn worker_answers_windows_from_the_real_engine() {
         });
         loop {
             match futures::executor::block_on(events.next()).unwrap() {
+                Event::Placed { .. } => panic!("no placement was requested"),
                 Event::Progress { .. } => continue,
                 Event::Results {
                     generation: g,
