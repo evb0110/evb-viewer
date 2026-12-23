@@ -121,15 +121,37 @@ impl PromptPolicyState {
     }
 }
 
+/// Result of a platform `make_default()` call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MakeDefaultOutcome {
+    /// Request completed or opened the OS default-apps page.
+    Done,
+    /// User declined the system confirmation or the wait timed out: normal end, no error toast.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Cancelled(String),
+}
+
+/// Pure rule deciding whether window activation should re-query OS default-app status.
+/// Avoids spawning OS helper processes on routine window switches.
+pub fn should_refresh_on_activation(
+    requested_make_default_this_session: bool,
+    settings_page_shown: bool,
+) -> bool {
+    requested_make_default_this_session || settings_page_shown
+}
+
 pub struct DefaultApp {
     interactive: bool,
     status: Status,
     checking: bool,
     pending_recheck: bool,
     setting: bool,
+    requested_make_default_this_session: bool,
     offered_this_session: bool,
     #[cfg(test)]
     pinned_for_test: bool,
+    #[cfg(test)]
+    refresh_requests_for_test: usize,
 }
 
 impl Global for DefaultApp {}
@@ -142,9 +164,12 @@ impl DefaultApp {
             checking: false,
             pending_recheck: false,
             setting: false,
+            requested_make_default_this_session: false,
             offered_this_session: false,
             #[cfg(test)]
             pinned_for_test: false,
+            #[cfg(test)]
+            refresh_requests_for_test: 0,
         }
     }
 }
@@ -213,8 +238,11 @@ pub fn refresh_status(cx: &mut App) {
         return;
     }
     #[cfg(test)]
-    if state.pinned_for_test {
-        return;
+    {
+        state.refresh_requests_for_test += 1;
+        if state.pinned_for_test {
+            return;
+        }
     }
     if state.checking {
         state.pending_recheck = true;
@@ -270,9 +298,19 @@ pub fn refresh_status(cx: &mut App) {
     .detach();
 }
 
-/// Called when a workspace window becomes active (e.g. returning from Windows Default Apps
-/// settings or macOS 27 confirmation sheets).
-pub fn refresh_on_activation(cx: &mut App) {
+/// Called when a workspace window becomes active. Only re-queries OS status after
+/// Set as Default was requested in this session or while a Settings page is shown.
+pub fn refresh_on_activation(settings_page_shown: bool, cx: &mut App) {
+    let requested = cx
+        .try_global::<DefaultApp>()
+        .is_some_and(|state| state.requested_make_default_this_session);
+    if should_refresh_on_activation(requested, settings_page_shown) {
+        refresh_status(cx);
+    }
+}
+
+/// Called once when a Settings page opens so the General row reflects current OS defaults.
+pub fn settings_page_opened(cx: &mut App) {
     refresh_status(cx);
 }
 
@@ -349,6 +387,7 @@ pub fn request_make_default(cx: &mut App) {
         return;
     }
     state.setting = true;
+    state.requested_make_default_this_session = true;
     session::remove_default_app_offer(cx);
     // Once the user explicitly chooses Set as Default (even from Settings), never nag again.
     let (policy, writable) = policy_from_settings(cx);
@@ -384,9 +423,17 @@ pub fn request_make_default(cx: &mut App) {
             if cx.has_global::<DefaultApp>() {
                 cx.global_mut::<DefaultApp>().setting = false;
             }
-            if let Err(detail) = result {
-                crate::app_log::warn(&format!("cannot set default app: {detail}"));
-                show_set_failed(detail, cx);
+            match result {
+                Ok(MakeDefaultOutcome::Done) => {}
+                Ok(MakeDefaultOutcome::Cancelled(reason)) => {
+                    crate::app_log::info(&format!(
+                        "default-app request did not complete: {reason}"
+                    ));
+                }
+                Err(detail) => {
+                    crate::app_log::warn(&format!("cannot set default app: {detail}"));
+                    show_set_failed(detail, cx);
+                }
             }
             refresh_status(cx);
             cx.refresh_windows();
@@ -429,7 +476,7 @@ pub fn platform_status() -> Status {
 }
 
 /// Platform action to make EVB Viewer Next the default app (or open OS default-apps settings).
-pub fn platform_make_default() -> Result<(), String> {
+pub fn platform_make_default() -> Result<MakeDefaultOutcome, String> {
     #[cfg(target_os = "macos")]
     {
         macos::make_default()
@@ -713,5 +760,43 @@ mod tests {
         assert!(!policy.should_offer(base_ctx(1_760_000_000_000)));
         assert!(policy.record_start());
         assert!(policy.should_offer(base_ctx(1_760_000_000_000)));
+    }
+
+    #[test]
+    fn activation_refresh_rule_skips_routine_window_switches() {
+        assert!(!should_refresh_on_activation(false, false));
+        assert!(should_refresh_on_activation(true, false));
+        assert!(should_refresh_on_activation(false, true));
+        assert!(should_refresh_on_activation(true, true));
+    }
+
+    #[gpui::test]
+    fn activation_and_settings_open_only_query_status_when_needed(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            install_for_test(true, Status::NotDefault, cx);
+            assert_eq!(cx.global::<DefaultApp>().refresh_requests_for_test, 0);
+
+            // Routine window switch with no Settings page and no prior Set as Default -> no query.
+            refresh_on_activation(false, cx);
+            assert_eq!(cx.global::<DefaultApp>().refresh_requests_for_test, 0);
+
+            // Opening the Settings page checks once.
+            settings_page_opened(cx);
+            assert_eq!(cx.global::<DefaultApp>().refresh_requests_for_test, 1);
+
+            // Returning while Settings is shown re-checks.
+            refresh_on_activation(true, cx);
+            assert_eq!(cx.global::<DefaultApp>().refresh_requests_for_test, 2);
+
+            // Closing Settings returns to no queries on window switches.
+            refresh_on_activation(false, cx);
+            assert_eq!(cx.global::<DefaultApp>().refresh_requests_for_test, 2);
+
+            // After requesting Set as Default in this session, activation re-checks even without Settings.
+            cx.global_mut::<DefaultApp>()
+                .requested_make_default_this_session = true;
+            refresh_on_activation(false, cx);
+            assert_eq!(cx.global::<DefaultApp>().refresh_requests_for_test, 3);
+        });
     }
 }

@@ -1,7 +1,7 @@
 //! macOS default-app queries, registration via NSWorkspace / UniformTypeIdentifiers,
 //! and LaunchServices cleanup of stale EVB Viewer Next.app copies.
 
-use super::{Status, run_command_with_timeout};
+use super::{MakeDefaultOutcome, Status, run_command_with_timeout};
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::NSWorkspace;
@@ -22,7 +22,65 @@ const NEXT_BUNDLE_ID: &str = "com.evb.viewer.next";
 const CONTENT_TYPES: &[&str] = &["com.adobe.pdf", "com.lizardtech.djvu"];
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 const LSREGISTER_TIMEOUT: Duration = Duration::from_secs(10);
-const SET_DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+const SET_DEFAULT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const NS_USER_CANCELLED_ERROR: isize = 3072;
+const USER_CANCELED_ERR: isize = -128;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MacErrorInfo {
+    domain: String,
+    code: isize,
+    description: String,
+    underlying: Vec<MacErrorInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MacSetErrorAction {
+    UserCancelled(String),
+    Failed(String),
+}
+
+fn is_user_cancel_error(err: &MacErrorInfo) -> bool {
+    (err.domain == "NSCocoaErrorDomain" && err.code == NS_USER_CANCELLED_ERROR)
+        || (err.domain == "NSOSStatusErrorDomain" && err.code == USER_CANCELED_ERR)
+        || err.underlying.iter().any(is_user_cancel_error)
+}
+
+fn format_mac_error_chain(err: &MacErrorInfo) -> String {
+    let mut out = format!("{} ({}): {}", err.domain, err.code, err.description);
+    for child in &err.underlying {
+        out.push_str(" [underlying: ");
+        out.push_str(&format_mac_error_chain(child));
+        out.push(']');
+    }
+    out
+}
+
+fn classify_mac_set_error(uti: &str, err: &MacErrorInfo) -> MacSetErrorAction {
+    let formatted = format!("{uti}: {}", format_mac_error_chain(err));
+    if is_user_cancel_error(err) {
+        MacSetErrorAction::UserCancelled(formatted)
+    } else {
+        MacSetErrorAction::Failed(formatted)
+    }
+}
+
+fn extract_mac_error(err: &NSError, depth: usize) -> MacErrorInfo {
+    let underlying = if depth < 8 {
+        err.underlyingErrors()
+            .iter()
+            .map(|child| extract_mac_error(&child, depth + 1))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    MacErrorInfo {
+        domain: err.domain().to_string(),
+        code: err.code(),
+        description: err.localizedDescription().to_string(),
+        underlying,
+    }
+}
 
 fn running_next_bundle() -> Option<Retained<NSURL>> {
     let bundle = NSBundle::mainBundle();
@@ -83,7 +141,7 @@ pub(super) fn status() -> Status {
     })
 }
 
-pub(super) fn make_default() -> Result<(), String> {
+pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
     autoreleasepool(|_| {
         let Some(bundle_url) = running_next_bundle() else {
             return Err("EVB Viewer Next is not running from an installed app bundle".to_owned());
@@ -101,12 +159,12 @@ pub(super) fn make_default() -> Result<(), String> {
             let Some(ut) = UTType::typeWithIdentifier(&NSString::from_str(uti)) else {
                 return Err(format!("macOS does not recognize content type {uti}"));
             };
-            let (tx, rx) = mpsc::channel::<Result<(), String>>();
+            let (tx, rx) = mpsc::channel::<Result<(), MacErrorInfo>>();
             let tx = Arc::new(Mutex::new(Some(tx)));
             let handler = RcBlock::new(move |error: *mut NSError| {
                 // SAFETY: AppKit passes either null or a valid NSError pointer for this callback.
                 let outcome = match unsafe { error.as_ref() } {
-                    Some(err) => Err(err.localizedDescription().to_string()),
+                    Some(err) => Err(extract_mac_error(err, 0)),
                     None => Ok(()),
                 };
                 if let Ok(mut guard) = tx.lock()
@@ -116,7 +174,8 @@ pub(super) fn make_default() -> Result<(), String> {
                 }
             });
             // macOS 27 may show a system confirmation sheet per content type; an accepted request
-            // completes without error, and status is re-read when the app becomes active.
+            // completes without error, declining ends cleanly without asking for the next type,
+            // and status is re-read when the app becomes active.
             workspace.setDefaultApplicationAtURL_toOpenContentType_completionHandler(
                 &bundle_url,
                 &ut,
@@ -124,16 +183,23 @@ pub(super) fn make_default() -> Result<(), String> {
             );
             match rx.recv_timeout(SET_DEFAULT_TIMEOUT) {
                 Ok(Ok(())) => {}
-                Ok(Err(message)) => return Err(format!("{uti}: {message}")),
+                Ok(Err(err_info)) => match classify_mac_set_error(uti, &err_info) {
+                    MacSetErrorAction::UserCancelled(msg) => {
+                        return Ok(MakeDefaultOutcome::Cancelled(msg));
+                    }
+                    MacSetErrorAction::Failed(msg) => return Err(msg),
+                },
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    return Err(format!("{uti}: timed out waiting for macOS response"));
+                    return Ok(MakeDefaultOutcome::Cancelled(format!(
+                        "{uti}: timed out after 10 minutes waiting for macOS confirmation"
+                    )));
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(format!("{uti}: macOS completion handler disconnected"));
                 }
             }
         }
-        Ok(())
+        Ok(MakeDefaultOutcome::Done)
     })
 }
 
@@ -276,5 +342,62 @@ mod tests {
                 PathBuf::from("/Volumes/Backup/EVB Viewer Next.app"),
             ]
         );
+    }
+
+    #[test]
+    fn mac_error_classification_treats_direct_and_underlying_cancel_as_normal_end() {
+        let cocoa_cancel = MacErrorInfo {
+            domain: "NSCocoaErrorDomain".into(),
+            code: 3072,
+            description: "The operation was cancelled.".into(),
+            underlying: Vec::new(),
+        };
+        assert!(matches!(
+            classify_mac_set_error("com.adobe.pdf", &cocoa_cancel),
+            MacSetErrorAction::UserCancelled(msg) if msg.contains("NSCocoaErrorDomain") && msg.contains("3072")
+        ));
+
+        let osstatus_cancel = MacErrorInfo {
+            domain: "NSOSStatusErrorDomain".into(),
+            code: -128,
+            description: "userCanceledErr".into(),
+            underlying: Vec::new(),
+        };
+        assert!(matches!(
+            classify_mac_set_error("com.adobe.pdf", &osstatus_cancel),
+            MacSetErrorAction::UserCancelled(msg) if msg.contains("NSOSStatusErrorDomain") && msg.contains("-128")
+        ));
+
+        let wrapped_cancel = MacErrorInfo {
+            domain: "NSOSStatusErrorDomain".into(),
+            code: -50,
+            description: "Wrapper error".into(),
+            underlying: vec![osstatus_cancel],
+        };
+        assert!(matches!(
+            classify_mac_set_error("com.adobe.pdf", &wrapped_cancel),
+            MacSetErrorAction::UserCancelled(msg) if msg.contains("-128")
+        ));
+
+        let real_failure = MacErrorInfo {
+            domain: "NSOSStatusErrorDomain".into(),
+            code: -10814,
+            description: "Application not found".into(),
+            underlying: vec![MacErrorInfo {
+                domain: "LaunchServicesDomain".into(),
+                code: 42,
+                description: "Missing bundle".into(),
+                underlying: Vec::new(),
+            }],
+        };
+        match classify_mac_set_error("com.lizardtech.djvu", &real_failure) {
+            MacSetErrorAction::Failed(msg) => {
+                assert!(msg.contains("NSOSStatusErrorDomain"));
+                assert!(msg.contains("-10814"));
+                assert!(msg.contains("LaunchServicesDomain"));
+                assert!(msg.contains("42"));
+            }
+            MacSetErrorAction::UserCancelled(msg) => panic!("unexpected cancel: {msg}"),
+        }
     }
 }

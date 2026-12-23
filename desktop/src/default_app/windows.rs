@@ -1,6 +1,6 @@
 //! Windows default-app queries via `AssocQueryStringW` and opening Windows Default Apps settings.
 
-use super::Status;
+use super::{MakeDefaultOutcome, Status};
 use std::{
     env,
     path::Path,
@@ -196,7 +196,7 @@ impl Drop for ComGuard {
     }
 }
 
-pub(super) fn make_default() -> Result<(), String> {
+pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
     let Ok(current_exe) = env::current_exe() else {
         return Err("cannot determine current executable".to_owned());
     };
@@ -231,7 +231,7 @@ pub(super) fn make_default() -> Result<(), String> {
             "ShellExecuteW could not open Windows Default Apps (code {code})"
         ));
     }
-    Ok(())
+    Ok(MakeDefaultOutcome::Done)
 }
 
 #[cfg(test)]

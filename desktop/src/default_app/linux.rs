@@ -1,6 +1,6 @@
 //! Linux default-app queries and registration via `xdg-mime` with GLib (`gio mime`) fallback.
 
-use super::{Status, run_command_with_timeout};
+use super::{MakeDefaultOutcome, Status, run_command_with_timeout};
 use std::{
     env,
     ffi::OsStr,
@@ -182,7 +182,7 @@ pub(super) fn status() -> Status {
     Status::Default
 }
 
-pub(super) fn make_default() -> Result<(), String> {
+pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
     let current_exe = env::current_exe().ok();
     if find_installed_desktop_entry(current_exe.as_deref()).is_none() {
         return Err("EVB Viewer Next desktop entry is not installed".to_owned());
@@ -203,7 +203,7 @@ pub(super) fn make_default() -> Result<(), String> {
             return Err(format!("Default handler for {mime} was not updated"));
         }
     }
-    Ok(())
+    Ok(MakeDefaultOutcome::Done)
 }
 
 #[cfg(test)]

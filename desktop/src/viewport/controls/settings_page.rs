@@ -537,6 +537,47 @@ fn shortcuts_content(
         .into_any_element()
 }
 
+/// Secondary action button styled for the Settings page (32 px tall, `strong_border`).
+fn settings_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    theme: Theme,
+    palette: &tokens::Palette,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let label: SharedString = label.into();
+    let btn = div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Button)
+        .aria_label(label)
+        .flex()
+        .items_center()
+        .gap(px(tokens::SPACE_LG * scale))
+        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
+        .px(px(tokens::SPACE_9XL * scale))
+        .py(px(tokens::SPACE_XS * scale))
+        .rounded(px(tokens::CONTROL_RADIUS))
+        .bg(rgba(palette.bg))
+        .border_1()
+        .border_color(theme.strong_border)
+        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.text);
+    if enabled {
+        btn.keyboard_control(theme)
+            .hover(move |s| s.bg(theme.hover))
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
+    } else {
+        btn.opacity(tokens::OPACITY_DISABLED)
+            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+    }
+}
+
 impl Viewer {
     pub(crate) fn is_settings_page(&self) -> bool {
         self.controls.settings_page.is_some()
@@ -551,6 +592,7 @@ impl Viewer {
         self.controls.task_manager_page = None;
         if self.controls.settings_page.is_none() {
             self.controls.settings_page = Some(SettingsPage::new(window, cx));
+            crate::default_app::settings_page_opened(cx);
         } else if let Some(page) = &self.controls.settings_page {
             window.focus(&page.search.focus_handle(cx), cx);
         }
@@ -947,35 +989,24 @@ impl Viewer {
                                 .child(error_message),
                         )
                         .child(
-                            div()
-                                .id("settings-page-retry")
-                                .debug_selector(|| "settings-page-retry".into())
-                                .role(Role::Button)
-                                .aria_label(retry_label.clone())
-                                .keyboard_control(theme)
-                                .px(px(tokens::SPACE_6XL * scale))
-                                .py(px(tokens::SPACE_LG * scale))
-                                .rounded(px(tokens::CONTROL_RADIUS))
-                                .bg(rgba(palette.bg))
-                                .border_1()
-                                .border_color(theme.strong_border)
-                                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .hover(move |s| s.bg(theme.hover))
-                                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                    Settings::reload(cx);
-                                    if let Some(page) = viewer.controls.settings_page.as_mut() {
-                                        page.sync_author_from_settings(window, cx);
-                                        if cx.global::<Settings>().error.is_none() {
-                                            window.focus(&page.search.focus_handle(cx), cx);
-                                        }
+                            settings_button(
+                                "settings-page-retry",
+                                retry_label.clone(),
+                                true,
+                                theme,
+                                &palette,
+                                scale,
+                            )
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                Settings::reload(cx);
+                                if let Some(page) = viewer.controls.settings_page.as_mut() {
+                                    page.sync_author_from_settings(window, cx);
+                                    if cx.global::<Settings>().error.is_none() {
+                                        window.focus(&page.search.focus_handle(cx), cx);
                                     }
-                                }))
-                                .child(retry_label),
+                                }
+                            }))
+                            .child(retry_label),
                         ),
                 )
                 .into_any_element();
@@ -1129,45 +1160,29 @@ impl Viewer {
                                 .border_color(theme.border)
                                 .flex()
                                 .child(
-                                    div()
-                                        .id("settings-about-back")
-                                        .debug_selector(|| "settings-about-back".into())
-                                        .role(Role::Button)
-                                        .aria_label(back_label.clone())
-                                        .keyboard_control(theme)
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(tokens::SPACE_MD * scale))
-                                        .px(px(tokens::SPACE_9XL * scale))
-                                        .py(px(tokens::SPACE_MD * scale))
-                                        .rounded(px(tokens::CONTROL_RADIUS))
-                                        .bg(rgba(palette.bg))
-                                        .border_1()
-                                        .border_color(theme.strong_border)
-                                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text)
-                                        .map(crate::ui::navigation_cursor)
-                                        .hover(move |s| s.bg(theme.hover))
-                                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                                            window.prevent_default()
-                                        })
-                                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                            if let Some(page) =
-                                                viewer.controls.settings_page.as_mut()
-                                            {
-                                                page.about_open = false;
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .child(
-                                            svg()
-                                                .path("ph:arrow-left")
-                                                .size(px(tokens::CONTROL_ICON_SM * scale))
-                                                .flex_none()
-                                                .text_color(theme.text),
-                                        )
-                                        .child(back_label),
+                                    settings_button(
+                                        "settings-about-back",
+                                        back_label.clone(),
+                                        true,
+                                        theme,
+                                        &palette,
+                                        scale,
+                                    )
+                                    .map(crate::ui::navigation_cursor)
+                                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                        if let Some(page) = viewer.controls.settings_page.as_mut() {
+                                            page.about_open = false;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(
+                                        svg()
+                                            .path("ph:arrow-left")
+                                            .size(px(tokens::CONTROL_ICON_SM * scale))
+                                            .flex_none()
+                                            .text_color(theme.text),
+                                    )
+                                    .child(back_label),
                                 ),
                         ),
                 )
@@ -1447,35 +1462,20 @@ impl Viewer {
                 }
                 crate::default_app::Status::NotDefault => {
                     let busy = crate::default_app::is_setting(cx);
-                    let mut btn = div()
-                        .id("settings-default-app-set")
-                        .debug_selector(|| "settings-default-app-set".to_owned())
-                        .role(Role::Button)
-                        .aria_label(default_app_set.clone())
-                        .px(px(tokens::SPACE_9XL * scale))
-                        .py(px(tokens::SPACE_MD * scale))
-                        .rounded(px(tokens::CONTROL_RADIUS))
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(default_app_set);
-                    if busy {
-                        btn = btn
-                            .opacity(tokens::OPACITY_DISABLED)
-                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
-                    } else {
-                        btn = btn
-                            .keyboard_control(theme)
-                            .hover(move |s| s.bg(theme.hover))
-                            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                                window.prevent_default();
-                            })
-                            .on_click(|_: &ClickEvent, _, cx| {
-                                crate::default_app::request_make_default(cx);
-                            });
-                    }
+                    let btn = settings_button(
+                        "settings-default-app-set",
+                        default_app_set.clone(),
+                        !busy,
+                        theme,
+                        &palette,
+                        scale,
+                    )
+                    .when(!busy, |btn| {
+                        btn.on_click(|_: &ClickEvent, _, cx| {
+                            crate::default_app::request_make_default(cx);
+                        })
+                    })
+                    .child(default_app_set);
                     let button_control = div().flex().items_center().child(btn).into_any_element();
                     general_rows.push(form_row(
                         default_app_label,
@@ -1905,40 +1905,43 @@ impl Viewer {
                               primary: bool,
                               enabled: bool,
                               command: update::Command| {
-                let mut btn = div()
-                    .id(id)
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .px(px(tokens::SPACE_9XL * scale))
-                    .py(px(tokens::SPACE_MD * scale))
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(if primary { theme.primary } else { theme.border })
-                    .when(primary, |s| s.bg(theme.primary))
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if primary { primary_fg } else { theme.text })
-                    .child(label);
-                if enabled {
-                    btn = btn
-                        .keyboard_control(theme)
-                        .hover(move |s| {
-                            if primary {
-                                s.bg(primary_hover).border_color(primary_hover)
-                            } else {
-                                s.bg(theme.hover)
-                            }
-                        })
-                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                            window.prevent_default()
-                        })
-                        .on_click(move |_: &ClickEvent, _, cx| {
-                            update::perform(command, cx);
-                        });
+                let mut btn = if primary {
+                    let b = div()
+                        .id(id)
+                        .debug_selector(move || id.to_owned())
+                        .role(Role::Button)
+                        .aria_label(label.clone())
+                        .flex()
+                        .items_center()
+                        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
+                        .px(px(tokens::SPACE_9XL * scale))
+                        .py(px(tokens::SPACE_XS * scale))
+                        .rounded(px(tokens::CONTROL_RADIUS))
+                        .bg(theme.primary)
+                        .border_1()
+                        .border_color(theme.primary)
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(primary_fg);
+                    if enabled {
+                        b.keyboard_control(theme)
+                            .hover(move |s| s.bg(primary_hover).border_color(primary_hover))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                    } else {
+                        b.opacity(tokens::OPACITY_DISABLED)
+                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                    }
                 } else {
-                    btn = btn
-                        .opacity(tokens::OPACITY_DISABLED)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+                    settings_button(id, label.clone(), enabled, theme, &palette, scale)
+                }
+                .child(label);
+                if enabled {
+                    btn = btn.on_click(move |_: &ClickEvent, _, cx| {
+                        update::perform(command, cx);
+                    });
                 }
                 btn.into_any_element()
             };
@@ -2110,44 +2113,28 @@ impl Viewer {
                             ),
                     )
                 });
-            let open_about_btn = div()
-                .id("settings-open-about")
-                .debug_selector(|| "settings-open-about".into())
-                .role(Role::Button)
-                .aria_label(open_about_label.clone())
-                .keyboard_control(theme)
-                .flex()
-                .items_center()
-                .gap(px(tokens::SPACE_LG * scale))
-                .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                .px(px(tokens::SPACE_9XL * scale))
-                .py(px(tokens::SPACE_XS * scale))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .bg(rgba(palette.bg))
-                .border_1()
-                .border_color(theme.strong_border)
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .hover(move |s| s.bg(theme.hover))
-                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                    window.prevent_default()
-                })
-                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                    if let Some(page) = viewer.controls.settings_page.as_mut() {
-                        page.about_open = true;
-                        cx.notify();
-                    }
-                }))
-                .child(open_about_label)
-                .child(
-                    svg()
-                        .path("ph:arrow-right")
-                        .size(px(tokens::CONTROL_ICON_SM * scale))
-                        .flex_none()
-                        .text_color(theme.text),
-                );
+            let open_about_btn = settings_button(
+                "settings-open-about",
+                open_about_label.clone(),
+                true,
+                theme,
+                &palette,
+                scale,
+            )
+            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                if let Some(page) = viewer.controls.settings_page.as_mut() {
+                    page.about_open = true;
+                    cx.notify();
+                }
+            }))
+            .child(open_about_label)
+            .child(
+                svg()
+                    .path("ph:arrow-right")
+                    .size(px(tokens::CONTROL_ICON_SM * scale))
+                    .flex_none()
+                    .text_color(theme.text),
+            );
             sections.push(section_band(
                 "settings-section-about",
                 about_title,
@@ -3115,6 +3102,19 @@ mod tests {
         assert!(
             cx.debug_bounds("settings-default-app-set").is_some(),
             "NotDefault must render the Set as Default button"
+        );
+        let set_btn_bounds = cx
+            .debug_bounds("settings-default-app-set")
+            .expect("Set as Default button bounds");
+        let about_btn_bounds = cx
+            .debug_bounds("settings-open-about")
+            .expect("Open About button bounds");
+        assert!(
+            (f32::from(set_btn_bounds.size.height) - f32::from(about_btn_bounds.size.height)).abs()
+                < 0.5,
+            "Set as Default and Open About must share the same 32 px button height: set={} about={}",
+            f32::from(set_btn_bounds.size.height),
+            f32::from(about_btn_bounds.size.height),
         );
         assert!(
             cx.debug_bounds("settings-default-app-status").is_none(),
