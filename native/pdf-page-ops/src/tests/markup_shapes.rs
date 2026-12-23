@@ -3797,3 +3797,45 @@ fn adding_print_keeps_indirect_hidden_and_noview_flags_on_both_save_routes() {
     .unwrap();
     assert_only_annotation_flags(&Document::load(&output_path).unwrap(), 38);
 }
+
+#[test]
+fn line_marks_paint_the_same_line_across_words_and_spaces() {
+    let rect = PdfRect {
+        x1: 24.,
+        y1: 100.,
+        x2: 274.,
+        y2: 120.,
+    };
+    let quad = |l, r| [l, 120., r, 120., l, 100., r, 100.];
+    let word_quads = [quad(24., 92.), quad(97., 106.), quad(106., 274.)].concat();
+    for subtype in ["Underline", "StrikeOut", "Squiggly"] {
+        let paint = |quads: &[f64]| {
+            build_text_markup_appearance_stream_with_color(
+                subtype,
+                quads,
+                rect,
+                Some(&[1., 0., 0.]),
+                1.,
+                None,
+            )
+            .unwrap()
+            .content
+        };
+        assert_eq!(
+            paint(&word_quads),
+            paint(&quad(24., 274.)),
+            "{subtype} must not restart at a word boundary"
+        );
+        assert_ne!(
+            paint(&[quad(24., 92.), quad(200., 274.)].concat()),
+            paint(&quad(24., 274.)),
+            "{subtype} must not join columns"
+        );
+        let other_row = [24., 90., 92., 90., 24., 70., 92., 70.];
+        assert_ne!(
+            paint(&[quad(24., 92.), other_row].concat()),
+            paint(&quad(24., 92.)),
+            "{subtype} must keep both lines"
+        );
+    }
+}

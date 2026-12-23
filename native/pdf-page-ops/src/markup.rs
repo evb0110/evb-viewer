@@ -1,3 +1,6 @@
+#[path = "../../../packages/contracts/text_markup_stroke.rs"]
+mod strokes;
+
 use super::*;
 use std::cell::OnceCell;
 
@@ -56,8 +59,6 @@ pub(crate) fn number_to_content(value: f64) -> String {
         .trim_end_matches('.')
         .to_string()
 }
-
-const MAX_SQUIGGLY_SEGMENTS: usize = 4_096;
 
 /// Normalizes one finite convex 8-coordinate quad to `[TL, TR, BL, BR]` in its
 /// text-relative axes. Adobe Z order stays `[0, 1, 2, 3]`; ISO perimeter order
@@ -204,93 +205,28 @@ pub(crate) fn build_text_markup_appearance_stream_with_color(
             }
             content.push_str("f\n");
         }
-        "Underline" | "StrikeOut" => {
-            content.push_str(&format!("{} w\n1 J\n", number_to_content(1.0)));
-            for [tl, tr, bl, br] in normalized_quads {
-                let (start, end) = if subtype == "Underline" {
-                    (bl, br)
-                } else {
-                    (
-                        ((tl.0 + bl.0) / 2.0, (tl.1 + bl.1) / 2.0),
-                        ((tr.0 + br.0) / 2.0, (tr.1 + br.1) / 2.0),
-                    )
-                };
+        "Underline" | "StrikeOut" | "Squiggly" => {
+            let xy = |(x, y)| format!("{} {}", number_to_content(x), number_to_content(y));
+            content.push_str("1 J\n1 j\n");
+            for stroke in strokes::strokes(subtype, normalized_quads.into_iter()) {
                 content.push_str(&format!(
-                    "{} {} m\n{} {} l\n",
-                    number_to_content(start.0),
-                    number_to_content(start.1),
-                    number_to_content(end.0),
-                    number_to_content(end.1),
+                    "{} w\n{} m\n",
+                    number_to_content(stroke.width),
+                    xy(stroke.start)
                 ));
-                has_path = true;
-            }
-            content.push_str("S\n");
-        }
-        // Quartz/Preview does not synthesize Squiggly appearances from
-        // QuadPoints, so keep its existing path in this shared form builder,
-        // mapped along each quad's writing baseline and normal for slanted text.
-        "Squiggly" => {
-            content.push_str(&format!(
-                "{} w\n1 J\n",
-                number_to_content(SQUIGGLY_APPEARANCE_STROKE_WIDTH)
-            ));
-            for [tl, tr, bl, br] in normalized_quads {
-                let dx = br.0 - bl.0;
-                let dy = br.1 - bl.1;
-                let base_len = dx.hypot(dy);
-                if !base_len.is_finite() || base_len <= 1e-6 {
-                    continue;
-                }
-                let ux = dx / base_len;
-                let uy = dy / base_len;
-                let hx = (tl.0 + tr.0 - bl.0 - br.0) / 2.0;
-                let hy = (tl.1 + tr.1 - bl.1 - br.1) / 2.0;
-                let (nx, ny) = if -uy * hx + ux * hy >= 0.0 {
-                    (-uy, ux)
-                } else {
-                    (uy, -ux)
-                };
-                let height = (hx * nx + hy * ny).abs();
-                if !height.is_finite() || height <= 1e-6 {
-                    continue;
-                }
-                let amplitude = SQUIGGLY_APPEARANCE_MAX_AMPLITUDE.min(
-                    SQUIGGLY_APPEARANCE_MIN_AMPLITUDE
-                        .max(height * SQUIGGLY_APPEARANCE_AMPLITUDE_RATIO),
-                );
-                let raw_half_step = 1.5_f64.max(amplitude * 1.5);
-                let half_step = raw_half_step.max(base_len / MAX_SQUIGGLY_SEGMENTS as f64);
-                if !half_step.is_finite() || half_step <= 0.0 {
-                    return None;
-                }
-                content.push_str(&format!(
-                    "{} {} m\n",
-                    number_to_content(bl.0),
-                    number_to_content(bl.1),
-                ));
-                let mut t = 0.0;
-                let mut up = true;
-                let mut segments = 0usize;
-                while t < base_len {
-                    let next_t = base_len.min(t + half_step);
-                    if next_t <= t || segments >= MAX_SQUIGGLY_SEGMENTS {
-                        return None;
+                for segment in stroke.segments() {
+                    match segment {
+                        strokes::Segment::Line(end) => {
+                            content.push_str(&format!("{} l\n", xy(end)))
+                        }
+                        strokes::Segment::Curve(a, b, end) => {
+                            content.push_str(&format!("{} {} {} c\n", xy(a), xy(b), xy(end)))
+                        }
                     }
-                    t = next_t;
-                    segments += 1;
-                    let offset = if up { 2.0 * amplitude } else { 0.0 };
-                    let px = bl.0 + t * ux + offset * nx;
-                    let py = bl.1 + t * uy + offset * ny;
-                    content.push_str(&format!(
-                        "{} {} l\n",
-                        number_to_content(px),
-                        number_to_content(py),
-                    ));
-                    up = !up;
                 }
+                content.push_str("S\n");
                 has_path = true;
             }
-            content.push_str("S\n");
         }
         _ => return None,
     }
