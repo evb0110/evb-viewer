@@ -1,6 +1,6 @@
 import { LOCALE_DEFINITIONS } from '~/i18n/locales';
 import { localizeRouteName, parseLocalizedRouteName } from '~~/shared/localeRoutes';
-import { normalizeSiteUrl } from '~~/shared/seo';
+import { buildAbsoluteUrl, normalizeSiteUrl } from '~~/shared/seo';
 
 function formatOgLocale(language: string) {
     return language.replace(/-/g, '_');
@@ -25,7 +25,7 @@ export function useLocaleHead() {
         const siteUrl = normalizeSiteUrl(runtimeConfig.public.siteUrl);
         const hrefFor = (code: (typeof LOCALE_DEFINITIONS)[number]['code']) => {
             const { path } = router.resolve({ name: localizeRouteName(localized.baseName, code), params: route.params });
-            return path === '/' ? siteUrl : `${siteUrl}${path}`;
+            return buildAbsoluteUrl(siteUrl, path);
         };
         const alternates = LOCALE_DEFINITIONS.map((definition) => ({
             id: `i18n-alt-${definition.language}`,

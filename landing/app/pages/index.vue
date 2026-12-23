@@ -754,13 +754,9 @@ const selectablePlatforms = computed<TReleasePlatform[]>(() =>
   INSTALLER_PLATFORM_ORDER.filter((platform) => installers.value.some((asset) => asset.platform === platform)),
 );
 
-const hasAndroid = computed(() => selectablePlatforms.value.includes('android'));
-
-const pageDescription = computed(() => (hasAndroid.value ? t('home.seo.androidDescription') : t('home.seo.ogDescription')));
-
 const { canonicalUrl, ogImage } = useLandingPageSeo({
   title: () => t('home.seo.title'),
-  description: () => pageDescription.value,
+  description: () => t('home.seo.description'),
   ogTitle: () => t('home.seo.ogTitle'),
 });
 
@@ -854,8 +850,8 @@ const softwareApplicationSchema = computed(() => {
     '@type': 'SoftwareApplication',
     name: t('app.title'),
     applicationCategory: 'UtilitiesApplication',
-    operatingSystem: hasAndroid.value ? 'Web, Chrome, macOS, Windows, Linux, Android' : 'Web, Chrome, macOS, Windows, Linux',
-    description: pageDescription.value,
+    operatingSystem: 'Web, Chrome, macOS, Windows, Linux, Android',
+    description: t('home.seo.description'),
     url: canonicalUrl.value,
     image: ogImage.value,
     downloadUrl: fallbackReleaseUrl.value,

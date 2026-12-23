@@ -2,7 +2,7 @@ export default {
     app: {
         title: 'EVB Viewer',
         description:
-            'Offline tools to clean raw scans and DjVu files, run OCR, add annotations, and export PDFs on macOS, Windows, and Linux. Free and MIT licensed.',
+            'Offline tools to clean raw scans and DjVu files, run OCR, add annotations, and export PDFs in the browser and on macOS, Windows, Linux, and Android. Free and MIT licensed.',
         seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
@@ -85,11 +85,9 @@ export default {
     home: {
         seo: {
             title: 'EVB Viewer: open in your browser or download the app',
-            androidDescription:
+            description:
                 'Use EVB Viewer on the web or download it for Android, macOS, Windows or Linux. Open scans, run OCR and save searchable PDFs.',
             ogTitle: 'EVB Viewer for web and desktop document work',
-            ogDescription:
-                'Turn raw scans and DjVu files into searchable, annotatable PDFs with offline cleanup, OCR, annotation, and export on macOS, Windows, and Linux. Free and MIT licensed.',
         },
         hero: {
             lede: 'EVB Viewer straightens scanned pages, removes specks and recognizes text in scans and DjVu files. Search the PDF, highlight passages and add notes. Free, with no account required.',

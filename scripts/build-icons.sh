@@ -76,7 +76,7 @@ for size in 192 512; do
 done
 # iOS provides the corner mask.
 sed 's/rx="23"/rx="0"/' resources/icon.svg | rsvg-convert -w 180 -o public/apple-touch-icon.png
-cp public/{apple-touch-icon.png,favicon.svg,favicon.ico,favicon-16x16.png,favicon-32x32.png} landing/public/
+cp public/{apple-touch-icon.png,favicon.svg,favicon.ico,favicon-16x16.png,favicon-32x32.png,app-icon-192.png,app-icon-512.png} landing/public/
 
 desktop_icons favicon resources
 for size in 16 32 48 128; do
