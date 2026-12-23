@@ -244,12 +244,6 @@ fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
-fn count_localized(strings: &Strings, key: &'static str, count: u32) -> String {
-    strings
-        .count(key, count as usize)
-        .replace(&count.to_string(), &strings.format_uint(u64::from(count)))
-}
-
 fn image_of(rgba: image::RgbaImage) -> Arc<RenderImage> {
     let mut rgba = rgba;
     super::super::rgba_to_bgra(&mut rgba);
@@ -3326,7 +3320,7 @@ fn render_summary_header(
             format!(
                 "{} · {}",
                 strings.format_bytes(found.file_bytes),
-                count_localized(strings, "optimizePdf.summary.pages", found.page_count),
+                strings.count("optimizePdf.summary.pages", found.page_count as usize),
             )
         });
 
@@ -3430,10 +3424,9 @@ fn render_summary_header(
                     parts.push(counts.join(", "));
                 }
                 if found.scanned_pages > 0 {
-                    parts.push(count_localized(
-                        strings,
+                    parts.push(strings.count(
                         "optimizePdf.summary.scannedPages",
-                        found.scanned_pages,
+                        found.scanned_pages as usize,
                     ));
                 }
                 parts.join(" · ")

@@ -409,7 +409,8 @@ pub struct WorkspaceWindow {
     split_menu_pane: Option<String>,
     /// The pane edge a dragged tab would split now, previewed on that pane.
     split_preview: Option<(String, Direction)>,
-    dragging: Option<String>,
+    /// Split ID, grab offset from the unsnapped edge, and last pointer along the axis.
+    dragging: Option<(String, f64, f64)>,
     /// The title the platform window shows now.
     title: String,
     /// How the window was built: the system's title bar or the drawn title row.
@@ -474,12 +475,12 @@ fn pane_title_row_reserve_end(
 
 /// The length a split shares between its two sides, and the length each side gets. The layout puts
 /// edges on device pixels, so the lengths are whole ones.
-fn split_lengths(ratio: f64, length: Pixels, window: &Window) -> (f64, Pixels, Pixels) {
-    let available = f64::from(f32::from(length) - SASH).max(0.0);
+pub(super) fn split_lengths(ratio: f64, length: Pixels, window: &Window) -> (f64, Pixels, Pixels) {
+    let free = (length - window.pixel_snap(px(SASH))).max(px(0.));
+    let available = f64::from(free);
     let share = Node::clamp_ratio_for_size(ratio, available) as f32;
-    let first = window.pixel_snap(length * share);
-    let second = length - first - window.pixel_snap(px(SASH));
-    (available, first, second.max(px(0.)))
+    let first = window.pixel_snap(free * share).min(free);
+    (available, first, free - first)
 }
 
 fn window_options(frame: Frame, cx: &App) -> WindowOptions {
@@ -2746,27 +2747,25 @@ impl WorkspaceWindow {
     }
 
     #[cfg(test)]
-    pub(super) fn split_divider_center_for_test(&self, split_id: &str) -> Option<Point<Pixels>> {
+    pub(super) fn split_divider_center_for_test(
+        &self,
+        split_id: &str,
+        window: &Window,
+    ) -> Option<Point<Pixels>> {
         let (orientation, bounds) = self.split_bounds.get(split_id)?;
         let ratio = self.model.layout.ratio(split_id)?;
         let horizontal = matches!(orientation, Orientation::Horizontal);
         let axis = if horizontal {
-            f64::from(bounds.size.width)
+            bounds.size.width
         } else {
-            f64::from(bounds.size.height)
+            bounds.size.height
         };
-        let available = (axis - f64::from(SASH)).max(0.0);
-        let share = Node::clamp_ratio_for_size(ratio, available) as f32;
+        let (_, first, _) = split_lengths(ratio, axis, window);
+        let half_sash = window.pixel_snap(px(SASH)) * 0.5;
         let center = if horizontal {
-            point(
-                bounds.origin.x + bounds.size.width * share + px(SASH * 0.5),
-                bounds.origin.y + bounds.size.height * 0.5,
-            )
+            point(bounds.origin.x + first + half_sash, bounds.center().y)
         } else {
-            point(
-                bounds.origin.x + bounds.size.width * 0.5,
-                bounds.origin.y + bounds.size.height * share + px(SASH * 0.5),
-            )
+            point(bounds.center().x, bounds.origin.y + first + half_sash)
         };
         Some(center)
     }
@@ -3693,7 +3692,12 @@ impl WorkspaceWindow {
                             .min_w_0()
                             .child(self.top_strips_element(first, first_width, window, cx)),
                     )
-                    .child(div().flex_none().w(px(SASH)).bg(theme.border))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(window.pixel_snap(px(SASH)))
+                            .bg(theme.border),
+                    )
                     .child(div().flex_1().min_w_0().child(self.top_strips_element(
                         second,
                         second_width,
@@ -4646,7 +4650,10 @@ impl WorkspaceWindow {
                 let entity = cx.entity();
                 let split = id.clone();
                 let orientation = *orientation;
-                let dragging = self.dragging.as_ref() == Some(id);
+                let dragging = self
+                    .dragging
+                    .as_ref()
+                    .is_some_and(|(split, _, _)| split == id);
                 let bounds = canvas(
                     move |bounds, _, cx| {
                         entity.update(cx, |workspace, _| {
@@ -4683,6 +4690,7 @@ impl WorkspaceWindow {
                 let drag = id.clone();
                 let key_split = id.clone();
                 let current_ratio = *ratio;
+                let sash = window.pixel_snap(px(SASH));
                 let divider = div()
                     .id(gpui::SharedString::from(format!("divider-{id}")))
                     .role(Role::Splitter)
@@ -4697,8 +4705,8 @@ impl WorkspaceWindow {
                     .flex_none()
                     .bg(theme.border)
                     .hover(move |s| s.bg(theme.primary.opacity(0.6)))
-                    .when(horizontal, |d| d.w(px(SASH)).h_full().cursor_col_resize())
-                    .when(!horizontal, |d| d.h(px(SASH)).w_full().cursor_row_resize())
+                    .when(horizontal, |d| d.w(sash).h_full().cursor_col_resize())
+                    .when(!horizontal, |d| d.h(sash).w_full().cursor_row_resize())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
@@ -4711,7 +4719,18 @@ impl WorkspaceWindow {
                                 cx.notify();
                                 return;
                             }
-                            workspace.dragging = Some(drag.clone());
+                            let Some((_, bounds)) = workspace.split_bounds.get(&drag) else {
+                                return;
+                            };
+                            let (pointer, axis) = if horizontal {
+                                (event.position.x - bounds.origin.x, bounds.size.width)
+                            } else {
+                                (event.position.y - bounds.origin.y, bounds.size.height)
+                            };
+                            let (free, _, _) = split_lengths(current_ratio, axis, window);
+                            let edge = Node::clamp_ratio_for_size(current_ratio, free) * free;
+                            workspace.dragging =
+                                Some((drag.clone(), f64::from(pointer) - edge, f64::from(pointer)));
                             cx.notify();
                         }),
                     )
@@ -5084,35 +5103,42 @@ impl Render for WorkspaceWindow {
                 w.merge_into(target, window, cx);
             }
         }))
-        .on_mouse_move(cx.listener(|workspace, event: &MouseMoveEvent, _, cx| {
-            let Some(split) = workspace.dragging.clone() else {
-                return;
-            };
-            if !event.dragging() {
-                workspace.dragging = None;
-                workspace.schedule_checkpoint(cx);
-                cx.notify();
-                return;
-            }
-            if let Some((orientation, bounds)) = workspace.split_bounds.get(&split) {
-                let (delta, axis) = match orientation {
-                    Orientation::Horizontal => (
-                        f64::from(event.position.x - bounds.origin.x),
-                        f64::from(bounds.size.width),
-                    ),
-                    Orientation::Vertical => (
-                        f64::from(event.position.y - bounds.origin.y),
-                        f64::from(bounds.size.height),
-                    ),
+        .on_mouse_move(
+            cx.listener(|workspace, event: &MouseMoveEvent, window, cx| {
+                let Some((split, grab, last)) = workspace.dragging.clone() else {
+                    return;
                 };
-                let available = (axis - f64::from(SASH)).max(0.0);
-                if available > 0.0 {
-                    let ratio = Node::clamp_ratio_for_size(delta / available, available);
-                    workspace.model.layout.set_ratio(&split, ratio);
+                if !event.dragging() {
+                    workspace.dragging = None;
+                    workspace.schedule_checkpoint(cx);
                     cx.notify();
+                    return;
                 }
-            }
-        }))
+                if let Some((orientation, bounds)) = workspace.split_bounds.get(&split) {
+                    let (delta, axis) = match orientation {
+                        Orientation::Horizontal => (
+                            f64::from(event.position.x - bounds.origin.x),
+                            f64::from(bounds.size.width),
+                        ),
+                        Orientation::Vertical => (
+                            f64::from(event.position.y - bounds.origin.y),
+                            f64::from(bounds.size.height),
+                        ),
+                    };
+                    let available = (axis - f64::from(window.pixel_snap(px(SASH)))).max(0.0);
+                    if available > 0.0 {
+                        let ratio =
+                            Node::clamp_ratio_for_size((delta - grab) / available, available);
+                        if delta == last {
+                            return;
+                        }
+                        workspace.dragging = Some((split.clone(), grab, delta));
+                        workspace.model.layout.set_ratio(&split, ratio);
+                        cx.notify();
+                    }
+                }
+            }),
+        )
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(|workspace, _, _, cx| {
