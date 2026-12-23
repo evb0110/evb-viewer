@@ -568,7 +568,8 @@ impl Shared {
         };
         let aborted = || abort.load(Ordering::SeqCst);
         let cancel = Cancel::default();
-        if self.verify(code, &cancel)? {
+        // A locally unreadable cache may be replaceable even when it cannot be read.
+        if matches!(self.verify(code, &cancel), Ok(true)) {
             return Ok(());
         }
         self.acquire(code, abort)?;
@@ -605,7 +606,7 @@ impl Shared {
         task: &Mutex<Task>,
     ) -> Result<(), ModelError> {
         // A model another caller installed while this one waited for a slot.
-        if self.verify(code, &Cancel::default())? {
+        if matches!(self.verify(code, &Cancel::default()), Ok(true)) {
             return Ok(());
         }
         self.precheck(code, pin, abort)?;
@@ -747,7 +748,7 @@ impl Shared {
                     return Err(ModelError::new(code, "DOWNLOAD_FAILED", true));
                 }
                 // A model is a cache, not a document: no durability barrier.
-                replace::atomic_replace(&temp, &target, replace::Target::Any, &mut || Ok(()))
+                replace::atomic_replace(&temp, &target, replace::Target::Cache, &mut || Ok(()))
                     .map_err(|error| {
                         crate::app_log::error(&format!(
                             "OCR model {code} install replace failed: {error}"
@@ -852,17 +853,20 @@ impl Shared {
             ));
             ModelError::new(code, "DOWNLOAD_FAILED", true)
         })?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(temp)
-            .map_err(|error| {
-                crate::app_log::error(&format!(
-                    "OCR model {code} temp file {} create failed: {error}",
-                    temp.display()
-                ));
-                ModelError::new(code, "DOWNLOAD_FAILED", true)
-            })?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(temp).map_err(|error| {
+            crate::app_log::error(&format!(
+                "OCR model {code} temp file {} create failed: {error}",
+                temp.display()
+            ));
+            ModelError::new(code, "DOWNLOAD_FAILED", true)
+        })?;
         let mut hasher = Sha256::new();
         let mut total = 0u64;
         waited = Instant::now();

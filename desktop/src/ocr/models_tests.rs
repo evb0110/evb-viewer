@@ -500,7 +500,7 @@ fn pinned_models_download_from_evb_ocr_models() {
 
 #[cfg(unix)]
 #[test]
-fn ocr_p10_unreadable_cache_is_not_offered_as_a_download() {
+fn ocr_p10_unreadable_cache_is_reported_separately_from_missing() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let body = traineddata(2);
@@ -516,10 +516,10 @@ fn ocr_p10_unreadable_cache_is_not_offered_as_a_download() {
         .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied);
     fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
     if inaccessible {
-        assert_ne!(
+        assert_eq!(
             actual,
-            State::Missing,
-            "a locally unreadable cache must not offer Download"
+            State::Unreadable,
+            "a read denial is not a missing pack"
         );
     }
     assert_eq!(store.state("eng"), State::Installed);
@@ -601,7 +601,7 @@ fn ocr_p10_optional_download_reports_bytes_before_processing() {
 }
 
 #[test]
-fn ocr_p10_review_directory_at_model_path_is_not_a_download() {
+fn ocr_p10_review_directory_at_model_path_stays_unreadable_after_failed_install() {
     let dir = tempfile::tempdir().unwrap();
     let body = traineddata(2);
     let server = serve(200, vec![Reply::Body(body.clone())]);
@@ -610,10 +610,204 @@ fn ocr_p10_review_directory_at_model_path_is_not_a_download() {
     assert_eq!(store.state("eng"), State::Missing);
     fs::create_dir(&path).unwrap();
     assert_eq!(store.state("eng"), State::Unreadable);
-    assert!(ensure(&store, "eng").0.is_err());
-    assert_eq!(server.gets.load(Ordering::SeqCst), 0);
+    assert_eq!(ensure(&store, "eng").0.unwrap_err().code, "DOWNLOAD_FAILED");
+    let attempted = server.gets.load(Ordering::SeqCst);
+    assert!(attempted > 0);
+    assert!(path.is_dir());
     fs::remove_dir(&path).unwrap();
     assert!(ensure(&store, "eng").0.is_ok());
     assert_eq!(store.state("eng"), State::Installed);
+    assert_eq!(server.gets.load(Ordering::SeqCst), attempted + 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn ocr_p10_repair_unreadable_model_before_ocr_processing() {
+    use crate::{
+        jobs,
+        ocr::{
+            chooser::{Pages, Settings},
+            run::{Event, Finish, Request},
+        },
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let body = traineddata(42);
+    let server = serve(200, vec![Reply::Body(body.clone())]);
+    let cache = root.path().join("models");
+    fs::create_dir(&cache).unwrap();
+    let store = models(&cache, &server.url, &body);
+    fs::write(store.path("eng"), traineddata(13)).unwrap();
+    fs::set_permissions(store.path("eng"), fs::Permissions::from_mode(0o0)).unwrap();
+    if fs::File::open(store.path("eng")).is_ok() {
+        // A superuser cannot stage the unreadable file; the damaged-cache test covers that case.
+        return;
+    }
+    assert_eq!(store.state("eng"), State::Unreadable);
+
+    let input = root.path().join("input.pdf");
+    fs::write(&input, b"%PDF-1.4\n%%EOF\n").unwrap();
+    let engine = root.path().join("fake-engine");
+    let source = format!(
+        r#"#!/usr/bin/env python3
+import hashlib, json, sys
+r=json.load(sys.stdin)
+opts=r["job"]["options"]
+if opts.get("selectOnly"):
+    report={{"outcome":"selected","requestedPages":1,"neededModels":["eng"]}}
+else:
+    assert opts["models"] == ["eng"]
+    assert hashlib.sha256(open(r["inputs"][1],"rb").read()).hexdigest() == "{}"
+    report={{"outcome":"no-pages-to-process"}}
+print(json.dumps({{"type":"result","result":{{"kind":"ocr","report":report}}}}))
+"#,
+        digest(&body)
+    );
+    fs::write(&engine, source).unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    let supervisor = jobs::Supervisor::new(jobs::Config {
+        engine,
+        root: root.path().join("jobs"),
+        max_running: 1,
+        inactivity_timeout: Duration::from_secs(10),
+    });
+    let request = Request {
+        input,
+        pages: Pages::All { count: 1 },
+        settings: Settings::default(),
+        owner: 7,
+    };
+    let (tx, rx) = mpsc::channel();
+    let _handle = crate::ocr::run::start(request, store.clone(), supervisor, move |ev| {
+        tx.send(ev).unwrap();
+    });
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            Event::Phase(_) => {}
+            Event::Finished(Finish::NothingToDo(_)) => break,
+            Event::Finished(Finish::Failed { code, .. }) => {
+                panic!("model repair blocked OCR: {code}")
+            }
+            Event::Finished(_) => panic!("unexpected simulated engine outcome"),
+        }
+    }
     assert_eq!(server.gets.load(Ordering::SeqCst), 1);
+    assert_eq!(store.state("eng"), State::Installed);
+    assert_eq!(fs::read(store.path("eng")).unwrap(), body);
+    assert!(leftovers(&cache).is_empty());
+}
+
+#[test]
+fn ocr_p10_repair_reports_actual_failed_install_without_displacing_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(2);
+    let server = serve(200, vec![Reply::Body(body.clone())]);
+    let store = models(dir.path(), &server.url, &body);
+    let path = store.path("eng");
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("keep"), b"do not displace").unwrap();
+    assert_eq!(store.state("eng"), State::Unreadable);
+    let failure = ensure(&store, "eng").0.unwrap_err();
+    assert_eq!(failure.code, "DOWNLOAD_FAILED");
+    assert!(
+        server.gets.load(Ordering::SeqCst) > 0,
+        "the repair must actually be attempted"
+    );
+    assert_eq!(fs::read(path.join("keep")).unwrap(), b"do not displace");
+    assert!(leftovers(dir.path()).is_empty());
+    fs::remove_file(path.join("keep")).unwrap();
+    fs::remove_dir(&path).unwrap();
+    assert!(ensure(&store, "eng").0.is_ok());
+    assert_eq!(store.state("eng"), State::Installed);
+}
+
+/// Runs with the real pinned English model and a generated raster PDF reading
+/// "ANNUAL ARCHIVE / THIRTY PRINTED MAPS". The transfer is still loopback-only.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires EVB_OCR_REPAIR_ENGINE, EVB_OCR_REPAIR_MODEL and EVB_OCR_REPAIR_INPUT"]
+fn ocr_p10_repair_real_pinned_model_and_recognize_generated_pdf() {
+    use std::{
+        env,
+        os::unix::fs::PermissionsExt,
+        process::{Command, Stdio},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let pinned = registry::model("eng").unwrap();
+    let body = fs::read(env::var_os("EVB_OCR_REPAIR_MODEL").unwrap()).unwrap();
+    assert_eq!(digest(&body), pinned.sha256);
+    assert_eq!(body.len() as u64, pinned.bytes);
+    let server = serve(200, vec![Reply::Body(body.clone())]);
+    let cache = root.path().join("models");
+    fs::create_dir(&cache).unwrap();
+    let store = models(&cache, &server.url, &body);
+    let path = store.path("eng");
+    fs::write(&path, &body).unwrap();
+
+    // Temporary denial resolves before the job starts: keep the valid file, no download.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
+    assert!(File::open(&path).is_err(), "run this control unprivileged");
+    assert_eq!(store.state("eng"), State::Unreadable);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(ensure(&store, "eng").0, Ok(()));
+    assert_eq!(server.gets.load(Ordering::SeqCst), 0);
+
+    // A persistent read denial can be repaired by replacing the cache path, not changing
+    // the original file's permissions. The transfer must verify against the pinned hash.
+    fs::write(&path, b"bad model").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
+    assert_eq!(store.state("eng"), State::Unreadable);
+    let (outcome, progress) = ensure(&store, "eng");
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(progress.last().unwrap().received, pinned.bytes);
+    assert_eq!(server.gets.load(Ordering::SeqCst), 1);
+    assert_eq!(store.state("eng"), State::Installed);
+    assert_eq!(digest(&fs::read(&path).unwrap()), pinned.sha256);
+
+    let input = PathBuf::from(env::var_os("EVB_OCR_REPAIR_INPUT").unwrap());
+    let scratch = root.path().join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    let request = serde_json::json!({
+        "inputs": [input, path], "scratch": scratch, "cores": 1, "memoryMb": 512,
+        "job": {"kind": "ocr", "options": {
+            "pages": {"kind": "all", "pageCount": 1, "languages": ["eng"]},
+            "models": ["eng"], "qualityProfile": "balanced",
+            "preprocessingMode": "off", "supersessionPolicy": "missing-only"
+        }}
+    });
+    let mut child = Command::new(env::var_os("EVB_OCR_REPAIR_ENGINE").unwrap())
+        .arg("run")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{request}\n").as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let reply = String::from_utf8(output.stdout).unwrap();
+    let result = reply
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|event| event["type"] == "result")
+        .unwrap();
+    assert_eq!(result["result"]["report"]["outcome"], "written");
+    let pdf = scratch.join(result["result"]["output"].as_str().unwrap());
+    let text = Command::new("pdftotext")
+        .arg(pdf)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        text.contains("ANNUAL ARCHIVE") && text.contains("THIRTY PRINTED MAPS"),
+        "{text}"
+    );
 }

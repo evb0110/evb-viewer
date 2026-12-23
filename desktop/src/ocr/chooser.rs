@@ -294,17 +294,16 @@ impl Settings {
         self.languages
             .iter()
             .filter(|code| {
-                language_state(code, state) == State::Missing
-                    || (early && early_print_state(code, state) == Some(State::Missing))
+                matches!(
+                    language_state(code, state),
+                    State::Missing | State::Unreadable
+                ) || (early
+                    && matches!(
+                        early_print_state(code, state),
+                        Some(State::Missing | State::Unreadable)
+                    ))
             })
             .count()
-    }
-
-    /// A required pack is locally unavailable rather than downloadable.
-    pub fn has_unreadable_model(&self, state: &dyn Fn(&'static str) -> State) -> bool {
-        self.languages
-            .iter()
-            .any(|code| language_state(code, state) == State::Unreadable)
     }
 
     /// The Languages row: two names, or the primary and how many more.

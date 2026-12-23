@@ -510,11 +510,7 @@ impl Viewer {
                 targets.push(Act::Close);
                 let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
                     && !custom_range_invalid(form, dialog.custom.read(cx).text(), total);
-                if states.is_some()
-                    && valid
-                    && !document.saving
-                    && !form.has_unreadable_model(&state)
-                {
+                if states.is_some() && valid && !document.saving {
                     targets.push(Act::Start);
                 }
             }
@@ -782,24 +778,6 @@ impl Viewer {
             return;
         };
         let custom = dialog.custom.read(cx).text().to_owned();
-        let unavailable = document
-            .read(cx)
-            .ocr
-            .settings
-            .has_unreadable_model(&|code| {
-                dialog
-                    .states
-                    .shown()
-                    .and_then(|states| states.get(code).copied())
-                    .unwrap_or(State::Missing)
-            });
-        if unavailable {
-            if let Some(dialog) = self.ocr_dialog_mut() {
-                dialog.refusal = Some("errors.ocr.errorCode.modelDownloadFailed");
-            }
-            cx.notify();
-            return;
-        }
         let total = self.pages().len() as u32;
         let current = self.page as u32;
         let shown = self.shown_generation();
@@ -1649,12 +1627,8 @@ impl Viewer {
                     t("common.cancel"),
                 ));
                 footer_buttons.push(
-                    FooterAction::new(Act::Start, ButtonKind::Primary, t(start_key)).enabled(
-                        states.is_some()
-                            && valid
-                            && !document.saving
-                            && !form.has_unreadable_model(&state),
-                    ),
+                    FooterAction::new(Act::Start, ButtonKind::Primary, t(start_key))
+                        .enabled(states.is_some() && valid && !document.saving),
                 );
             }
             (_, Page::Languages) => {
@@ -2789,13 +2763,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn ocr_p10_review_unreadable_required_pack_disables_start_not_unrelated_packs(
+    fn ocr_p10_review_unreadable_pack_is_visible_and_start_can_repair(
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = editable_tab("ocr-review-start-unavailable", cx);
         open(&view, cx);
         cx.run_until_parked();
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 let required = viewer
                     .ocr_document()
@@ -2821,17 +2795,8 @@ mod tests {
                 rows.insert(required, State::Unreadable);
                 viewer.ocr_dialog_mut().unwrap().states.set_ready(key, rows);
                 assert!(
-                    !viewer.ocr_targets(cx).contains(&Act::Start),
-                    "Start must not offer an OCR job whose required model is unavailable"
-                );
-                viewer.start_ocr(window, cx);
-                assert_eq!(
-                    viewer.ocr_dialog().unwrap().refusal,
-                    Some("errors.ocr.errorCode.modelDownloadFailed")
-                );
-                assert_eq!(
-                    viewer.ocr_document().unwrap().read(cx).ocr.status,
-                    Status::Idle
+                    viewer.ocr_targets(cx).contains(&Act::Start),
+                    "Start must offer the existing repair path for the required model"
                 );
             });
         });
@@ -2880,6 +2845,52 @@ mod tests {
             cx.read(|cx| shared.read(cx).ocr.settings.segmentation),
             Segmentation::Auto
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_p10_repair_unreadable_required_pack_keeps_start_available(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-repair-required", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let document = viewer.ocr_document().unwrap();
+                let required = document.read(cx).ocr.settings.languages[0];
+                let key = *viewer.ocr_dialog().unwrap().states.shown_key().unwrap();
+                let mut rows = viewer.ocr_dialog().unwrap().states.shown().unwrap().clone();
+                for row in rows.values_mut() {
+                    *row = State::Installed;
+                }
+                rows.insert(required, State::Unreadable);
+                viewer
+                    .ocr_dialog_mut()
+                    .unwrap()
+                    .states
+                    .set_ready(key, rows.clone());
+                assert!(
+                    viewer.ocr_targets(cx).contains(&Act::Start),
+                    "required model repair must remain accessible"
+                );
+                assert_eq!(
+                    document
+                        .read(cx)
+                        .ocr
+                        .settings
+                        .download_count(&|code| rows[code]),
+                    1
+                );
+                viewer.start_ocr(window, cx);
+                assert!(
+                    document.read(cx).ocr.active(),
+                    "Start must reach OCR's existing model repair path"
+                );
+                document.update(cx, |doc, cx| doc.cancel_ocr(cx));
+            });
+        });
+        cx.run_until_parked();
         let _ = std::fs::remove_dir_all(dir);
     }
 }

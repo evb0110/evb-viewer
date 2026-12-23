@@ -399,13 +399,15 @@ fn keep_destination_mode(
 }
 
 /// Gives the staged copy the replaced file's permissions and makes its bytes durable.
-fn prepare(temp: &Path, destination: &Path) -> io::Result<()> {
+fn prepare(temp: &Path, destination: &Path, target: &Target<'_>) -> io::Result<()> {
     #[cfg(unix)]
-    keep_destination_mode(temp, destination, |path, perms| {
-        fs::set_permissions(path, perms)
-    });
+    if !matches!(target, Target::Cache) {
+        keep_destination_mode(temp, destination, |path, perms| {
+            fs::set_permissions(path, perms)
+        });
+    }
     #[cfg(not(unix))]
-    let _ = destination;
+    let _ = (destination, target);
     let file = if cfg!(windows) {
         fsio::retry_windows(|| OpenOptions::new().read(true).write(true).open(temp))?
     } else {
@@ -471,6 +473,8 @@ fn retry_before_displacement(
 
 pub enum Target<'a> {
     Any,
+    /// A replaceable model cache keeps the staged file's usable permissions.
+    Cache,
     Missing,
     BackUp(&'a Path),
 }
@@ -488,7 +492,7 @@ pub fn atomic_replace(
     if cfg!(windows) {
         recover(destination)?;
     }
-    prepare(temp, destination)?;
+    prepare(temp, destination, &target)?;
     assert_current()?;
     drill::point("s4-checked")?;
     if matches!(target, Target::Missing) {
@@ -641,5 +645,27 @@ mod tests {
             assert_eq!(fs::read(&dest).unwrap(), payload.as_bytes());
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ocr_p10_repair_cache_uses_staged_mode_but_document_keeps_destination_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        for (target, old_mode, expected) in
+            [(Target::Any, 0o640, 0o640), (Target::Cache, 0o0, 0o600)]
+        {
+            let destination = dir.path().join("file");
+            let temp = dir.path().join("staged");
+            fs::write(&destination, b"old").unwrap();
+            fs::write(&temp, b"new").unwrap();
+            fs::set_permissions(&destination, fs::Permissions::from_mode(old_mode)).unwrap();
+            fs::set_permissions(&temp, fs::Permissions::from_mode(0o600)).unwrap();
+            atomic_replace(&temp, &destination, target, &mut || Ok(())).unwrap();
+            assert_eq!(fs::read(&destination).unwrap(), b"new");
+            assert_eq!(
+                fs::metadata(&destination).unwrap().permissions().mode() & 0o7777,
+                expected
+            );
+        }
     }
 }
