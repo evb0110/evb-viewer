@@ -159,10 +159,10 @@ pub(in crate::viewport) struct OcrDialog {
     /// Each model's state keyed by `Some(generation)` (`None` when seeded from
     /// `document.ocr.cached_states` on reopen so installed languages never flash
     /// as downloads during the background refresh).
-    states: Kept<Option<u64>, HashMap<&'static str, State>>,
+    states: Kept<Option<(u64, u64)>, HashMap<&'static str, State>>,
     /// Whether this dialog has already refreshed at least once (returning to old
     /// results on reopen is silent; a run finishing while open announces).
-    has_refreshed: bool,
+    refreshed_generation: Option<u64>,
     /// A run finished while this panel was open. Returning to old results is silent.
     announce_result: bool,
     /// A refusal to start, as a message key.
@@ -224,7 +224,9 @@ impl Viewer {
                 (act, select)
             })
             .collect();
+        let _ = session::models(cx);
         let mut changes = vec![
+            cx.observe_global::<session::Shared>(|viewer, cx| viewer.refresh_ocr_states(cx)),
             cx.observe(&search, |viewer, _, cx| {
                 if let Some(dialog) = &mut viewer.controls.dialog {
                     dialog.selected = 0;
@@ -296,7 +298,7 @@ impl Viewer {
                 choices,
                 logs_copied: false,
                 states,
-                has_refreshed: false,
+                refreshed_generation: None,
                 announce_result: false,
                 refusal: None,
                 keyboard_nav: false,
@@ -316,8 +318,8 @@ impl Viewer {
             return;
         };
         let generation = document.read(cx).ocr.generation;
-        let key = Some(generation);
         let models = session::models(cx);
+        let key = Some((generation, session::model_generation(cx)));
         let started = {
             let Some(dialog) = self.ocr_dialog_mut() else {
                 return;
@@ -340,8 +342,10 @@ impl Viewer {
         if !started {
             return;
         }
-        if let Some(dialog) = self.ocr_dialog_mut() {
-            dialog.announce_result = std::mem::replace(&mut dialog.has_refreshed, true);
+        if let Some(dialog) = self.ocr_dialog_mut()
+            && dialog.refreshed_generation != Some(generation)
+        {
+            dialog.announce_result = dialog.refreshed_generation.replace(generation).is_some();
             dialog.logs_copied = false;
         }
         // An outcome displayed in this dialog does not need a second
@@ -2722,6 +2726,65 @@ mod tests {
                 "Shift-Tab must return to the search to correct a miss"
             )
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_p10_cancelling_in_another_document_refreshes_a_downloading_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-shared-inventory", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        let other = cx.update(|_, cx| {
+            let path = dir.join("other.pdf");
+            std::fs::write(&path, b"%PDF-1.4\n%%EOF\n").unwrap();
+            let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+            cx.new(|cx| SharedDocument::new(path, "rev-2".into(), Some(edits), cx))
+        });
+        let status = |view: &Entity<Viewer>, cx: &App| {
+            let dialog = view.read(cx).ocr_dialog().unwrap();
+            dialog
+                .states
+                .shown()
+                .and_then(|rows| rows.get("syr"))
+                .copied()
+        };
+        assert_eq!(cx.read(|cx| status(&view, cx)), Some(State::Missing));
+        cx.update(|_, cx| {
+            // Replay the inventory returned while this other document is downloading.
+            view.update(cx, |viewer, cx| {
+                let key = Some((
+                    viewer.ocr_document().unwrap().read(cx).ocr.generation,
+                    session::model_generation(cx),
+                ));
+                let states = &mut viewer.ocr_dialog_mut().unwrap().states;
+                let mut rows = states.shown().unwrap().clone();
+                rows.insert("syr", State::Downloading);
+                states.set_ready(key, rows);
+            });
+            other.update(cx, |doc, cx| {
+                doc.start_ocr(chooser::Pages::All { count: 1 }, cx).unwrap();
+                doc.cancel_ocr(cx);
+            });
+        });
+        let start = std::time::Instant::now();
+        while cx.read(|cx| other.read(cx).ocr.active())
+            && start.elapsed() < std::time::Duration::from_secs(4)
+        {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| other.read(cx).ocr.status.clone()),
+            Status::Finished(Outcome::Cancelled)
+        );
+        assert_eq!(
+            cx.read(|cx| status(&view, cx)),
+            Some(State::Missing),
+            "second document should no longer present the cancelled download"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -64,6 +64,15 @@ impl SharedDocument {
                                 session::log(json!({"event": "ocr-validating"}), cx);
                             }
                             if matches!(document.ocr.status, Status::Running(_)) {
+                                let downloading = matches!(phase, run::Phase::Models(_));
+                                if downloading
+                                    != matches!(
+                                        document.ocr.status,
+                                        Status::Running(run::Phase::Models(_))
+                                    )
+                                {
+                                    ocr_session::models_changed(cx);
+                                }
                                 document.ocr.status = Status::Running(phase);
                                 cx.notify();
                             }
@@ -232,6 +241,7 @@ impl SharedDocument {
         self.ocr.handle = None;
         self.ocr.stopping = false;
         self.ocr.generation += 1;
+        ocr_session::models_changed(cx);
         cx.notify();
     }
 }
