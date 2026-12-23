@@ -13,7 +13,7 @@
 //! Extraction writes a new file and leaves the document as it is; its unsaved edits go into the copy.
 //!
 //! Page numbers: the operation and the map take zero-based pages, the engine's page lists are one-based
-//! (`deletePages`, `extractPages`, `reorderPages`), and its rotation and crop indices zero-based
+//! (`deletePagesAndPruneBookmarks`, `extractPages`, `reorderPages`), and its rotation and crop indices zero-based
 //! (`pageRotations`, `pageCrops`, `pageCropRemovals`), as `pageStructure.ts` and `crop.ts` send them.
 use super::{
     Error, PilotEdit, Removal, Slot, ensure_directory, kinds, modified_at, store_error, write,
@@ -444,7 +444,7 @@ fn jobs(
         PageOp::Delete { pages } => {
             let map = PageMap::delete(count, pages).map_err(map_error)?;
             (
-                vec![structure("deletePages", one_based(pages))],
+                vec![structure("deletePagesAndPruneBookmarks", one_based(pages))],
                 Vec::new(),
                 map,
             )
@@ -648,20 +648,6 @@ impl PageTicket {
         {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
         }
-        // A bookmark whose page the deletion removed goes with it, its children taking its place: the
-        // engine keeps such an entry as a title that leads nowhere.
-        let pruned = match &op {
-            PageOp::Delete { pages } => {
-                prune_deleted_bookmarks(&base, count, &output, predicted, pages)?
-            }
-            PageOp::Rotate { .. }
-            | PageOp::Move { .. }
-            | PageOp::Insert { .. }
-            | PageOp::Crop { .. }
-            | PageOp::RemoveCrop { .. }
-            | PageOp::EqualizeSizes { .. } => None,
-        };
-        let output = pruned.as_ref().map_or(output, |(_, pruned)| pruned.clone());
         let parsed = kinds::read(&output)?;
         let read_metadata = super::metadata::read(&output, predicted)?;
         input.check()?;
@@ -707,64 +693,6 @@ impl PageTicket {
             )),
         }
     }
-}
-
-/// Rewrites the outline of `output`, the deletion of zero-based `deleted` from `base`, without the
-/// bookmarks that led to a deleted page; `None` when there are none, or when the two outlines do not
-/// pair entry by entry (then the engine's outline stands).
-fn prune_deleted_bookmarks(
-    base: &Path,
-    count: u32,
-    output: &Path,
-    predicted: u32,
-    deleted: &[u32],
-) -> Result<Option<(Scratch, PathBuf)>, Error> {
-    let deleted: BTreeSet<u64> = deleted.iter().map(|&page| u64::from(page)).collect();
-    let before = super::metadata::read(base, count)?.bookmarks;
-    let after = super::metadata::read(output, predicted)?.bookmarks;
-    let (Some(before), Some(after)) = (before, after) else {
-        return Ok(None);
-    };
-    let Some((items, true)) = prune(&before, &after, &deleted) else {
-        return Ok(None);
-    };
-    let mut mutations = serde_json::Map::new();
-    mutations.insert(
-        "bookmarks".into(),
-        json!({"totalPages": predicted, "untitledLabel": "", "items": items}),
-    );
-    let (scratch, pruned, _) = write(output, &[], &[], &mutations, &[], None)?;
-    Ok(Some((scratch, pruned)))
-}
-
-/// `after` without the entries whose `before` page was deleted, and whether any went.
-fn prune(before: &[Value], after: &[Value], deleted: &BTreeSet<u64>) -> Option<(Vec<Value>, bool)> {
-    if before.len() != after.len() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(after.len());
-    let mut changed = false;
-    for (was, now) in before.iter().zip(after) {
-        if was["title"] != now["title"] {
-            return None;
-        }
-        let kids = |entry: &Value| entry["items"].as_array().cloned().unwrap_or_default();
-        let (items, pruned) = prune(&kids(was), &kids(now), deleted)?;
-        changed |= pruned;
-        let dead = now["pageIndex"].is_null()
-            && was["pageIndex"]
-                .as_u64()
-                .is_some_and(|page| deleted.contains(&page));
-        if dead {
-            changed = true;
-            out.extend(items);
-        } else {
-            let mut entry = now.clone();
-            entry["items"] = Value::Array(items);
-            out.push(entry);
-        }
-    }
-    Some((out, changed))
 }
 
 /// The name Extract proposes: `name (1-3,5).pdf`, after `formatPageRange`.
@@ -938,26 +866,13 @@ mod tests {
     }
 
     #[test]
-    fn a_deletion_drops_the_bookmarks_of_its_pages_and_keeps_their_children() {
-        let entry = |title: &str, page: Option<u64>, items: Vec<Value>| json!({"title": title, "pageIndex": page, "items": items});
-        let deleted = BTreeSet::from([2]);
-        let before = [
-            entry("Kept", Some(0), vec![]),
-            entry("Gone", Some(2), vec![entry("Child", Some(3), vec![])]),
-            entry("Link", None, vec![]),
-        ];
-        let after = [
-            entry("Kept", Some(0), vec![]),
-            entry("Gone", None, vec![entry("Child", Some(2), vec![])]),
-            entry("Link", None, vec![]),
-        ];
-        let (items, changed) = prune(&before, &after, &deleted).unwrap();
-        assert!(changed);
-        let titles: Vec<_> = items.iter().map(|item| item["title"].clone()).collect();
-        assert_eq!(titles, [json!("Kept"), json!("Child"), json!("Link")]);
-        // Nothing pointed at a deleted page: nothing changes.
-        assert!(!prune(&before, &before, &deleted).unwrap().1);
-        // Outlines that do not pair entry by entry are left to the engine.
-        assert!(prune(&before[..2], &after, &deleted).is_none());
+    fn delete_uses_the_editor_bookmark_policy_and_one_based_pages() {
+        let (steps, _, _) = jobs(&PageOp::Delete { pages: vec![1] }, 3, None).unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(
+            steps[0]["options"]["operation"],
+            "deletePagesAndPruneBookmarks"
+        );
+        assert_eq!(steps[0]["options"]["pages"], json!([2]));
     }
 }

@@ -50,6 +50,7 @@ pub enum FileOperation {
     InspectPdfOptimize,
     Sha256SourceFile,
     DeletePages,
+    DeletePagesAndPruneBookmarks,
     ExtractPages,
     ReorderPages,
     InsertPages,
@@ -550,6 +551,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let edit = match operation {
             DeletePages => PageStructureEdit::Delete(pages),
+            DeletePagesAndPruneBookmarks => PageStructureEdit::DeleteAndPruneBookmarks(pages),
             ExtractPages => PageStructureEdit::Extract(pages),
             ReorderPages => PageStructureEdit::Reorder(pages),
             InsertPages => PageStructureEdit::Insert { after_page },
