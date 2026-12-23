@@ -249,10 +249,9 @@ impl Segment {
 
     /// The page `number` names in this segment, if it is one of its pages.
     fn page_of(&self, number: u64) -> Option<usize> {
-        let page = (self.start_page as u64 + number).checked_sub(self.start_number)? as usize;
-        (self.start_page..=self.end_page)
-            .contains(&page)
-            .then_some(page)
+        let offset = usize::try_from(number.checked_sub(self.start_number)?).ok()?;
+        let page = self.start_page.checked_add(offset)?;
+        (page <= self.end_page).then_some(page)
     }
 
     /// `findPageByPresentedLabel`'s candidates: pages whose shown label may
@@ -474,15 +473,10 @@ impl PageLabels {
             let Some(number) = segment.parse(&fold(suffix)) else {
                 continue;
             };
-            let Some(page) = (segment.start_page as u64 + number)
-                .checked_sub(segment.start_number)
-                .map(|page| page as usize)
-            else {
+            let Some(page) = segment.page_of(number) else {
                 continue;
             };
-            if (segment.start_page..=segment.end_page).contains(&page)
-                && segment.matches(page, input, folded)
-            {
+            if segment.matches(page, input, folded) {
                 return Some(page);
             }
         }
@@ -569,6 +563,29 @@ mod tests {
         let small = open(4096).min(open(4096));
         let large = open(32768);
         assert!(large < small * 32, "4096: {small} ns; 32768: {large} ns");
+    }
+
+    #[test]
+    fn twenty_digit_input_finds_only_a_label_the_book_actually_shows() {
+        let max = u64::MAX.to_string();
+        let labels = PageLabels::new(&[range(1, Some("D"), "", 1)], 3);
+        assert_eq!(labels.find(&max, 3), None);
+        assert_eq!(labels.find("1", 3), Some(1));
+        assert_eq!(labels.find("2", 3), Some(3));
+
+        let labels = PageLabels::new(&[range(0, Some("D"), "", u64::MAX)], 1);
+        assert_eq!(labels.find(&max, 1), Some(1));
+    }
+
+    #[test]
+    fn shortened_label_ending_in_a_twenty_digit_number_still_names_its_page() {
+        let max = u64::MAX.to_string();
+        let prefix = "Long prefix ".repeat(10);
+        let labels = PageLabels::new(&[range(0, Some("D"), &prefix, u64::MAX)], 1);
+        let shown = labels.label(1).unwrap();
+        assert!(shown.contains('…'));
+        assert_eq!(labels.find(&shown, 1), Some(1));
+        assert_eq!(labels.find(&format!("…{max}"), 1), None);
     }
 
     /// Labels shown and inputs resolved as `pdfPageLabels.ts` records them,
