@@ -26,7 +26,7 @@ enum Event {
 }
 
 enum Ran {
-    Progress(u32, u32),
+    Progress(crate::engine::Progress),
     Done(Box<Result<(PilotEdit, job::Summary, std::path::PathBuf), RunEnd>>),
 }
 
@@ -170,8 +170,8 @@ impl SharedDocument {
                         pages: pages.as_deref(),
                     },
                     &stop,
-                    &mut |d, t| {
-                        let _ = progress.unbounded_send(Ran::Progress(d, t));
+                    &mut |update| {
+                        let _ = progress.unbounded_send(Ran::Progress(update));
                     },
                 );
                 drop(lease);
@@ -209,8 +209,8 @@ impl SharedDocument {
             while let Some(event) = rx.next().await {
                 let ended = matches!(event, Ran::Done(_));
                 let _ = this.update(cx, |document, cx| match event {
-                    Ran::Progress(done, total) => {
-                        if document.scan.run_progress(serial, done, total) {
+                    Ran::Progress(progress) => {
+                        if document.scan.run_progress(serial, &progress) {
                             cx.notify();
                         }
                     }

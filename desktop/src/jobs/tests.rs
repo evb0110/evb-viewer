@@ -29,6 +29,8 @@ done = sum(1 for name in os.listdir(scratch) if name.startswith("done-"))
 def emit(event):
     sys.stdout.write(json.dumps(event) + "\n")
     sys.stdout.flush()
+for event in options.get("events", []):
+    emit(event)
 for step in range(done, steps):
     if step == options.get("crashOnce") and not os.path.exists(os.path.join(scratch, "crashed")):
         open(os.path.join(scratch, "crashed"), "w").close()
@@ -163,6 +165,69 @@ fn alive(pid: u32) -> bool {
 }
 
 #[test]
+fn cleanup_badges_follow_conversion_receipts_not_analysis_or_heartbeats() {
+    use crate::scan::review::{PageRunState, Review};
+    let events = [
+        (0, 4, "analyzing", None),
+        (1, 4, "analyzing", None),
+        (2, 4, "analyzing", None),
+        (3, 4, "analyzing", None),
+        (4, 4, "analyzing", None),
+        (0, 3, "converting", None),
+        (1, 3, "converting", Some(1u32)),
+        (2, 3, "converting", Some(3)),
+        (3, 3, "converting", Some(4)),
+        (3, 3, "converting", None),
+    ];
+    let wire: Vec<_> = events.iter().map(|(completed, total, phase, page)| {
+        json!({"type":"progress", "completed":completed, "total":total, "phase":phase, "page":page})
+    }).collect();
+    let fixture = Fixture::new("scan-badge-phases");
+    let mut review = Review::default();
+    let options = crate::scan::settings::Options {
+        preserve_original_quality: true,
+        ..Default::default()
+    };
+    let serial = review.begin_run(vec![1, 3, 4], options).serial;
+    assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
+    let mut observed = Vec::new();
+    fixture
+        .supervisor(1)
+        .run_with_progress(
+            spec(1, json!({"steps": 0, "events": wire}), false),
+            &Stop::default(),
+            &mut |progress| {
+                assert!(review.run_progress(serial, &progress));
+                let processed: Vec<_> = (1..=4)
+                    .filter(|&p| review.page_run_state(p, p == 2) == PageRunState::Processed)
+                    .collect();
+                observed.push(processed);
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        observed.len(),
+        events.len(),
+        "every packet is a sign of life"
+    );
+    assert_eq!(
+        observed,
+        [
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![1],
+            vec![1, 3],
+            vec![1, 3, 4],
+            vec![1, 3, 4],
+        ]
+    );
+}
+
+#[test]
 fn a_job_reports_progress_and_hands_over_its_output() {
     let fixture = Fixture::new("complete");
     let supervisor = fixture.supervisor(2);
@@ -178,7 +243,7 @@ fn a_job_reports_progress_and_hands_over_its_output() {
         let update = next(&updates);
         assert_eq!(update.job, id);
         assert!(
-            matches!(update.report, Report::Progress { completed, total: 3 } if completed == step)
+            matches!(update.report, Report::Progress(Progress { completed, total: 3, .. }) if completed == step)
         );
     }
     let Report::Completed { output, report } = next(&updates).report else {
