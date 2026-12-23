@@ -149,6 +149,7 @@ pub(in crate::viewport) struct OcrDialog {
     page: Page,
     /// What the languages or options page stages until Done (`useOcrPopupEditor`).
     draft: Option<Choice>,
+    edited: Vec<Act>,
     search: Entity<Field>,
     custom: Entity<Field>,
     search_frame: Entity<ui::SearchField>,
@@ -256,6 +257,13 @@ impl Viewer {
                         "ocr",
                         serde_json::json!({"act": act.id().to_string(), "choice": index}),
                     );
+                    if let Some(dialog) = viewer.ocr_dialog_mut()
+                        && dialog.draft.is_some()
+                        && matches!(act, Act::Quality | Act::Preprocessing | Act::Segmentation)
+                        && !dialog.edited.contains(&act)
+                    {
+                        dialog.edited.push(act);
+                    }
                     viewer.edit_ocr(cx, |s| choose(act, s, index));
                     viewer.focus_custom_range(act, window, cx);
                 },
@@ -280,6 +288,7 @@ impl Viewer {
             Panel::Ocr(Box::new(OcrDialog {
                 page: Page::Main,
                 draft: None,
+                edited: Vec::new(),
                 search,
                 custom,
                 search_frame,
@@ -546,7 +555,21 @@ impl Viewer {
         if let Some(dialog) = self.ocr_dialog_mut()
             && let Some(draft) = &mut dialog.draft
         {
+            let before = draft.clone();
             change(draft);
+            for (act, changed) in [
+                (Act::Languages, before.languages != draft.languages),
+                (Act::Quality, before.quality != draft.quality),
+                (
+                    Act::Preprocessing,
+                    before.preprocessing != draft.preprocessing,
+                ),
+                (Act::Segmentation, before.segmentation != draft.segmentation),
+            ] {
+                if changed && !dialog.edited.contains(&act) {
+                    dialog.edited.push(act);
+                }
+            }
             self.sync_ocr_choices(cx);
             cx.notify();
             return;
@@ -572,6 +595,7 @@ impl Viewer {
         dialog.page = page;
         dialog.announce_result = false;
         dialog.keyboard_nav = false;
+        dialog.edited.clear();
         dialog.draft = (page != Page::Main).then_some(settings);
         let search = dialog.search.clone();
         search.update(cx, |field, cx| {
@@ -593,19 +617,31 @@ impl Viewer {
     /// Commits only the fields owned by the closed subpage so linked views editing
     /// Languages and Options concurrently never revert each other's changes.
     fn close_ocr_editor(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (draft, page) = match self.ocr_dialog_mut() {
-            Some(dialog) => (dialog.draft.take(), dialog.page),
+        let (draft, edited, page) = match self.ocr_dialog_mut() {
+            Some(dialog) => (
+                dialog.draft.take(),
+                std::mem::take(&mut dialog.edited),
+                dialog.page,
+            ),
             None => return,
         };
         if save && let Some(draft) = draft {
             self.edit_ocr(cx, |settings| match page {
                 Page::Languages => {
-                    settings.languages = draft.languages;
+                    if edited.contains(&Act::Languages) {
+                        settings.languages = draft.languages;
+                    }
                 }
                 Page::Options => {
-                    settings.quality = draft.quality;
-                    settings.preprocessing = draft.preprocessing;
-                    settings.segmentation = draft.segmentation;
+                    if edited.contains(&Act::Quality) {
+                        settings.quality = draft.quality;
+                    }
+                    if edited.contains(&Act::Preprocessing) {
+                        settings.preprocessing = draft.preprocessing;
+                    }
+                    if edited.contains(&Act::Segmentation) {
+                        settings.segmentation = draft.segmentation;
+                    }
                 }
                 Page::Main => {}
             });
@@ -667,7 +703,14 @@ impl Viewer {
                 }
             }
             Act::CopyLogs => self.copy_ocr_logs(cx),
-            Act::Defaults => self.edit_ocr(cx, Choice::reset_options),
+            Act::Defaults => {
+                if let Some(dialog) = self.ocr_dialog_mut()
+                    && dialog.draft.is_some()
+                {
+                    dialog.edited = vec![Act::Quality, Act::Preprocessing, Act::Segmentation];
+                }
+                self.edit_ocr(cx, Choice::reset_options);
+            }
             Act::Promote(_) | Act::Remove(_) | Act::Toggle(_) => {
                 self.edit_ocr(cx, |s| match act {
                     Act::Promote(code) => s.promote(code),
@@ -2547,6 +2590,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn ocr_p10_done_in_an_untouched_options_view_keeps_the_other_choice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (pair, cx) = linked(cx, "ocr-linked-same-options");
+        let (shared, a, b, dir) = cx.update(|_, cx| {
+            let pair = pair.read(cx);
+            (
+                pair.shared.clone(),
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.dir.clone(),
+            )
+        });
+        open(&a, cx);
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Options, window, cx)
+            })
+        });
+        open(&b, cx);
+        cx.update(|window, cx| {
+            b.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Options, window, cx);
+                viewer.edit_ocr(cx, |s| s.segmentation = Segmentation::SparseText);
+                viewer.ocr_activate(Act::EditorDone, window, cx);
+            })
+        });
+        assert_eq!(
+            cx.read(|cx| shared.read(cx).ocr.settings.segmentation),
+            Segmentation::SparseText
+        );
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::EditorDone, window, cx)
+            })
+        });
+        assert_eq!(
+            cx.read(|cx| shared.read(cx).ocr.settings.segmentation),
+            Segmentation::SparseText,
+            "untouched linked view must retain the confirmed layout choice"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn ocr_p10_review_unreadable_required_pack_disables_start_not_unrelated_packs(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2593,6 +2681,51 @@ mod tests {
                 );
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_p10_review_explicit_defaults_overrides_later_draft_segmentation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (pair, cx) = linked(cx, "ocr-linked-use-defaults");
+        let (shared, a, b, dir) = cx.update(|_, cx| {
+            let pair = pair.read(cx);
+            (
+                pair.shared.clone(),
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.dir.clone(),
+            )
+        });
+        open(&a, cx);
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Options, window, cx)
+            })
+        });
+        open(&b, cx);
+        cx.update(|window, cx| {
+            b.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Options, window, cx);
+                viewer.edit_ocr(cx, |s| s.segmentation = Segmentation::SparseText);
+                viewer.ocr_activate(Act::EditorDone, window, cx);
+            })
+        });
+        assert_eq!(
+            cx.read(|cx| shared.read(cx).ocr.settings.segmentation),
+            Segmentation::SparseText
+        );
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Defaults, window, cx);
+                viewer.ocr_activate(Act::EditorDone, window, cx);
+            })
+        });
+        assert_eq!(
+            cx.read(|cx| shared.read(cx).ocr.settings.segmentation),
+            Segmentation::Auto
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
