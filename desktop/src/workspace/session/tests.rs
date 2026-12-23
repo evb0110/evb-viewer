@@ -3906,10 +3906,11 @@ fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::Tes
     });
     cx.run_until_parked();
 
-    cx.update(show_about);
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    // A menu entry's action arrives while its window is being updated.
+    handle.update(cx, |_, _, cx| show_about(cx)).unwrap();
     cx.run_until_parked();
 
-    let handle = cx.read(|cx| workspaces(cx)[0]);
     handle
         .update(cx, |workspace, _, cx| {
             let (active, tabs) = workspace.agent_tabs();
