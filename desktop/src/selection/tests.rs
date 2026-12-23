@@ -2084,6 +2084,14 @@ fn shared_glyphless_rows_cover_descenders_without_moving_other_fonts() {
         .as_array_mut()
         .unwrap()
         .insert(1, note);
+    let mut broken = mixed.clone();
+    broken["content"]["items"][1]["hasEOL"] = json!(true);
+    let broken = Inventory::from_data(broken).unwrap();
+    assert_eq!(
+        broken.select(0, 1).unwrap().quads[0][5],
+        99.976,
+        "a line break after painted text ends the row"
+    );
     let mixed = Inventory::from_data(mixed).unwrap();
     assert_eq!(mixed.select(0, 1).unwrap().quads[0][5], 92.);
     assert_eq!(

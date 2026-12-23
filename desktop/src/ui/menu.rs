@@ -1957,10 +1957,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     let m = event.keystroke.modifiers;
                     let plain = !(m.control || m.platform || m.alt || m.function);
-                    if event.keystroke.key == "tab" && plain {
-                        cx.stop_propagation();
-                        let _ = this.owner.update(cx, |menu, cx| menu.close(window, cx));
-                    } else if event.keystroke.key == "right"
+                    if event.keystroke.key == "right"
                         && plain
                         && !m.shift
                         && !this.filtering()
@@ -2078,10 +2075,8 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 1
                             };
                             this.step_linear(delta, cx);
-                        } else {
-                            cx.stop_propagation();
-                            let _ = this.owner.update(cx, |menu, cx| menu.close(window, cx));
                         }
+                        // Any other menu leaves Tab to `menu_layer`.
                     }
                     "left" => {
                         if this.step_horizontal(-1, cx) {
@@ -3347,6 +3342,7 @@ mod tests {
     /// Tab moved the focus behind an open menu, whose keys then did nothing.
     #[gpui::test]
     fn tab_closes_a_menu_of_either_kind_and_gives_the_focus_back(cx: &mut TestAppContext) {
+        cx.update(crate::field::install);
         let (host, cx, seen) = setup(cx);
         let focus = cx.read(|cx| host.read(cx).focus.clone());
         for keys in ["tab", "shift-tab"] {
@@ -3376,6 +3372,24 @@ mod tests {
             cx.run_until_parked();
             press(cx, keys);
             assert_eq!(seen.take(), ["closed"], "an icon bar, {keys}");
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+
+            cx.update(|window, cx| {
+                let menu = host.read(cx).menu.clone();
+                let search = MenuSearch {
+                    placeholder: "Search tools".into(),
+                    clear_label: "Clear".into(),
+                    empty_label: "No results".into(),
+                    filter: Rc::new(|_| Vec::new()),
+                };
+                let at = MenuAnchor::Point(point(px(10.), px(10.)));
+                menu.update(cx, |menu, cx| {
+                    menu.open_searchable("More tools", entries(), search, at, 260., window, cx)
+                });
+            });
+            cx.run_until_parked();
+            press(cx, keys);
+            assert_eq!(seen.take(), ["closed"], "a search menu, {keys}");
             assert!(cx.update(|window, _| focus.is_focused(window)));
         }
     }

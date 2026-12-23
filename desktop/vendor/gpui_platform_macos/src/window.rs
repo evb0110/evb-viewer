@@ -1785,7 +1785,7 @@ impl PlatformWindow for MacWindow {
 
     fn mouse_position(&self) -> Point<Pixels> {
         let lock = self.0.lock();
-        if !pointer_over_window(lock.native_window()) {
+        if pointer_elsewhere(lock.native_window()) {
             return OFFSCREEN_MOUSE_POSITION;
         }
         let position = lock.native_window().mouseLocationOutsideOfEventStream();
@@ -3312,7 +3312,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
         match &mut event {
             PlatformInput::MouseMove(move_event)
                 if move_event.pressed_button.is_none()
-                    && !pointer_over_window(lock.native_window()) =>
+                    && pointer_elsewhere(lock.native_window()) =>
             {
                 move_event.position = OFFSCREEN_MOUSE_POSITION;
                 send_mouse_exit = Some(MouseExitEvent {
@@ -3321,7 +3321,8 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
                     modifiers: move_event.modifiers,
                 });
             }
-            PlatformInput::MouseExited(exit_event) => {
+            // A drag past the edge goes on: AppKit reports the exit in the middle of it.
+            PlatformInput::MouseExited(exit_event) if !mouse_button_pressed() => {
                 send_offscreen_move = Some(MouseMoveEvent {
                     position: OFFSCREEN_MOUSE_POSITION,
                     pressed_button: None,
@@ -3352,20 +3353,29 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
 /// another window covers it.
 const OFFSCREEN_MOUSE_POSITION: Point<Pixels> = point(px(-1.0), px(-1.0));
 
-fn pointer_over_window(native_window: &NSWindow) -> bool {
+fn mouse_button_pressed() -> bool {
+    NSEvent::pressedMouseButtons() != 0
+}
+
+/// The free pointer is outside `native_window` or over a window that covers it. A pressed one belongs
+/// to the window its drag began in.
+fn pointer_elsewhere(native_window: &NSWindow) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
-        return true;
+        return false;
     };
+    if mouse_button_pressed() {
+        return false;
+    }
     let screen_point = NSEvent::mouseLocation();
     NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(screen_point, 0, mtm)
-        == native_window.windowNumber()
+        != native_window.windowNumber()
 }
 
 fn dispatch_clear_hover(window_state: &Rc<Mutex<MacWindowState>>, modifiers: Modifiers) {
-    let mut lock = window_state.as_ref().lock();
-    if lock.last_left_mouse_down_event.is_some() {
+    if mouse_button_pressed() {
         return;
     }
+    let mut lock = window_state.as_ref().lock();
     if let Some(mut callback) = lock.event_callback.take() {
         drop(lock);
         callback(PlatformInput::MouseMove(MouseMoveEvent {

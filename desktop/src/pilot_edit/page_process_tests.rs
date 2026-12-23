@@ -217,6 +217,7 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
             revision.clone(),
             1,
             (object("objectNumber"), object("generationNumber")),
+            8_000_000.,
         )
         .unwrap();
         assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (80, 40));

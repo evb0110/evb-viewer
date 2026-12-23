@@ -109,6 +109,8 @@ pub(super) struct Rasters {
     previews: HashMap<String, Preview>,
     /// Saved pictures asked for, those that cannot be read too: each is read once.
     asked: HashSet<String>,
+    /// How many of those are being read now.
+    reading: usize,
     /// Pixels nothing paints any more, still in the renderer.
     retired: Vec<Arc<RenderImage>>,
 }
@@ -284,6 +286,22 @@ impl Rasters {
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// A larger picture is read smaller: it is painted at most as large as the screen.
 const MAX_READ_PIXELS: f64 = 8_000_000.;
+/// All pictures painted at once share this many pixels (512 MB).
+const MAX_PAINTED_PIXELS: f64 = 128_000_000.;
+/// The longest edge every graphics card takes as one texture.
+const MAX_READ_EDGE: f64 = 8192.;
+/// Each read runs an engine process of its own.
+const MAX_READS: usize = 3;
+
+/// The size at which a picture is read, within `pixels`.
+fn read_size(width: f64, height: f64, pixels: f64) -> (f64, f64) {
+    let scale = (pixels / (width * height))
+        .sqrt()
+        .min(MAX_READ_EDGE / width.max(height))
+        .min(1.);
+    let fit = |edge: f64| (edge * scale).round().max(1.);
+    (fit(width), fit(height))
+}
 
 /// The pixels of a saved picture, from its file in an engine process of its own; blocks.
 pub(crate) fn read_saved(
@@ -291,9 +309,10 @@ pub(crate) fn read_saved(
     revision: String,
     page: u32,
     object: (u64, u64),
+    pixels: f64,
 ) -> Result<RenderImage, Error> {
     let mut session = Session::open(path, revision)?;
-    let pixels = saved_pixels(&mut session, page, object);
+    let pixels = saved_pixels(&mut session, page, object, pixels);
     let _ = session.close();
     pixels
 }
@@ -302,6 +321,7 @@ fn saved_pixels(
     session: &mut Session,
     page: u32,
     (number, generation): (u64, u64),
+    pixels: f64,
 ) -> Result<RenderImage, Error> {
     let unexpected = || Error::new("protocol", "unexpected reply for a saved picture");
     let object = json!({"num": number, "gen": generation});
@@ -322,9 +342,7 @@ fn saved_pixels(
     let (Some(width), Some(height)) = (edge("width"), edge("height")) else {
         return Err(Error::new("image", "the engine cannot draw this picture"));
     };
-    let scale = (MAX_READ_PIXELS / (width * height)).sqrt().min(1.);
-    let fit = |edge: f64| (edge * scale).round().max(1.);
-    let (columns, rows) = (fit(width), fit(height));
+    let (columns, rows) = read_size(width, height, pixels);
     session.render(TileRequest {
         generation: 0,
         page,
@@ -346,8 +364,8 @@ fn saved_pixels(
 }
 
 impl Viewer {
-    /// Reads the saved pictures the view is about to paint itself, those selected too: a drag then
-    /// starts with the picture. Lets go of the pixels nothing paints any more.
+    /// Reads the saved pictures the view is about to paint itself, those selected on the shown pages
+    /// too: a drag then starts with the picture. Lets go of the pixels nothing paints any more.
     pub(super) fn load_pictures(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = &self.document else {
             return;
@@ -357,7 +375,16 @@ impl Viewer {
         };
         let painted = || {
             doc.painted_annotations()
-                .chain(self.editor.selected.iter().filter_map(|id| edits.get(id)))
+                .chain(
+                    self.editor
+                        .selected
+                        .iter()
+                        .filter_map(|id| edits.get(id))
+                        .filter(|entity| {
+                            let page = entity.page_index as usize + 1;
+                            doc.text.placement(page).is_some()
+                        }),
+                )
                 .chain(&self.editor.image)
                 .filter(|entity| entity.kind == Kind::PlacedImage)
         };
@@ -366,7 +393,11 @@ impl Viewer {
         if doc.stale() {
             return;
         }
+        let pixels = (MAX_PAINTED_PIXELS / painted().count().max(1) as f64).min(MAX_READ_PIXELS);
         for picture in painted() {
+            if pictures.reading >= MAX_READS {
+                break;
+            }
             let image = &picture.fields["image"];
             let (Some(key), Some(object)) = (raster_key(image), saved_object(image)) else {
                 continue;
@@ -374,12 +405,13 @@ impl Viewer {
             if pictures.holds(picture) || !pictures.asked.insert(key.clone()) {
                 continue;
             }
+            pictures.reading += 1;
             let (id, page) = (doc.id, picture.page_index + 1);
             let (path, revision) = (doc.path.clone(), doc.revision.to_string());
             cx.spawn(async move |this, cx| {
                 let read = cx
                     .background_executor()
-                    .spawn(async move { read_saved(path, revision, page, object) })
+                    .spawn(async move { read_saved(path, revision, page, object, pixels) })
                     .await;
                 let _ = this.update(cx, |viewer, cx| viewer.picture_read(id, key, read, cx));
             })
@@ -398,6 +430,7 @@ impl Viewer {
             return;
         };
         let pictures = doc.pictures.get_mut();
+        pictures.reading = pictures.reading.saturating_sub(1);
         match read {
             Ok(image) => {
                 pictures.turns.entry(key).or_default()[0] = Some(Arc::new(image));
@@ -736,6 +769,66 @@ mod tests {
             assert!(doc.changed_pages.is_empty());
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Select All in a document full of pictures reads only those in sight, a few at a time.
+    #[gpui::test]
+    fn selecting_every_picture_reads_only_the_shown_ones(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("many-pictures", cx);
+        let picture = |n: u32| -> Entity {
+            serde_json::from_value(json!({
+                "kind": "placed-image",
+                "identity": {"id": format!("p{n}"), "pdfRef": format!("{} 0 R", 100 + n)},
+                "pageIndex": if n < 10 { 0 } else { 5000 },
+                "revision": 1, "persistedRevision": 1, "deleted": false, "rotation": 0,
+                "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+                "image": {"objectNumber": 200 + n, "generationNumber": 0, "byteLength": 8,
+                    "sha256": "ab"}
+            }))
+            .unwrap()
+        };
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .import((0..20).map(picture).collect(), "rev-1")
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(Some("p0".into()));
+            assert!(viewer.select_all_annotations(cx));
+            assert_eq!(viewer.editor.selected.len(), 20);
+            let mut read = HashSet::new();
+            loop {
+                viewer.load_pictures(cx);
+                let doc = viewer.document.as_ref().unwrap();
+                let id = doc.id;
+                let asked = doc.pictures.borrow().asked.clone();
+                let next: Vec<_> = asked.difference(&read).cloned().collect();
+                assert!(next.len() <= MAX_READS, "{next:?}");
+                if next.is_empty() {
+                    break;
+                }
+                for key in next {
+                    let pixels = image::Frame::new(image::RgbaImage::new(4, 2));
+                    viewer.picture_read(id, key.clone(), Ok(RenderImage::new([pixels])), cx);
+                    read.insert(key);
+                }
+            }
+            assert_eq!(read.len(), 10, "only the pictures of the shown page");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_picture_is_read_no_larger_than_a_texture_can_be() {
+        assert_eq!(read_size(20_000., 300., MAX_READ_PIXELS), (8192., 123.));
+        assert_eq!(read_size(400., 300., MAX_READ_PIXELS), (400., 300.));
+        let (w, h) = read_size(3000., 2500., MAX_PAINTED_PIXELS / 100.);
+        assert!(w * h <= 1.01 * MAX_PAINTED_PIXELS / 100.);
     }
 
     #[test]

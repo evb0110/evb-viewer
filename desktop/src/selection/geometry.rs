@@ -71,6 +71,7 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
                 .as_ref()
                 .is_some_and(|name| fonts.contains(name))
         {
+            ended |= item.has_eol;
             continue;
         }
         let word = usize::from(!item.str.trim().is_empty());
