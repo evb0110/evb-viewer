@@ -77,7 +77,7 @@ fn roman(mut number: u64, upper: bool) -> String {
     if upper { text } else { text.to_lowercase() }
 }
 
-fn parse_roman(text: &str) -> Option<u64> {
+pub(crate) fn parse_roman(text: &str) -> Option<u64> {
     if text.is_empty() || !text.chars().all(|c| "ivxlcdmIVXLCDM".contains(c)) {
         return None;
     }

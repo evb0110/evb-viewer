@@ -177,3 +177,107 @@ fn strong_letters_set_export_direction_independently_of_the_selected_language() 
         direction("English text.", false)
     );
 }
+
+#[test]
+fn unique_numbered_headers_and_roman_lookalikes_survive_export() {
+    let mut body = DocumentXml::new(false);
+    let mut xml = String::new();
+    for (i, header) in [
+        "Chapter 1",
+        "Chapter 2",
+        "CIVIL",
+        "xiv",
+        "ISBN 12-3",
+        "ISBN 1-23",
+        "Appendix notes",
+        "Appendix notes",
+    ]
+    .iter()
+    .enumerate()
+    {
+        xml.push_str(&body.page(&page(&serde_json::json!({
+            "text":"", "pageNumber":i + 1, "layout":{"regions":[
+                {"columns":[[header]],"direction":"ltr","kind":"header"},
+                {"columns":[["Independent body."]],"direction":"ltr","kind":"prose"}
+            ]}
+        }))));
+    }
+    xml.push_str(&body.end());
+    for header in [
+        "Chapter 1",
+        "Chapter 2",
+        "CIVIL",
+        "ISBN 12-3",
+        "ISBN 1-23",
+        "Appendix notes",
+    ] {
+        assert_eq!(xml.matches(header).count(), 1, "{header}");
+    }
+    assert!(!xml.contains(">xiv<"));
+}
+
+#[test]
+fn a_numbered_running_title_does_not_consume_a_header_slot_per_page() {
+    let mut body = DocumentXml::new(false);
+    let mut xml = String::new();
+    for number in 1..=70 {
+        xml.push_str(&body.page(&page(&serde_json::json!({
+            "text":"", "pageNumber":number,"layout":{"regions":[
+                {"columns":[[format!("Running title {number}")]],"direction":"ltr","kind":"header"},
+                {"columns":[["another part of the same sentence"]],"direction":"ltr","kind":"prose"}
+            ]}
+        }))));
+    }
+    xml.push_str(&body.end());
+    assert_eq!(xml.matches("Running title").count(), 1);
+}
+
+#[test]
+fn changing_numbered_headers_use_only_the_previous_source_page() {
+    let export = |pages: &[(u32, &str, &str, &str)]| {
+        let mut body = DocumentXml::new(false);
+        let mut xml = String::new();
+        for &(number, title, kind, prose) in pages {
+            xml.push_str(&body.page(&page(&serde_json::json!({
+                "text":"", "pageNumber":number, "layout":{"regions":[
+                    {"columns":[[title]],"direction":"ltr","kind":kind},
+                    {"columns":[[prose]],"direction":"ltr","kind":"prose"}
+                ]}
+            }))));
+        }
+        xml.push_str(&body.end());
+        xml
+    };
+    assert!(
+        export(&[
+            (1, "Annex 5", "header", "A complete clause."),
+            (5, "Interim", "header", "A long continuing clause"),
+            (6, "Annex 6", "header", "and the clause ends."),
+        ])
+        .contains(">Annex 6<")
+    );
+    assert_eq!(
+        export(&[
+            (1, "Book 1", "header", "A long continuing clause"),
+            (2, "Book 2", "header", "and the clause ends."),
+            (3, "Book 1", "header", "Separate."),
+        ])
+        .matches(">Book 1<")
+        .count(),
+        1
+    );
+    assert!(
+        export(&[
+            (1, "Book 1", "footer", "A long continuing clause"),
+            (2, "Book 2", "header", "and the clause ends."),
+        ])
+        .contains(">Book 2<")
+    );
+    assert!(
+        export(&[
+            (1, "Book 1", "header", "A long continuing clause"),
+            (3, "Book 3", "header", "and the clause ends."),
+        ])
+        .contains(">Book 3<")
+    );
+}

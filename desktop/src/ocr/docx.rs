@@ -264,9 +264,7 @@ fn is_folio(text: &str) -> bool {
         }
     }
     let digits = !t.is_empty() && t.len() <= 5 && t.bytes().all(|b| b.is_ascii_digit());
-    let roman =
-        !t.is_empty() && t.chars().count() <= 8 && t.chars().all(|c| "ivxlcdmIVXLCDM".contains(c));
-    digits || roman
+    digits || (t.len() <= 8 && crate::page_labels::parse_roman(t).is_some())
 }
 
 /// `SENTENCE_END_RE`
@@ -303,9 +301,7 @@ fn join_across(previous: &str, next: &str) -> String {
 
 /// `normalizeRunningHeaderKey`
 fn header_key(text: &str) -> String {
-    let no_digits: String = text.chars().filter(|c| !c.is_ascii_digit()).collect();
-    no_digits
-        .split_whitespace()
+    text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
@@ -320,6 +316,8 @@ struct Body {
     ends_with_table: bool,
     pending: Option<(String, bool)>,
     seen_headers: HashSet<String>,
+    // Header or footer, and the title before a suffix matching its own page.
+    numbered_headers: Vec<(Kind, String)>,
 }
 
 impl Body {
@@ -347,7 +345,12 @@ impl Body {
         }
     }
 
-    fn suppress(&mut self, region: &Region) -> bool {
+    fn suppress(
+        &mut self,
+        region: &Region,
+        continued: bool,
+        previous_numbered_headers: &[(Kind, String)],
+    ) -> bool {
         if !matches!(region.kind, Some(Kind::Header | Kind::Footer)) {
             return false;
         }
@@ -362,13 +365,34 @@ impl Body {
             return true;
         }
         let key = header_key(&texts.join(" "));
-        if key.is_empty() || self.seen_headers.contains(&key) {
+        if key.is_empty() {
             return true;
         }
-        if self.seen_headers.len() < MAX_RUNNING_HEADER_MEMORY {
+        // A changing suffix is evidence of a folio only when it matches its own
+        // source page, the previous page carried the same title in the same
+        // region kind, and the body continues across the page turn.
+        let mut follows_folio = false;
+        if let (Some(number), Some(kind), Some((title, suffix))) =
+            (self.previous_page, region.kind, key.rsplit_once(' '))
+            && suffix == number.to_string()
+        {
+            follows_folio = continued
+                && previous_numbered_headers
+                    .iter()
+                    .any(|(previous_kind, previous_title)| {
+                        *previous_kind == kind && previous_title == title
+                    });
+            if self.numbered_headers.len() < MAX_RUNNING_HEADER_MEMORY {
+                self.numbered_headers.push((kind, title.to_owned()));
+            }
+        }
+        if self.seen_headers.contains(&key) {
+            return true;
+        }
+        if !follows_folio && self.seen_headers.len() < MAX_RUNNING_HEADER_MEMORY {
             self.seen_headers.insert(key);
         }
-        false
+        follows_folio
     }
 
     fn table(&mut self, out: &mut Vec<Part>, table: &Table, region: usize) {
@@ -497,6 +521,7 @@ impl Body {
             self.flush_pending(&mut out);
         }
         self.previous_page = page.number;
+        let previous_numbered_headers = std::mem::take(&mut self.numbered_headers);
         self.directions = page.directions.clone();
         let raw = page
             .layout
@@ -516,11 +541,22 @@ impl Body {
             self.paragraphs(&mut out, &lines, None, None);
             return out;
         };
+        let continued = self.pending.as_ref().is_some_and(|(tail, _)| {
+            raw.regions
+                .iter()
+                .find(|r| !matches!(r.kind, Some(Kind::Header | Kind::Footer)))
+                .filter(|r| plain_prose(r))
+                .and_then(|r| r.columns[0].first())
+                .is_some_and(|lead| {
+                    layout::ends_hyphenated(tail.trim_end())
+                        || layout::starts_lowercase(lead.trim_start())
+                })
+        });
         let regions: Vec<(usize, &Region)> = raw
             .regions
             .iter()
             .enumerate()
-            .filter(|(_, region)| !self.suppress(region))
+            .filter(|(_, region)| !self.suppress(region, continued, &previous_numbered_headers))
             .collect();
         let Some(&(first_index, first)) = regions.first() else {
             self.flush_pending(&mut out);
@@ -696,6 +732,7 @@ impl DocumentXml {
                 ends_with_table: false,
                 pending: None,
                 seen_headers: HashSet::new(),
+                numbered_headers: Vec::new(),
             },
             started: false,
         }
