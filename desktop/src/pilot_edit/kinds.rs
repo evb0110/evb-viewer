@@ -125,22 +125,10 @@ fn cancelled() -> Error {
     Error::new("cancelled", "Annotation read cancelled")
 }
 
-/// Read the catalog and one complete annotation stream in the same cancellable
-/// task. The parser resolves duplicate names and replies across all pages.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Read the catalog (unless already read at open) and one complete annotation
+/// stream in the same cancellable task. The parser resolves duplicate names and
+/// replies across all pages.
 pub(crate) fn read_inventory(
-    path: &Path,
-    total_pages: usize,
-    owner: jobs::OwnerId,
-    stop: &Stop,
-    max_records: usize,
-) -> Result<(Vec<Entity>, AnnotationInventory, Metadata), Error> {
-    read_inventory_with_catalog(path, total_pages, owner, stop, max_records, None)
-}
-
-/// Like [`read_inventory`], reusing already-read open catalog metadata when the
-/// open revision has not changed so `readCatalog` is not executed twice.
-pub(crate) fn read_inventory_with_catalog(
     path: &Path,
     total_pages: usize,
     owner: jobs::OwnerId,

@@ -236,7 +236,7 @@ impl SharedDocument {
         };
         let task = cx.background_executor().spawn(async move {
             let _lease = lease;
-            crate::pilot_edit::kinds::read_inventory_with_catalog(
+            crate::pilot_edit::kinds::read_inventory(
                 &path,
                 total_pages,
                 owner,
