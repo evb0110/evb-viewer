@@ -103,7 +103,8 @@ impl PageSubset {
         output: &O,
         len: u64,
     ) -> Result<()> {
-        verify_written(&self.document, |id| self.raw(sources, id), output, len)
+        let cached = evb_pdf_reader::pdf_source::RangeCacheSource::new(output);
+        verify_written(&self.document, |id| self.raw(sources, id), &cached, len)
     }
 
     /// The source range of a copied stream.
@@ -2104,4 +2105,72 @@ pub(crate) fn map_page_object_references(
 ) -> Result<Object> {
     map_page_object_references_in_place(&mut object, imported, reference)?;
     Ok(object)
+}
+
+#[cfg(test)]
+#[test]
+fn page_subset_verify_batches_output_reads_with_range_cache() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingSource<'a> {
+        bytes: &'a [u8],
+        reads: AtomicUsize,
+    }
+
+    impl ByteSource for CountingSource<'_> {
+        fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            self.bytes.read_at(offset, buffer)
+        }
+        fn copy_range(
+            &self,
+            offset: u64,
+            len: u64,
+            output: &mut impl Write,
+        ) -> std::io::Result<()> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            self.bytes.copy_range(offset, len, output)
+        }
+    }
+
+    // Build a 100-page PDF so uncached verification would issue 200+ read_at calls.
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let mut kids = Vec::with_capacity(100);
+    for _ in 0..100 {
+        let content_id = doc.add_object(Stream::new(dictionary! {}, b"q Q".to_vec()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content_id,
+        });
+        kids.push(Object::Reference(page_id));
+    }
+    doc.set_object(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Count" => 100, "Kids" => kids },
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    let mut input = Vec::new();
+    doc.save_to(&mut input).unwrap();
+
+    let sources = open_page_structure_sources([Ok((&input[..], input.len() as u64))]).unwrap();
+    let subset = edit_page_structure(PageStructureEdit::Delete(&[1]), &sources).unwrap();
+    let mut written = Vec::new();
+    subset.write(&sources, &mut written).unwrap();
+
+    let counting = CountingSource {
+        bytes: &written,
+        reads: AtomicUsize::new(0),
+    };
+    subset
+        .verify(&sources, &counting, written.len() as u64)
+        .unwrap();
+    let reads = counting.reads.load(Ordering::Relaxed);
+    assert!(
+        reads <= 16,
+        "expected RangeCacheSource to coalesce verify reads (<= 16), got {reads}"
+    );
 }
