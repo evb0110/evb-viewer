@@ -590,6 +590,7 @@ mod tests {
             "unexpected error: {err}"
         );
     }
+
     fn change_font_program(doc: &mut Document, font: ObjectId, change: impl FnOnce(&mut Vec<u8>)) {
         let next = |doc: &Document, id: ObjectId, key: &[u8]| {
             let value = doc.get_dictionary(id).unwrap().get(key).unwrap();
@@ -599,14 +600,10 @@ mod tests {
         let child = next(doc, font, b"DescendantFonts");
         let descriptor = next(doc, child, b"FontDescriptor");
         let file = next(doc, descriptor, b"FontFile2");
-        change(
-            &mut doc
-                .get_object_mut(file)
-                .unwrap()
-                .as_stream_mut()
-                .unwrap()
-                .content,
-        );
+        let file = doc.get_object_mut(file).unwrap().as_stream_mut().unwrap();
+        let mut program = file.content.clone();
+        change(&mut program);
+        file.set_content(program);
     }
 
     #[test]
