@@ -580,6 +580,10 @@ fn hyphenation(text: &str) -> Vec<(usize, usize)> {
 /// `collapseRepeatedPdfSearchPageText` with every copy taken as in place,
 /// as the index's `finishNormalized` does. Returns the kept UTF-16 length.
 fn collapse_repeated(units: &[u16]) -> usize {
+    repeated_length(units, |_| true)
+}
+
+fn repeated_length(units: &[u16], in_place: impl Fn(usize) -> bool) -> usize {
     const MIN_SEGMENT: usize = 48;
     const MIN_TWO_COPY_SEGMENT: usize = 160;
     const MAX_COPIES: usize = 16;
@@ -599,7 +603,7 @@ fn collapse_repeated(units: &[u16]) -> usize {
             continue;
         }
         let first = &units[..segment];
-        if units.chunks(segment).all(|copy| copy == first) {
+        if units.chunks(segment).all(|copy| copy == first) && in_place(segment) {
             return segment;
         }
     }
@@ -607,7 +611,7 @@ fn collapse_repeated(units: &[u16]) -> usize {
 }
 
 /// Joins items into page text: separators, hyphenation and repeated layers.
-fn assemble(items: &[Positioned]) -> Mapped {
+fn assemble(items: &[Positioned], entries: &[Entry]) -> Mapped {
     let mut serializer = Serializer::new();
     for item in items {
         serializer.append(item);
@@ -626,7 +630,35 @@ fn assemble(items: &[Positioned]) -> Mapped {
         units.push(unit);
         sources.push(serializer.sources[offset]);
     }
-    let kept = collapse_repeated(&units);
+    // Equal words are not evidence of a second layer. Match the source
+    // ranges and placements of all the items, not just the first line.
+    let kept = repeated_length(&units, |segment| {
+        let mut last_pair = None;
+        for (a, b) in sources.iter().zip(&sources[segment..]) {
+            if a.start != b.start || a.end != b.end {
+                return false;
+            }
+            if a.start == a.end || last_pair == Some((a.entry, b.entry)) {
+                continue;
+            }
+            let (Entry::Item(left), Entry::Item(right)) =
+                (&entries[a.entry as usize], &entries[b.entry as usize])
+            else {
+                return false;
+            };
+            if a.entry == b.entry
+                || left.transform.as_deref().is_none_or(|t| t.len() != 6)
+                || left.transform != right.transform
+                || left.width != right.width
+                || left.height != right.height
+                || left.dir != right.dir
+            {
+                return false;
+            }
+            last_pair = Some((a.entry, b.entry));
+        }
+        last_pair.is_some()
+    });
     units.truncate(kept);
     sources.truncate(kept);
     Mapped {
@@ -664,7 +696,7 @@ pub fn project(content: &Content, view: ViewBox) -> Result<Mapped, PageText> {
         accepted.push(Positioned::new(entry, item));
     }
     let restored = restore_rtl(&accepted);
-    Ok(assemble(&merge(accepted, restored)))
+    Ok(assemble(&merge(accepted, restored), &content.items))
 }
 
 /// The page's index entry.
