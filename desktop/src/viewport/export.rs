@@ -33,7 +33,8 @@ fn next_export_outcome_seq() -> u64 {
     EXPORT_OUTCOME_SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
-struct ExportOutcome {
+#[derive(Clone)]
+pub struct ExportOutcome {
     seq: u64,
     line: String,
     description: Option<String>,
@@ -51,7 +52,7 @@ const DJVU_BANNER_NARROW_WIDTH: f32 = 340.0;
 pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
     /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
-    outcome: Option<ExportOutcome>,
+    pub(super) outcome: Option<ExportOutcome>,
     /// Outcome of the most recent completed export run, for agent waiters.
     last_result: Option<Result<(), String>>,
     /// Non-blocking print warning toast (omitted annotations / layout warnings, matching Stable).
@@ -370,6 +371,25 @@ impl Viewer {
             line: line.into(),
             warn: false,
             retry: None,
+            reveal: None,
+        });
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_export_failure_for_test(
+        &mut self,
+        line: impl Into<String>,
+        retry: Action,
+        cx: &mut Context<Self>,
+    ) {
+        self.export.outcome = Some(ExportOutcome {
+            seq: next_export_outcome_seq(),
+            description: Some("Write failed".into()),
+            detail: Some("io error".into()),
+            line: line.into(),
+            warn: true,
+            retry: Some(retry),
             reveal: None,
         });
         cx.notify();

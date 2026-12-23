@@ -650,7 +650,11 @@ impl NoteDraft {
     }
 
     pub(crate) fn restyle_label(&mut self, key: &str, value: Value) {
-        self.style.insert(key.into(), value);
+        if field_differs(self.base.fields.get(key), Some(&value), key) {
+            self.style.insert(key.into(), value);
+        } else {
+            self.style.remove(key);
+        }
     }
 
     pub(crate) fn style_snapshot(&self) -> serde_json::Map<String, Value> {
@@ -669,34 +673,39 @@ impl NoteDraft {
             .retain(|key, value| committed_style.get(key) != Some(value));
     }
 
+    /// Replaces the draft's baseline with `entity` when an unchanged card follows
+    /// an external edit, undo/redo, or page move.
+    pub(crate) fn follow_entity(&mut self, entity: &Entity) {
+        self.base = Arc::new(entity.clone());
+        self.style.clear();
+    }
+
+    /// Updates the page index of a draft following a `PageMap` delta.
+    pub(crate) fn set_page_index(&mut self, page_index: u32) {
+        Arc::make_mut(&mut self.base).page_index = page_index;
+    }
+
+    #[cfg(test)]
     pub(crate) fn style_changed(&self, saved: &Entity) -> bool {
         self.style
             .iter()
             .any(|(key, value)| field_differs(saved.fields.get(key), Some(value), key))
     }
 
-    /// Whether this draft represents an unsaved change relative to `saved`:
-    /// - a new draft (`saved` is `None`) counts as unsaved only when it has
-    ///   non-whitespace text;
-    /// - a draft editing an existing sticky note or markup comment counts as
-    ///   unsaved whenever its text (including emptying it to `""`), style, or
-    ///   place differs from `saved`;
-    /// - a draft editing an existing FreeText label counts as unsaved when it
-    ///   has non-whitespace text and its text, style, or place differs from
-    ///   `saved`.
-    pub(crate) fn has_unsaved_changes(&self, saved: Option<&Entity>) -> bool {
-        let Some(saved) = saved else {
-            return !self.text.trim().is_empty();
-        };
+    /// Whether this draft has uncommitted local edits relative to its own
+    /// `base` snapshot (text, style, or place), independent of external changes
+    /// made to the shared document elsewhere.
+    pub(crate) fn has_local_changes(&self) -> bool {
+        let base_text = Self::editing(&self.base)
+            .map(|original| original.text)
+            .unwrap_or_default();
         if !self.sticky_note() && self.text.trim().is_empty() {
             return false;
         }
-        let base_changed = ["color", "fontSize", "rect", "position"]
-            .iter()
-            .any(|&key| field_differs(saved.fields.get(key), self.base.fields.get(key), key));
-        self.style_changed(saved)
-            || base_changed
-            || Self::editing(saved).is_none_or(|original| original.text != self.text)
+        if base_text.is_empty() && self.style.is_empty() && self.text.trim().is_empty() {
+            return false;
+        }
+        !self.style.is_empty() || self.text != base_text
     }
 
     /// A sticky note placed with its icon's top left at PDF point `at` of `page`, in `color`.
@@ -1547,7 +1556,7 @@ impl PilotEdit {
 
     pub(crate) fn accept_note_session(
         &mut self,
-        note: PreparedNote,
+        mut note: PreparedNote,
         session_key: Option<u64>,
     ) -> Result<Option<u64>, Error> {
         let id = note.entity.identity.id.clone();
@@ -1565,6 +1574,12 @@ impl PilotEdit {
             }
             self.update_session(&id, patch, session_key)?
         } else {
+            if self.history.annotations().get(&id).is_none() {
+                note.entity.revision = 0;
+                note.entity.persisted_revision = -1;
+                note.entity.deleted = false;
+                note.entity.identity.pdf_ref = None;
+            }
             self.push(note.entity)?;
             self.history.last_command_key()
         };
@@ -1593,6 +1608,12 @@ impl PilotEdit {
         }
         let mut note = Arc::unwrap_or_clone(draft.base);
         note.fields.insert("contents".into(), draft.text.into());
+        if self.history.annotations().get(&id).is_none() {
+            note.revision = 0;
+            note.persisted_revision = -1;
+            note.deleted = false;
+            note.identity.pdf_ref = None;
+        }
         self.push(note)?;
         Ok(self.history.last_command_key())
     }
@@ -1747,6 +1768,10 @@ impl PilotEdit {
 
     pub fn can_redo(&self) -> bool {
         self.history.can_redo()
+    }
+
+    pub(crate) fn last_command_key(&self) -> Option<u64> {
+        self.history.last_command_key()
     }
 
     #[cfg(test)]

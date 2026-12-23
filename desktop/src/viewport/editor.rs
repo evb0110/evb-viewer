@@ -45,6 +45,9 @@ struct Draft {
     /// Top ledger entry key for this writing session, so repeated Saves and
     /// closing the note coalesce into one Undo step.
     session_undo_key: Option<u64>,
+    /// Whether this draft's entity has existed in document history (either
+    /// opened from an existing annotation or committed by an in-session Save).
+    in_history: bool,
 }
 
 /// A creation tool armed for the next press on a page.
@@ -411,6 +414,7 @@ impl Draft {
             label: None,
             window: note::Position::default(),
             session_undo_key: None,
+            in_history: false,
             _changes: changes,
         }
     }
@@ -660,7 +664,7 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        if self.editor.blocked() || self.editor.composing() {
+        if self.editor.blocked() {
             return;
         }
         let Some((_, mut edits)) = self.edit_snapshot() else {
@@ -694,6 +698,7 @@ impl Viewer {
             }
             self.editor.selected.retain(|id| edits.get(id).is_some());
             self.commit_edits(edits, cx);
+            self.follow_note_draft(None, cx);
             self.editor.feedback_key("");
             self.record(json!({"event": if redo { "redo" } else { "undo" }}));
         } else {
@@ -750,7 +755,11 @@ impl Viewer {
         };
         let note_id = note.id().to_owned();
         let page = note.page();
+        let exists = self
+            .edit_snapshot()
+            .is_some_and(|(_, edits)| edits.get(&note_id).is_some());
         let mut draft = Draft::new(note, cx);
+        draft.in_history = exists;
         if draft.note.sticky_note()
             && let Some(&(anchor, size)) = self.editor.note_placements.get(&note_id)
         {
@@ -975,22 +984,11 @@ impl Viewer {
         true
     }
 
-    /// The open note or label draft when it represents an unsaved change:
-    /// a new draft with text, or an existing annotation whose text, style,
-    /// or place differs from the saved entity.
+    /// The open note or label draft when it has uncommitted local edits
+    /// relative to its own base (text, style, or place).
     pub fn unsaved_note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
         let note = self.editor.note_draft(cx)?;
-        let unsaved = match self.document.as_ref().and_then(|doc| doc.edits.as_ref()) {
-            Some(edits) => note.has_unsaved_changes(edits.get(note.id())),
-            None => match self.shared() {
-                Some(shared) => {
-                    let doc = shared.read(cx);
-                    note.has_unsaved_changes(doc.edits.as_ref().and_then(|e| e.get(note.id())))
-                }
-                None => note.has_unsaved_changes(None),
-            },
-        };
-        unsaved.then_some(note)
+        note.has_local_changes().then_some(note)
     }
 
     pub fn has_unsaved_note(&self, cx: &gpui::App) -> bool {
@@ -1001,6 +999,132 @@ impl Viewer {
         if let Some(shared) = self.shared() {
             let note = self.unsaved_note_draft(cx);
             shared.update(cx, |shared, cx| shared.set_note(&self.tab.id, note, cx));
+        }
+    }
+
+    fn close_draft_silently(&mut self, cx: &mut Context<Self>) {
+        if let Some(draft) = self.editor.draft.take() {
+            let closed_id = draft.note.id().to_owned();
+            if self.editor.selected() == Some(closed_id.as_str()) {
+                self.editor.select(None);
+            }
+            self.editor.carry = None;
+            if !draft.note.sticky_note()
+                && let Some(doc) = &mut self.document
+            {
+                doc.refresh_slices(None);
+            }
+            self.sync_note(cx);
+            self.editor.feedback_key("");
+        }
+    }
+
+    /// Single owner for synchronizing an open note or FreeText label draft
+    /// whenever this view takes a new document history (`shared_changed`,
+    /// `reopen`, or same-pane `history`):
+    /// - If the card is unchanged relative to its own base, it follows the
+    ///   current entity (updating base, field text, page, and place while
+    ///   keeping cursor and card size when text is unchanged), or closes
+    ///   silently if the entity is gone.
+    /// - If the card has local typed or style changes, those changes are never
+    ///   discarded and stay unsaved.
+    /// - `session_undo_key` is cleared whenever the ledger head moved away from
+    ///   it so a new edit never coalesces into an undone step.
+    pub(super) fn follow_note_draft(
+        &mut self,
+        moved: Option<
+            &Result<Option<crate::history::pages::PageMap>, crate::workspace::document::Forgotten>,
+        >,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edits) = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.edits.as_ref())
+            .cloned()
+        else {
+            return;
+        };
+        let Some(draft) = self.editor.draft.as_ref() else {
+            return;
+        };
+        let id = draft.note.id().to_owned();
+        let current_text = draft.field.read(cx).text().to_owned();
+        let mut snapshot = draft.note.clone();
+        snapshot.text = current_text.clone();
+        let has_local_changes = snapshot.has_local_changes();
+        let in_history = draft.in_history;
+        let sticky = draft.note.sticky_note();
+
+        if let Some(draft) = &mut self.editor.draft
+            && draft.session_undo_key.is_some()
+            && edits.last_command_key() != draft.session_undo_key
+        {
+            draft.session_undo_key = None;
+        }
+
+        if has_local_changes {
+            if let Some(Ok(Some(map))) = moved
+                && let Some(new_page) = map.map(snapshot.annotation().page_index)
+                && let Some(draft) = &mut self.editor.draft
+            {
+                draft.note.set_page_index(new_page);
+                draft.label = None;
+            }
+            self.sync_note(cx);
+            return;
+        }
+
+        if let Some(entity) = edits.get(&id) {
+            let next_text = NoteDraft::editing(entity)
+                .map(|draft| draft.text)
+                .unwrap_or_default();
+            let text_changed = next_text != current_text;
+            let place_changed = entity.page_index != snapshot.annotation().page_index
+                || crate::pilot_edit::kinds::bounds(entity)
+                    != crate::pilot_edit::kinds::bounds(snapshot.annotation());
+            if let Some(draft) = &mut self.editor.draft {
+                draft.in_history = true;
+                draft.note.follow_entity(entity);
+                if place_changed {
+                    draft.label = None;
+                }
+                if text_changed {
+                    draft.field.update(cx, |field, cx| {
+                        field.sync_text(&next_text, false, None, cx);
+                    });
+                }
+            }
+            if !sticky {
+                self.hide_edited_label();
+            }
+            self.sync_note(cx);
+            return;
+        }
+
+        if in_history {
+            if !edits.ready() {
+                return;
+            }
+            self.close_draft_silently(cx);
+            return;
+        }
+
+        match moved {
+            Some(Ok(Some(map))) => {
+                let old_page = snapshot.annotation().page_index;
+                match map.map(old_page) {
+                    Some(new_page) => {
+                        if let Some(draft) = &mut self.editor.draft {
+                            draft.note.set_page_index(new_page);
+                            draft.label = None;
+                        }
+                    }
+                    None => self.close_draft_silently(cx),
+                }
+            }
+            Some(Err(_)) => self.close_draft_silently(cx),
+            Some(Ok(None)) | None => {}
         }
     }
 
@@ -1211,6 +1335,7 @@ impl Viewer {
                         {
                             draft.session_undo_key = next_key;
                             if let Some(entity) = committed_entity.as_ref() {
+                                draft.in_history = true;
                                 draft.note.sync_committed(entity, &committed_style);
                             }
                         }

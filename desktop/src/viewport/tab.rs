@@ -84,6 +84,8 @@ pub struct TabSeed {
     /// Shared #2926 preview cache handle and preloaded JPEGs cloned from the source pane
     /// so a split view or moved tab opens its Pages sidebar complete on Frame 1.
     pub preview_seed: Option<PreviewSeed>,
+    /// Export toast outcome carried across a tab transfer to another window.
+    pub export_outcome: Option<super::export::ExportOutcome>,
 }
 
 pub struct PreviewSeed {
@@ -499,8 +501,10 @@ impl Viewer {
             cold_checkpoint,
             stand_ins,
             preview_seed,
+            export_outcome,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
+        viewer.export.outcome = export_outcome;
         let path = match &shared {
             Some(shared) => Some(shared.read(cx).view_path()),
             None => path,
@@ -904,6 +908,7 @@ impl Viewer {
             note: self.editor.note_draft(cx),
             stand_ins: self.clone_visible_stand_ins(),
             preview_seed: self.clone_preview_seed(),
+            export_outcome: self.export.outcome.clone(),
             ..TabSeed::default()
         })
     }
@@ -1198,6 +1203,7 @@ impl Viewer {
         }
         if let Some(note) = self.tab.pending_note.take() {
             self.editor.restore_note(note, cx);
+            self.follow_note_draft(None, cx);
             self.hide_edited_label();
         }
         self.tab.restoring = None;
@@ -1271,6 +1277,9 @@ impl Viewer {
                 document.settle(edits, generation);
             }
             document.project(edits);
+        }
+        if matches!(moved, Ok(None)) {
+            self.follow_note_draft(None, cx);
         }
         self.hide_edited_label();
         self.rested = false;
@@ -1457,6 +1466,7 @@ impl Viewer {
                     viewer.rail.selection = selection;
                     viewer.tab.generation = generation;
                     let new_pages = viewer.pages().len() as u32;
+                    viewer.follow_note_draft(Some(&moved), cx);
                     viewer.scan_follow_pages(&moved, new_pages, cx);
                     viewer.refresh_review(cx);
                     viewer.record(json!({"event": "reopened", "page": viewer.page,
