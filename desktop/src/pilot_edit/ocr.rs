@@ -173,6 +173,7 @@ impl PilotEdit {
         self.unpublished = true;
         self.generation += 1;
         self.bytes += 1;
+        self.moved = Some((self.bytes, super::PageChange::SameOrder));
     }
 
     /// Which bytes are current, as a count of the file entries' changes: views reopen when it moves.
@@ -213,13 +214,17 @@ impl PilotEdit {
                 Ok(RestoreResult::Committed(_)) => {
                     let _ = document.retain(&kept.iter().copied().collect::<Vec<_>>());
                     restored = Some(document.snapshot().needs_publication());
-                    // M18: the views follow the pages back, or forward again.
-                    moved = checkpoint.pages.as_ref().map(|map| {
-                        let map = match direction {
-                            Direction::Undo => Arc::new(map.invert()),
-                            Direction::Redo => map.clone(),
-                        };
-                        (map, checkpoint.key())
+                    // M18: the views follow the pages back, or forward again. File entries without
+                    // a page map (OCR, Text Review Apply) keep the page order intact.
+                    moved = Some(match checkpoint.pages.as_ref() {
+                        Some(map) => {
+                            let map = match direction {
+                                Direction::Undo => Arc::new(map.invert()),
+                                Direction::Redo => map.clone(),
+                            };
+                            super::PageChange::Moved(map, Some(checkpoint.key()))
+                        }
+                        None => super::PageChange::SameOrder,
                     });
                     Outcome::Done
                 }
@@ -231,7 +236,7 @@ impl PilotEdit {
         if let Some(unpublished) = restored {
             self.unpublished = unpublished;
             self.bytes += 1;
-            self.moved = moved.map(|(map, key)| (self.bytes, map, Some(key)));
+            self.moved = moved.map(|change| (self.bytes, change));
         }
         if blocked {
             return Err(Error::new(

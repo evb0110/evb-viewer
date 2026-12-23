@@ -411,7 +411,9 @@ impl SharedDocument {
         if self.edits.as_ref().map(PilotEdit::bytes) != Some(edits.bytes()) {
             self.working = edits.working().map(std::sync::Arc::new);
             self.generation += 1;
-            self.moved(edits.moved(), edits.moved_checkpoint());
+            if !edits.same_page_order() {
+                self.moved(edits.moved(), edits.moved_checkpoint());
+            }
         }
         self.edits = Some(edits);
         self.persist_drafts(cx);
