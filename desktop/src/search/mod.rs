@@ -1033,7 +1033,17 @@ pub fn djvu_zones(value: &Value) -> DjvuZones {
         })
         .unwrap_or_default();
     let pairs: Vec<(Option<i64>, &str)> = zones.iter().map(|(l, t, _)| (*l, *t)).collect();
-    let (text, spans) = text::djvu_text(&pairs, value["text"].as_str().unwrap_or(""));
+    let raw = value["text"].as_str().unwrap_or("");
+    let character_leaves = value["zones"].as_array().is_some_and(|zones| {
+        zones
+            .iter()
+            .any(|zone| zone["type"].as_str() == Some("char"))
+    });
+    let (text, spans) = if character_leaves && !raw.is_empty() {
+        text::djvu_character_text(&pairs, raw)
+    } else {
+        text::djvu_text(&pairs, raw)
+    };
     // Spans follow the non-empty zones; a page without zones has none.
     let boxes = zones
         .iter()

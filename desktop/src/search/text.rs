@@ -772,9 +772,42 @@ pub fn djvu_text(zones: &[(Option<i64>, &str)], fallback: &str) -> (String, Vec<
             _ => {}
         }
     }
+    djvu_spans(&raw, spans)
+}
+
+// Character leaves do not carry word boundaries. Consume them in order
+// against the full text, allowing only separators between leaves. If a
+// non-separator cannot be accounted for, no box on the page is trusted.
+pub fn djvu_character_text(
+    zones: &[(Option<i64>, &str)],
+    raw: &str,
+) -> (String, Vec<(usize, usize)>) {
+    let raw = raw.replace(['\x0b', '\x1d', '\x1f'], "\n");
+    let raw = raw.trim_end_matches(space);
+    let mut remaining = raw;
+    let mut offset = 0;
+    let mut spans = Vec::with_capacity(zones.len());
+    for &(_, leaf) in zones.iter().filter(|(_, text)| !text.is_empty()) {
+        let trimmed = remaining.trim_start_matches(space);
+        offset += utf16_len(&remaining[..remaining.len() - trimmed.len()]);
+        let Some(rest) = trimmed.strip_prefix(leaf) else {
+            return (normalize(raw), Vec::new());
+        };
+        let end = offset + utf16_len(leaf);
+        spans.push((offset, end));
+        offset = end;
+        remaining = rest;
+    }
+    if !remaining.is_empty() {
+        spans.clear();
+    }
+    djvu_spans(raw, spans)
+}
+
+fn djvu_spans(raw: &str, spans: Vec<(usize, usize)>) -> (String, Vec<(usize, usize)>) {
     // Hyphenation and repeated layers move later offsets; DjVu highlights
     // map zones by their spans in the joined text.
-    let removed = hyphenation(&raw);
+    let removed = hyphenation(raw);
     let shift = |offset: usize| -> usize {
         offset
             - removed
@@ -782,7 +815,7 @@ pub fn djvu_text(zones: &[(Option<i64>, &str)], fallback: &str) -> (String, Vec<
                 .map(|&(s, e)| e.min(offset).saturating_sub(s))
                 .sum::<usize>()
     };
-    let text = normalize(&raw);
+    let text = normalize(raw);
     let total = utf16_len(&text);
     let spans = spans
         .into_iter()

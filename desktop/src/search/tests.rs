@@ -854,3 +854,28 @@ fn the_index_answer_carries_what_it_could_not_take() {
     assert!(coverage.truncated && !coverage.incomplete_text);
     assert_eq!((coverage.pages_scanned, coverage.page_count), (4, 9));
 }
+
+#[test]
+fn djvu_character_zones_follow_raw_text_without_guessing_boxes() {
+    use super::djvu_zones;
+    use serde_json::json;
+    let zones: Vec<_> = "LETTER"
+        .chars()
+        .enumerate()
+        .map(|(i, ch)| {
+            json!({"type":"char", "lineId":0, "text":ch.to_string(),
+            "xmin":i, "ymin":0, "xmax":i+1, "ymax":1})
+        })
+        .collect();
+    let read = |raw| djvu_zones(&json!({"text":raw, "zones":zones}));
+    let word = read("LETTER");
+    assert_eq!(word.text, "LETTER");
+    assert_eq!(word.zones[2], ((2, 3), [2., 0., 3., 1.]));
+    assert_eq!(word.zones[3], ((3, 4), [3., 0., 4., 1.]));
+    let spaced = read("LET TER");
+    assert_eq!(spaced.text, "LET TER");
+    assert_eq!(spaced.zones[3].0, (4, 5));
+    let mismatch = read("LETXTER");
+    assert_eq!(mismatch.text, "LETXTER");
+    assert!(mismatch.zones.is_empty());
+}
