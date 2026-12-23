@@ -8341,7 +8341,11 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         // The windows are gone in this same turn, before any background job ends.
         assert!(workspaces(cx).is_empty());
         assert!(quit_ended(cx));
+        // A file or the Dock may still ask for a window while the last jobs end.
+        reopen(cx);
     });
+    cx.run_until_parked();
+    assert!(cx.read(workspaces).is_empty());
     assert!(checkpoint::holds_unsaved_work(store.root(), "late-dir"));
     std::fs::remove_dir_all(root).unwrap();
 }
