@@ -242,6 +242,8 @@ pub struct Review {
     pub run: Option<Running>,
     /// Source pages already completed in the current or most recent cleanup run (PR-S14).
     pub processed_pages: BTreeSet<u32>,
+    #[cfg(test)]
+    mark_attempts: usize,
     /// A cleanup run waiting for detection to finish before starting (PR-S04).
     pub queued_run: Option<QueuedRun>,
     pub ran: Option<RunEnd>,
@@ -697,7 +699,13 @@ impl Review {
         match &mut self.run {
             Some(run) if run.serial == serial => {
                 (run.done, run.total) = (done, total);
-                for &page in run.pages.iter().take(done as usize) {
+                // Edits clear the marks. Resume at the number still visible, not the last report.
+                let marked = self.processed_pages.len();
+                for &page in run.pages.iter().take(done as usize).skip(marked) {
+                    #[cfg(test)]
+                    {
+                        self.mark_attempts += 1;
+                    }
                     self.processed_pages.insert(page);
                 }
                 true
@@ -876,6 +884,29 @@ mod tests {
             review.options.page(3).layout_override,
             super::super::settings::PageLayout::Spread
         );
+    }
+
+    #[test]
+    fn cleanup_progress_marks_only_new_pages_between_edits() {
+        let mut review = Review::default();
+        let pages: Vec<_> = (1..=64).map(|n| n * 2).collect();
+        let serial = review.begin_run(pages.clone(), Options::default()).serial;
+        for done in 1..=64 {
+            assert!(review.run_progress(serial, done, 64));
+            assert_eq!(
+                review.page_run_state(done * 2, false),
+                PageRunState::Processed
+            );
+        }
+        assert!(review.run_progress(serial, 64, 64));
+        assert_eq!(review.mark_attempts, 64);
+        assert!(review.edit(|o| o.crop = !o.crop));
+        assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
+        assert!(review.run_progress(serial, 64, 64));
+        assert_eq!(review.processed_pages, pages.into_iter().collect());
+        assert_eq!(review.mark_attempts, 128);
+        assert!(review.undo());
+        assert!(review.processed_pages.is_empty());
     }
 
     #[test]
