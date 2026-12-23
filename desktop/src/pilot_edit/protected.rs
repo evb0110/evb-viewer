@@ -142,7 +142,7 @@ impl PilotEdit {
     /// `normalizePdfAppendBase` at open: the PDF at `source`, whose cross-reference table is damaged,
     /// as its repaired copy in a new store directory. On a worker.
     pub fn repair_open(source: &Path, store: &Store) -> Result<Self, Error> {
-        let (_scratch, repaired) = repaired_copy(source, None)?;
+        let (_scratch, repaired) = repaired_copy(source, None, &|| false)?;
         Self::from_prepared(source, store, &repaired, PreparedOpen::Repaired)
     }
 
@@ -214,21 +214,24 @@ pub fn opens_prepared(code: &str) -> bool {
 
 /// Rebuilds the structure of `input` into a scratch copy (`conformance-repair`, which keeps object
 /// numbers) and validates it: the engine's structure check passes and its pages read, `pages` of them
-/// when given. Anything else is `validation`, and nothing is written.
+/// when given. Anything else is `validation`, and nothing is written. `stopped` ends it at any point.
 pub(super) fn repaired_copy(
     input: &Path,
     pages: Option<usize>,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<(Scratch, PathBuf), Error> {
     let scratch = Scratch::create()?;
     let job = json!({"kind": "pdf-structure", "options": {"kind": "conformance-repair"}});
-    let repaired = engine::run(&[input], &scratch, job)?
+    let repaired = engine::run_cancellable(&[input], &scratch, job, stopped, |_, _| {})?
         .output
         .ok_or_else(|| Error::new("protocol", "No repaired PDF was produced"))?;
     let check = Scratch::create()?;
-    let checked = engine::run(
+    let checked = engine::run_cancellable(
         &[&repaired],
         &check,
         json!({"kind": "pdf-structure", "options": {"kind": "check"}}),
+        stopped,
+        |_, _| {},
     );
     let read = engine::read_page_sizes(&repaired).map(|sizes| sizes.pages.len());
     match (checked, read) {

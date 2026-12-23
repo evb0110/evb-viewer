@@ -2474,6 +2474,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
         .try_global::<Settings>()
         .map_or(1.0, |settings| settings.active.scale());
     let (position, corner) = open.anchor.placement(scale);
+    let owner = menu.downgrade();
     let (child, opening) = match &open.content {
         OpenContent::Popup {
             popup,
@@ -2501,6 +2502,15 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
         OpenContent::Panel { panel, .. } => (div().child(panel.clone()), panel.entity_id()),
         OpenContent::Rich { panel, .. } => (div().child(panel.clone()), panel.entity_id()),
     };
+    // Tab leaves the menu: it closes, and the key moves on from where the focus was. A menu that walks
+    // its own fields with Tab keeps the key.
+    let child = child.on_key_down(move |event: &KeyDownEvent, window, cx| {
+        let modifiers = event.keystroke.modifiers;
+        let plain = !(modifiers.control || modifiers.platform || modifiers.alt);
+        if event.keystroke.key == "tab" && plain {
+            let _ = owner.update(cx, |menu, cx| menu.close(window, cx));
+        }
+    });
     Some(
         deferred(
             anchored()
@@ -2979,6 +2989,42 @@ mod tests {
                 );
             }
         });
+    }
+
+    /// Tab moved the focus behind an open menu, whose keys then did nothing.
+    #[gpui::test]
+    fn tab_closes_a_menu_of_either_kind_and_gives_the_focus_back(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        let focus = cx.read(|cx| host.read(cx).focus.clone());
+        for keys in ["tab", "shift-tab"] {
+            open(&host, cx);
+            press(cx, keys);
+            assert_eq!(seen.take(), ["closed"], "a list, {keys}");
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+
+            cx.update(|window, cx| {
+                let menu = host.read(cx).menu.clone();
+                let mut entries = entries();
+                entries.insert(
+                    0,
+                    MenuEntry::IconBar {
+                        label: "Split view".into(),
+                        buttons: vec![MenuIconButton::new("left", "Split left", "ph:arrow-left")],
+                    },
+                );
+                let at = MenuAnchor::Below(Bounds::new(
+                    point(px(10.), px(10.)),
+                    gpui::size(px(30.), px(30.)),
+                ));
+                menu.update(cx, |menu, cx| {
+                    menu.open("Split view", entries, at, 240., window, cx)
+                });
+            });
+            cx.run_until_parked();
+            press(cx, keys);
+            assert_eq!(seen.take(), ["closed"], "an icon bar, {keys}");
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+        }
     }
 
     #[gpui::test]

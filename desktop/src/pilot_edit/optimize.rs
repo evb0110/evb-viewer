@@ -192,9 +192,10 @@ impl Inspection {
 /// then `inspectPdfOptimize`. A damaged cross-reference table is answered from the repaired copy. On a
 /// worker.
 pub fn inspect(path: &Path) -> Result<Inspection, Error> {
+    let revision = engine::file_revision(path)?;
     let mut inspection = match inspect_file(path) {
         Err(error) if error.code == "corrupt-xref" => {
-            let (_scratch, repaired) = repaired(path)?;
+            let (_scratch, repaired) = repaired(path, &revision, &|| false)?;
             inspect_file(&repaired)?
         }
         read => read?,
@@ -203,10 +204,19 @@ pub fn inspect(path: &Path) -> Result<Inspection, Error> {
     Ok(inspection)
 }
 
-/// The repaired copy of a PDF that opens although its cross-reference table is damaged, every page kept.
-fn repaired(path: &Path) -> Result<(Scratch, PathBuf), Error> {
+/// The repaired copy of the PDF at `path`, which opens although its cross-reference table is damaged,
+/// every page kept. The file must still be at `revision`: another program may have replaced it since.
+pub(super) fn repaired(
+    path: &Path,
+    revision: &str,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(Scratch, PathBuf), Error> {
     let pages = engine::read_page_sizes(path)?.pages.len();
-    repaired_copy(path, Some(pages))
+    let copy = repaired_copy(path, Some(pages), stopped)?;
+    if engine::file_revision(path)? != revision {
+        return Err(super::changed());
+    }
+    Ok(copy)
 }
 
 fn inspect_file(path: &Path) -> Result<Inspection, Error> {
@@ -610,6 +620,7 @@ pub fn optimize(
     let original = fs::metadata(input)
         .map_err(|error| Some(error.into()))?
         .len();
+    let revision = engine::file_revision(input).map_err(Some)?;
     let mut run = |path: &Path| {
         optimize_file(
             supervisor,
@@ -624,10 +635,11 @@ pub fn optimize(
     };
     match run(input) {
         Err(Some(error)) if error.code == "corrupt-xref" => {
-            let (_scratch, repaired) = repaired(input).map_err(Some)?;
+            let copy = repaired(input, &revision, &|| stop.stopped());
             if stop.stopped() {
                 return Err(None);
             }
+            let (_scratch, repaired) = copy.map_err(Some)?;
             run(&repaired)
         }
         ran => ran,

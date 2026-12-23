@@ -410,6 +410,15 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
     };
     assert_eq!((candidate.original, candidate.pages), (size, 2));
     assert!(qpdf_check(&candidate.output.path));
+    // Stop ends the repair itself, and a file replaced meanwhile is never taken for the document.
+    let revision = engine::file_revision(&damaged).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let stopped = optimize::repaired(&damaged, &revision, &|| asked.replace(asked.get() + 1) > 0);
+    assert_eq!(stopped.err().unwrap().code, "cancelled");
+    assert_eq!(asked.get(), 2, "the running engine was ended, not awaited");
+    fs::write(&damaged, with_dead_entry(&with_dead_entry(&original))).unwrap();
+    let replaced = optimize::repaired(&damaged, &revision, &|| false);
+    assert_eq!(replaced.err().unwrap().code, "revision");
 
     // A small text PDF has nothing to shrink losslessly.
     let text = docs.join("text.pdf");

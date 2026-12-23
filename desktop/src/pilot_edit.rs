@@ -2380,7 +2380,8 @@ fn publish(
                         Vec::new(),
                     );
                 }
-                let repaired = match protected::repaired_copy(&input, Some(pages.len())) {
+                let repaired = match protected::repaired_copy(&input, Some(pages.len()), &|| false)
+                {
                     Ok(repaired) => repaired,
                     Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 };
@@ -2401,7 +2402,11 @@ fn publish(
     // Repair PDF and Save rebuilds what would publish, the edits included; the rebuild keeps object
     // numbers, so the bindings stand. A copy that fails validation writes nothing.
     let (repaired, output) = if repair && rebuilt.is_none() {
-        match protected::repaired_copy(output.as_deref().unwrap_or(&input), Some(pages.len())) {
+        match protected::repaired_copy(
+            output.as_deref().unwrap_or(&input),
+            Some(pages.len()),
+            &|| false,
+        ) {
             Ok((scratch, repaired)) => (Some(scratch), Some(repaired)),
             Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
         }
