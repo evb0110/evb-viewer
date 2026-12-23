@@ -3659,6 +3659,17 @@ mod tests {
                     first_mouse: false,
                 };
                 assert!(!viewer.scan_cleaned_crop_press(&interior, false, cx));
+
+                // The Original view takes a press on a content box only while it shows the boxes.
+                viewer.scan.image = Some(fitted);
+                assert!(
+                    !viewer.scan_press(&interior, cx),
+                    "a hidden box was grabbed"
+                );
+                assert!(viewer.scan.drag.is_none());
+                viewer.scan_edit(|options| options.preserve_original_quality = true, cx);
+                assert!(viewer.scan_press(&interior, cx));
+                assert!(viewer.scan.drag.is_some());
             });
         });
         let _ = std::fs::remove_dir_all(dir);

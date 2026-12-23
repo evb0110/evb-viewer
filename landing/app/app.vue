@@ -12,7 +12,7 @@
 </template>
 
 <script setup lang="ts">
-import { normalizeSiteUrl, SEO_IMAGE_PATH } from '~~/shared/seo';
+import { normalizeSiteUrl, SEO_IMAGE_HEIGHT, SEO_IMAGE_PATH, SEO_IMAGE_WIDTH } from '~~/shared/seo';
 import SiteFooter from '~/components/SiteFooter.vue';
 import SiteHeader from '~/components/SiteHeader.vue';
 import { parseLocalizedRouteName } from '~~/shared/localeRoutes';
@@ -82,6 +82,12 @@ useHead(() => ({
   link: [
     {
       rel: 'icon',
+      type: 'image/x-icon',
+      sizes: '48x48',
+      href: '/favicon.ico?v=6',
+    },
+    {
+      rel: 'icon',
       type: 'image/png',
       sizes: '16x16',
       href: '/favicon-16x16.png?v=6',
@@ -98,15 +104,11 @@ useHead(() => ({
       href: '/favicon.svg?v=6',
     },
     {
-      rel: 'icon',
-      type: 'image/x-icon',
-      href: '/favicon.ico?v=6',
-    },
-    {
       rel: 'apple-touch-icon',
       sizes: '180x180',
       href: '/apple-touch-icon.png?v=6',
     },
+    { rel: 'manifest', href: '/site.webmanifest' },
     ...fontPreloadLinks.value,
     ...localeHead.value.link,
   ],
@@ -134,11 +136,16 @@ useSeoMeta({
   ogTitle: () => t('app.title'),
   ogDescription: () => t('app.description'),
   ogImage: () => ogImage.value,
+  ogImageType: 'image/png',
+  ogImageWidth: SEO_IMAGE_WIDTH,
+  ogImageHeight: SEO_IMAGE_HEIGHT,
+  ogImageAlt: () => t('app.title'),
   ogSiteName: () => t('app.title'),
   ogType: 'website',
   twitterTitle: () => t('app.title'),
   twitterDescription: () => t('app.description'),
   twitterImage: () => ogImage.value,
+  twitterImageAlt: () => t('app.title'),
   twitterCard: 'summary_large_image',
 });
 </script>

@@ -9,8 +9,8 @@ use crate::scan::{
     findings,
     job::{self, Layout},
     settings::{
-        Alignment, Half, PageLayout, PageOverride, PictureZone, PictureZoneLayer, ReadingOrder,
-        Rect, Split, ZonePolygon,
+        Alignment, Half, Options, PageLayout, PageOverride, PictureZone, PictureZoneLayer,
+        ReadingOrder, Rect, Split, ZonePolygon,
     },
 };
 use crate::ui;
@@ -1059,6 +1059,11 @@ impl Viewer {
         }
     }
 
+    /// Whether the Original picture shows its content boxes. A hidden box takes no press.
+    pub(super) fn scan_original_boxes_shown(&self, options: &Options) -> bool {
+        options.preserve_original_quality || self.scan.crop_focus.is_some()
+    }
+
     /// Handles a left mouse press on the Original canvas. Returns `true` if the press engaged a
     /// zone, spread cutter, or content box overlay (so zoomed panning does not fight it).
     pub(super) fn scan_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
@@ -1272,6 +1277,9 @@ impl Viewer {
                 cx.notify();
                 return true;
             }
+        }
+        if !self.scan_original_boxes_shown(&options) {
+            return false;
         }
         let mut hit = None;
         for output in self

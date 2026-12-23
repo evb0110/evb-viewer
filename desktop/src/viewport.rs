@@ -768,6 +768,7 @@ pub struct Viewer {
     opening_delay: DelayedLoading,
     busy_loading: DelayedLoading,
     tab_busy_loading: DelayedLoading,
+    review_loading: DelayedLoading,
     search_loading: DelayedLoading,
     notes_import: crate::ui::Kept<(u64, u64, bool), ()>,
     bookmarks_load: crate::ui::Kept<(u64, u64, bool), ()>,
@@ -932,6 +933,7 @@ impl Viewer {
             opening_delay: DelayedLoading::default(),
             busy_loading: DelayedLoading::default(),
             tab_busy_loading: DelayedLoading::default(),
+            review_loading: DelayedLoading::default(),
             search_loading: DelayedLoading::default(),
             notes_import: crate::ui::Kept::new(),
             bookmarks_load: crate::ui::Kept::new(),
@@ -1033,6 +1035,10 @@ impl Viewer {
             // Reset the stall clock when a hidden tab returns to screen so time
             // spent unrendered in the background does not count as a render stall.
             self.last_input = Instant::now();
+        }
+        if visible {
+            // The wait for the loading mark starts when the tab is seen, not when it opened behind.
+            self.opening_delay.clear();
         }
     }
 
@@ -2054,6 +2060,12 @@ impl Viewer {
         self.rested = false;
     }
 
+    /// Every jump to another place keeps the picture until the place is complete.
+    /// On the same page its marks and pointer input stay with it, as in a zoom.
+    fn hold_for_jump(&mut self, page: usize) {
+        self.hold_picture(page == self.page);
+    }
+
     /// Keeps the complete picture on screen until the new view is complete.
     /// A hold already running keeps its picture and its limit.
     fn hold_picture(&mut self, zoom: bool) {
@@ -2189,9 +2201,7 @@ impl Viewer {
             return;
         }
         let target = page.clamp(1, count);
-        if target != self.page {
-            self.hold_picture(false);
-        }
+        self.hold_for_jump(target);
         self.page = target;
         let geometry = self.layout(self.viewport, self.scale_factor);
         self.scroll =
@@ -2216,9 +2226,7 @@ impl Viewer {
                 .explicit_jump(key, live, self.navigation_rows());
         }
         let target = page.clamp(1, count);
-        if target != self.page {
-            self.hold_picture(false);
-        }
+        self.hold_for_jump(target);
         self.page = target;
         let anchor = Anchor {
             page: self.geometry_page(self.page),
@@ -2936,6 +2944,17 @@ impl Viewer {
         // Nothing on a page under the strip can be seen, pressed or read out.
         let quiet = self.quiet.on;
         let seen = if quiet { &Vec::new() } else { &places };
+        // A match on the held page is sought where the page now lies, so the picture
+        // waits once, for the final place.
+        if let Some(held) = &held_places
+            && let Some(page) = self.page_to_reveal()
+            && held.iter().any(|place| place.number == page)
+        {
+            self.place_text(seen, bounds, read_notes);
+            if self.reveal_match() {
+                return self.prepare(bounds, scale_factor, read_notes, cx);
+            }
+        }
         self.place_text(held_places.as_ref().unwrap_or(seen), bounds, read_notes);
         // A search match on a page whose text just arrived comes into view:
         // lay out and plan this frame again from there (once, as the reveal
@@ -4492,6 +4511,8 @@ impl Viewer {
         self.tab_busy_loading.active(tab_busy, cx);
         let searching = self.found().is_some_and(|found| found.searching);
         self.search_loading.active(searching, cx);
+        let review_held = self.review_held(cx);
+        self.review_loading.active(review_held, cx);
         crate::assistant::runtime::sync_checking_delay(cx);
     }
 
@@ -7422,6 +7443,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_jump_on_the_same_page_keeps_the_picture_until_the_new_place_is_whole(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        type Jump = fn(&mut Viewer, &mut Context<Viewer>);
+        let jumps: [(&str, Jump); 2] = [
+            ("destination", |viewer, cx| viewer.reveal_at(1, 0.9, cx)),
+            ("search match", |viewer, cx| viewer.select_match(0, cx)),
+        ];
+        for (name, jump) in jumps {
+            for continuous in [false, true] {
+                tab::tests::with_reader(cx, |viewer, window, cx| {
+                    let name = format!("{name}, continuous {continuous}");
+                    viewer.view_mode = layout::ViewMode::Single;
+                    viewer.continuous = continuous;
+                    viewer.zoom = Zoom::Manual(6.0);
+                    viewer.document.as_mut().unwrap().text =
+                        crate::selection::tests::linked_page(json!([]));
+                    viewer.toggle_sidebar(window, cx);
+                    viewer.run_search("", cx);
+                    let found = viewer.found_mut().unwrap();
+                    found.query.text = "A".into();
+                    found.results.push(find::tests::hit(1, 0, 0, "A"));
+                    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+                    let mut generation = 1;
+                    viewer.prepare(bounds, 2.0, false, cx);
+                    viewer.reveal_at(1, 0.6, cx);
+                    viewer.prepare(bounds, 2.0, false, cx);
+                    deliver_tiles(viewer, &mut generation);
+                    let old = shown(&viewer.prepare(bounds, 2.0, false, cx));
+                    assert!(viewer.page_turn_hold.is_none(), "{name}");
+                    let before = viewer.scroll;
+
+                    jump(viewer, cx);
+                    let frame = viewer.prepare(bounds, 2.0, false, cx);
+                    let landing = viewer.scroll;
+                    assert_ne!(landing, before, "{name}");
+                    assert!(viewer.page_turn_hold.is_some(), "{name}");
+                    assert!(!frame.held, "{name}: marks belong to the held picture");
+                    assert_eq!(shown(&frame), old, "{name}");
+                    deliver_tiles(viewer, &mut generation);
+                    let new = viewer.prepare(bounds, 2.0, false, cx);
+                    assert!(viewer.page_turn_hold.is_none(), "{name}");
+                    assert_ne!(shown(&new), old, "{name}");
+                    assert_eq!(viewer.scroll, landing, "{name}: the picture moved twice");
+                    assert!(viewer.page_to_reveal().is_none(), "{name}");
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
     fn a_press_on_the_picture_a_zoom_keeps_works_there_and_does_not_jump(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -8402,6 +8474,15 @@ mod tests {
                 .force_elapsed_for_test(LOADING_REVEAL_DELAY);
             assert!(viewer.opening_indicator_shown(cx));
             assert!(viewer.opening_indicator(cx).is_some());
+
+            // Time spent behind another tab does not count.
+            viewer.set_pane_visible(false);
+            viewer.set_pane_visible(true);
+            viewer.sync_loading_delays(cx);
+            assert!(!viewer.opening_indicator_shown(cx));
+            viewer
+                .opening_delay
+                .force_elapsed_for_test(LOADING_REVEAL_DELAY);
             let loading = viewer.prepare(bounds, 2.0, false, cx);
             assert!(
                 loading.shell_labels.is_empty(),

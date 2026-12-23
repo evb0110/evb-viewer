@@ -2,7 +2,7 @@ export default {
     app: {
         title: 'EVB Viewer',
         description:
-            "Strumenti offline per pulire scansioni grezze e file DjVu, eseguire l'OCR, aggiungere annotazioni ed esportare PDF su macOS, Windows e Linux. Gratis e con licenza MIT.",
+            "Strumenti offline per pulire scansioni grezze e file DjVu, eseguire l'OCR, aggiungere annotazioni ed esportare PDF nel browser e su macOS, Windows, Linux e Android. Gratis e con licenza MIT.",
         seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
@@ -85,11 +85,9 @@ export default {
     home: {
         seo: {
             title: 'App web EVB Viewer e download desktop',
-            androidDescription:
+            description:
                 'Usa EVB Viewer sul web o scaricalo per Android, macOS, Windows o Linux. Apri scansioni, esegui il riconoscimento del testo e salva PDF ricercabili.',
             ogTitle: 'EVB Viewer per lavoro documentale web e desktop',
-            ogDescription:
-                'Trasforma scansioni grezze e file DjVu in PDF ricercabili e annotabili con pulizia, OCR, annotazioni ed esportazione offline su macOS, Windows e Linux. Gratis e con licenza MIT.',
         },
         hero: {
             lede: 'EVB Viewer pulisce le scansioni grezze e i file DjVu, ne riconosce il testo e salva PDF ricercabili e annotabili. Funziona offline su macOS, Windows e Linux, è gratuito e con licenza MIT.',
