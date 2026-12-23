@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parse as parseYaml } from 'yaml';
-import { linuxFloor, hostPackagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
+import { linuxFloor, linuxMimeTypes, hostPackagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { macDmgOptions, prepareMacBundle, verifyMacPackages } from './package-macos.mjs';
 import { checkWindowsPayload, prepareWindowsFiles, verifyWindowsInstaller } from './package-windows.mjs';
 
@@ -225,6 +225,8 @@ try {
                 vendor: shipping.linux.vendor,
                 synopsis: shipping.linux.synopsis + (preview ? ' (native preview)' : ''),
                 desktop: shipping.linux.desktop,
+                // The desktop entry lists the types. Only the user sets a default.
+                mimeTypes: linuxMimeTypes(shipping),
                 target: ['deb'],
             },
             deb: process.platform === 'linux' ? debOptions() : undefined,

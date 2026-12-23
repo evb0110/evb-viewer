@@ -60,7 +60,7 @@ pub use progress_bar::{ProgressBar, ProgressBarVariant};
 pub use sash::{Sash, follow_drag};
 #[allow(unused_imports)]
 pub use search_field::{
-    FieldFrame, SearchChanged, SearchCleared, SearchField, search_field, text_field,
+    FieldFrame, SearchChanged, SearchCleared, SearchField, focus_on_press, search_field, text_field,
 };
 #[allow(unused_imports)]
 pub use segmented::{SegmentOption, SegmentedControl, SegmentedVariant};

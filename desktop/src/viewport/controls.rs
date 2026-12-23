@@ -253,6 +253,12 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    #[cfg(test)]
+    pub(super) fn recent_query(&self, cx: &App) -> String {
+        let (search, _) = self.recent_search.as_ref().unwrap();
+        search.read(cx).text(cx).to_owned()
+    }
+
     pub(super) fn new(cx: &mut Context<Viewer>) -> Self {
         Self {
             dialog: None,
