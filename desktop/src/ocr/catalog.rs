@@ -28,12 +28,21 @@ struct Visibility {
     evb_ocr_lines: Option<Vec<layout::Line>>,
 }
 
-/// The page's catalog digest: `digest([String(pageNumber), text])`.
-fn digest(number: u32, text: &str) -> String {
+/// Content digest for a review page: hashes page text plus OCR line geometry when present.
+/// Page ownership across structural edits is tracked separately by `Drafts` via `PageMap`.
+fn digest(text: &str, lines: Option<&[layout::Line]>) -> String {
     let mut hash = Sha256::new();
-    for part in [number.to_string().as_str(), text] {
-        hash.update(part.as_bytes());
-        hash.update([0]);
+    hash.update(text.as_bytes());
+    hash.update([0]);
+    if let Some(lines) = lines {
+        hash.update([1]);
+        for line in lines {
+            hash.update(line.block.to_le_bytes());
+            hash.update(line.left.to_bits().to_le_bytes());
+            hash.update(line.right.to_bits().to_le_bytes());
+            hash.update(line.baseline.to_bits().to_le_bytes());
+            hash.update(line.size.to_bits().to_le_bytes());
+        }
     }
     crate::store::witness::hex(&hash.finalize())
 }
@@ -64,7 +73,7 @@ pub(crate) fn from_evb_ocr_lines(number: u32, lines: &[layout::Line]) -> Read {
         let (layout, word_map) = layout::read_mapped(lines);
         Read::Page(Page {
             number,
-            digest: digest(number, &text),
+            digest: digest(&text, Some(lines)),
             layout: Some(layout),
             word_map: Some(word_map),
             text,
@@ -138,7 +147,7 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
                 match text {
                     PageText::Text { text, .. } if !text.trim().is_empty() => Read::Page(Page {
                         number,
-                        digest: digest(number, &text),
+                        digest: digest(&text, None),
                         layout: None,
                         word_map: None,
                         text,

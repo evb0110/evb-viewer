@@ -266,4 +266,80 @@ mod tests {
             });
         });
     }
+
+    #[gpui::test]
+    fn shared_document_moved_remaps_and_shelves_review_drafts(cx: &mut gpui::TestAppContext) {
+        use crate::history::pages::PageMap;
+        use crate::ocr::{catalog, layout, review};
+
+        let make_page = |number: u32| {
+            let line = layout::Line {
+                block: 0,
+                text: "Same scan".into(),
+                left: 10.0,
+                right: 110.0,
+                baseline: 200.0,
+                size: 12.0,
+                role: None,
+                heading_level: None,
+                paragraph_break: None,
+                table_cell: None,
+            };
+            match catalog::from_evb_ocr_lines(number, &[line]) {
+                catalog::Read::Page(page) => page,
+                _ => panic!("expected page"),
+            }
+        };
+        let p1 = make_page(1);
+        let p2 = make_page(2);
+        let pdf = std::path::PathBuf::from("/tmp/review-moved.pdf");
+        let document = cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            let options = crate::viewport::Options {
+                pilot: false,
+                file: None,
+                tile: 512,
+                log: None,
+                cycles: None,
+                script: Vec::new(),
+                pause: std::time::Duration::ZERO,
+                edits: None,
+                memory: None,
+            };
+            session::install(
+                None,
+                None,
+                Recent::load(None, false).unwrap(),
+                options,
+                (800., 600.),
+                cx,
+            );
+            cx.new(|cx| SharedDocument::new(pdf, "rev".into(), None, cx))
+        });
+
+        cx.update(|cx| {
+            document.update(cx, |doc, _| {
+                let mut draft = review::Draft::new(&p1);
+                draft.edit(0, "Edited scan".into(), review::Choice::Auto);
+                doc.review.put(&p1, draft);
+
+                let swap = PageMap::reorder(&[1, 0]).unwrap();
+                doc.moved(Some(Arc::new(swap)), Some(10));
+                assert!(doc.review.correction(&p1).is_none());
+                assert!(doc.review.correction(&p2).is_some());
+
+                let delete_p2 = PageMap::delete(2, &[1]).unwrap();
+                doc.moved(Some(Arc::new(delete_p2.clone())), Some(11));
+                assert!(doc.review.correction(&p1).is_none());
+                assert!(doc.review.correction(&p2).is_none());
+
+                doc.moved(Some(Arc::new(delete_p2.invert())), Some(11));
+                assert!(doc.review.correction(&p2).is_some());
+
+                doc.moved(None, None);
+                assert!(doc.review.correction(&p2).is_none());
+                assert_eq!(doc.review.retained_unmapped_count(), 1);
+            });
+        });
+    }
 }

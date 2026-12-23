@@ -1126,8 +1126,19 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        let draft = self.review_draft(&page, cx);
-        let Some(correction) = review::correction(&page, &draft.paragraphs) else {
+        let correction = {
+            let document = shared.read(cx);
+            if self
+                .review
+                .key
+                .as_ref()
+                .is_none_or(|(_, generation, _)| *generation != document.generation)
+            {
+                return;
+            }
+            document.review.correction(&page)
+        };
+        let Some(correction) = correction else {
             return;
         };
         let Some(task) =
