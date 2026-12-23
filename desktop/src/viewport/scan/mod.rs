@@ -2102,7 +2102,7 @@ mod tests {
                     Some(Box::new(move || cancel_b.stop())),
                     cx,
                     |v| Some(&mut v.scan.preview),
-                    |_, _, _| Err(None),
+                    |_, _, _| crate::ui::kept::Stage::Cancel,
                     |(): ()| (),
                     |_, _, _, _| None,
                 );
@@ -2135,7 +2135,7 @@ mod tests {
                     Some(Box::new(move || cancel_c.stop())),
                     cx,
                     |v| Some(&mut v.scan.preview),
-                    |_, _, _| Err(None),
+                    |_, _, _| crate::ui::kept::Stage::Cancel,
                     |(): ()| (),
                     |_, _, _, _| None,
                 );

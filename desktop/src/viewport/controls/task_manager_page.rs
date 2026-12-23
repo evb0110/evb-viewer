@@ -148,6 +148,7 @@ fn all_workspaces(cx: &App) -> Vec<crate::workspace::window::WorkspaceHandle> {
 /// Call it outside `update_window`: it reads every window's `Workspace`.
 fn collect_sampling_inputs(
     cx: &App,
+    self_viewer: Option<(gpui::EntityId, Option<crate::viewport::TaskManagerDocInfo>)>,
 ) -> (
     Vec<RowDescriptor>,
     CacheSummary,
@@ -175,7 +176,11 @@ fn collect_sampling_inputs(
         let Ok(ws) = ws_handle.read(cx) else { continue };
         let (_, tabs) = ws.agent_tabs();
         for (_, _, _, viewer) in tabs {
-            let Some(info) = viewer.read(cx).task_manager_doc_info(cx) else {
+            let info = match &self_viewer {
+                Some((id, info)) if viewer.entity_id() == *id => info.clone(),
+                _ => viewer.read(cx).task_manager_doc_info(cx),
+            };
+            let Some(info) = info else {
                 continue;
             };
             total_page_cpu = total_page_cpu.saturating_add(info.tile_breakdown.page_cpu_bytes);
@@ -513,12 +518,14 @@ impl Viewer {
                     .map(|p| &mut p.snapshot)
             },
             |viewer, _, cx| {
-                let (descriptors, caches, report_context, files) = collect_sampling_inputs(cx);
+                let self_info = (cx.entity_id(), viewer.task_manager_doc_info(cx));
+                let (descriptors, caches, report_context, files) =
+                    collect_sampling_inputs(cx, Some(self_info));
                 let Some(page) = viewer.controls.task_manager_page.as_mut() else {
-                    return Err(None);
+                    return crate::ui::kept::Stage::Cancel;
                 };
                 let sampler = std::mem::take(&mut page.sampler);
-                Ok((sampler, descriptors, caches, report_context, files))
+                crate::ui::kept::Stage::Read((sampler, descriptors, caches, report_context, files))
             },
             |(mut sampler, descriptors, caches, report_context, files)| {
                 let snapshot = sampler.sample(descriptors, caches, &files);

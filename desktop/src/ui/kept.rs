@@ -11,6 +11,16 @@ use gpui::{Context, Task, Window};
 use std::future::Future;
 use std::time::Duration;
 
+/// Outcome of the UI-thread preparation step in [`Kept::load_staged`].
+pub enum Stage<P, T> {
+    /// Spawn the background read closure with `P`.
+    Read(P),
+    /// Skip the background read and land `T` immediately.
+    Ready(T),
+    /// Skip the background read and clear `wanted`, keeping `shown` untouched.
+    Cancel,
+}
+
 /// Owns background-loaded content of type `T` keyed by `K`.
 ///
 /// - Paint reads [`Self::shown`]: old content stays painted while a replacement
@@ -299,11 +309,12 @@ impl<K, T> Kept<K, T> {
     /// Debounced / cancellable / staged background read.
     ///
     /// After optional `delay`, runs `prepare` on the UI thread:
-    /// - `Ok(input)` spawns `read(input)` on the background executor and maps
+    /// - [`Stage::Read`] spawns `read(input)` on the background executor and maps
     ///   its output via `map` (`Some(value)` lands into `shown`; `None` clears
     ///   `wanted` while keeping `shown` untouched, e.g. on cooperative cancel).
-    /// - `Err(immediate)` skips the background read (`Some(value)` lands
-    ///   immediately; `None` clears `wanted` while keeping `shown` untouched).
+    /// - [`Stage::Ready`] skips the background read and lands immediately.
+    /// - [`Stage::Cancel`] skips the background read and clears `wanted`, keeping
+    ///   `shown` untouched.
     ///
     /// `cancel`, if given, runs synchronously whenever this read is replaced,
     /// cancelled, forgotten, or dropped before completion.
@@ -326,7 +337,7 @@ impl<K, T> Kept<K, T> {
         P: Send + 'static,
         R: Send + 'static,
         Slot: Fn(&mut E) -> Option<&mut Self> + 'static,
-        Prepare: FnOnce(&mut E, &K, &mut Context<E>) -> Result<P, Option<T>> + 'static,
+        Prepare: FnOnce(&mut E, &K, &mut Context<E>) -> Stage<P, T> + 'static,
         Read: FnOnce(P) -> R + Send + 'static,
         Map: FnOnce(&mut E, &K, R, &mut Context<E>) -> Option<T> + 'static,
     {
@@ -360,14 +371,24 @@ impl<K, T> Kept<K, T> {
                     return None;
                 }
                 match prepare(owner, &expected, cx) {
-                    Ok(input) => Some(input),
-                    Err(immediate) => {
+                    Stage::Read(input) => Some(input),
+                    Stage::Ready(value) => {
                         if let Some(kept) = slot(owner)
                             && kept.wanted.as_ref() == Some(&expected)
                         {
-                            if let Some(value) = immediate {
-                                kept.shown = Some((expected.clone(), value));
-                            }
+                            kept.shown = Some((expected.clone(), value));
+                            kept.wanted = None;
+                            kept.task = None;
+                            kept.cancel = None;
+                            kept.loading.clear();
+                            cx.notify();
+                        }
+                        None
+                    }
+                    Stage::Cancel => {
+                        if let Some(kept) = slot(owner)
+                            && kept.wanted.as_ref() == Some(&expected)
+                        {
                             kept.wanted = None;
                             kept.task = None;
                             kept.cancel = None;
@@ -440,7 +461,8 @@ impl<K, T> Kept<K, T> {
 
     /// Lands an externally driven result started by [`Self::begin`]. An answer
     /// whose key does not match `wanted` is ignored and returns `false`.
-    pub fn land(&mut self, key: K, value: T) -> bool
+    #[cfg(test)]
+    pub(crate) fn land(&mut self, key: K, value: T) -> bool
     where
         K: PartialEq,
     {

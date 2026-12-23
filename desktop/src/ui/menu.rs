@@ -2309,6 +2309,7 @@ fn menu_max_height(window: &Window) -> gpui::Pixels {
     (window.viewport_size().height - edges * 2.).max(px(160.))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fill<T: Clone + 'static>(
     mut menu: PopupMenu,
     entries: Vec<MenuEntry<T>>,

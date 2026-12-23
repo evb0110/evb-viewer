@@ -847,16 +847,16 @@ impl Viewer {
                 else {
                     viewer.record(json!({"event": "scan-preview-failed", "page": key.page,
                         "code": "missing-source"}));
-                    return Err(Some(ScanPreview {
+                    return crate::ui::kept::Stage::Ready(ScanPreview {
                         rendered: viewer.scan.shown_rendered().cloned(),
                         error: Some("missing-source".to_owned()),
-                    }));
+                    });
                 };
                 let page = key.page;
                 let raw_key =
                     raw_cache_key(&basis, &options_prepare, records_prepare.as_deref(), page);
                 let cached_raw = viewer.scan.raw_cache.get(&raw_key);
-                Ok((basis, lease, raw_key, cached_raw, page))
+                crate::ui::kept::Stage::Read((basis, lease, raw_key, cached_raw, page))
             },
             move |(basis, lease, raw_key, cached_raw, page)| {
                 let reused_raw = cached_raw.is_some();
@@ -1034,9 +1034,9 @@ impl Viewer {
             move |_, _, cx| {
                 let Some((basis, lease)) = shared.update(cx, |document, _| document.scan_basis())
                 else {
-                    return Err(Some(None));
+                    return crate::ui::kept::Stage::Ready(None);
                 };
-                Ok((basis, lease))
+                crate::ui::kept::Stage::Read((basis, lease))
             },
             move |(basis, lease)| {
                 let supervisor = jobs::app().map_err(|error| {

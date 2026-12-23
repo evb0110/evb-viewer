@@ -723,11 +723,13 @@ impl Viewer {
             move |_, _, _| {
                 #[cfg(test)]
                 if let Some(result) = test_result {
-                    return Ok(Ok(result));
+                    return crate::ui::kept::Stage::Read(Ok(result));
                 }
                 match source {
-                    Some(src) => Ok(Err((src, stop))),
-                    None => Ok(Ok(Err(crate::engine::Error::new("djvu", fallback)))),
+                    Some(src) => crate::ui::kept::Stage::Read(Err((src, stop))),
+                    None => crate::ui::kept::Stage::Read(Ok(Err(crate::engine::Error::new(
+                        "djvu", fallback,
+                    )))),
                 }
             },
             |prepared: Result<
@@ -834,11 +836,11 @@ impl Viewer {
             move |_, _, _| {
                 #[cfg(test)]
                 if let Some(result) = test_result {
-                    return Ok(Ok(result));
+                    return crate::ui::kept::Stage::Read(Ok(result));
                 }
                 match source {
-                    Some(src) => Ok(Err((src, info, stop))),
-                    None => Err(Some(Vec::new())),
+                    Some(src) => crate::ui::kept::Stage::Read(Err((src, info, stop))),
+                    None => crate::ui::kept::Stage::Ready(Vec::new()),
                 }
             },
             |prepared: Result<

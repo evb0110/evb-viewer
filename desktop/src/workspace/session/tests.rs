@@ -3995,7 +3995,7 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
     view.run_until_parked();
     view.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        view.read(|cx| crate::ui::menu::any_open(cx)),
+        view.read(crate::ui::menu::any_open),
         "app menu must be open before choosing an item"
     );
     view.simulate_keystrokes("up"); // Help (last top-level submenu)
