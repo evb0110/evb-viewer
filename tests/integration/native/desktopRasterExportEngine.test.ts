@@ -140,6 +140,56 @@ describe('desktop evb-engine raster export contract', () => {
         }
     });
 
+    it('keeps a 26-page TIFF together and uses the smallest exact samples for each page', async () => {
+        const width = 17;
+        const height = 193;
+        const size = { width, height, dpiX: 300, dpiY: 300 };
+        // The very last pixel can require a different sample layout than all earlier strips.
+        const lastPixels = [
+            [0, 0, 0, 255],
+            [47, 47, 47, 255],
+            [47, 46, 47, 255],
+            [47, 47, 47, 73],
+            [47, 46, 47, 73],
+        ];
+        const originals = lastPixels.map((last) => {
+            const pixels = createUniformRgbaBuffer(width, height, [255, 255, 255, 255]);
+            pixels.set(last, pixels.length - 4);
+            return pixels;
+        });
+        const paths = originals.map((pixels, index) => {
+            const path = join(workDir, `last-sample-${index}.rgba`);
+            writeFileSync(path, pixels);
+            return path;
+        });
+        const inputs = Array.from({ length: 26 }, (_, page) => paths[page % paths.length]!);
+        const target = join(workDir, 'whole-book.tif');
+        const result = await runDesktopEngine(
+            { kind: 'image-export', options: { source: { rgba: inputs.map(() => size) }, format: 'multipage-tiff', desktop: true } },
+            inputs,
+            { outputPath: target },
+        );
+        expect(result.report.files).toHaveLength(1);
+        const bytes = readFileSync(target);
+        const frames = decodeTiff(bytes);
+        expect(frames).toHaveLength(inputs.length);
+        let directory = bytes.readUInt32BE(4);
+        for (const [page, frame] of frames.entries()) {
+            const count = bytes.readUInt16BE(directory);
+            const entries = Array.from({ length: count }, (_, k) => directory + 2 + 12 * k);
+            const bits = entries.find((at) => bytes.readUInt16BE(at) === 258)!;
+            const samples = bytes.readUInt32BE(bits + 4);
+            const at = samples <= 2 ? bits + 8 : bytes.readUInt32BE(bits + 8);
+            expect(bytes.readUInt16BE(at)).toBe(page % paths.length === 0 ? 1 : 8);
+            directory = bytes.readUInt32BE(directory + 2 + 12 * count);
+            const i = page % paths.length;
+            expect(frame.samplesPerPixel).toBe([1, 1, 3, 2, 4][i]);
+            expect(frame.extraSamples).toEqual(i >= 3 ? [2] : []);
+            expect(frame.predictor).toBe(i === 0 ? 1 : 2);
+            expect(Buffer.from(frame.rgba)).toEqual(Buffer.from(originals[i]!));
+        }
+    });
+
     it('encodes a 1 by 2 inch PDF page into a 300 by 600 pixel TIFF at 300 DPI', async () => {
         const target = join(workDir, 'pdf-density.tif');
         const result = await runDesktopEngine(
@@ -292,8 +342,8 @@ describe('desktop evb-engine raster export contract', () => {
         expect(ifds).toHaveLength(2);
         expect(ifds.map((ifd) => ifd.compression)).toEqual([8, 8]);
         expect(ifds.map((ifd) => ifd.predictor)).toEqual([2, 2]);
-        expect(ifds.map((ifd) => ifd.samplesPerPixel)).toEqual([4, 4]);
-        expect(ifds.map((ifd) => ifd.extraSamples)).toEqual([[2], [2]]);
+        expect(ifds.map((ifd) => ifd.samplesPerPixel)).toEqual([4, 3]);
+        expect(ifds.map((ifd) => ifd.extraSamples)).toEqual([[2], []]);
         expect(readTiffResolutionDpi(multiBytes)).toEqual({ xDpi: 300, yDpi: 300 });
         expect(Array.from(ifds[0]!.rgba.slice(0, 4))).toEqual([255, 0, 128, 128]);
         expect(Array.from(ifds[1]!.rgba.slice(0, 4))).toEqual([20, 180, 90, 255]);
