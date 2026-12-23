@@ -15,6 +15,8 @@
 //! view's worth (P0, G08).
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
+use crate::shell::settings::PerformanceMode;
+
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 
@@ -362,6 +364,33 @@ impl Pool {
         let pool = Self::new(Policy::for_memory(bytes));
         pool.0.borrow_mut().tier = Some(tier);
         pool
+    }
+
+    /// Pool sized from performance mode, measured host RAM, and an optional
+    /// explicit harness override.
+    ///
+    /// On known small hosts (at or below 4 GiB), manual synthetic targets are
+    /// capped at measured RAM so Medium and High stay within what the machine
+    /// has, while Low keeps its smaller target and Auto/unknown stay unchanged.
+    pub fn for_mode(
+        mode: PerformanceMode,
+        host_memory: Option<u64>,
+        override_memory: Option<u64>,
+    ) -> Self {
+        let memory = override_memory.or_else(|| {
+            let synthetic = match mode {
+                PerformanceMode::Auto => return host_memory,
+                PerformanceMode::Low => 2 * GIB,
+                PerformanceMode::Medium => 8 * GIB,
+                PerformanceMode::High => 32 * GIB,
+            };
+            let capped = match host_memory {
+                Some(measured) if measured <= 4 * GIB => synthetic.min(measured),
+                _ => synthetic,
+            };
+            Some(capped)
+        });
+        Self::for_memory(memory)
     }
 
     /// A window's account. It leaves the pool when dropped.
@@ -726,5 +755,61 @@ mod tests {
         assert!(hidden.set_hidden(false));
         assert!(shown.over_share(), "the shown view sheds to the even split");
         shown.release(lease);
+    }
+
+    #[test]
+    fn manual_performance_modes_stay_within_measured_small_hosts() {
+        for mode in PerformanceMode::ALL {
+            let pool = Pool::for_mode(mode, Some(2 * GIB), None);
+            assert_eq!(pool.tier(), Some(Tier::Constrained), "2 GiB {mode:?}");
+            assert_eq!(pool.policy(), Policy::CONSTRAINED, "2 GiB {mode:?}");
+        }
+
+        let low_4g = Pool::for_mode(PerformanceMode::Low, Some(4 * GIB), None);
+        assert_eq!(low_4g.tier(), Some(Tier::Constrained));
+        assert_eq!(low_4g.policy().pool_bytes(), 96 * MIB);
+
+        for mode in [
+            PerformanceMode::Auto,
+            PerformanceMode::Medium,
+            PerformanceMode::High,
+        ] {
+            let pool = Pool::for_mode(mode, Some(4 * GIB), None);
+            assert_eq!(pool.tier(), Some(Tier::Small), "4 GiB {mode:?}");
+            assert_eq!(pool.policy().pool_bytes(), 192 * MIB, "4 GiB {mode:?}");
+            assert_eq!(pool.policy().read_ahead_pages, 1, "4 GiB {mode:?}");
+        }
+
+        // Larger hosts keep the full manual Low and High range.
+        let low_16g = Pool::for_mode(PerformanceMode::Low, Some(16 * GIB), None);
+        assert_eq!(low_16g.tier(), Some(Tier::Constrained));
+        assert_eq!(low_16g.policy().pool_bytes(), 96 * MIB);
+
+        let high_16g = Pool::for_mode(PerformanceMode::High, Some(16 * GIB), None);
+        assert_eq!(high_16g.tier(), Some(Tier::Large));
+        assert_eq!(high_16g.policy().pool_bytes(), POOL_MAX_BYTES);
+
+        // Unknown host memory keeps Auto bounded and manual modes unchanged.
+        let auto_unknown = Pool::for_mode(PerformanceMode::Auto, None, None);
+        assert_eq!(auto_unknown.tier(), Some(Tier::Small));
+        assert_eq!(auto_unknown.policy().pool_bytes(), 192 * MIB);
+        let high_unknown = Pool::for_mode(PerformanceMode::High, None, None);
+        assert_eq!(high_unknown.tier(), Some(Tier::Large));
+        assert_eq!(high_unknown.policy().pool_bytes(), POOL_MAX_BYTES);
+
+        // Explicit harness override takes precedence over both mode and host RAM.
+        let overridden_up = Pool::for_mode(PerformanceMode::Low, Some(2 * GIB), Some(32 * GIB));
+        assert_eq!(overridden_up.tier(), Some(Tier::Large));
+        assert_eq!(overridden_up.policy().pool_bytes(), POOL_MAX_BYTES);
+        let overridden_down = Pool::for_mode(PerformanceMode::High, Some(16 * GIB), Some(2 * GIB));
+        assert_eq!(overridden_down.tier(), Some(Tier::Constrained));
+        assert_eq!(overridden_down.policy(), Policy::CONSTRAINED);
+
+        // Required visible tile reservations still succeed on a capped small host.
+        let capped = Pool::for_mode(PerformanceMode::High, Some(4 * GIB), None);
+        let mut ledger = capped.join();
+        let required = ledger.reserve_required(200 * MIB);
+        assert_eq!(required.cpu(), 200 * MIB);
+        ledger.release(required);
     }
 }
