@@ -257,7 +257,8 @@ internal class DocumentOutputs(
                 override fun finishWrite(expectedSize: Long) {
                     output.flush()
                     output.channel.truncate(expectedSize)
-                    runCatching { pfd.fileDescriptor.sync() }
+                    // The old file is deleted after this, so the new one must be on disk.
+                    pfd.fileDescriptor.sync()
                     output.close()
                 }
                 override fun closeQuietly() {
