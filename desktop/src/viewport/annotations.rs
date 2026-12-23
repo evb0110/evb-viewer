@@ -1213,6 +1213,12 @@ impl Placed {
     }
 }
 
+fn lerp(start: Point<Pixels>, end: Point<Pixels>, at: f32) -> Point<Pixels> {
+    let (x0, y0) = (f32::from(start.x), f32::from(start.y));
+    let (x1, y1) = (f32::from(end.x), f32::from(end.y));
+    point(px(x0 + (x1 - x0) * at), px(y0 + (y1 - y0) * at))
+}
+
 fn distance(a: Point<Pixels>, b: Point<Pixels>) -> f32 {
     let (dx, dy) = (f32::from(b.x - a.x), f32::from(b.y - a.y));
     (dx * dx + dy * dy).sqrt()
