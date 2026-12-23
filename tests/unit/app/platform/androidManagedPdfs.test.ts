@@ -14,9 +14,11 @@ import { saveWorkingBytesToSourceStructured } from '@app/platform/browser-api/br
 import { localPdfSaveKey, markSearchablePdf, pdfCopyName } from '@app/utils/managedDocuments';
 
 const shell = vi.hoisted(() => ({
-    beginDocument: vi.fn(async () => ({ id: '' })),
-    finishDocument: vi.fn(async () => ({ ok: true })),
-    statDocument: vi.fn(async () => ({ exists: false })),
+    beginDocument: vi.fn<() => Promise<{ id: string; uri?: string; conflict?: boolean }>>(async () => ({ id: '' })),
+    finishDocument: vi.fn<(options: { id: string; abort: boolean }) => Promise<{ ok: boolean; savedUri?: string; savedName?: string }>>(
+        async () => ({ ok: true }),
+    ),
+    statDocument: vi.fn<() => Promise<{ exists: boolean; witness?: string; name?: string }>>(async () => ({ exists: false })),
 }));
 vi.mock('@app/platform/android/bridge', () => ({ evbShell: shell }));
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -210,8 +212,12 @@ describe('Android managed PDF publication', () => {
         expect(longCleaned.replace(/\.pdf$/u, '').length).toBeLessThanOrEqual(48);
         markSearchablePdf(ref, false);
     });
-    it('saves an unmanaged PDF directly to Downloads/EVB Viewer and updates that same URI in place across saves and Recent reopens', async () => {
-        const uri = 'content://media/external_primary/downloads/91';
+    it('saves an unmanaged PDF directly to Downloads/EVB Viewer and propagates replaced URIs across repeat saves and Recent reopens', async () => {
+        const uris = [
+            'content://media/external_primary/downloads/91',
+            'content://media/external_primary/downloads/92',
+            'content://media/external_primary/downloads/93',
+        ];
         const storedBytes = new Map<string, Uint8Array>();
         const port = Object.assign(new EventTarget(), {
             postMessage(data: ArrayBuffer) {
@@ -231,8 +237,18 @@ describe('Android managed PDF publication', () => {
         window.EvbDocumentOutput = port;
         try {
             let tx = 0;
-            shell.beginDocument.mockImplementation(async () => ({ id: `tx-${++tx}`, uri }));
-            shell.finishDocument.mockImplementation(async () => ({ ok: true, savedUri: uri, savedName: 'Scan.pdf' }));
+            const txUris = new Map<string, string>();
+            shell.beginDocument.mockImplementation(async () => {
+                const uri = uris[tx]!;
+                const id = `tx-${++tx}`;
+                txUris.set(id, uri);
+                return { id, uri };
+            });
+            shell.finishDocument.mockImplementation(async ({ id }: { id: string }) => ({
+                ok: true,
+                savedUri: txUris.get(id)!,
+                savedName: 'Scan.pdf',
+            }));
 
             const sourceRef = await store.createStoredDocument('Scan.pdf', bytes('%PDF-v0'), {
                 kind: 'source',
@@ -244,31 +260,57 @@ describe('Android managed PDF publication', () => {
             expect(shell.beginDocument).toHaveBeenLastCalledWith(expect.objectContaining({ purpose: 'save-downloads', name: 'Scan.pdf' }));
             expect((shell.beginDocument.mock.lastCall as unknown[])[0]).not.toHaveProperty('targetUri');
 
-            // Second edit updates the exact same MediaStore URI in place with baseline witness check.
+            // Second edit targets uri[0] with baseline witness guard and adopts replacement uri[1].
             const v1Witness = (await store.documentOf(working))?.state().baseline;
             await edit(working, '%PDF-v2');
             expect(await save(working)).toMatchObject({ ok: true });
             expect(shell.beginDocument).toHaveBeenLastCalledWith(
                 expect.objectContaining({
                     purpose: 'save-downloads',
-                    targetUri: uri,
+                    targetUri: uris[0],
                     expectedWitness: v1Witness,
                 }),
             );
+            expect((await store.documentOf(working))?.state().destination).toBe(`android-downloads:${uris[1]}`);
 
-            // Reopening the source (Recent Files) inherits the MediaStore destination and keeps updating in place.
+            // Reopening the source (Recent Files) inherits the replacement URI uri[1] and targets it on the next save.
             await store.remove(working);
             const reopened = await store.cloneAsWorkingCopy(sourceRef);
+            expect((await store.documentOf(reopened))?.state().destination).toBe(`android-downloads:${uris[1]}`);
             const v2Witness = (await store.documentOf(reopened))?.state().baseline;
             await edit(reopened, '%PDF-v3');
             expect(await save(reopened)).toMatchObject({ ok: true });
             expect(shell.beginDocument).toHaveBeenLastCalledWith(
                 expect.objectContaining({
                     purpose: 'save-downloads',
-                    targetUri: uri,
+                    targetUri: uris[1],
                     expectedWitness: v2Witness,
                 }),
             );
+            expect((await store.documentOf(reopened))?.state().destination).toBe(`android-downloads:${uris[2]}`);
+
+            // Midstream failure before publish leaves the previous URI as destination and lets recovery retry against it.
+            const v3Witness = (await store.documentOf(reopened))?.state().baseline;
+            const pendingUri = 'content://media/external_primary/downloads/94';
+            const recoveredUri = 'content://media/external_primary/downloads/95';
+            shell.beginDocument.mockResolvedValueOnce({ id: 'tx-kill', uri: pendingUri });
+            shell.finishDocument.mockRejectedValueOnce(new Error('Process terminated midstream'));
+            shell.finishDocument.mockResolvedValueOnce({ ok: true });
+            await edit(reopened, '%PDF-v4');
+            expect(await save(reopened)).toMatchObject({ ok: false });
+            // Pending row is unpublished so statDocument reports exists=false during next Save's settlement.
+            shell.statDocument.mockResolvedValueOnce({ exists: false });
+            shell.beginDocument.mockResolvedValueOnce({ id: 'tx-retry', uri: recoveredUri });
+            shell.finishDocument.mockResolvedValueOnce({ ok: true, savedUri: recoveredUri, savedName: 'Scan.pdf' });
+            expect(await save(reopened)).toMatchObject({ ok: true });
+            expect(shell.beginDocument).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    purpose: 'save-downloads',
+                    targetUri: uris[2],
+                    expectedWitness: v3Witness,
+                }),
+            );
+            expect((await store.documentOf(reopened))?.state().destination).toBe(`android-downloads:${recoveredUri}`);
         } finally {
             Reflect.deleteProperty(window, 'EvbDocumentOutput');
         }

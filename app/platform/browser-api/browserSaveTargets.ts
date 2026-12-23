@@ -1,7 +1,7 @@
 import { getManagedDocuments, pdfCopyName } from '@app/utils/managedDocuments';
 import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 import { isAbortError } from '@contracts/isAbortError';
-import { contentOf, contentWitness, sameWitness } from '@document-store/contentWitness';
+import { contentOf } from '@document-store/contentWitness';
 import { type IPendingPublish, SavePublicationError } from '@document-store/documentDirectory';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
@@ -15,6 +15,7 @@ import {
     destinationFileName,
     downloadDestination,
     fileFact,
+    fileMatchesExpectedWitness,
     handleDestination,
     handleKeyOf,
     resolveFileHandle,
@@ -22,6 +23,7 @@ import {
     snapshotBlob,
     storeFileHandle,
 } from '@app/platform/browser/browserPublication';
+import { blobContentWitness } from '@app/platform/browser/browserStorePort';
 import { buildPdfSaveTypes } from '@app/platform/browser-api/browserFileAccepts';
 import { ensurePdfExtension } from '@app/platform/browser-api/browserFileName';
 import {
@@ -397,25 +399,6 @@ function isQuotaExceededError(error: unknown): boolean {
     return isRecord(error) && error.name === 'QuotaExceededError';
 }
 
-async function computeBlobContentWitness(blob: Blob): Promise<string> {
-    return contentWitness(blob.size, async (offset, length) => new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer()));
-}
-
-async function fileMatchesExpectedWitness(file: File, expectedWitness: string | null): Promise<boolean> {
-    if (!expectedWitness) {
-        return false;
-    }
-    const metaFact = fileFact(file);
-    if (!sameWitness(metaFact, expectedWitness)) {
-        return false;
-    }
-    if (!contentOf(expectedWitness)) {
-        return true;
-    }
-    const currentContent = await computeBlobContentWitness(file);
-    return sameWitness(`${metaFact} ${currentContent}`, expectedWitness);
-}
-
 async function ensureReadableBlobForSameHandleOverwrite(
     blob: Blob,
     handle: FileSystemFileHandle,
@@ -523,7 +506,7 @@ export async function savePdfAsFromWorkingCopy(
         // baseline; bind a streaming content-v2 witness from the captured input bytes so
         // the pre-publish conflict check catches same-size/same-mtime external edits.
         if (expectedSameHandleWitness && !contentOf(expectedSameHandleWitness)) {
-            expectedSameHandleWitness = `${expectedSameHandleWitness} ${await computeBlobContentWitness(input)}`;
+            expectedSameHandleWitness = `${expectedSameHandleWitness} ${await blobContentWitness(input)}`;
         }
     }
     const publishRevisionToken = workingCopyRevision ? workingCopyRevision.token : expected.token;
