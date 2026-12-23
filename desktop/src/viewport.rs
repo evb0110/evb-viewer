@@ -8389,4 +8389,167 @@ mod tests {
             "scan preview loading must not draw a second ProgressBar under the spinner"
         );
     }
+
+    #[gpui::test]
+    fn class3_focus_rings_have_unclipped_clearance_across_surfaces_scales_themes_and_locales(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::catalog::{LANGUAGES, Strings, language};
+        use crate::ui::tokens;
+
+        // Pick the language with the longest translated UI labels from LANGUAGES.
+        let longest_code = LANGUAGES
+            .iter()
+            .enumerate()
+            .max_by_key(|(ix, _)| {
+                let s = Strings::new(*ix);
+                s.text("settings.title").len()
+                    + s.text("pageNumbering.numberPages").len()
+                    + s.text("ocr.languagePicker.groups.installed").len()
+                    + s.text("annotations.drawThickness").len()
+            })
+            .expect("LANGUAGES non-empty")
+            .1
+            .0;
+
+        let matrix = [
+            (1.0_f32, false, "en"),
+            (1.25_f32, true, "en"),
+            (1.5_f32, false, longest_code),
+        ];
+
+        // 1. Settings page across scales, themes, and locales.
+        let options = tab::tests::test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::workspace::session::install(
+                None,
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1280.0, 800.0),
+                cx,
+            );
+        });
+        let (settings_view, settings_cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(options.clone(), "tab-class3-settings".into(), window, cx);
+            viewer.open_settings_page(window, cx);
+            viewer
+        });
+        settings_cx.simulate_resize(size(px(1280.0), px(800.0)));
+        for (scale, dark, lang_code) in matrix {
+            settings_cx.update(|window, cx| {
+                cx.update_global::<Settings, _>(|settings, _| {
+                    settings.active.dark = dark;
+                    settings.active.strings = Strings::new(language(lang_code));
+                    settings.active.set_scale_override_for_test(Some(scale));
+                });
+                settings_view.update(cx, |_, cx| cx.notify());
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            let ring = px(tokens::FOCUS_RING_WIDTH * scale);
+            let grid = settings_cx
+                .debug_bounds("settings-grid")
+                .expect("settings-grid");
+            let general = settings_cx
+                .debug_bounds("settings-section-general")
+                .expect("settings-section-general");
+            assert!(
+                general.left() - grid.left() >= ring && grid.right() - general.right() >= ring,
+                "settings-grid must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: grid={grid:?} general={general:?}"
+            );
+        }
+        let _ = settings_view;
+
+        // 2. Sidebar Annotations panel + inspector + Pages numbering form at 100%, 125%, 150%.
+        let (dir, view, cx) = tab::tests::editable_tab("class3-sidebar-ocr", cx);
+        cx.simulate_resize(size(px(1280.0), px(800.0)));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut meta = edits.metadata().clone();
+                meta.labels = Some(crate::history::metadata::normalize(
+                    &[],
+                    viewer.pages().len() as u32,
+                ));
+                edits.set_metadata(meta).unwrap();
+                viewer.commit_edits(edits, cx);
+            });
+        });
+        for (scale, dark, lang_code) in matrix {
+            let ring = px(tokens::FOCUS_RING_WIDTH * scale);
+            cx.update(|window, cx| {
+                cx.update_global::<Settings, _>(|settings, _| {
+                    settings.active.dark = dark;
+                    settings.active.strings = Strings::new(language(lang_code));
+                    settings.active.set_scale_override_for_test(Some(scale));
+                });
+                view.update(cx, |viewer, cx| {
+                    if viewer.tab.sidebar.as_ref().is_none_or(|s| !s.open) {
+                        viewer.toggle_sidebar(window, cx);
+                    }
+                    viewer.show_sidebar_panel(tab::Panel::Annotations, window, cx);
+                    viewer.arm(editor::Tool::Draw, cx);
+                });
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            let panel = cx
+                .debug_bounds("annotations-panel")
+                .expect("annotations-panel");
+            let tools = cx
+                .debug_bounds("annotations-tools-slot")
+                .expect("annotations-tools-slot");
+            assert!(
+                tools.left() - panel.left() >= ring && panel.right() - tools.right() >= ring,
+                "annotations-panel must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: panel={panel:?} tools={tools:?}"
+            );
+            let inspector = cx
+                .debug_bounds("annotation-inspector-body")
+                .expect("annotation-inspector-body");
+            let content = cx
+                .debug_bounds("annotation-inspector-content")
+                .expect("annotation-inspector-content");
+            assert!(
+                content.left() - inspector.left() >= ring
+                    && inspector.right() - content.right() >= ring
+                    && content.top() - inspector.top() >= ring,
+                "annotation-inspector-body must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: inspector={inspector:?} content={content:?}"
+            );
+
+            // Switch to Pages panel and open Number Pages form.
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.show_sidebar_panel(tab::Panel::Pages, window, cx);
+                    if viewer
+                        .tab
+                        .sidebar
+                        .as_ref()
+                        .is_none_or(|s| !s.numbering_open)
+                    {
+                        viewer.toggle_sidebar_numbering(cx);
+                    }
+                });
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            let num_body = cx
+                .debug_bounds("sidebar-number-pages-body")
+                .expect("sidebar-number-pages-body");
+            let num_form = cx
+                .debug_bounds("sidebar-number-pages-form")
+                .expect("sidebar-number-pages-form");
+            assert!(
+                num_form.left() - num_body.left() >= ring
+                    && num_body.right() - num_form.right() >= ring
+                    && num_form.top() - num_body.top() >= ring,
+                "sidebar-number-pages-body must clear {ring:?} at scale={scale} dark={dark} lang={lang_code}: body={num_body:?} form={num_form:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

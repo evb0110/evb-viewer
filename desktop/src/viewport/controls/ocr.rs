@@ -1784,13 +1784,10 @@ impl Viewer {
                     }
 
                     // Bounded scrollable available list with real Checkboxes and muted codes.
-                    let mut available = div()
-                        .id("ocr-language-available")
+                    let mut available = ui::focus_ring_scroll_y("ocr-language-available", scale)
                         .debug_selector(|| "ocr-language-available".into())
-                        .flex()
-                        .flex_col()
                         .max_h(pad(tokens::OCR_LANGUAGE_LIST_HEIGHT + tokens::SPACE_19XL))
-                        .overflow_y_scroll();
+                        .when(at_limit, |el| el.pt(ui::focus_ring_bleed(scale)));
                     let mut any = false;
                     let subtle_hover = rgba(palette.chrome_subtle_hover);
                     for (group, heading_key) in [

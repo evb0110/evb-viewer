@@ -1081,6 +1081,7 @@ impl Viewer {
                 .when(!fill_height, |d| {
                     d.max_h(window.viewport_size().height * 0.5)
                 })
+                .py(ui::focus_ring_bleed(scale))
                 .overflow_y_scroll()
                 .track_scroll(&page.scroll);
 

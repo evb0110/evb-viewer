@@ -1863,6 +1863,7 @@ impl Viewer {
         }
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
+        let scale = active.scale();
         let strings = active.strings.clone();
         let opening_page = doc
             .edits
@@ -1960,15 +1961,15 @@ impl Viewer {
                             .flex_col()
                             .min_h_0()
                             .child(
-                                div()
-                                    .id("sidebar-number-pages-body")
-                                    .flex()
-                                    .flex_col()
-                                    .min_h_0()
-                                    .px_1()
-                                    .overflow_y_scroll()
+                                crate::ui::focus_ring_scroll_y("sidebar-number-pages-body", scale)
+                                    .debug_selector(|| "sidebar-number-pages-body".into())
+                                    .pt(crate::ui::focus_ring_bleed(scale))
                                     .track_scroll(&scroll)
-                                    .child(form),
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "sidebar-number-pages-form".into())
+                                            .child(form),
+                                    ),
                             )
                             .child(scroll_hint(scroll.clone(), theme.muted)),
                     )

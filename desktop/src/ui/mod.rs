@@ -88,6 +88,35 @@ pub(crate) fn navigation_cursor<E: gpui::Styled>(element: E) -> E {
     element.cursor_pointer()
 }
 
+/// Outward clearance needed inside a clipping or scrolling container so a focused
+/// child's `FOCUS_RING_WIDTH` box-shadow ring is never cut off on any edge.
+pub fn focus_ring_bleed(scale: f32) -> gpui::Pixels {
+    px((tokens::FOCUS_RING_WIDTH * scale.max(1.0)).ceil() + 1.0)
+}
+
+/// Vertical scroll container that preserves focus-ring clearance on its left, right,
+/// and bottom edges by bleeding outward into its parent's padding by
+/// [`focus_ring_bleed`] and padding back inward by the same amount, keeping child
+/// controls aligned with siblings outside the scroll region.
+pub fn focus_ring_scroll_y(
+    id: impl Into<gpui::ElementId>,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::{InteractiveElement as _, StatefulInteractiveElement as _, Styled as _};
+    let bleed = focus_ring_bleed(scale);
+    gpui::div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .min_h_0()
+        .mx(-bleed)
+        .px(bleed)
+        .pb(bleed)
+        .overflow_hidden()
+        .overflow_y_scroll()
+}
+
 /// The library's window root. Its overlays (dialogs, popovers, toasts) need
 /// it as each window's root view.
 pub type Root = gpui_component::Root;
