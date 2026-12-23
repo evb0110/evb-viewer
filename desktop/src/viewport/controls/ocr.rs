@@ -167,7 +167,14 @@ pub(in crate::viewport) struct OcrDialog {
     /// Whether the user has started keyboard navigation on the current page.
     /// Keeps the initial open state visually calm (no focus ring until Tab/Arrows).
     keyboard_nav: bool,
+    pub(super) inventory_loading: crate::viewport::DelayedLoading,
     _changes: Vec<Subscription>,
+}
+
+impl OcrDialog {
+    pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Viewer>) {
+        self.inventory_loading.active(self.states.is_none(), cx);
+    }
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -284,6 +291,7 @@ impl Viewer {
                 announce_result: false,
                 refusal: None,
                 keyboard_nav: false,
+                inventory_loading: crate::viewport::DelayedLoading::default(),
                 _changes: changes,
             })),
             window,
@@ -1495,29 +1503,31 @@ impl Viewer {
 
                 let downloads = form.download_count(&state);
                 if states.is_none() {
-                    footer_leading = Some(
-                        div()
-                            .id("ocr-download-status")
-                            .role(Role::Status)
-                            .flex()
-                            .items_center()
-                            .gap(pad(tokens::SPACE_LG))
-                            .min_w_0()
-                            .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                            .text_color(theme.muted)
-                            .child(crate::ui::motion::icon(
-                                "ph:circle-notch",
-                                pad(tokens::ICON_SIZE_SM),
-                                theme.muted,
-                            ))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .whitespace_normal()
-                                    .child(t("ocr.languagePicker.inventoryLoading")),
-                            )
-                            .into_any_element(),
-                    );
+                    if ocr.inventory_loading.is_shown() {
+                        footer_leading = Some(
+                            div()
+                                .id("ocr-download-status")
+                                .role(Role::Status)
+                                .flex()
+                                .items_center()
+                                .gap(pad(tokens::SPACE_LG))
+                                .min_w_0()
+                                .text_size(pad(tokens::TEXT_SIZE_KICKER))
+                                .text_color(theme.muted)
+                                .child(crate::ui::motion::icon(
+                                    "ph:circle-notch",
+                                    pad(tokens::ICON_SIZE_SM),
+                                    theme.muted,
+                                ))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .child(t("ocr.languagePicker.inventoryLoading")),
+                                )
+                                .into_any_element(),
+                        );
+                    }
                 } else if downloads > 0 {
                     let packs = strings
                         .count("ocr.languagePicker.packs", downloads)
@@ -1577,14 +1587,16 @@ impl Viewer {
                         )));
 
                 if states.is_none() {
-                    body = body.child(
-                        div()
-                            .py(pad(tokens::SPACE_9XL))
-                            .text_center()
-                            .text_size(pad(tokens::TEXT_SIZE_META))
-                            .text_color(theme.muted)
-                            .child(t("ocr.languagePicker.inventoryLoading")),
-                    );
+                    if ocr.inventory_loading.is_shown() {
+                        body = body.child(
+                            div()
+                                .py(pad(tokens::SPACE_9XL))
+                                .text_center()
+                                .text_size(pad(tokens::TEXT_SIZE_META))
+                                .text_color(theme.muted)
+                                .child(t("ocr.languagePicker.inventoryLoading")),
+                        );
+                    }
                     footer_buttons.push(
                         FooterAction::new(Act::EditorCancel, ButtonKind::Ghost, t("common.cancel"))
                             .leading(),

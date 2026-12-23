@@ -356,68 +356,9 @@ enum Source {
     Djvu(Djvu),
 }
 
-/// Shared reveal delay for loading indicators across opening, search,
-/// annotations, bookmarks, text review, and scan preview. Fast operations
-/// finishing within 300 ms never flash a loading indicator.
-pub(crate) const LOADING_REVEAL_DELAY: Duration = Duration::from_millis(300);
-
 #[cfg(test)]
-thread_local! {
-    /// Set by a test whose readers send no tiles, so that a slow machine shows no indicator.
-    pub(crate) static NO_LOADING_INDICATORS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[derive(Default)]
-pub(crate) struct DelayedLoading {
-    since: Option<Instant>,
-    _timer: Option<Task<()>>,
-}
-
-impl DelayedLoading {
-    /// Updates whether the surface is currently loading and returns `true`
-    /// only once it has been loading continuously for at least
-    /// `LOADING_REVEAL_DELAY`. Arms a single wakeup timer on entry so the
-    /// indicator appears cleanly if loading exceeds 300 ms.
-    pub(crate) fn active<T: 'static>(&mut self, loading: bool, cx: &mut Context<T>) -> bool {
-        if !loading {
-            self.clear();
-            return false;
-        }
-        let since = *self.since.get_or_insert_with(Instant::now);
-        if self.is_shown() {
-            self._timer = None;
-            return true;
-        }
-        if self._timer.is_none() {
-            let remaining = LOADING_REVEAL_DELAY.saturating_sub(since.elapsed());
-            self._timer = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(remaining).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            }));
-        }
-        false
-    }
-
-    pub(crate) fn is_shown(&self) -> bool {
-        #[cfg(test)]
-        if NO_LOADING_INDICATORS.get() {
-            return false;
-        }
-        self.since
-            .is_some_and(|since| since.elapsed() >= LOADING_REVEAL_DELAY)
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.since = None;
-        self._timer = None;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn force_elapsed_for_test(&mut self, elapsed: Duration) {
-        self.since = Instant::now().checked_sub(elapsed).or(Some(Instant::now()));
-        self._timer = None;
-    }
-}
+pub(crate) use crate::ui::motion::NO_LOADING_INDICATORS;
+pub(crate) use crate::ui::motion::{DelayedLoading, LOADING_REVEAL_DELAY};
 
 impl Source {
     fn unavailable(&self, page: usize) -> bool {
@@ -824,6 +765,8 @@ pub struct Viewer {
     /// Shared 300 ms reveal-delay trackers so fast loads and saves never flash indicators.
     opening_delay: DelayedLoading,
     busy_loading: DelayedLoading,
+    tab_busy_loading: DelayedLoading,
+    search_loading: DelayedLoading,
     notes_loading: DelayedLoading,
     bookmarks_loading: DelayedLoading,
     review_loading: DelayedLoading,
@@ -984,6 +927,8 @@ impl Viewer {
             drawn_place: Default::default(),
             opening_delay: DelayedLoading::default(),
             busy_loading: DelayedLoading::default(),
+            tab_busy_loading: DelayedLoading::default(),
+            search_loading: DelayedLoading::default(),
             notes_loading: DelayedLoading::default(),
             bookmarks_loading: DelayedLoading::default(),
             review_loading: DelayedLoading::default(),
@@ -4471,15 +4416,32 @@ impl Viewer {
             && (matches!(self.status, Status::Opening) || application::pending(cx) > 0)
     }
 
+    pub(crate) fn tab_busy_active(&self, cx: &gpui::App) -> bool {
+        self.shared().is_some_and(|shared| {
+            let doc = shared.read(cx);
+            doc.saving || doc.paging || doc.correcting || doc.ocr.active()
+        })
+    }
+
+    pub(crate) fn tab_busy_shown(&self, cx: &gpui::App) -> bool {
+        self.tab_busy_active(cx) && self.tab_busy_loading.is_shown()
+    }
+
     /// Keeps the shared 300 ms loading-indicator reveal timers synchronized
-    /// across opening, busy work and scan preview so fast loads never flash.
+    /// across opening, busy work, search, dialogs and scan preview so fast loads never flash.
     pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
         let opening_active = self.opening_active(cx);
         self.opening_delay.active(opening_active, cx);
         let busy_active = self.raw_busy_or_saving(cx);
         self.busy_loading.active(busy_active, cx);
+        let tab_busy = self.tab_busy_active(cx);
+        self.tab_busy_loading.active(tab_busy, cx);
+        let searching = self.found().is_some_and(|found| found.searching);
+        self.search_loading.active(searching, cx);
         let scan_pending = self.scan_preview_pending();
         self.scan_loading.active(scan_pending, cx);
+        self.sync_dialog_loading_delays(cx);
+        crate::assistant::runtime::sync_checking_delay(cx);
     }
 
     fn zoom_label(&self) -> String {
@@ -8369,5 +8331,62 @@ mod tests {
             "Settings page must stay painted behind a modal dialog scrim instead of blanking to grey"
         );
         let _ = view;
+    }
+
+    #[gpui::test]
+    fn class2_loading_marks_obey_300ms_delay_and_never_duplicate(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        // 1. DelayedLoading stays hidden before 300ms, shows at 300ms, and obeys NO_LOADING_INDICATORS.
+        let mut delay = DelayedLoading::default();
+        assert!(!delay.is_shown());
+        delay.force_elapsed_for_test(LOADING_REVEAL_DELAY - Duration::from_millis(1));
+        assert!(!delay.is_shown());
+        delay.force_elapsed_for_test(LOADING_REVEAL_DELAY);
+        assert!(delay.is_shown());
+        NO_LOADING_INDICATORS.set(true);
+        assert!(!delay.is_shown());
+        NO_LOADING_INDICATORS.set(false);
+        assert!(delay.is_shown());
+
+        // 2. Search loading and tab_busy_shown stay hidden before 300ms and show at 300ms.
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.sync_loading_delays(cx);
+            assert!(!viewer.search_loading.is_shown());
+            assert!(!viewer.tab_busy_shown(cx));
+            viewer.search_loading.active(true, cx);
+            assert!(!viewer.search_loading.is_shown());
+            viewer
+                .search_loading
+                .force_elapsed_for_test(LOADING_REVEAL_DELAY);
+            assert!(viewer.search_loading.is_shown());
+        });
+
+        // 3. Scan preview loading stays hidden before 300ms and never renders a second ProgressBar under the spinner.
+        let (_dir, view, cx) = tab::tests::editable_tab("class2-scan-loading", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan_loading.clear();
+                viewer.scan_loading.active(true, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("scan-preview-loading").is_none(),
+            "scan preview loading must stay plain before 300ms"
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer
+                    .scan_loading
+                    .force_elapsed_for_test(LOADING_REVEAL_DELAY);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("scan-preview-loading-progress").is_none(),
+            "scan preview loading must not draw a second ProgressBar under the spinner"
+        );
     }
 }

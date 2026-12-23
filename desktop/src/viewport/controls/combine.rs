@@ -1440,16 +1440,8 @@ impl Viewer {
                 .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(primary_fg)
-                .when(running, |b| {
-                    b.child(ui::motion::icon(
-                        "ph:circle-notch",
-                        px(15.0 * scale),
-                        primary_fg,
-                    ))
-                })
-                .when(!running, |b| {
-                    b.children(icon_svg("ph:stack-plus", 15.0 * scale, primary_fg))
-                })
+                // `combine-progress` owns the single combining progress mark; keep the disabled button static.
+                .children(icon_svg("ph:stack-plus", 15.0 * scale, primary_fg))
                 .child(primary_label);
             if running || page.saving_pending {
                 primary_btn = primary_btn

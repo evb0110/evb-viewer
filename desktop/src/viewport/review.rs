@@ -609,7 +609,7 @@ impl Viewer {
         if self.review_view_stale(cx) {
             self.review.key = None;
             self.review.state = State::Loading;
-            self.review.loading = true;
+            self.review.loading = false;
             self.review.active = None;
             self.review._changes.clear();
             self.review._load = None;

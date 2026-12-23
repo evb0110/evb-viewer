@@ -3836,12 +3836,8 @@ impl WorkspaceWindow {
             }
             let moving = self.moving(tab);
             let unsaved = reader.unsaved(cx);
-            // Stable's busy mark: another tab's document is being written or read as a whole.
-            let busy = !shown
-                && reader.shared().is_some_and(|shared| {
-                    let doc = shared.read(cx);
-                    doc.saving || doc.paging || doc.correcting || doc.ocr.active()
-                });
+            // Stable's busy mark: another tab's document is being written or read as a whole (after 300 ms).
+            let busy = !shown && reader.tab_busy_shown(cx);
             let working = crate::assistant::runtime::working(tab, reader, cx);
             let mut label = if moving {
                 format!("{title} · {}", strings.text("tabs.moving"))

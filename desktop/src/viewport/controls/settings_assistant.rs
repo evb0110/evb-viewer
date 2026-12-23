@@ -516,7 +516,14 @@ fn mcp_presentation(enabled: bool, theme: Theme, dark: bool, cx: &App) -> McpPre
 
     let (icon, icon_color) = match kind {
         McpStatusKind::Configured => ("ph:check-circle", theme.success),
-        McpStatusKind::Starting => ("ph:circle-notch", theme.dimmed),
+        McpStatusKind::Starting => (
+            if assistant.is_some_and(|a| a.checking_delay.is_shown()) {
+                "ph:circle-notch"
+            } else {
+                "ph:dots-three"
+            },
+            theme.dimmed,
+        ),
         McpStatusKind::Disabled => ("ph:chat-circle-dots", theme.dimmed),
         McpStatusKind::Error => ("ph:warning-circle", theme.error),
         McpStatusKind::Missing | McpStatusKind::Mismatched | McpStatusKind::CodexMissing => {
@@ -905,6 +912,7 @@ fn render_assistant_band(
     let open_add = act(state, |s, window, cx| s.open_add(window, cx));
     let open_add_header = open_add.clone();
 
+    let spin_checking = runtime::checking_indicator_shown(cx);
     let providers_header = div()
         .id("settings-assistant-providers-header")
         .flex()
@@ -945,7 +953,7 @@ fn render_assistant_band(
         .child(compact_button(
             "settings-assistant-refresh-all",
             ButtonLook::Ghost,
-            Some(if any_checking {
+            Some(if any_checking && spin_checking {
                 "ph:circle-notch"
             } else {
                 "ph:arrows-clockwise"
@@ -1645,10 +1653,11 @@ fn render_status_section(
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
     let refresh_instance = instance.clone();
+    let spin_checking = runtime::checking_indicator_shown(cx);
     let refresh = compact_button(
         "settings-provider-refresh",
         ButtonLook::Outline,
-        Some(if checking {
+        Some(if checking && spin_checking {
             "ph:circle-notch"
         } else {
             "ph:arrows-clockwise"

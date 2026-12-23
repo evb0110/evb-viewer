@@ -226,6 +226,8 @@ pub(in crate::viewport) struct OptimizeDialog {
     dpi_field: Entity<NumberField>,
     quality_slider: Entity<Slider>,
     preview_page_select: Entity<Select<u32>>,
+    pub(super) inspect_loading: crate::viewport::DelayedLoading,
+    pub(super) preview_loading: crate::viewport::DelayedLoading,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -352,8 +354,16 @@ impl OptimizeDialog {
             dpi_field,
             quality_slider,
             preview_page_select,
+            inspect_loading: crate::viewport::DelayedLoading::default(),
+            preview_loading: crate::viewport::DelayedLoading::default(),
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Viewer>) {
+        self.inspect_loading.active(self.inspection.is_none(), cx);
+        let preview_active = self.preview.as_ref().is_some_and(|p| p.loading);
+        self.preview_loading.active(preview_active, cx);
     }
 
     pub(super) fn running(&self) -> bool {
@@ -1793,6 +1803,7 @@ impl Viewer {
         body = body.child(render_summary_header(
             &file_name,
             dialog.inspection.as_ref(),
+            dialog.inspect_loading.is_shown(),
             &strings,
             theme,
             scale,
@@ -3251,8 +3262,9 @@ impl Viewer {
             stage = stage.child(figure);
         }
 
+        let show_preview_loading = dialog.preview_loading.is_shown();
         match &preview.status {
-            PreviewStatus::Loading => {
+            PreviewStatus::Loading if show_preview_loading => {
                 stage = stage.child(
                     div()
                         .id("optimize-preview-loading")
@@ -3272,6 +3284,7 @@ impl Viewer {
                         .child(strings.text("optimizePdf.preview.loading").to_owned()),
                 );
             }
+            PreviewStatus::Loading => {}
             PreviewStatus::Unavailable => {
                 stage = stage.child(
                     div()
@@ -3294,6 +3307,23 @@ impl Viewer {
                         .child(strings.text("optimizePdf.preview.unavailable").to_owned()),
                 );
             }
+            PreviewStatus::Ready { .. } if preview.loading && show_preview_loading => {
+                stage = stage.child(
+                    div()
+                        .id("optimize-preview-refresh-bar")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .child(
+                            ProgressBar::new(
+                                "optimize-preview-refresh-progress",
+                                strings.text("optimizePdf.preview.loading").to_owned(),
+                            )
+                            .variant(ui::ProgressBarVariant::Edge),
+                        ),
+                );
+            }
             PreviewStatus::Ready { .. } => {}
         }
 
@@ -3314,6 +3344,7 @@ impl Viewer {
 fn render_summary_header(
     file_name: &str,
     inspection: Option<&Option<Inspection>>,
+    show_inspecting: bool,
     strings: &Strings,
     theme: Theme,
     scale: f32,
@@ -3368,16 +3399,19 @@ fn render_summary_header(
                 .flex()
                 .flex_wrap()
                 .items_center()
+                .min_h(s(tokens::TEXT_SIZE_KICKER * tokens::LINE_HEIGHT_BODY))
                 .gap(s(tokens::SPACE_SM))
                 .text_size(s(tokens::TEXT_SIZE_KICKER))
                 .line_height(relative(tokens::LINE_HEIGHT_BODY))
                 .text_color(theme.muted)
-                .child(crate::ui::motion::icon(
-                    "ph:circle-notch",
-                    s(tokens::ICON_SIZE_XS),
-                    theme.dimmed,
-                ))
-                .child(strings.text("optimizePdf.summary.inspecting").to_owned())
+                .when(show_inspecting, |el| {
+                    el.child(crate::ui::motion::icon(
+                        "ph:circle-notch",
+                        s(tokens::ICON_SIZE_XS),
+                        theme.dimmed,
+                    ))
+                    .child(strings.text("optimizePdf.summary.inspecting").to_owned())
+                })
                 .into_any_element(),
         ),
         Some(None) => Some(

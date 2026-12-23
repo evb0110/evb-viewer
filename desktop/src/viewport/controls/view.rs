@@ -483,11 +483,8 @@ impl Viewer {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let primary_w = (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round();
         let trigger_w = (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round();
-        let icon_name = if focus.saving {
-            "ph:circle-notch"
-        } else {
-            "ph:floppy-disk"
-        };
+        // Status bar owns the single Save loading mark; the toolbar button stays disabled with its floppy icon.
+        let icon_name = "ph:floppy-disk";
         let primary_ink = if focus.save_failed {
             theme.error
         } else if focus.dirty {

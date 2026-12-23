@@ -1506,7 +1506,11 @@ fn render_picker_content(
             .and_then(|inst| cx.global::<Assistant>().catalogs.get(&inst.id))
             .cloned();
         match catalog_state {
-            Some(Catalog::Checking) if !snapshot.is_searching && snapshot.tab != FAVORITES_TAB => {
+            Some(Catalog::Checking)
+                if !snapshot.is_searching
+                    && snapshot.tab != FAVORITES_TAB
+                    && runtime::checking_indicator_shown(cx) =>
+            {
                 list_box = list_box.child(
                     div()
                         .id("assistant-picker-checking")

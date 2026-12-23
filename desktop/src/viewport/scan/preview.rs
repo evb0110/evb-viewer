@@ -2487,8 +2487,8 @@ impl Viewer {
                 .p(px(tokens::SPACE_9XL * scale))
                 .child(main_canvas)
                 .children(caption)
-                // Top 2px accent progress bar while refreshing over a retained frame (no layout shift).
-                .when(pending, |el| {
+                // Top 2px accent progress bar while refreshing over a retained frame (after 300 ms, no layout shift).
+                .when(pending && self.scan_loading.is_shown(), |el| {
                     el.child(
                         div()
                             .id("scan-preview-refresh-bar")
@@ -2633,7 +2633,7 @@ impl Viewer {
                         ),
                 )
                 .into_any_element()
-        } else {
+        } else if self.scan_loading.is_shown() {
             let loading_text = if self.scan.shown.is_some() {
                 fill(
                     strings.text("scanCleanup.preview.loadingPage"),
@@ -2644,6 +2644,7 @@ impl Viewer {
             };
             div()
                 .id("scan-preview-loading")
+                .debug_selector(|| "scan-preview-loading".into())
                 .role(Role::Status)
                 .flex()
                 .flex_col()
@@ -2663,15 +2664,9 @@ impl Viewer {
                         .text_color(theme.muted)
                         .child(loading_text),
                 )
-                .child(
-                    ProgressBar::new(
-                        "scan-preview-loading-progress",
-                        strings.text("scanCleanup.preview.loading").to_owned(),
-                    )
-                    .variant(ProgressBarVariant::Inline)
-                    .width(px(160.0 * scale)),
-                )
                 .into_any_element()
+        } else {
+            div().flex_1().into_any_element()
         };
 
         let stage_top_pad = if reserve_size_banner {
