@@ -2612,3 +2612,167 @@ fn cleared_manual_crop_and_reincluded_page_match_plain_output(
     fs::remove_dir_all(&base_dir)?;
     Ok(())
 }
+
+#[test]
+fn a_preview_reads_the_content_of_no_other_page() -> Result<(), Box<dyn std::error::Error>> {
+    use std::cell::Cell;
+
+    struct CountingHost {
+        files: Files,
+        read: Cell<usize>,
+    }
+    impl Host for CountingHost {
+        fn input_len(&self, i: usize) -> io::Result<u64> {
+            self.files.input_len(i)
+        }
+        fn read_at(&self, i: usize, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            self.read.set(self.read.get() + buf.len());
+            self.files.read_at(i, offset, buf)
+        }
+        fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
+            self.files.create(name)
+        }
+        fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+            self.files.scratch(name)
+        }
+        fn rename(&self, a: &str, b: &str) -> io::Result<()> {
+            self.files.rename(a, b)
+        }
+        fn remove(&self, name: &str) -> io::Result<()> {
+            self.files.remove(name)
+        }
+        fn progress(&self, c: u32, t: u32) -> io::Result<()> {
+            self.files.progress(c, t)
+        }
+        fn workers(&self) -> usize {
+            self.files.workers()
+        }
+    }
+
+    const CONTENT: usize = 2 << 20;
+    let dir = std::env::temp_dir().join(format!("scan-preview-reads-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let bytes_read = |pages: usize, stage: PreviewStage| {
+        let page = (
+            200.,
+            300.,
+            format!("20 20 100 200 re f\n{}", " ".repeat(CONTENT)),
+        );
+        let src = dir.join(format!("{pages}-pages.pdf"));
+        fs::write(&src, build_vector_pages_pdf(&vec![page; pages]))?;
+        let host = CountingHost {
+            files: Files {
+                dir: dir.clone(),
+                src,
+            },
+            read: Cell::new(0),
+        };
+        convert(
+            &host,
+            &ConvertOptions {
+                settings: serde_json::json!({
+                    "layoutMode": "force-single",
+                    "outputMode": "color",
+                    "crop": true,
+                    "matchPageSize": true,
+                    "pageOverrides": {}
+                }),
+                preview: Some(2),
+                preview_stage: Some(stage),
+                preview_dpi: Some(36),
+                ..Default::default()
+            },
+        )?;
+        Ok::<_, Box<dyn std::error::Error>>(host.read.get())
+    };
+    for stage in [PreviewStage::Raw, PreviewStage::Cleaned] {
+        let (short, long) = (bytes_read(2, stage)?, bytes_read(8, stage)?);
+        assert!(
+            long < short + CONTENT,
+            "{stage:?}: 2 pages read {short} bytes, 8 pages {long}"
+        );
+    }
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn a_preview_scales_the_margins_of_an_oversized_72_dpi_sheet(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    let small = make_lined_pgm(200, 300);
+    let oversized = make_lined_pgm(1000, 1500);
+    let page = |data, width_points, height_points| PageSpec::Image {
+        page_size: Some(PdfPageSize {
+            width_points,
+            height_points,
+        }),
+        placement: None,
+        rotation_degrees: 0,
+        image: ImageSpec {
+            source: InputSource::Bytes {
+                file_name: "page.pgm",
+                data,
+            },
+            compression: ImageCompression::Auto,
+            processing: ImageProcessing::None,
+            size_guardrail: None,
+        },
+        frames: FramePolicy::ExactlyOne,
+    };
+    let dir = std::env::temp_dir().join(format!("scan-preview-dpi-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("scan.pdf");
+    fs::write(
+        &src,
+        write_pdf(
+            Vec::new(),
+            [page(&small, 48., 72.), page(&oversized, 1000., 1500.)],
+            &PdfBuildOptions::default(),
+            |_| {},
+        )?,
+    )?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    // Margins on an oversized 72 dpi scan are drawn at 300 dpi, so the 5 mm on
+    // each side of the 800x1200 box count for 300/72 as much. There is no record
+    // of the sheet, only its own content says what it was scanned at.
+    let review = convert(
+        &host,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": "force-single",
+                "outputMode": "grayscale",
+                "crop": true,
+                "matchPageSize": true,
+                "marginsMm": { "leftMm": 5, "topMm": 5, "rightMm": 5, "bottomMm": 5 },
+                "pageOverrides": { "2": { "manualContentBoxes": { "full": {
+                    "xNormalized": 0.1, "yNormalized": 0.1,
+                    "widthNormalized": 0.8, "heightNormalized": 0.8,
+                    "rotationDegrees": 0
+                } } } }
+            }),
+            preview: Some(1),
+            preview_stage: Some(PreviewStage::Cleaned),
+            preview_dpi: Some(72),
+            ..Default::default()
+        },
+    )?
+    .matched_size_review
+    .expect("the boxed sheet sizes the canvas");
+    let (w, h) = (
+        review["targetWidthPoints"].as_f64().unwrap(),
+        review["targetHeightPoints"].as_f64().unwrap(),
+    );
+    let margins = 10. * 300. / 25.4;
+    assert!(
+        (w - 800. - margins).abs() < 0.5 && (h - 1200. - margins).abs() < 0.5,
+        "{w}x{h}"
+    );
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
