@@ -446,6 +446,49 @@ pub fn clamp_panel_width(value: Option<f64>, min: f64, max: f64, default: f64) -
     }
 }
 
+/// `defaultViewerPrompt` in Next's `settings.json`: tracks interactive profile starts and
+/// "Not Now" toast dismissals (time and count) beside `suppressDefaultViewerPrompt`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DefaultViewerPromptState {
+    pub starts: u32,
+    pub dismissals: u32,
+    pub last_dismissed_at_ms: Option<i64>,
+}
+
+impl DefaultViewerPromptState {
+    fn from_json(value: &Value) -> Self {
+        let Some(obj) = value.as_object() else {
+            return Self::default();
+        };
+        let starts = obj
+            .get("starts")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        let dismissals = obj
+            .get("dismissals")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        let last_dismissed_at_ms = obj.get("lastDismissedAtMs").and_then(Value::as_i64);
+        Self {
+            starts,
+            dismissals,
+            last_dismissed_at_ms,
+        }
+    }
+
+    fn to_json(self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("starts".to_owned(), self.starts.into());
+        obj.insert("dismissals".to_owned(), self.dismissals.into());
+        if let Some(ts) = self.last_dismissed_at_ms {
+            obj.insert("lastDismissedAtMs".to_owned(), ts.into());
+        }
+        Value::Object(obj)
+    }
+}
+
 #[derive(Clone)]
 #[allow(
     dead_code,
@@ -482,6 +525,10 @@ pub struct Preferences {
     pub agent_mcp: bool,
     /// `suppressUnencryptedSaveNotice`: skip confirmation before saving decrypted PDFs (M18).
     pub suppress_unencrypted_save_notice: bool,
+    /// `suppressDefaultViewerPrompt`: never ask again to set EVB Viewer Next as default.
+    pub suppress_default_viewer_prompt: bool,
+    /// `defaultViewerPrompt`: start count plus dismissal count and timestamp for the default-app offer.
+    pub default_viewer_prompt: DefaultViewerPromptState,
     /// `penTabletMode`: pen draws while mouse selects (A7).
     pub pen_tablet_mode: bool,
     /// `annotationKeepActive`: keep the armed annotation tool active after creating an annotation.
@@ -578,6 +625,10 @@ impl Preferences {
             assistant: data["assistantPanelEnabled"] == true,
             agent_mcp: data["agentMcpEnabled"] == true,
             suppress_unencrypted_save_notice: data["suppressUnencryptedSaveNotice"] == true,
+            suppress_default_viewer_prompt: data["suppressDefaultViewerPrompt"] == true,
+            default_viewer_prompt: DefaultViewerPromptState::from_json(
+                &data["defaultViewerPrompt"],
+            ),
             pen_tablet_mode: data["penTabletMode"] == true,
             annotation_keep_active: data["annotationKeepActive"] == true,
             pen_pressure: data["penPressure"]
@@ -708,9 +759,9 @@ impl Preferences {
 #[derive(Clone)]
 pub struct UpdateEdit(pub ReleaseTag);
 
-/// Typed edits for every Stable preference Next keeps in `settings.json` (C8 storage PR,
-/// handoff 4). Excludes `suppressDefaultViewerPrompt`, `usageCountEnabled` (D29), and
-/// `clientDiagnosticsPreference` (W13, section 5).
+/// Typed edits for preferences Next keeps in `settings.json` (C8 storage PR,
+/// handoff 4). Excludes `usageCountEnabled` (D29) and `clientDiagnosticsPreference`
+/// (W13, section 5).
 #[derive(Clone, Debug, PartialEq)]
 #[allow(
     dead_code,
@@ -734,6 +785,8 @@ pub enum PreferenceEdit {
     OptimizePdfOnSaveAs(bool),
     AssistantPanelEnabled(bool),
     SuppressUnencryptedSaveNotice(bool),
+    SuppressDefaultViewerPrompt(bool),
+    DefaultViewerPrompt(DefaultViewerPromptState),
     PenTabletMode(bool),
     AnnotationKeepActive(bool),
     SidebarWidth(f64),
@@ -1163,6 +1216,14 @@ impl Settings {
                 store.active.suppress_unencrypted_save_notice = suppress;
                 store.data["suppressUnencryptedSaveNotice"] = suppress.into();
             }
+            PreferenceEdit::SuppressDefaultViewerPrompt(suppress) => {
+                store.active.suppress_default_viewer_prompt = suppress;
+                store.data["suppressDefaultViewerPrompt"] = suppress.into();
+            }
+            PreferenceEdit::DefaultViewerPrompt(state) => {
+                store.active.default_viewer_prompt = state;
+                store.data["defaultViewerPrompt"] = state.to_json();
+            }
             PreferenceEdit::PenTabletMode(enabled) => {
                 store.active.pen_tablet_mode = enabled;
                 store.data["penTabletMode"] = enabled.into();
@@ -1227,6 +1288,10 @@ impl Settings {
 
     pub fn settled(&self) -> bool {
         self.writable && !self.saving && !self.pending && self.proposed.is_none()
+    }
+
+    pub fn can_persist(&self) -> bool {
+        self.writable && self.path.is_some()
     }
 
     /// A skip is effective only after its snapshot commits.
