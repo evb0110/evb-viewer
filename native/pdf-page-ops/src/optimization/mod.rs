@@ -95,7 +95,7 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
     let settings = options.resolve();
     let original_bytes = host.input_len(0)?;
     if original_bytes > MAX_ENCODED_PDF_BYTES as u64 {
-        if settings.mode == OptimizeMode::Lossy {
+        if settings.raster() {
             return Err(domain_error(
                 NativeErrorCode::TooLarge,
                 format!(
@@ -111,7 +111,7 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
             ),
         ));
         #[cfg(not(target_family = "wasm"))]
-        return optimize_lossless_file_backed(host, options, &settings, original_bytes);
+        return optimize_file_backed(host, options, &settings, original_bytes);
     }
     let mut input = host.input(0)?;
     let facts = pdf_conformance_facts_from_source(&input.as_slice(), original_bytes, false)?;
@@ -262,13 +262,206 @@ impl<H: Host> Write for LazyCountingOutput<'_, H> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn optimize_lossless_file_backed(
+fn write_scratch_file(host: &impl Host, name: &str, bytes: &[u8]) -> Result<u64> {
+    let mut file = host.create(name)?;
+    file.write_all(bytes)?;
+    file.flush()?;
+    Ok(bytes.len() as u64)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn write_optimized_from_incremental<S: ByteSource>(
+    host: &impl Host,
+    source: &S,
+    pdf: SourcePdf<evb_pdf_reader::pdf_source::RangeCacheSource<&S>>,
+    base: IncrementalDocument,
+) -> Result<u64> {
+    let mut doc = base.previous_document;
+    let mut overridden = HashSet::with_capacity(base.new_document.objects.len());
+    for (id, obj) in base.new_document.objects {
+        overridden.insert(id);
+        doc.objects.insert(id, obj);
+    }
+    for (key, value) in base.new_document.trailer.iter() {
+        if key.as_slice() != b"Prev" {
+            doc.trailer.set(key.clone(), value.clone());
+        }
+    }
+    let mut out = LazyCountingOutput {
+        host,
+        file: None,
+        written: 0,
+    };
+    let rewrite_result = crate::structure::write_modern_document(
+        &mut doc,
+        pdf.reals(),
+        source,
+        |id| {
+            if overridden.contains(&id) {
+                None
+            } else {
+                pdf.stream_range(id)
+                    .map(|(_, offset, stream_len)| (offset, stream_len))
+            }
+        },
+        true,
+        &mut out,
+    );
+    if let Err(error) = rewrite_result {
+        let created = out.file.is_some();
+        drop(out);
+        if created {
+            let _ = host.remove("output");
+        }
+        return Err(error);
+    }
+    out.flush()?;
+    Ok(out.written)
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[allow(clippy::too_many_arguments)]
+fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
+    host: &impl Host,
+    source: &S,
+    source_len: u64,
+    settings: &Settings,
+    page_count: u32,
+    total: u32,
+    strip_pdfa: bool,
+    replaced: &[u32],
+    diagnostics: &mut OptimizeDiagnostics,
+    changed: &mut BTreeSet<u32>,
+) -> Result<u64> {
+    use crate::job_source::{scratch_source, ChainedSource};
+    use evb_pdf_reader::pdf_source::RangeCacheSource;
+
+    let lossy = settings.mode == OptimizeMode::Lossy;
+    let make_instructions = |lossless: bool, metadata: bool| RecompressImagesFile {
+        lossless_only: lossless,
+        target_dpi: if lossless {
+            None
+        } else {
+            settings.max_dpi.map(f64::from)
+        },
+        quality: settings.jpeg_quality,
+        max_byte_ratio: if lossless { 1. } else { LOSSY_RATIO },
+        skip_pages: if lossless && !settings.lossless_image_optimization {
+            (1..=page_count).collect()
+        } else {
+            replaced.to_vec()
+        },
+        color_mode: if settings.color_mode == OptimizeColor::Original {
+            RecompressColorMode::Original
+        } else {
+            RecompressColorMode::Grayscale
+        },
+        recompress_flate_images: !lossless && settings.recompress_flate_images,
+        image_scale: (!lossless && settings.image_scale < 1.).then_some(settings.image_scale),
+        strip_thumbnails: metadata && settings.strip_thumbnails,
+        strip_pdfa: metadata && strip_pdfa,
+    };
+
+    let mut pdf = SourcePdf::open_append_base(RangeCacheSource::new(source), source_len)?;
+    let mut base = pdf.take_append_base()?;
+    let mut pass0_tail_len: Option<u64> = None;
+    let mut need_lossless_pass = settings.lossless_image_optimization
+        || (!lossy && (settings.strip_thumbnails || strip_pdfa));
+
+    if lossy {
+        let instructions = make_instructions(false, true);
+        let report = recompress_images_with_pin_budget(
+            &mut base,
+            Some(&pdf as StructuralSource),
+            &instructions,
+            MAX_PIN_TRAVERSAL_NODES,
+            || Ok(host.progress(total - 3, total)?),
+        )?;
+        if !report.has_remaining_lossless_candidates {
+            need_lossless_pass = false;
+        }
+        changed.extend(report.changed_pages);
+        let s = report.summary;
+        diagnostics.recompressed_images += s.jpeg_recompressed;
+        diagnostics.flate_converted_images += s.flate_converted;
+        diagnostics.lossless_jpeg_stripped += s.lossless_jpeg_stripped;
+        diagnostics.lossless_bilevel_reencoded += s.lossless_bilevel_reencoded;
+        diagnostics.thumbnails_stripped += s.thumbnails_stripped;
+
+        if !need_lossless_pass {
+            host.progress(total - 2, total)?;
+            return write_optimized_from_incremental(host, source, pdf, base);
+        }
+        if report.changed {
+            let tail = appended_revision_bytes(&mut base)?;
+            pass0_tail_len = Some(write_scratch_file(host, "opt-pass0-tail", &tail)?);
+        }
+    }
+
+    if let Some(tail_len) = pass0_tail_len {
+        drop(base);
+        drop(pdf);
+        let chained = ChainedSource {
+            base: source,
+            base_len: source_len,
+            tail: scratch_source(host, "opt-pass0-tail"),
+            tail_len,
+        };
+        let chained_len = source_len
+            .checked_add(tail_len)
+            .ok_or("Optimized PDF size overflow")?;
+        let mut pdf2 = SourcePdf::open_append_base(RangeCacheSource::new(&chained), chained_len)?;
+        let mut base2 = pdf2.take_append_base()?;
+        let instructions = make_instructions(true, false);
+        let report = recompress_images_with_pin_budget(
+            &mut base2,
+            Some(&pdf2 as StructuralSource),
+            &instructions,
+            MAX_PIN_TRAVERSAL_NODES,
+            || Ok(host.progress(total - 3, total)?),
+        )?;
+        changed.extend(report.changed_pages);
+        let s = report.summary;
+        diagnostics.recompressed_images += s.jpeg_recompressed;
+        diagnostics.flate_converted_images += s.flate_converted;
+        diagnostics.lossless_jpeg_stripped += s.lossless_jpeg_stripped;
+        diagnostics.lossless_bilevel_reencoded += s.lossless_bilevel_reencoded;
+        diagnostics.thumbnails_stripped += s.thumbnails_stripped;
+        host.progress(total - 2, total)?;
+        let written = write_optimized_from_incremental(host, &chained, pdf2, base2);
+        let _ = host.remove("opt-pass0-tail");
+        return written;
+    }
+
+    if need_lossless_pass {
+        let instructions = make_instructions(true, !lossy);
+        let report = recompress_images_with_pin_budget(
+            &mut base,
+            Some(&pdf as StructuralSource),
+            &instructions,
+            MAX_PIN_TRAVERSAL_NODES,
+            || Ok(host.progress(total - 3, total)?),
+        )?;
+        changed.extend(report.changed_pages);
+        let s = report.summary;
+        diagnostics.recompressed_images += s.jpeg_recompressed;
+        diagnostics.flate_converted_images += s.flate_converted;
+        diagnostics.lossless_jpeg_stripped += s.lossless_jpeg_stripped;
+        diagnostics.lossless_bilevel_reencoded += s.lossless_bilevel_reencoded;
+        diagnostics.thumbnails_stripped += s.thumbnails_stripped;
+    }
+    host.progress(total - 2, total)?;
+    write_optimized_from_incremental(host, source, pdf, base)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn optimize_file_backed(
     host: &impl Host,
     options: &OptimizeOptions,
     settings: &Settings,
     original_bytes: u64,
 ) -> Result<Report> {
-    use crate::job_source::{scratch_source, ChainedSource};
+    use crate::job_source::scratch_source;
     use crate::structure::{execute_sources, Operation};
     use evb_pdf_reader::pdf_source::RangeCacheSource;
 
@@ -289,86 +482,31 @@ fn optimize_lossless_file_backed(
         .into());
     }
     let strip_pdfa = remove && facts.pdfa_level.is_some();
-    let mut pdf = SourcePdf::open_append_base(RangeCacheSource::new(&source), original_bytes)?;
-    let page_count = PageTreeResolver::new(&pdf.document)?.page_count();
+    let page_count = {
+        let pdf = SourcePdf::open_append_base(RangeCacheSource::new(&source), original_bytes)?;
+        PageTreeResolver::new(&pdf.document)?.page_count()
+    };
     let total = page_count * 2 + 4;
     host.progress(total - 3, total)?;
 
     let mut diagnostics = OptimizeDiagnostics::default();
     let mut changed = BTreeSet::new();
-    let mut appended = Vec::new();
-    if settings.lossless_image_optimization || settings.strip_thumbnails || strip_pdfa {
-        let instructions = RecompressImagesFile {
-            lossless_only: true,
-            target_dpi: None,
-            quality: settings.jpeg_quality,
-            max_byte_ratio: 1.0,
-            skip_pages: if !settings.lossless_image_optimization {
-                (1..=page_count).collect()
-            } else {
-                Vec::new()
-            },
-            color_mode: RecompressColorMode::Original,
-            recompress_flate_images: false,
-            image_scale: None,
-            strip_thumbnails: settings.strip_thumbnails,
-            strip_pdfa,
-        };
-        let mut base = pdf.take_append_base()?;
-        let report = recompress_images_with_pin_budget(
-            &mut base,
-            Some(&pdf as StructuralSource),
-            &instructions,
-            MAX_PIN_TRAVERSAL_NODES,
-            || Ok(host.progress(total - 3, total)?),
-        )?;
-        if report.changed {
-            appended = appended_revision_bytes(&mut base)?;
-        }
-        changed.extend(report.changed_pages);
-        let s = report.summary;
-        diagnostics.recompressed_images += s.jpeg_recompressed;
-        diagnostics.flate_converted_images += s.flate_converted;
-        diagnostics.lossless_jpeg_stripped += s.lossless_jpeg_stripped;
-        diagnostics.lossless_bilevel_reencoded += s.lossless_bilevel_reencoded;
-        diagnostics.thumbnails_stripped += s.thumbnails_stripped;
-    }
-    drop(pdf);
+
+    let optimized_bytes = run_file_backed_recompress_and_rewrite(
+        host,
+        &source,
+        original_bytes,
+        settings,
+        page_count,
+        total,
+        strip_pdfa,
+        &[],
+        &mut diagnostics,
+        &mut changed,
+    )?;
 
     let optimized_pages = changed.len() as u32;
     diagnostics.changed_page_numbers = changed.into_iter().take(50).collect();
-    host.progress(total - 2, total)?;
-
-    let chained = ChainedSource {
-        base: &source,
-        base_len: original_bytes,
-        tail: &appended,
-    };
-    let chained_len = original_bytes
-        .checked_add(appended.len() as u64)
-        .ok_or("Optimized PDF size overflow")?;
-    let mut out = LazyCountingOutput {
-        host,
-        file: None,
-        written: 0,
-    };
-    let rewrite_result = execute_sources(
-        &Operation::OptimizeRewrite { recompress: true },
-        &[(chained, chained_len)],
-        &mut out,
-    );
-    if let Err(error) = rewrite_result {
-        let created = out.file.is_some();
-        drop(out);
-        if created {
-            let _ = host.remove("output");
-        }
-        return Err(error);
-    }
-    out.flush()?;
-    let optimized_bytes = out.written;
-    drop(out);
-    drop(appended);
 
     host.progress(total - 1, total)?;
     let checked = execute_sources(
