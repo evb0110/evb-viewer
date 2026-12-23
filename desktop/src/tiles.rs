@@ -1213,7 +1213,11 @@ impl<I> Tiles<I> {
             }
         }
         let engine = self.entries.iter().filter_map(|(key, entry)| {
-            if !entry.thumbnail || key.document != demand.document || key.page != demand.page {
+            if !entry.thumbnail
+                || key.document != demand.document
+                || key.page != demand.page
+                || key.rotation != demand.rotation
+            {
                 return None;
             }
             let image = match &entry.state {
@@ -1223,7 +1227,6 @@ impl<I> Tiles<I> {
                 _ => return None,
             };
             let rank = (
-                key.rotation == demand.rotation,
                 key.revision == demand.revision,
                 key.appearance == demand.appearance,
                 true,
@@ -1233,11 +1236,13 @@ impl<I> Tiles<I> {
             Some((rank, (key, image)))
         });
         let disk = self.disk_thumbnails.iter().filter_map(|(key, entry)| {
-            if key.document != demand.document || key.page != demand.page {
+            if key.document != demand.document
+                || key.page != demand.page
+                || key.rotation != demand.rotation
+            {
                 return None;
             }
             let rank = (
-                key.rotation == demand.rotation,
                 key.revision == demand.revision,
                 key.appearance == demand.appearance,
                 false,
@@ -4222,6 +4227,108 @@ mod tests {
         assert_eq!(tiles.frame_painted(&mut ledger), vec![10]);
         assert_eq!((ledger.cpu(), ledger.gpu()), (small.bytes(), small.bytes()));
         assert!(tiles.at_rest());
+
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn thumbnail_image_withholds_mismatched_rotation_and_keeps_same_turn_fallbacks() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(16 << 30)));
+        let mut tiles = Tiles::<u32>::default();
+        let upright = TileKey {
+            document: 1,
+            revision: Arc::from("r1"),
+            appearance: 0,
+            page: 1,
+            rotation: 0,
+            scale: 0.25_f64.to_bits(),
+            raster: (128, 200),
+            rect: [0, 0, 128, 200],
+        };
+        tiles.plan_with_rail(
+            Vec::new(),
+            vec![upright.clone()],
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert_eq!(tiles.next_rail_request(1, &ledger), Some(upright.clone()));
+        assert_eq!(
+            tiles.delivered(1, true, &mut ledger),
+            Delivery::Ready(upright.clone())
+        );
+        tiles.uploaded(&upright, 11, &mut ledger);
+        tiles.painted(&upright, &mut ledger);
+
+        // Also seed a disk thumbnail on page 2 at 0 degrees.
+        let disk_upright = TileKey {
+            page: 2,
+            ..upright.clone()
+        };
+        assert!(tiles.insert_cached_thumbnail(disk_upright.clone(), 22, &mut ledger));
+
+        // Hold 90-degree and same-size 180-degree demands: neither engine nor disk 0-degree
+        // thumbnails may be returned for another turn.
+        let turned_90 = TileKey {
+            rotation: 90,
+            raster: (200, 128),
+            rect: [0, 0, 200, 128],
+            ..upright.clone()
+        };
+        let turned_180 = TileKey {
+            rotation: 180,
+            ..upright.clone()
+        };
+        let disk_90 = TileKey {
+            page: 2,
+            ..turned_90.clone()
+        };
+        let disk_180 = TileKey {
+            page: 2,
+            ..turned_180.clone()
+        };
+        assert_eq!(tiles.thumbnail_image(&turned_90), None);
+        assert_eq!(tiles.thumbnail_image(&turned_180), None);
+        assert_eq!(tiles.thumbnail_image(&disk_90), None);
+        assert_eq!(tiles.thumbnail_image(&disk_180), None);
+
+        // Same-turn resized, cross-revision, and appearance fallbacks still reuse the 0-degree entry.
+        let resized_0 = TileKey {
+            raster: (256, 400),
+            rect: [0, 0, 256, 400],
+            scale: 0.5_f64.to_bits(),
+            ..upright.clone()
+        };
+        let next_rev_0 = TileKey {
+            revision: Arc::from("r2"),
+            ..upright.clone()
+        };
+        let next_app_0 = TileKey {
+            appearance: 7,
+            ..upright.clone()
+        };
+        assert_eq!(tiles.thumbnail_image(&resized_0), Some((&upright, &11)));
+        assert_eq!(tiles.thumbnail_image(&next_rev_0), Some((&upright, &11)));
+        assert_eq!(tiles.thumbnail_image(&next_app_0), Some((&upright, &11)));
+
+        // Once the fresh 90-degree reply arrives, it displays immediately.
+        tiles.plan_with_rail(
+            Vec::new(),
+            vec![turned_90.clone()],
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert_eq!(tiles.next_rail_request(2, &ledger), Some(turned_90.clone()));
+        assert_eq!(
+            tiles.delivered(2, true, &mut ledger),
+            Delivery::Ready(turned_90.clone())
+        );
+        tiles.uploaded(&turned_90, 90, &mut ledger);
+        assert_eq!(tiles.thumbnail_image(&turned_90), Some((&turned_90, &90)));
 
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
