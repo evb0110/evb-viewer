@@ -332,14 +332,28 @@ pub(crate) struct EstimateKey {
     path: PathBuf,
     revision: String,
     page_count: u32,
+    components: Vec<(String, PathBuf, String)>,
 }
 
 impl EstimateKey {
     fn from_source(source: &Source, page_count: u32) -> Self {
+        let components = source
+            .components
+            .as_deref()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|(component, fact)| {
+                        (component.name.clone(), component.path.clone(), fact.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Self {
             path: source.grant.path.clone(),
             revision: source.grant.fact(),
             page_count,
+            components,
         }
     }
 }
@@ -813,6 +827,7 @@ mod tests {
             path: PathBuf::from("/tmp/book.djvu"),
             revision: "rev-1".into(),
             page_count: 10,
+            components: Vec::new(),
         };
         let calls = Arc::new(AtomicUsize::new(0));
         let sample = vec![SizeEstimate {
@@ -882,6 +897,7 @@ mod tests {
                 path: PathBuf::from(format!("/tmp/doc-{i}.djvu")),
                 revision: "r".into(),
                 page_count: 5,
+                components: Vec::new(),
             };
             EstimateStore::get_or_compute(
                 &store,
@@ -907,6 +923,7 @@ mod tests {
             path: PathBuf::from("/tmp/reopen.djvu"),
             revision: "rev-1".into(),
             page_count: 10,
+            components: Vec::new(),
         };
         let fresh_sample = vec![SizeEstimate {
             subsample: 1,
@@ -1092,6 +1109,7 @@ mod tests {
             path: PathBuf::from("/tmp/sibling.djvu"),
             revision: "rev-2".into(),
             page_count: 5,
+            components: Vec::new(),
         };
         let entered_sib = Arc::new(Barrier::new(2));
         let release_sib = Arc::new((Mutex::new(false), Condvar::new()));
@@ -1162,6 +1180,143 @@ mod tests {
             !saw_stop.load(Ordering::SeqCst),
             "surviving sibling must not be disturbed when leader cancels"
         );
+    }
+
+    #[test]
+    fn estimate_key_tracks_indirect_djvu_components_and_separates_cache_and_in_flight() {
+        use crate::engine::ComponentGrant;
+        use std::sync::{Arc, Barrier, Mutex};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let base = crate::output::tests::fixture_source(&root, "djvu/sources/indirect/index.djvu");
+        let p1 = root.join("low-dpi.djvu");
+        let p2 = root.join("high-dpi.djvu");
+
+        let make_source = |fact_p1: &str| {
+            let mut source = Source {
+                grant: base.grant.clone(),
+                destination: base.destination.clone(),
+                lease: None,
+                edits: None,
+                components: Some(Arc::from([
+                    (
+                        ComponentGrant {
+                            name: "low-dpi.djvu".into(),
+                            path: p1.clone(),
+                        },
+                        fact_p1.to_owned(),
+                    ),
+                    (
+                        ComponentGrant {
+                            name: "high-dpi.djvu".into(),
+                            path: p2.clone(),
+                        },
+                        "fact-p2-v1".to_owned(),
+                    ),
+                ])),
+                total: 2,
+                owner: base.owner,
+                store: base.store.clone(),
+            };
+            let _ = &mut source;
+            source
+        };
+
+        let key_v1 = EstimateKey::from_source(&make_source("fact-p1-v1"), 2);
+        let key_v1_same = EstimateKey::from_source(&make_source("fact-p1-v1"), 2);
+        let key_v2 = EstimateKey::from_source(&make_source("fact-p1-v2"), 2);
+        assert_eq!(key_v1, key_v1_same);
+        assert_ne!(
+            key_v1, key_v2,
+            "changed sidecar component fact must produce a distinct estimate key"
+        );
+
+        let store = Arc::new(Mutex::new(EstimateStore::default()));
+        let est_v1 = vec![SizeEstimate {
+            subsample: 1,
+            resulting_dpi: 300,
+            estimated_bytes: 100_000,
+            bytes_per_page: 50_000.0,
+        }];
+        let est_v2 = vec![SizeEstimate {
+            subsample: 1,
+            resulting_dpi: 300,
+            estimated_bytes: 900_000,
+            bytes_per_page: 450_000.0,
+        }];
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        // Same primary and component facts hit cache; changed sidecar fact misses and recomputes.
+        let got_v1 = EstimateStore::get_or_compute(
+            &store,
+            key_v1.clone(),
+            &Stop::default(),
+            Instant::now(),
+            |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(est_v1.clone())
+            },
+        )
+        .unwrap();
+        assert_eq!(got_v1, est_v1);
+        let hit_v1 = EstimateStore::get_or_compute(
+            &store,
+            key_v1_same,
+            &Stop::default(),
+            Instant::now(),
+            |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![])
+            },
+        )
+        .unwrap();
+        assert_eq!(hit_v1, est_v1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let got_v2 = EstimateStore::get_or_compute(
+            &store,
+            key_v2,
+            &Stop::default(),
+            Instant::now(),
+            |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(est_v2.clone())
+            },
+        )
+        .unwrap();
+        assert_eq!(got_v2, est_v2);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Concurrent distinct component facts must not coalesce in flight.
+        let concurrent_store = Arc::new(Mutex::new(EstimateStore::default()));
+        let both_running = Arc::new(Barrier::new(2));
+        let k_a = EstimateKey::from_source(&make_source("fact-concurrent-a"), 2);
+        let k_b = EstimateKey::from_source(&make_source("fact-concurrent-b"), 2);
+        let t_a = {
+            let store = concurrent_store.clone();
+            let barrier = both_running.clone();
+            let est = est_v1.clone();
+            std::thread::spawn(move || {
+                EstimateStore::get_or_compute(&store, k_a, &Stop::default(), Instant::now(), |_| {
+                    barrier.wait();
+                    Ok(est)
+                })
+            })
+        };
+        let t_b = {
+            let store = concurrent_store.clone();
+            let barrier = both_running.clone();
+            let est = est_v2.clone();
+            std::thread::spawn(move || {
+                EstimateStore::get_or_compute(&store, k_b, &Stop::default(), Instant::now(), |_| {
+                    barrier.wait();
+                    Ok(est)
+                })
+            })
+        };
+        assert_eq!(t_a.join().unwrap().unwrap(), est_v1);
+        assert_eq!(t_b.join().unwrap().unwrap(), est_v2);
     }
 
     #[test]
