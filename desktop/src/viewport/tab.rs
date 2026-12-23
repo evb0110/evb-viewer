@@ -142,15 +142,19 @@ pub fn resolve_tab_lifecycle(
 ) -> Vec<(String, TabTemperature)> {
     let warm_cap = target_warm_viewers(tier, policy);
     let mut warm_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for id in activation_order {
-        if warm_ids.len() >= warm_cap {
-            break;
-        }
-        if tabs
-            .iter()
-            .any(|tab| tab.id == id && !tab.visible && tab.has_document)
-        {
-            warm_ids.insert(id.as_str());
+    if warm_cap > 0 && tabs.iter().any(|tab| !tab.visible && tab.has_document) {
+        for id in activation_order {
+            if warm_ids.len() >= warm_cap {
+                break;
+            }
+            #[cfg(test)]
+            tests::WARM_SEARCHES.with(|count| count.set(count.get() + 1));
+            if tabs
+                .iter()
+                .any(|tab| tab.id == id && !tab.visible && tab.has_document)
+            {
+                warm_ids.insert(id.as_str());
+            }
         }
     }
     tabs.iter()
@@ -4146,6 +4150,47 @@ pub(super) mod tests {
         let notice = cx.update(|_, cx| b.read(cx).editor.notice_json());
         assert_eq!(notice, json!({"key": "errors.pageOps.changed"}));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    thread_local! {
+        pub(super) static WARM_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn tab_lifecycle_does_not_search_for_warm_tabs_while_documents_are_opening() {
+        let order: Vec<_> = (0..32).map(|id| format!("tab-{id}")).collect();
+        let mut tabs: Vec<_> = order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| TabLifecycleInput {
+                id,
+                visible: i < 2,
+                has_document: false,
+                protected: true,
+            })
+            .collect();
+        WARM_SEARCHES.with(|count| count.set(0));
+        let states =
+            resolve_tab_lifecycle(&tabs, &order, Tier::Large, TabMemoryPolicy::Conservative);
+        for (i, (id, state)) in states.iter().enumerate() {
+            assert_eq!(id, &order[i]);
+            assert_eq!(
+                *state,
+                if i < 2 {
+                    TabTemperature::Hot
+                } else {
+                    TabTemperature::Warm
+                }
+            );
+        }
+        WARM_SEARCHES.with(|count| assert_eq!(count.get(), 0));
+
+        tabs[2].has_document = true;
+        tabs[2].protected = false;
+        let states =
+            resolve_tab_lifecycle(&tabs, &order, Tier::Large, TabMemoryPolicy::Conservative);
+        assert_eq!(states[2].1, TabTemperature::Warm);
+        WARM_SEARCHES.with(|count| assert!(count.get() > 0));
     }
 
     #[test]
