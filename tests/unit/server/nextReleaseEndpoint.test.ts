@@ -190,4 +190,37 @@ describe('GET /api/releases/next', () => {
         expect((await handler(eventStub)).release.tag).toBe(older);
         expect(github).toHaveBeenCalledTimes(2);
     });
+
+    it('returns 200 when the eligible Next prerelease is the 200th catalog entry on a full second page', async () => {
+        const firstPage = Array.from({ length: 100 }, () => electronNightly);
+        const secondPage = [...Array.from({ length: 99 }, () => electronNightly), githubRelease(older)];
+        const { handler, github } = await nextHandler(firstPage);
+        github.mockResolvedValueOnce(firstPage).mockResolvedValueOnce(secondPage);
+        expect((await handler(eventStub)).release.tag).toBe(older);
+        expect(github).toHaveBeenCalledTimes(2);
+    });
+
+    it('answers 502 when two full pages contain no Next prerelease because the catalog was not exhausted', async () => {
+        const fullPage = Array.from({ length: 100 }, () => electronNightly);
+        const { handler, github } = await nextHandler(fullPage);
+        github.mockResolvedValueOnce(fullPage).mockResolvedValueOnce(fullPage);
+        await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 502 });
+        expect(github).toHaveBeenCalledTimes(2);
+    });
+
+    it('answers 502 when GitHub returns a non-array catalog page', async () => {
+        const { handler } = await nextHandler({ message: 'unexpected object' });
+        await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 502 });
+    });
+
+    it('answers 502 instead of 503 when falling back to a stale catalog with no eligible Next release', async () => {
+        let now = 1_700_000_000_000;
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+        const { handler, github } = await nextHandler([electronNightly]);
+        await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+
+        now += 6 * 60_000;
+        github.mockRejectedValue(Object.assign(new Error('Not Found'), { statusCode: 404 }));
+        await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 502 });
+    });
 });
