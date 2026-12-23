@@ -2643,6 +2643,8 @@ export default {
         statusTiff: 'A exportar TIFF...',
         renderingTiff: 'A renderizar páginas TIFF…',
         combiningTiff: 'A combinar páginas TIFF…',
+        loweredDpi: 'Páginas com resolução reduzida: {count} (pedida: {requested} PPP, mínima: {used} PPP)',
+        tiffSplit: 'Foram criados {count} ficheiros devido ao limite de 4 GiB do TIFF clássico',
         statusDocx: 'A exportar DOCX...',
         savingBeforeExport: 'A guardar antes de exportar…',
         canceling: 'A cancelar…',

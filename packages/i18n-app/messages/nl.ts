@@ -2637,6 +2637,8 @@ export default {
         statusTiff: 'TIFF exporteren...',
         renderingTiff: 'TIFF-pagina’s renderen…',
         combiningTiff: 'TIFF-pagina’s samenvoegen…',
+        loweredDpi: 'Pagina’s met lagere resolutie: {count} (gevraagd: {requested} DPI, minimaal: {used} DPI)',
+        tiffSplit: '{count} bestanden gemaakt vanwege de limiet van 4 GiB van Classic TIFF',
         statusDocx: 'DOCX exporteren...',
         savingBeforeExport: 'Opslaan vóór export…',
         canceling: 'Annuleren…',

@@ -2632,6 +2632,8 @@ export default {
         statusTiff: 'Esportazione TIFF...',
         renderingTiff: 'Rendering delle pagine TIFF…',
         combiningTiff: 'Unione delle pagine TIFF…',
+        loweredDpi: 'Pagine a risoluzione ridotta: {count} (richiesta: {requested} DPI, minima: {used} DPI)',
+        tiffSplit: 'Creati {count} file per il limite di 4 GiB del TIFF classico',
         statusDocx: 'Esportazione DOCX...',
         savingBeforeExport: 'Salvataggio prima dell’esportazione…',
         canceling: 'Annullamento…',
