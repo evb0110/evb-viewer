@@ -846,10 +846,12 @@ impl Viewer {
                 || self.controls.picker
                 || self.converting()
                 || self.dialog_holds_close(cx)
+                || self.review_applying()
                 || cx.global::<Settings>().saving
-                || self
-                    .shared()
-                    .is_some_and(|shared| shared.read(cx).saving && !survives)
+                || self.shared().is_some_and(|shared| {
+                    let doc = shared.read(cx);
+                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                })
         };
         if blocked {
             return Decision::Blocked;

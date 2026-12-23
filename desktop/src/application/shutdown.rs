@@ -31,7 +31,7 @@ use gpui::App;
 use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc as std_mpsc,
     },
     thread,
@@ -46,31 +46,54 @@ enum Preservation {
     Failed,
 }
 
+/// Outcome of preserving workspace state for an ordinary Quit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuitPreserve {
+    /// Ready to finish closing windows (`clean` = drafts and checkpoints reached disk).
+    Ready { clean: bool },
+    /// Preservation failed and quit should stay open with the recovery-held notice.
+    WriteFailed,
+    /// Workspace state changed while preserving: resume normal prompts without an error notice.
+    Reconfirm,
+}
+
 enum Request {
     /// Make the session durable; answer whether all of it reached the disk.
     Preserve(std_mpsc::Sender<bool>),
+    /// Preserve for an ordinary session quit, then re-verify close readiness before exiting.
+    PreserveForQuit {
+        attempt: u64,
+        allow_unpreserved: bool,
+        done: std_mpsc::Sender<QuitPreserve>,
+    },
     /// The reason to show while unsaved work is preserved, if any document holds some.
     #[cfg_attr(not(windows), allow(dead_code))]
     Unsaved(std_mpsc::Sender<Option<String>>),
     /// The system asked to terminate: the reader's quit, with its prompts.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Quit,
-    /// An ordinary quit was held because preservation did not reach disk.
-    QuitHeld,
+    /// An ordinary quit was held because preservation failed or timed out.
+    QuitHeld { attempt: u64 },
     /// Shutdown has finished: finish closing windows for a session quit, then quit GPUI.
     Exit { finish_quit: Option<bool> },
 }
 
 #[derive(Default)]
 struct PreservationState {
+    attempt: u64,
     result: Preservation,
     finish_quit: Option<bool>,
+    hold_silent: bool,
 }
 
 struct Shared {
     requests: mpsc::UnboundedSender<Request>,
     /// Preservation result and exit disposition for the active shutdown run.
     preserved: (Mutex<PreservationState>, Condvar),
+    /// Monotonic attempt id for non-session shutdown runs so late results from timed-out runs are ignored.
+    next_attempt: AtomicU64,
+    /// Active session-quit attempt id forwarded to `Request::PreserveForQuit` and `Request::QuitHeld`.
+    quit_attempt: AtomicU64,
     /// Set by `quit_session` when the user explicitly chose to quit despite failed preservation.
     allow_unpreserved: AtomicBool,
     /// Set by `quit_session` so a completed graceful quit closes workspace windows.
@@ -84,6 +107,8 @@ impl Shared {
         Arc::new(Self {
             requests,
             preserved: (Mutex::new(PreservationState::default()), Condvar::new()),
+            next_attempt: AtomicU64::new(0),
+            quit_attempt: AtomicU64::new(0),
             allow_unpreserved: AtomicBool::new(false),
             session_quit: AtomicBool::new(false),
             system_started: AtomicBool::new(false),
@@ -94,22 +119,59 @@ impl Shared {
         self.requests.unbounded_send(request).is_ok()
     }
 
-    fn reset_preservation(&self) {
+    fn begin_attempt(&self) -> u64 {
+        let attempt = self.next_attempt.fetch_add(1, Ordering::SeqCst) + 1;
         let (preserved, _) = &self.preserved;
         let mut state = preserved
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        state.attempt = attempt;
         state.result = Preservation::Pending;
         state.finish_quit = None;
+        state.hold_silent = false;
+        attempt
     }
 
-    fn record_preservation(&self, result: Preservation) {
+    fn current_attempt(&self) -> u64 {
+        let (preserved, _) = &self.preserved;
+        preserved
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .attempt
+    }
+
+    fn record_preservation(&self, attempt: u64, result: Preservation) {
         let (preserved, wake) = &self.preserved;
         let mut state = preserved
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        if state.attempt != attempt {
+            return;
+        }
         state.result = result;
         wake.notify_all();
+    }
+
+    fn mark_hold_silent(&self, attempt: u64) {
+        let (preserved, _) = &self.preserved;
+        let mut state = preserved
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if state.attempt == attempt {
+            state.hold_silent = true;
+        }
+    }
+
+    fn take_hold_silent(&self, attempt: u64) -> bool {
+        let (preserved, _) = &self.preserved;
+        let mut state = preserved
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if state.attempt == attempt {
+            std::mem::take(&mut state.hold_silent)
+        } else {
+            false
+        }
     }
 
     fn settle_preservation(&self, context: Option<Context>) -> Option<bool> {
@@ -182,40 +244,87 @@ impl Owner {
                 preservation: Box::new(move |context| {
                     let shared = preserve_shared.clone();
                     let stop_jobs = stop_jobs.clone();
-                    vec![
-                        Step::new("workspace", move || {
+                    let attempt = shared.current_attempt();
+                    let session_quit = context.reason == Reason::Graceful
+                        && shared.session_quit.load(Ordering::SeqCst);
+                    let allow_unpreserved = shared.allow_unpreserved.load(Ordering::SeqCst);
+                    let quit_attempt = shared.quit_attempt.load(Ordering::SeqCst);
+                    let mut workspace_step = Step::new("workspace", move || {
+                        if session_quit {
+                            let (done, outcome) = std_mpsc::channel();
+                            if !shared.send(Request::PreserveForQuit {
+                                attempt: quit_attempt,
+                                allow_unpreserved,
+                                done,
+                            }) {
+                                shared.record_preservation(attempt, Preservation::Failed);
+                                return Err(StepError::Failed(
+                                    "the application has stopped".into(),
+                                ));
+                            }
+                            match outcome.recv() {
+                                Ok(QuitPreserve::Ready { clean: true }) => {
+                                    shared.record_preservation(attempt, Preservation::Written);
+                                    Ok(())
+                                }
+                                Ok(QuitPreserve::Ready { clean: false }) => {
+                                    shared.record_preservation(attempt, Preservation::Failed);
+                                    Err(StepError::Failed(
+                                        "a draft or checkpoint was not written".into(),
+                                    ))
+                                }
+                                Ok(QuitPreserve::WriteFailed) => {
+                                    shared.record_preservation(attempt, Preservation::Failed);
+                                    Err(StepError::Retryable(
+                                        "a draft or checkpoint was not written".into(),
+                                    ))
+                                }
+                                Ok(QuitPreserve::Reconfirm) => {
+                                    shared.mark_hold_silent(attempt);
+                                    Err(StepError::Retryable(
+                                        "workspace state changed while preserving".into(),
+                                    ))
+                                }
+                                Err(_) => {
+                                    shared.record_preservation(attempt, Preservation::Failed);
+                                    Err(StepError::Failed(
+                                        "the application stopped before it was preserved".into(),
+                                    ))
+                                }
+                            }
+                        } else {
                             let (done, written) = std_mpsc::channel();
                             if !shared.send(Request::Preserve(done)) {
-                                shared.record_preservation(Preservation::Failed);
+                                shared.record_preservation(attempt, Preservation::Failed);
                                 return Err(StepError::Failed(
                                     "the application has stopped".into(),
                                 ));
                             }
                             match written.recv() {
                                 Ok(true) => {
-                                    shared.record_preservation(Preservation::Written);
+                                    shared.record_preservation(attempt, Preservation::Written);
                                     Ok(())
                                 }
                                 Ok(false) => {
-                                    shared.record_preservation(Preservation::Failed);
-                                    let message =
-                                        "a draft or checkpoint was not written".to_owned();
-                                    if context.reason == Reason::Graceful
-                                        && !shared.allow_unpreserved.load(Ordering::SeqCst)
-                                    {
-                                        Err(StepError::Retryable(message))
-                                    } else {
-                                        Err(StepError::Failed(message))
-                                    }
+                                    shared.record_preservation(attempt, Preservation::Failed);
+                                    Err(StepError::Failed(
+                                        "a draft or checkpoint was not written".into(),
+                                    ))
                                 }
                                 Err(_) => {
-                                    shared.record_preservation(Preservation::Failed);
+                                    shared.record_preservation(attempt, Preservation::Failed);
                                     Err(StepError::Failed(
                                         "the application stopped before it was preserved".into(),
                                     ))
                                 }
                             }
-                        }),
+                        }
+                    });
+                    // An ordinary Quit holds instead of exiting if workspace preservation exceeds
+                    // the step bound; forced, critical, system, and fatal exits keep their deadlines.
+                    workspace_step.retryable_timeout = session_quit && !allow_unpreserved;
+                    vec![
+                        workspace_step,
                         Step::new("jobs", move || {
                             if stop_jobs() {
                                 Ok(())
@@ -246,19 +355,26 @@ impl Owner {
         }
     }
 
-    fn quit_session(&self, allow_unpreserved: bool) {
+    fn quit_session(&self, quit_attempt: u64, allow_unpreserved: bool) {
         self.shared
             .allow_unpreserved
             .store(allow_unpreserved, Ordering::SeqCst);
         self.shared.session_quit.store(true, Ordering::SeqCst);
-        self.shared.reset_preservation();
+        self.shared
+            .quit_attempt
+            .store(quit_attempt, Ordering::SeqCst);
+        let attempt = self.shared.begin_attempt();
         let held_shared = self.shared.clone();
         self.coordinator.request_quit(
             Reason::Graceful,
             None,
             Some(Box::new(move || {
                 held_shared.session_quit.store(false, Ordering::SeqCst);
-                let _ = held_shared.send(Request::QuitHeld);
+                if !held_shared.take_hold_silent(attempt) {
+                    let _ = held_shared.send(Request::QuitHeld {
+                        attempt: quit_attempt,
+                    });
+                }
             })),
         );
     }
@@ -266,21 +382,21 @@ impl Owner {
     fn quit_without_windows(&self) {
         self.shared.allow_unpreserved.store(true, Ordering::SeqCst);
         self.shared.session_quit.store(false, Ordering::SeqCst);
-        self.shared.reset_preservation();
+        self.shared.begin_attempt();
         self.coordinator.request_quit(Reason::Graceful, None, None);
     }
 
     fn relaunch(&self) {
         self.shared.allow_unpreserved.store(true, Ordering::SeqCst);
         self.shared.session_quit.store(false, Ordering::SeqCst);
-        self.shared.reset_preservation();
+        self.shared.begin_attempt();
         self.coordinator
             .request_quit(Reason::RecoveryRelaunch, None, None);
     }
 
     fn system_shutdown(&self) {
         if !self.shared.system_started.swap(true, Ordering::SeqCst) {
-            self.shared.reset_preservation();
+            self.shared.begin_attempt();
         }
         self.coordinator.request_system_shutdown();
     }
@@ -434,6 +550,25 @@ pub fn install(cx: &mut App) {
                     })
                     .detach();
                 }
+                Request::PreserveForQuit {
+                    attempt,
+                    allow_unpreserved,
+                    done,
+                } => {
+                    let preserved = session::preserve(cx);
+                    cx.spawn(async move |cx| {
+                        let written = preserved.await;
+                        let outcome = cx.update(|cx| {
+                            session::log(
+                                serde_json::json!({"event": "shutdown-preserved", "written": written}),
+                                cx,
+                            );
+                            session::settle_quit_preservation(attempt, written, allow_unpreserved, cx)
+                        });
+                        let _ = done.send(outcome);
+                    })
+                    .detach();
+                }
                 Request::Unsaved(done) => {
                     let reason = session::unsaved(cx).then(|| {
                         let strings = &cx
@@ -447,7 +582,7 @@ pub fn install(cx: &mut App) {
                     let _ = done.send(reason);
                 }
                 Request::Quit => session::quit(cx),
-                Request::QuitHeld => session::quit_held(cx),
+                Request::QuitHeld { attempt } => session::quit_held(attempt, cx),
                 Request::Exit { finish_quit } => {
                     if let Some(clean) = finish_quit {
                         session::finish_quit(clean, cx);
@@ -472,10 +607,10 @@ pub fn install(cx: &mut App) {
 
 /// The reader's quit while workspace windows are still open. Returns `false` when no shutdown
 /// owner is installed (such as in unit tests).
-pub fn quit_session(allow_unpreserved: bool, _cx: &mut App) -> bool {
+pub fn quit_session(attempt: u64, allow_unpreserved: bool, _cx: &mut App) -> bool {
     match OWNER.get() {
         Some(owner) => {
-            owner.quit_session(allow_unpreserved);
+            owner.quit_session(attempt, allow_unpreserved);
             true
         }
         None => false,
@@ -622,16 +757,21 @@ mod tests {
     #[test]
     fn ordinary_quit_write_failure_holds_until_explicit_choice_or_retry_success() {
         let mut h = harness(true);
-        h.owner.quit_session(false);
+        h.owner.quit_session(1, false);
 
-        let Some(Request::Preserve(done)) = futures::executor::block_on(h.requests.next()) else {
+        let Some(Request::PreserveForQuit {
+            attempt: 1,
+            allow_unpreserved: false,
+            done,
+        }) = futures::executor::block_on(h.requests.next())
+        else {
             panic!("expected preservation request");
         };
-        done.send(false).unwrap();
+        done.send(QuitPreserve::WriteFailed).unwrap();
 
         let held = futures::executor::block_on(h.requests.next());
         assert!(
-            matches!(held, Some(Request::QuitHeld)),
+            matches!(held, Some(Request::QuitHeld { attempt: 1 })),
             "write failure on ordinary quit must hold and notify the app"
         );
         assert!(
@@ -643,11 +783,16 @@ mod tests {
 
         // One explicit choice lets the user quit even when the disk stays unwritable,
         // leaving recovery state intact (`finish_quit = Some(false)`).
-        h.owner.quit_session(true);
-        let Some(Request::Preserve(done)) = futures::executor::block_on(h.requests.next()) else {
+        h.owner.quit_session(2, true);
+        let Some(Request::PreserveForQuit {
+            attempt: 2,
+            allow_unpreserved: true,
+            done,
+        }) = futures::executor::block_on(h.requests.next())
+        else {
             panic!("expected second preservation request");
         };
-        done.send(false).unwrap();
+        done.send(QuitPreserve::Ready { clean: false }).unwrap();
         let (exit, finish_quit) = h
             .exits
             .recv_timeout(Duration::from_secs(5))
@@ -659,23 +804,27 @@ mod tests {
 
         // Positive control: after a held quit, a normal retry that writes cleanly closes cleanly.
         let mut retry = harness(true);
-        retry.owner.quit_session(false);
-        let Some(Request::Preserve(done)) = futures::executor::block_on(retry.requests.next())
+        retry.owner.quit_session(1, false);
+        let Some(Request::PreserveForQuit {
+            attempt: 1, done, ..
+        }) = futures::executor::block_on(retry.requests.next())
         else {
             panic!("expected first preservation request");
         };
-        done.send(false).unwrap();
+        done.send(QuitPreserve::WriteFailed).unwrap();
         assert!(matches!(
             futures::executor::block_on(retry.requests.next()),
-            Some(Request::QuitHeld)
+            Some(Request::QuitHeld { attempt: 1 })
         ));
 
-        retry.owner.quit_session(false);
-        let Some(Request::Preserve(done)) = futures::executor::block_on(retry.requests.next())
+        retry.owner.quit_session(2, false);
+        let Some(Request::PreserveForQuit {
+            attempt: 2, done, ..
+        }) = futures::executor::block_on(retry.requests.next())
         else {
             panic!("expected retry preservation request");
         };
-        done.send(true).unwrap();
+        done.send(QuitPreserve::Ready { clean: true }).unwrap();
         let (exit, finish_quit) = retry
             .exits
             .recv_timeout(Duration::from_secs(5))
@@ -685,14 +834,70 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_quit_step_timeout_holds_and_ignores_late_result() {
+        let mut h = harness(true);
+        h.owner.quit_session(1, false);
+
+        let Some(Request::PreserveForQuit {
+            attempt: 1,
+            allow_unpreserved: false,
+            done: stale_done,
+        }) = futures::executor::block_on(h.requests.next())
+        else {
+            panic!("expected preservation request");
+        };
+
+        // Hold `stale_done` past `SCALED.step` (80 ms): ordinary quit must hold instead of exiting.
+        assert!(
+            h.exits.recv_timeout(Duration::from_millis(200)).is_err(),
+            "timed-out ordinary quit must not exit"
+        );
+        let held = futures::executor::block_on(h.requests.next());
+        assert!(
+            matches!(held, Some(Request::QuitHeld { attempt: 1 })),
+            "workspace timeout on ordinary quit must hold and notify the app"
+        );
+        assert_eq!(h.jobs_stopped.load(Ordering::SeqCst), 0);
+        assert_eq!(h.sweeps.load(Ordering::SeqCst), 0);
+
+        // A late result arriving after the timeout must be ignored and must not cause an exit
+        // or pollute a subsequent attempt.
+        let _ = stale_done.send(QuitPreserve::Ready { clean: true });
+        assert!(
+            h.exits.recv_timeout(Duration::from_millis(150)).is_err(),
+            "late result of a timed-out attempt must not trigger exit"
+        );
+
+        // Forced quit keeps the step deadline and exits if preservation stalls.
+        let mut forced = harness(true);
+        forced.owner.quit_session(1, true);
+        let Some(Request::PreserveForQuit {
+            allow_unpreserved: true,
+            done: _stalled,
+            ..
+        }) = futures::executor::block_on(forced.requests.next())
+        else {
+            panic!("expected forced preservation request");
+        };
+        let (exit, finish_quit) = forced
+            .exits
+            .recv_timeout(Duration::from_secs(5))
+            .expect("forced quit must still exit on step deadline");
+        assert_eq!(exit, Exit::Finished { code: 0 });
+        assert_eq!(finish_quit, Some(false));
+    }
+
+    #[test]
     fn job_outliving_stop_and_updater_relaunch_keep_their_rules() {
         // A job that outlives its stop does not hold an ordinary quit.
         let mut h = harness(false);
-        h.owner.quit_session(false);
-        let Some(Request::Preserve(done)) = futures::executor::block_on(h.requests.next()) else {
+        h.owner.quit_session(1, false);
+        let Some(Request::PreserveForQuit { done, .. }) =
+            futures::executor::block_on(h.requests.next())
+        else {
             panic!("expected preservation request");
         };
-        done.send(true).unwrap();
+        done.send(QuitPreserve::Ready { clean: true }).unwrap();
         let (exit, finish_quit) = h
             .exits
             .recv_timeout(Duration::from_secs(5))

@@ -206,19 +206,30 @@ impl PilotEdit {
 
     /// The page map of the latest change of the bytes, if a page operation or its Undo made it.
     pub fn moved(&self) -> Option<Arc<PageMap>> {
-        self.moved
-            .as_ref()
-            .filter(|(bytes, _, _)| *bytes == self.bytes)
-            .map(|(_, map, _)| map.clone())
+        match &self.moved {
+            Some((bytes, super::PageChange::Moved(map, _))) if *bytes == self.bytes => {
+                Some(map.clone())
+            }
+            _ => None,
+        }
     }
 
     /// The file-checkpoint key of the latest page move, so scan review can match Undo/Redo of a
     /// page deletion back to the overrides removed by that checkpoint.
     pub fn moved_checkpoint(&self) -> Option<u64> {
-        self.moved
-            .as_ref()
-            .filter(|(bytes, _, _)| *bytes == self.bytes)
-            .and_then(|(_, _, key)| *key)
+        match &self.moved {
+            Some((bytes, super::PageChange::Moved(_, key))) if *bytes == self.bytes => *key,
+            _ => None,
+        }
+    }
+
+    /// Whether the latest change of the bytes is known to keep the page order (for example OCR or
+    /// Text Review Apply and their Undo/Redo).
+    pub fn same_page_order(&self) -> bool {
+        matches!(
+            &self.moved,
+            Some((bytes, super::PageChange::SameOrder)) if *bytes == self.bytes
+        )
     }
 
     /// Freezes `op` against the byte revision `revision` the view read, whose pages are `pages`.
@@ -294,7 +305,7 @@ impl PilotEdit {
         self.unpublished = true;
         self.generation += 1;
         self.bytes += 1;
-        self.moved = Some((self.bytes, map, Some(key)));
+        self.moved = Some((self.bytes, super::PageChange::Moved(map, Some(key))));
         Ok(match equalized {
             Some(outcome) => Paged::Equalized {
                 changed: true,

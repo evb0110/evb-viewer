@@ -1295,6 +1295,7 @@ impl Viewer {
             } else {
                 self.reopen(path, generation, moved, cx);
             }
+            self.refresh_review(cx);
         }
         self.sync_loading_delays(cx);
         self.scan_take_output(cx);
@@ -1305,6 +1306,12 @@ impl Viewer {
     /// so page commands chosen before then name the pages where they were (T3).
     pub(super) fn shown_generation(&self) -> u64 {
         self.tab.generation
+    }
+
+    #[cfg(test)]
+    pub(super) fn finish_reopen_for_test(&mut self, generation: u64) {
+        self.tab.reopening = false;
+        self.tab.generation = generation;
     }
 
     /// The document's bytes changed (a Save, or a working revision after a refused publication): this
@@ -1429,6 +1436,7 @@ impl Viewer {
                     viewer.tab.generation = generation;
                     let new_pages = viewer.pages().len() as u32;
                     viewer.scan_follow_pages(&moved, new_pages, cx);
+                    viewer.refresh_review(cx);
                     viewer.record(json!({"event": "reopened", "page": viewer.page,
                         "pageSelection": viewer.rail.selection.pages.iter().collect::<Vec<_>>()}));
                     if let Some((query, ordinal)) = rerun {
@@ -1475,11 +1483,16 @@ impl Viewer {
         self.tab.cold = None;
         self.remember(cx);
         let discard = self.unsaved(cx);
+        self.discard_open_note(cx);
+        self.close_document(discard, cx);
+    }
+
+    /// Drops an open note composition whose discard the user already confirmed.
+    pub(crate) fn discard_open_note(&mut self, cx: &mut Context<Self>) {
         if self.editor.composing() {
             self.editor = super::editor::Editor::default();
             self.sync_note(cx);
         }
-        self.close_document(discard, cx);
     }
 
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.

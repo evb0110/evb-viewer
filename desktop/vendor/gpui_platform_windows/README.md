@@ -37,6 +37,11 @@ ticks per second and divided by zero when the refresh period was implausibly sho
 device that five quick retries cannot recreate, as during a driver update, is tried again every
 second instead of ending the app.
 
+**Single session-end owner.** `src/platform.rs` exposes `defer_end_session()` so the viewer's own
+`WM_ENDSESSION` window owns confirmed session end instead of GPUI's helper window exiting the
+process before drafts and checkpoints finish flushing. `deferred_end_session_skips_gpui_quit_and_exit`
+covers it.
+
 The test modules import Rust's built-in `test` attribute explicitly to
 avoid recursively expanding `gpui::test` from the wildcard import.
 Run the vendored tests on Windows from `desktop/` with

@@ -231,6 +231,7 @@ struct Restarting {
 }
 
 struct Quitting {
+    attempt: u64,
     answers: Confirmations,
     allow_unpreserved: bool,
     preserving: bool,
@@ -244,6 +245,7 @@ pub struct Session {
     pub readers: crate::viewport::Readers,
     next_key: u64,
     next_reopen_wait_id: u64,
+    next_quit_attempt: u64,
     recent: history::History,
     inspected: Option<SessionInspected>,
     inspection: Option<Inspection>,
@@ -296,6 +298,7 @@ pub fn install(
         readers: Default::default(),
         next_key: 0,
         next_reopen_wait_id: 0,
+        next_quit_attempt: 0,
         inspected: None,
         inspection: None,
         waiting: Vec::new(),
@@ -995,7 +998,11 @@ fn start_quit(allow_unpreserved: bool, cx: &mut App) {
     }
     // A prompt can wait for the reader while the system ends the session.
     write_checkpoints(cx);
-    cx.global_mut::<Session>().quitting = Some(Quitting {
+    let session = cx.global_mut::<Session>();
+    session.next_quit_attempt += 1;
+    let attempt = session.next_quit_attempt;
+    session.quitting = Some(Quitting {
+        attempt,
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: false,
@@ -1044,22 +1051,22 @@ fn continue_quit(cx: &mut App) {
         return;
     }
     quitting.preserving = true;
+    let attempt = quitting.attempt;
     let allow_unpreserved = quitting.allow_unpreserved;
     cx.global_mut::<Session>().quitting = Some(quitting);
-    if !crate::application::shutdown::quit_session(allow_unpreserved, cx) {
+    if !crate::application::shutdown::quit_session(attempt, allow_unpreserved, cx) {
         let preserved = preserve(cx);
         cx.spawn(async move |cx| {
             let written = preserved.await;
             cx.update(|cx| {
-                let Some(quitting) = cx.global::<Session>().quitting.as_ref() else {
-                    return;
-                };
-                let force = allow_unpreserved || quitting.allow_unpreserved;
-                if !written && !force {
-                    quit_held(cx);
-                } else {
-                    finish_quit(written, cx);
-                    cx.quit();
+                use crate::application::shutdown::QuitPreserve;
+                match settle_quit_preservation(attempt, written, allow_unpreserved, cx) {
+                    QuitPreserve::WriteFailed => quit_held(attempt, cx),
+                    QuitPreserve::Reconfirm => {}
+                    QuitPreserve::Ready { clean } => {
+                        finish_quit(clean, cx);
+                        cx.quit();
+                    }
                 }
             });
         })
@@ -1067,9 +1074,64 @@ fn continue_quit(cx: &mut App) {
     }
 }
 
-/// Holds an ordinary quit after workspace preservation fails, keeping windows open and offering
-/// one explicit choice to quit anyway.
-pub(crate) fn quit_held(cx: &mut App) {
+/// Evaluates the result of preserving workspace state for a session quit. Re-checks close
+/// readiness right before exiting so edits typed or busy work started while preserving return
+/// to the normal question or busy flow instead of being dropped.
+pub(crate) fn settle_quit_preservation(
+    attempt: u64,
+    written: bool,
+    allow_unpreserved: bool,
+    cx: &mut App,
+) -> crate::application::shutdown::QuitPreserve {
+    use crate::application::shutdown::QuitPreserve;
+    let Some(mut quitting) = cx.global_mut::<Session>().quitting.take() else {
+        return QuitPreserve::Reconfirm;
+    };
+    if quitting.attempt != attempt {
+        cx.global_mut::<Session>().quitting = Some(quitting);
+        return QuitPreserve::Reconfirm;
+    }
+    let force = allow_unpreserved || quitting.allow_unpreserved;
+    if !written && !force {
+        cx.global_mut::<Session>().quitting = Some(quitting);
+        return QuitPreserve::WriteFailed;
+    }
+    for handle in workspaces(cx) {
+        let decision = handle.update(cx, |workspace, window, cx| {
+            let decision = workspace.prepare_close(Scope::Quit, &quitting.answers, window, cx);
+            if decision == Decision::Prompted {
+                window.activate_window();
+            }
+            decision
+        });
+        match decision {
+            Ok(Decision::Ready) => {}
+            Ok(Decision::Prompted) => {
+                quitting.preserving = false;
+                cx.global_mut::<Session>().quitting = Some(quitting);
+                return QuitPreserve::Reconfirm;
+            }
+            Ok(Decision::Blocked) | Err(_) => {
+                crate::application::shutdown::quit_cancelled();
+                return QuitPreserve::Reconfirm;
+            }
+        }
+    }
+    cx.global_mut::<Session>().quitting = Some(quitting);
+    QuitPreserve::Ready { clean: written }
+}
+
+/// Holds an ordinary quit after workspace preservation fails or times out, keeping windows open
+/// and offering one explicit choice to quit anyway.
+pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
+    let matches = cx
+        .global::<Session>()
+        .quitting
+        .as_ref()
+        .is_some_and(|quitting| quitting.attempt == attempt);
+    if !matches {
+        return;
+    }
     cx.global_mut::<Session>().quitting = None;
     crate::application::shutdown::quit_cancelled();
     log(json!({"event": "quit-held"}), cx);
@@ -1120,13 +1182,25 @@ pub(crate) fn quit_held(cx: &mut App) {
 }
 
 /// Closes remaining workspace windows as a session quit finishes. When `clean` is false,
-/// checkpoints and drafts are left intact on disk for recovery.
+/// unrefused drafts and checkpoints stay intact for recovery, while edits the user explicitly
+/// chose Don't Save on are retired so they do not return on the next start.
 pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
-    cx.global_mut::<Session>().quitting = None;
+    let answers = cx
+        .global_mut::<Session>()
+        .quitting
+        .take()
+        .map(|quitting| quitting.answers)
+        .unwrap_or_default();
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
-            if clean {
+            // The last jobs end between the question and here, so an edit can still arrive. It was
+            // never asked about: its checkpoint stays and brings it back.
+            let settled = clean
+                && workspace.prepare_close(Scope::Quit, &answers, window, cx) == Decision::Ready;
+            if settled {
                 workspace.finish_close(cx);
+            } else if !answers.is_empty() {
+                workspace.discard_confirmed_for_quit(&answers, cx);
             }
             window.remove_window();
         });
@@ -1377,9 +1451,9 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
     checkpoints.remove_leftovers();
-    let claim = checkpoints.plan_claim()?;
+    let mut claim = checkpoints.plan_claim()?;
     let mut recovered = BTreeMap::new();
-    let mut kept_originals = Vec::new();
+    let mut kept_originals = std::mem::take(&mut claim.kept_originals);
     for stored in &claim.windows {
         for tab in &stored.workspace.tabs {
             let Some(directory) = stored.directories.get(&tab.tab_id) else {
