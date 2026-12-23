@@ -311,14 +311,30 @@ fn read_next_json(path: &Path) -> ReadNextJson {
     }
 }
 
-fn load_marker(next_dir: &Path) -> io::Result<Marker> {
+enum MarkerLoad {
+    Ready(Marker),
+    Unsupported,
+}
+
+fn load_marker(next_dir: &Path) -> io::Result<MarkerLoad> {
     let path = next_dir.join(MARKER_FILE);
     match fs::read(&path) {
-        Ok(bytes) => match serde_json::from_slice::<Marker>(&bytes) {
-            Ok(marker) if marker.version == MARKER_VERSION => Ok(marker),
-            _ => Ok(Marker::new()),
-        },
-        Err(error) if fsio::is_missing(&error) => Ok(Marker::new()),
+        Ok(bytes) => {
+            if let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+                && let Some(obj) = value.as_object()
+                && obj
+                    .get("version")
+                    .is_some_and(|v| v.as_u64() != Some(u64::from(MARKER_VERSION)))
+            {
+                return Ok(MarkerLoad::Unsupported);
+            }
+            match serde_json::from_slice::<Marker>(&bytes) {
+                Ok(marker) if marker.version == MARKER_VERSION => Ok(MarkerLoad::Ready(marker)),
+                Ok(_) => Ok(MarkerLoad::Unsupported),
+                Err(_) => Ok(MarkerLoad::Ready(Marker::new())),
+            }
+        }
+        Err(error) if fsio::is_missing(&error) => Ok(MarkerLoad::Ready(Marker::new())),
         Err(error) => Err(error),
     }
 }
@@ -371,8 +387,8 @@ pub fn run_sync(stable_dir: &Path, next_dir: &Path) -> SyncOutcome {
         return SyncOutcome::default();
     }
     let mut marker = match load_marker(next_dir) {
-        Ok(marker) => marker,
-        Err(_) => return SyncOutcome::default(),
+        Ok(MarkerLoad::Ready(marker)) => marker,
+        Ok(MarkerLoad::Unsupported) | Err(_) => return SyncOutcome::default(),
     };
     if marker.all_finished() {
         return SyncOutcome::default();
@@ -493,8 +509,8 @@ fn run_ocr_background_with_space(
     available_space: impl Fn(&Path) -> io::Result<u64>,
 ) -> ImportSummary {
     let mut marker = match load_marker(next_dir) {
-        Ok(marker) => marker,
-        Err(_) => {
+        Ok(MarkerLoad::Ready(marker)) => marker,
+        Ok(MarkerLoad::Unsupported) | Err(_) => {
             return ImportSummary {
                 copied: copied_sync,
             };
@@ -542,7 +558,12 @@ fn import_settings(stable_dir: &Path, next_dir: &Path) -> StepResult {
     let next_path = next_dir.join("settings.json");
     let mut next_value = match read_next_json(&next_path) {
         ReadNextJson::Missing => json!({ "version": 2 }),
-        ReadNextJson::Ok(value) => value,
+        ReadNextJson::Ok(value) => {
+            if !crate::shell::settings::Settings::is_supported_schema(&value) {
+                return StepResult::Done { copied: false };
+            }
+            value
+        }
         ReadNextJson::Corrupt => return StepResult::Done { copied: false },
         ReadNextJson::IoError => return StepResult::Retry { copied: false },
     };
@@ -1065,7 +1086,12 @@ fn import_recent_files_with_probe(
     let next_path = next_dir.join("recentFiles.json");
     let mut next_value = match read_next_json(&next_path) {
         ReadNextJson::Missing => json!({ "version": 1, "files": [] }),
-        ReadNextJson::Ok(value) => value,
+        ReadNextJson::Ok(value) => {
+            if !crate::shell::settings::Settings::is_supported_schema(&value) {
+                return StepResult::Done { copied: false };
+            }
+            value
+        }
         ReadNextJson::Corrupt => return StepResult::Done { copied: false },
         ReadNextJson::IoError => return StepResult::Retry { copied: false },
     };
@@ -2231,7 +2257,9 @@ mod tests {
 
         let outcome = run_sync(&stable, &next);
         assert_eq!(outcome.copied, vec![Part::AssistantProviders]);
-        let marker = load_marker(&next).unwrap();
+        let MarkerLoad::Ready(marker) = load_marker(&next).unwrap() else {
+            panic!("expected ready marker");
+        };
         assert_eq!(marker.parts[&Part::Settings].status, PartStatus::Done);
         assert_eq!(marker.parts[&Part::ScanCleanup].status, PartStatus::Done);
         assert_eq!(marker.parts[&Part::RecentFiles].status, PartStatus::Done);
@@ -2527,5 +2555,113 @@ mod tests {
         assert!(all_en.contains("scan cleanup"));
         assert!(all_en.contains("assistant accounts"));
         assert!(all_en.contains("OCR models"));
+    }
+
+    #[test]
+    fn importer_leaves_unsupported_next_settings_and_future_receipts_untouched() {
+        use crate::shell::settings::Settings;
+
+        let dir = tempfile::tempdir().unwrap();
+        let stable = dir.path().join("EVB Viewer");
+        fs::create_dir_all(stable.join("tessdata")).unwrap();
+        write_json(
+            &stable.join("settings.json"),
+            &json!({"version": 2, "theme": "dark", "locale": "de"}),
+        );
+        fs::write(stable.join("tessdata/eng.traineddata"), b"stub").unwrap();
+        let quarantined_files = |profile: &Path| -> Vec<PathBuf> {
+            fs::read_dir(profile)
+                .unwrap()
+                .filter_map(|entry| {
+                    let path = entry.ok()?.path();
+                    path.file_name()?
+                        .to_string_lossy()
+                        .starts_with("settings.json.")
+                        .then_some(path)
+                })
+                .collect()
+        };
+
+        // 1. Newer numeric Next settings (v99): importer leaves exact bytes untouched;
+        //    subsequent Settings::load still sees and quarantines the untouched v99 file.
+        let next_v99 = dir.path().join("next-v99");
+        fs::create_dir_all(&next_v99).unwrap();
+        let v99_bytes = b"{\n  \"version\": 99,\n  \"futureFlag\": true\n}\n";
+        fs::write(next_v99.join("settings.json"), v99_bytes).unwrap();
+        let outcome = run_sync(&stable, &next_v99);
+        assert!(outcome.copied.is_empty());
+        assert_eq!(
+            fs::read(next_v99.join("settings.json")).unwrap(),
+            v99_bytes,
+            "v99 settings file must remain byte-for-byte untouched by importer"
+        );
+        let _loaded = Settings::load(Some(&next_v99));
+        let quarantined = quarantined_files(&next_v99);
+        assert_eq!(
+            quarantined.len(),
+            1,
+            "Settings::load must still quarantine the untouched v99 file"
+        );
+        assert_eq!(fs::read(&quarantined[0]).unwrap(), v99_bytes);
+
+        // 2. Nonnumeric version in Next settings: importer leaves exact bytes untouched
+        //    (does not coerce version to 2) and Settings::load quarantines it as corrupt.
+        let next_nonnum = dir.path().join("next-nonnumeric");
+        fs::create_dir_all(&next_nonnum).unwrap();
+        let nonnum_bytes = b"{\"version\":\"future\",\"theme\":\"light\"}\n";
+        fs::write(next_nonnum.join("settings.json"), nonnum_bytes).unwrap();
+        let outcome = run_sync(&stable, &next_nonnum);
+        assert!(outcome.copied.is_empty());
+        assert_eq!(
+            fs::read(next_nonnum.join("settings.json")).unwrap(),
+            nonnum_bytes,
+            "nonnumeric version settings file must remain byte-for-byte untouched"
+        );
+        let _loaded = Settings::load(Some(&next_nonnum));
+        let quarantined = quarantined_files(&next_nonnum);
+        assert_eq!(quarantined.len(), 1);
+        assert_eq!(fs::read(&quarantined[0]).unwrap(), nonnum_bytes);
+
+        // 3. Future import receipt (version 99): both sync and background OCR phases stop
+        //    without modifying the receipt or importing settings/models.
+        let next_future_receipt = dir.path().join("next-future-receipt");
+        fs::create_dir_all(&next_future_receipt).unwrap();
+        let receipt_bytes = b"{\"version\":99,\"futureParts\":{\"x\":1}}\n";
+        fs::write(next_future_receipt.join(MARKER_FILE), receipt_bytes).unwrap();
+        let sync_outcome = run_sync(&stable, &next_future_receipt);
+        assert!(sync_outcome.copied.is_empty());
+        assert!(!sync_outcome.ocr_pending);
+        assert!(!next_future_receipt.join("settings.json").exists());
+        assert_eq!(
+            fs::read(next_future_receipt.join(MARKER_FILE)).unwrap(),
+            receipt_bytes,
+            "sync import must leave future receipt bytes untouched"
+        );
+        let bg_summary =
+            run_ocr_background_with_space(&stable, &next_future_receipt, vec![], |_| Ok(u64::MAX));
+        assert!(bg_summary.copied.is_empty());
+        assert!(!next_future_receipt.join("tessdata").exists());
+        assert_eq!(
+            fs::read(next_future_receipt.join(MARKER_FILE)).unwrap(),
+            receipt_bytes,
+            "background OCR import must leave future receipt bytes untouched"
+        );
+
+        // 4. Positive controls: missing, v1, and v2 with unknown extra keys still import cleanly.
+        let next_supported = dir.path().join("next-supported");
+        fs::create_dir_all(&next_supported).unwrap();
+        write_json(
+            &next_supported.join("settings.json"),
+            &json!({"version": 1, "extraCustomKey": "keep"}),
+        );
+        let supported_outcome = run_sync(&stable, &next_supported);
+        assert_eq!(supported_outcome.copied, vec![Part::Settings]);
+        let merged = read_json(&next_supported.join("settings.json"));
+        assert_eq!(merged["version"], 2);
+        assert_eq!(merged["theme"], "dark");
+        assert_eq!(merged["extraCustomKey"], "keep");
+        let loaded = Settings::load(Some(&next_supported));
+        assert!(quarantined_files(&next_supported).is_empty());
+        assert!(loaded.active.dark);
     }
 }
