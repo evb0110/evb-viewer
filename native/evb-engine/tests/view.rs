@@ -599,7 +599,13 @@ fn the_page_in_view_stays_prepared_through_previews_and_read_ahead() {
 
 /// A page over the 16 MiB of drawing instructions an ordinary page may have.
 fn drawing_pdf() -> Vec<u8> {
-    let stroke = "0 200 m 10 210 l S\n".repeat(8000);
+    dense_pdf("0 200 m 10 210 l S\n")
+}
+
+/// A page with more instructions than the browser build accepts: `line` over
+/// and over, then a red line and a blue box.
+fn dense_pdf(line: &str) -> Vec<u8> {
+    let stroke = line.repeat(8000);
     let marks = "1 0 0 RG 5 w 3 91 m 97 12 l S 0 0 1 rg 20 30 80 7.5 re f";
     let streams = "4 0 R ".repeat(16 * 1024 * 1024 / stroke.len() + 1);
     let stream = |text: &str| format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len());
@@ -1010,5 +1016,19 @@ fn combine_bilevel_tiff_at_desktop_reader_limit() {
             assert_eq!(replies[1].header["type"], "tile", "{:?}", replies[1].header);
             assert!(replies[1].payload[4 * (32 * 64 + 32)] < 128);
         },
+    );
+}
+
+/// Curves are nothing the reader can compile into a drawing.
+#[test]
+fn a_page_of_many_curves_opens() {
+    let scratch = Scratch::new("curves");
+    let pdf = scratch.0.join("map.pdf");
+    fs::write(&pdf, dense_pdf("0 200 m 5 210 9 220 10 210 c S\n")).unwrap();
+    let replies = view(&[open(&pdf, "r"), preview(1, 1)]);
+    assert!(
+        blue_pixels(&replies[1].payload) > 0,
+        "{}",
+        replies[1].header
     );
 }

@@ -8,11 +8,10 @@ use evb_pdf_image_combine::{
 use evb_pdf_reader::pdf_source::viewer::{
     appearances::ReaderSliceOptions, slice::read_selected_page_slice,
 };
-use evb_pdf_tile::{SinglePageSlice, TileBackground, MAX_PDF_BYTES};
+use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground, MAX_PDF_BYTES};
 
 const MAX_PIXELS: u64 = 80_000_000;
 const MAX_DIMENSION: u32 = 40_000;
-const TILE: u32 = 1024;
 
 struct RenderPlan {
     w: u32,
@@ -45,54 +44,32 @@ fn plan_render(geometry: PageGeometry, dpi: u32) -> Option<RenderPlan> {
 }
 
 fn render_slice(slice: Vec<u8>, plan: RenderPlan, gray: bool) -> Result<(Vec<u8>, PdfPageSize)> {
-    let RenderPlan {
-        w,
-        h,
-        mut matrix,
-        dpi,
-    } = plan;
+    let RenderPlan { w, h, matrix, dpi } = plan;
     let pixels = u64::from(w) * u64::from(h);
-    let mut page = SinglePageSlice::open(slice)?;
+    let mut page = SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())?;
     let magic = if gray { "P5" } else { "P6" };
     let channels = if gray { 1 } else { 3 };
     let mut image = format!("{magic}\n{w} {h}\n255\n").into_bytes();
     let start = image.len();
     image.resize(start + pixels as usize * channels, 0);
-    let [_, _, _, _, tx, ty] = matrix;
-    for y in (0..h).step_by(TILE as usize) {
-        let height = TILE.min(h - y);
-        matrix[5] = ty - f64::from(y);
-        for x in (0..w).step_by(TILE as usize) {
-            let width = TILE.min(w - x);
-            matrix[4] = tx - f64::from(x);
-            let rgba = page.render_tile(width, height, TileBackground::OpaqueWhite, matrix)?;
-            if gray {
-                for (i, row) in rgba.chunks_exact(width as usize * 4).enumerate() {
-                    let offset = start + (y as usize + i) * w as usize + x as usize;
-                    for (pixel, src) in image[offset..offset + width as usize]
-                        .iter_mut()
-                        .zip(row.chunks_exact(4))
-                    {
-                        *pixel = ((299 * u32::from(src[0])
-                            + 587 * u32::from(src[1])
-                            + 114 * u32::from(src[2])
-                            + 500)
-                            / 1000) as u8;
-                    }
-                }
-            } else {
-                for (i, row) in rgba.chunks_exact(width as usize * 4).enumerate() {
-                    let offset = start + ((y as usize + i) * w as usize + x as usize) * 3;
-                    for (pixel, src) in image[offset..offset + width as usize * 3]
-                        .chunks_exact_mut(3)
-                        .zip(row.chunks_exact(4))
-                    {
-                        pixel.copy_from_slice(&src[..3]);
-                    }
-                }
+    let mut target = image[start..].chunks_exact_mut(channels);
+    page.render_rows(w, h, TileBackground::OpaqueWhite, matrix, |rows| {
+        let pixels = target.by_ref().zip(rows.chunks_exact(4));
+        if gray {
+            for (pixel, src) in pixels {
+                pixel[0] = ((299 * u32::from(src[0])
+                    + 587 * u32::from(src[1])
+                    + 114 * u32::from(src[2])
+                    + 500)
+                    / 1000) as u8;
+            }
+        } else {
+            for (pixel, src) in pixels {
+                pixel.copy_from_slice(&src[..3]);
             }
         }
-    }
+        Ok::<_, NativeError>(())
+    })?;
     Ok((
         image,
         PdfPageSize {
