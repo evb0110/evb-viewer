@@ -7907,3 +7907,139 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_deduplicate(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::{
+        OpenTarget, queued_requests_for_test, submit, submit_in_new_tab, submit_in_pane,
+    };
+
+    let (root, handle, mut view) = window_of("two-pane-open-queue", &[], cx);
+    let pdf = root.join("shared.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+
+    // Split into two live panes.
+    view.dispatch_action(crate::shell::commands::NewPaneRight);
+    view.run_until_parked();
+    let (pane_a, pane_b) = handle
+        .update(&mut view, |w, _, _| {
+            let tabs = w.agent_tabs().1;
+            let a = tabs[0].1.clone();
+            let b = tabs.last().unwrap().1.clone();
+            assert_ne!(a, b);
+            (a, b)
+        })
+        .unwrap();
+    let target_a = OpenTarget {
+        window: handle,
+        pane: pane_a.clone(),
+    };
+    let target_b = OpenTarget {
+        window: handle,
+        pane: pane_b.clone(),
+    };
+
+    // 1. While probes are held, requesting the same file into both panes keeps both destinations,
+    //    whereas repeated identical pane or untargeted requests deduplicate, and submit_in_new_tab
+    //    keeps its own request without mutating an earlier untargeted request.
+    view.update(|_, cx| {
+        submit_in_pane(vec![pdf.clone()], target_a.clone(), cx);
+        submit_in_pane(vec![pdf.clone()], target_b.clone(), cx);
+        submit_in_pane(vec![pdf.clone()], target_a.clone(), cx);
+        submit(vec![pdf.clone()], cx);
+        submit(vec![pdf.clone()], cx);
+        submit_in_new_tab(pdf.clone(), cx);
+        submit_in_new_tab(pdf.clone(), cx);
+    });
+    let queued = view.update(|_, cx| queued_requests_for_test(cx));
+    assert_eq!(
+        queued,
+        vec![
+            (pdf.clone(), false, Some(target_a.clone())),
+            (pdf.clone(), false, Some(target_b.clone())),
+            (pdf.clone(), false, None),
+            (pdf.clone(), true, None),
+        ],
+        "distinct targets and new_tab modes must stay queued while identical requests deduplicate"
+    );
+
+    // 2. Reverse order (pane B then pane A) also preserves both destinations and delivers to both panes.
+    view.update(|_, cx| {
+        crate::application::cancel(cx);
+        submit_in_pane(vec![pdf.clone()], target_b.clone(), cx);
+        submit_in_pane(vec![pdf.clone()], target_a.clone(), cx);
+    });
+    let reverse = view.update(|_, cx| queued_requests_for_test(cx));
+    assert_eq!(
+        reverse,
+        vec![
+            (pdf.clone(), false, Some(target_b.clone())),
+            (pdf.clone(), false, Some(target_a.clone())),
+        ]
+    );
+    for (path, new_tab, target) in reverse {
+        cx.update(|cx| {
+            let opened = cx.global::<Session>().readers.inert_pdf(path, page);
+            present_in(opened, new_tab, target, cx);
+        });
+    }
+    cx.run_until_parked();
+    let (tabs_in_a, tabs_in_b) = handle
+        .update(&mut view, |w, _, cx| {
+            let count_in = |pane: &str| {
+                w.agent_tabs()
+                    .1
+                    .into_iter()
+                    .filter(|(_, p, _, viewer)| {
+                        *p == pane
+                            && viewer
+                                .read(cx)
+                                .shared()
+                                .is_some_and(|s| s.read(cx).destination() == pdf)
+                    })
+                    .count()
+            };
+            (count_in(&pane_a), count_in(&pane_b))
+        })
+        .unwrap();
+    assert_eq!(tabs_in_a, 1, "pane A must receive the file");
+    assert_eq!(tabs_in_b, 1, "pane B must receive the file");
+
+    // 3. Cap enforcement still counts distinct queued targets against MAX_FILES (256).
+    view.update(|_, cx| {
+        crate::application::cancel(cx);
+        for i in 0..256 {
+            submit_in_pane(
+                vec![pdf.clone()],
+                OpenTarget {
+                    window: handle,
+                    pane: format!("pane-{i}"),
+                },
+                cx,
+            );
+        }
+        assert_eq!(crate::application::pending(cx), 256);
+        submit_in_pane(
+            vec![pdf.clone()],
+            OpenTarget {
+                window: handle,
+                pane: "pane-overflow".into(),
+            },
+            cx,
+        );
+        assert_eq!(
+            crate::application::pending(cx),
+            256,
+            "distinct pane targets must still honor the 256-item queue cap"
+        );
+    });
+
+    std::fs::remove_dir_all(root).unwrap();
+}
